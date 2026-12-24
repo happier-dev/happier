@@ -20,10 +20,11 @@ export const artifactRevision = defineProtocolObject({ bodyVersion: timestamp, h
 export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
 export const cloudCredential = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
 export const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
-export const attachment = defineProtocolObject({
+export const attachmentFields = {
     path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),
     artifactRevision: artifactRevision.optional(), size: timestamp.optional(), mimeType: mimeType.optional(), mediaDeliveryUrl: text.optional(),
-}, closed);
+};
+export const attachment = defineProtocolObject(attachmentFields, closed);
 const postText = defineProtocolString();
 const article = defineProtocolObject({ title: text, canonicalUrl: text.optional(), tags: defineProtocolArray(text).optional() }, closed);
 export const providerOperand = {

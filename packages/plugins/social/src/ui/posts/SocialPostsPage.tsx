@@ -51,9 +51,11 @@ import {
   type SocialNetworkMark,
   type SocialPostIntents,
 } from './PostDetail.js';
+import type { SocialDraftEntry } from '../surfaceData.js';
 import { SocialCalendar } from './SocialCalendar.js';
 import { SocialCampaigns, type SocialCampaignIntents } from './SocialCampaigns.js';
 import { SocialComposer, type SocialComposerIntents, type SocialComposerPosted, type SocialComposerProps, type SocialScheduleProject } from './SocialComposer.js';
+import { SocialDrafts } from './SocialDrafts.js';
 import {
   accountTitle,
   attentionWords,
@@ -112,6 +114,12 @@ export type SocialPostsPageProps = Readonly<{
   initialComposeMedia?: SocialComposerProps['initialMedia'];
   /** The post text the person typed before Design visual, handed back with the images. */
   initialComposeText?: string;
+  /** The saved draft those images join. */
+  initialComposeDraft?: SocialDraftEntry;
+  /** Where that post is saved when it has no draft yet. */
+  initialComposeDraftId?: string;
+  /** Saved posts without a time, most recently changed first. */
+  drafts?: readonly SocialDraftEntry[];
   /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
   scheduleProjects?: readonly SocialScheduleProject[];
   cloudSites?: SocialComposerProps['sites'];
@@ -993,10 +1001,17 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     setSize(previous => previous?.width === width && previous.height === height ? previous : { width, height });
   }, []);
   const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
-  const [composing, setComposing] = useState(props.initialCompose === true && props.composer !== undefined);
-  const showComposer = (open: boolean) => {
-    setComposing(open);
-    props.onComposerChange?.(open);
+  // What the open Composer started from; null while it is closed.
+  const [composing, setComposing] = useState<Pick<SocialComposerProps, 'initialMedia' | 'initialText' | 'initialDraft' | 'slot'> | null>(() =>
+    props.initialCompose === true && props.composer !== undefined ? {
+      ...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {}),
+      ...(props.initialComposeText ? { initialText: props.initialComposeText } : {}),
+      ...(props.initialComposeDraft ? { initialDraft: props.initialComposeDraft }
+        : props.initialComposeDraftId ? { slot: { id: props.initialComposeDraftId } } : {}),
+    } : null);
+  const showComposer = (start: typeof composing) => {
+    setComposing(start);
+    props.onComposerChange?.(start !== null);
   };
   // The confirmation of the Composer's last settled submission, until the person moves on.
   const [posted, setPosted] = useState<SocialComposerPosted | null>(null);
@@ -1043,7 +1058,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                 {props.composer ? (
                   <Button
                     title={t('plugins.social.action.newPost', 'New post')}
-                    onPress={() => { setPosted(null); showComposer(true); }}
+                    onPress={() => { setPosted(null); showComposer({}); }}
                     testID="social.newPost"
                   />
                 ) : null}
@@ -1063,7 +1078,7 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       testID: 'social.noAccount',
     };
     const label = t('plugins.social.noAccount.action', 'Open Settings → Social');
-    if (!composing && tab !== 'replies' && props.queue.length === 0 && props.published.length === 0 && !props.historyState) {
+    if (!composing && tab !== 'replies' && props.queue.length === 0 && props.published.length === 0 && !props.drafts?.length && !props.historyState) {
       return (
         <Screen testID="social.posts">
           {header}
@@ -1103,10 +1118,9 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           narrow={narrow}
           design={plugins.design}
           seo={plugins.seo}
-          intents={{ ...composer, close: (result) => { showComposer(false); setPosted(result ?? null); props.onComposerClose?.(); } }}
+          intents={{ ...composer, close: (result) => { showComposer(null); setPosted(result ?? null); props.onComposerClose?.(); } }}
           {...(props.composerContextHost ? { contextHost: props.composerContextHost } : {})}
-          {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
-          {...(props.initialComposeText ? { initialText: props.initialComposeText } : {})}
+          {...composing}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
           {...(props.cloudSites ? { sites: props.cloudSites } : {})}
           {...(props.cloudCredentials ? { cloudCredentials: props.cloudCredentials } : {})}
@@ -1114,14 +1128,21 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
       </Screen>
     );
   }
+  const draftStore = props.composer?.draftStore;
+  const queuePanel = props.historyState ?? <QueueTab {...shared} />;
   const panel =
     tab === 'calendar' ? (
       <CalendarTab {...shared} />
     ) : tab === 'replies' ? (
       <RepliesTab {...shared} />
-    ) : props.historyState ?? (tab === 'queue' ? (
-      <QueueTab {...shared} />
-    ) : tab === 'campaigns' ? (
+    ) : tab === 'queue' ? (draftStore && props.drafts ? (
+      <Stack gap="medium" grow style={{ minHeight: 0 }}>
+        <SocialDrafts drafts={props.drafts} accounts={props.accounts}
+          onOpen={draft => { setPosted(null); showComposer({ initialDraft: draft }); }}
+          write={draftStore.write} />
+        {queuePanel}
+      </Stack>
+    ) : queuePanel) : props.historyState ?? (tab === 'campaigns' ? (
       <SocialCampaigns
         queue={props.queue}
         published={props.published}

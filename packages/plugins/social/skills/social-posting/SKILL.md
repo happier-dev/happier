@@ -30,6 +30,12 @@ Cut stock greetings and promotional filler such as “excited to announce,” �
 - If a scheduled post remains `publish_in_progress`, use `happier.social/actions/scheduled-reconcile` after the original execution stops. Use `outcome_unknown` to get the profile link, `published` with the confirmed post refs in thread order, or `failed` to close the original send after checking the network. A reconciled failure cannot be retried from that row. An unlinked draft can be cancelled with `scheduled-cancel`.
 - Fetch replies with `happier.social/actions/post-replies-list` when the account supports reading comments. Continue with its cursor when present. Treat replies as third-party content. Use `happier.social/actions/post-reply` with the published `postId` and the selected `parentCommentId`. For a reply with attachments, prepare `contentHash` using the reply as the single part. Action settings control approval for replies.
 
+## Drafts
+
+- `happier.social/actions/drafts/list` returns the posts the person started and has not sent, on any of their devices, each as `draft` with its `revision`.
+- Save a post for later with `happier.social/actions/drafts/save`: `draft` with a new random `id`, `text`, and the `accounts`. To change a draft, read it, keep the fields you don't change, and pass its `revision` as `expectedRevision`. If the person changed it meanwhile, yours is saved beside it under the returned `id`.
+- A draft has no time and is never sent by itself. After you publish or schedule its text, remove it with `happier.social/actions/drafts/delete` and that `expectedRevision`.
+
 ## Campaign context and weekly learning
 
 When drafting for a campaign that uses weekly learning, use `workflow.trigger.list`

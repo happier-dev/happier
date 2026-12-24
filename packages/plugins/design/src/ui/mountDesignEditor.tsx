@@ -116,6 +116,7 @@ import {
   designFormatRows, designMarkupHandoff, designPanelFrames, designPanelStartInput,
   designCaptureAltText, designSocialLaunch, designThemeModesWithDark, readDesignCaptureReceipt, SOCIAL_POSTS_SURFACE, type DesignPanelProject, type DesignViewportsChange,
 } from './designWorkIntents.js';
+import type { DesignSocialDraft } from './designStudioRoutes.js';
 
 type ExecuteAction = (
   actionId: string,
@@ -170,7 +171,7 @@ export type DesignEditorMountInput = Readonly<{
   waitForMarkupApproval?: (approval: NonNullable<DesignHandoff['approvalPending']>, signal: AbortSignal) =>
     Promise<unknown>;
   libraryPresentation?: Pick<RenderContext, 'hostApi' | 'surface'>;
-  socialDraftText?: string;
+  socialDraft?: DesignSocialDraft;
   signal: AbortSignal;
   serverId: string;
   opened: DesignArtifactEditorOpened | DesignRepoEditorOpened;
@@ -2156,7 +2157,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       altText,
       designReport: check,
     })));
-    const launch = designSocialLaunch(captures, input.socialDraftText);
+    const launch = designSocialLaunch(captures, input.socialDraft);
     if (!launch) throw new Error('The saved image could not be attached.');
     await openSurface(SOCIAL_POSTS_SURFACE, launch, options);
     return issues;

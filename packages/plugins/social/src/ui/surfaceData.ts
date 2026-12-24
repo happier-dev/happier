@@ -1,19 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { parseQualifiedPluginActionId, SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, type PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { projectPluginActionRejectionV1, usePluginSurfaceActivity } from '@happier-dev/plugin-ui';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
+import { defineProtocolArray, defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import { socialComposeLaunchInput, type SocialComposeMedia } from '../composeLaunch.js';
-import { attachment, type ScheduledCalendarRange } from '../postRecords.js';
+import { socialDraft } from '../drafts.js';
+import { attachment, closed, text, type ScheduledCalendarRange } from '../postRecords.js';
 import { readSitePage, type SocialSeoSite } from '../siteSelection.js';
 import { hostedSecretPurpose, nativeProviders } from '../providerRegistry.js';
 import { postingAccountProfiles } from '../providerProtocol.js';
 import {
   accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts, type SocialProviderFacts,
 } from './model.js';
+import type { SocialDraftContent, SocialDraftSlot, SocialDraftStore } from './posts/draftAutosave.js';
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
 type ProviderOperand = Readonly<{ account: HistoryRow['account'] }> | Readonly<{ contributedAccount: HistoryRow['account'] }>;
@@ -54,9 +57,13 @@ export type HistoryRow = Readonly<{
   publicToken?: string;
 }>;
 
-async function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
+function readScheduledPage(host: PluginUiHostApi, input: Record<string, JsonValue>, signal: AbortSignal) {
+  return readSavedPosts(host, SOCIAL_ACTIONS.scheduledList, input, signal);
+}
+
+async function readSavedPosts(host: PluginUiHostApi, action: string, input: Record<string, JsonValue>, signal: AbortSignal) {
   try {
-    return await host.executeAction(socialRef(SOCIAL_ACTIONS.scheduledList), input, { signal, machineAvailability: 'current' });
+    return await host.executeAction(socialRef(action), input, { signal, machineAvailability: 'current' });
   } catch (error) {
     signal.throwIfAborted();
     // The host presents its own Machine availability. Storage and execution failures still reach Social's retry UI.
@@ -85,6 +92,99 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal, calendar?
     cursor = result.nextCursor;
   } while (cursor);
   return rows;
+}
+
+const savedDrafts = defineProtocolObject({ items: defineProtocolArray(defineProtocolObject({ draft: socialDraft, revision: defineProtocolNumber({}) }, closed)) }, closed);
+const savedAt = defineProtocolObject({ id: text, revision: defineProtocolNumber({}).optional() }, closed);
+
+/** A draft as the page holds it. `work`: what is being done to it, or could not be. */
+export type SocialDraftEntry = Readonly<{
+  slot: SocialDraftSlot;
+  draft: SocialDraftContent;
+  work?: 'saving' | 'deleting' | 'saveFailed' | 'deleteFailed';
+}>;
+
+async function readDrafts(host: PluginUiHostApi, signal: AbortSignal, draftId?: string): Promise<readonly SocialDraftEntry[]> {
+  const result = await readSavedPosts(host, SOCIAL_ACTIONS.draftsList, draftId === undefined ? {} : { draftId }, signal);
+  if (result === undefined) {
+    // Without a Machine nobody knows whether this draft exists, so it must not pass for absent.
+    if (draftId !== undefined) throw new PluginError({ code: 'social_storage_unavailable' });
+    return [];
+  }
+  return savedDrafts.parse(result).items.map(({ draft: { id, ...draft }, revision }) => ({ slot: { id, revision }, draft }));
+}
+
+/** Posts someone started and has not sent. A write shows at once; the next visit reads what other devices saved. */
+export function useSocialDrafts(host: PluginUiHostApi, enabled: boolean) {
+  const writes = useRef(0);
+  // A list read while a write finished may predate it.
+  const [readList] = useState(() => async (target: PluginUiHostApi, signal: AbortSignal) => {
+    for (;;) {
+      const before = writes.current;
+      const items = await readDrafts(target, signal);
+      if (before === writes.current) return items;
+    }
+  });
+  const [read, reload] = useSocialRead(host, readList, enabled);
+  const [items, setItems] = useState<readonly SocialDraftEntry[]>([]);
+  useEffect(() => {
+    if (read?.status !== 'fulfilled') return;
+    setItems(current => {
+      const own = current.filter(item => item.work !== undefined);
+      return [...own, ...read.value.filter(({ slot }) => !own.some(item => item.slot.id === slot.id))];
+    });
+  }, [read]);
+  const unsaved = useRef({ slots: new Set<SocialDraftSlot>(), reported: false });
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const store = useMemo<SocialDraftStore>(() => {
+    const edit: SocialDraftStore['edit'] = async (slot, changed) => {
+      const { slots } = unsaved.current;
+      if (changed) slots.add(slot); else slots.delete(slot);
+      if (unsaved.current.reported === slots.size > 0) return;
+      unsaved.current.reported = slots.size > 0;
+      await host.setUnsavedChanges(slots.size > 0).catch(() => undefined);
+    };
+    const send = async (slot: SocialDraftSlot, draft: SocialDraftContent | null) => {
+      const basis = slot.revision === undefined ? {} : { expectedRevision: slot.revision };
+      try {
+        const result = await host.executeAction(socialRef(draft ? SOCIAL_ACTIONS.draftsSave : SOCIAL_ACTIONS.draftsDelete),
+          (draft ? { draft: { ...draft, id: slot.id }, ...basis } : { draftId: slot.id, ...basis }) as unknown as JsonValue, {});
+        const parsed = savedAt.safeParse(result);
+        return parsed.success ? parsed.data : null;
+      } catch { return null; }
+    };
+    return {
+      edit,
+      write(slot, draft) {
+        const work = draft ? 'saving' : 'deleting';
+        const settle = (next: SocialDraftEntry['work'] | null) => setItems(current => current.flatMap(item =>
+          item.slot !== slot || item.work !== work || (draft && item.draft !== draft) ? [item]
+            : next === null ? [] : [{ slot, draft: item.draft, ...(next ? { work: next } : {}) }]));
+        setItems(current => {
+          const shown = draft ?? current.find(item => item.slot === slot)?.draft;
+          return [...shown ? [{ slot, draft: shown, work } as const] : [],
+            ...current.filter(item => item.slot !== slot && item.slot.id !== slot.id)];
+        });
+        const done = queue.current.then(async () => {
+          if (!draft) await edit(slot, false);
+          const saved = await send(slot, draft);
+          if (!saved) { settle(draft ? 'saveFailed' : 'deleteFailed'); return false; }
+          const other = saved.id !== slot.id;
+          slot.id = saved.id;
+          slot.revision = saved.revision;
+          writes.current += 1;
+          settle(draft ? undefined : null);
+          if (draft) await edit(slot, false);
+          // Another device saved newer text under the old id: show it beside this one.
+          if (other || !draft) reload();
+          return true;
+        });
+        queue.current = done;
+        return done;
+      },
+    };
+  }, [host, reload]);
+  return { items, failed: read?.status === 'rejected', reload, store };
 }
 
 export const NATIVE_PROVIDERS: readonly SocialProviderFacts[] = nativeProviders.map(provider => ({ ...provider, service: socialRef(provider.id) }));
@@ -245,14 +345,16 @@ export const DESIGN_HOME_SURFACE = { pluginId: 'happier.design', localId: 'desig
 
 /**
  * Attach the images another plugin handed the Posts page (`socialComposeLaunchInput`) through `media/prepare`, one call
- * per image; captured digests are kept, so no image is read here. `null` when the launch is not a hand-over.
+ * per image; captured digests are kept, so no image is read here. The saved draft they belong to comes with them. `null` when the launch is not a hand-over.
  */
 export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
   const parsed = useMemo(() => socialComposeLaunchInput.safeParse(launchInput), [launchInput]);
   const read = useMemo(() => {
     if (!parsed.success) return null;
-    const { media } = parsed.data.compose;
+    const { draftId, media } = parsed.data.compose;
     return async (target: PluginUiHostApi, signal: AbortSignal) => {
+      // A draft that is gone leaves the images in a new post; one that can't be read stops here, so nothing is written over it.
+      const draft = draftId === undefined ? undefined : (await readDrafts(target, signal, draftId))[0];
       const settled = await Promise.allSettled(media.map(async ({ designReport, ...entry }): Promise<SocialComposeMedia> => {
         const prepared = await target.executeAction(socialRef(SOCIAL_ACTIONS.mediaPrepare), entry, { signal });
         const verified = attachment.parse(prepared);
@@ -263,13 +365,14 @@ export function useComposeHandoff(host: PluginUiHostApi, launchInput: unknown) {
       const attached = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
       // Each refused image keeps its hand-over position and the owner's typed rejection for the page to project.
       const refused = settled.flatMap((result, position) => result.status === 'rejected' ? [{ position, reason: result.reason as unknown }] : []);
-      return { attached, refused };
+      return { attached, refused, draft };
     };
   }, [parsed]);
-  const [result] = useSocialRead(host, read);
+  const [result, retry] = useSocialRead(host, read);
   if (!parsed.success) return null;
+  if (result?.status === 'rejected') return { retry };
   if (result?.status !== 'fulfilled') return 'preparing';
-  return { ...result.value, text: parsed.data.compose.text };
+  return { ...result.value, text: parsed.data.compose.text, draftId: parsed.data.compose.draftId };
 }
 
 /** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */

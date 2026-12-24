@@ -129,6 +129,7 @@ describe('Send to Social', () => {
       ]),
     ).toEqual({
       compose: {
+        draftId: expect.any(String),
         media: [
           {
             artifactId: 'png-1',
@@ -150,14 +151,15 @@ describe('Send to Social', () => {
     });
   });
 
-  it('hands the post text typed before Design visual back with the images, and no text key without one', () => {
-    expect(designSocialLaunch([{ result: capture }], 'Lumen 1.43 ships today.')).toEqual({
+  it('hands the post Design visual came from back with the images, and no text key without one', () => {
+    expect(designSocialLaunch([{ result: capture }], { text: 'Lumen 1.43 ships today.', draftId: 'draft-1' })).toEqual({
       compose: {
+        draftId: 'draft-1',
         text: 'Lumen 1.43 ships today.',
         media: [{ artifactId: 'png-1', artifactRevision: revision, sha256: 'c'.repeat(64), mimeType: 'image/png', size: 1024 }],
       },
     });
-    expect(designSocialLaunch([{ result: capture }], '  ')).not.toHaveProperty('compose.text');
+    expect(designSocialLaunch([{ result: capture }], { text: '  ' })).not.toHaveProperty('compose.text');
   });
 
   it('hands over nothing when a capture has no saved Artifact or no digest', () => {

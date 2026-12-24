@@ -10,13 +10,16 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { getActionSpec, SOCIAL_SCHEDULED_POST_ACTION_V1 } from '@happier-dev/plugin-sdk/actions';
-import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { SOCIAL_ACTIONS, socialActionId } from '../actionIds.js';
 import germanTexts from '../i18n/de.json' with { type: 'json' };
+import { socialDrafts } from '../drafts.js';
 import * as social from '../manifest.js';
 import { scheduledPosts } from '../postRecords.js';
+import { readDesignSocialDraft } from '../../../design/src/ui/designStudioRoutes.js';
+import { designSocialLaunch } from '../../../design/src/ui/designWorkIntents.js';
 import { activateAccount as activateSeoAccount } from '../../../seo/src/accountRuntime.js';
 import { activate as activateBing, bingAccount } from '../../../seo/src/bing.js';
 import { keywordLists } from '../../../seo/src/keywords.js';
@@ -361,6 +364,7 @@ describe('Social native surfaces', () => {
           historyReads++;
           return { items: [saved], nextCursor: null };
         }
+        if (typeof action === 'object' && action.localId === SOCIAL_ACTIONS.draftsList) return { items: [] };
         throw new Error('Unexpected Social Posts Action');
       },
     });
@@ -785,7 +789,7 @@ describe('Social native surfaces', () => {
         if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === 'account-info/list') return null;
-        if (id === 'replies/inbox') return { items: [], nextCursor: null };
+        if (id === 'replies/inbox' || id === SOCIAL_ACTIONS.draftsList) return { items: [], nextCursor: null };
         calls.push([id, input]);
         if (id === 'post-publish') return receipt;
         if (id === 'scheduled-cancel') return { scheduledPostId: upcoming.id, cancelled: true };
@@ -2881,7 +2885,8 @@ describe('Social surface: Send to Social', () => {
     const first = await mountNative(surface, handlers, { compose: { media: [capture] } });
     await enterText('Post text', 'Lumen 1.43 ships today.');
     await first.press(await first.getByRole('button', { name: 'Design visual' }));
-    expect(opened).toEqual([[{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: { text: 'Lumen 1.43 ships today.' } }]]);
+    expect(opened).toEqual([[{ pluginId: 'happier.design', localId: 'design-home' }, { socialDraft: {
+      text: 'Lumen 1.43 ships today.', draftId: expect.any(String) } }]]);
     await first.dispose();
     mounted.splice(mounted.indexOf(first), 1);
 
@@ -2906,6 +2911,289 @@ describe('Social surface: Send to Social', () => {
     }, { compose: { media: [{ artifactId: 'launch-card' }] } });
     expect(byTestId('social.compose')).toBeNull();
     expect(calls).toEqual([]);
+  });
+});
+
+describe('Social surface: drafts', () => {
+  const capture = { artifactId: 'launch-card', artifactRevision: { bodyVersion: 4, headerVersion: 1 }, sha256: 'b'.repeat(64),
+    mimeType: 'image/png', size: 48_213, altText: 'Lumen 1.43 launch card' } as const;
+  const accountOf = (accountId: string, localId: string) => ({ accountId, service: { pluginId: 'happier.social', localId } });
+  const [alice, bob] = [accountOf('alice', 'x'), accountOf('bob', 'linkedin')];
+
+  /** One Account's saved drafts, opened by any number of pages through the plugin's own Actions. */
+  async function draftAccount(actions: Readonly<Record<string, (input: unknown) => unknown>> = {}) {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const { collection } = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id });
+    const put = vi.fn(collection.put);
+    const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin,
+      services: { storage: { account: { collection: () => ({ ...collection, put }) } } } as never });
+    onTestFinished(() => host.dispose());
+    const opened: unknown[][] = [];
+    /** What the App would ask about if the page were left now. */
+    const guard = { unsaved: false };
+    let setPresented!: (active: boolean) => void;
+    const retained = defineUiSurface(context => {
+      const [active, setActive] = useState(true);
+      setPresented = setActive;
+      return surface({ ...context, activity: { active } });
+    });
+    const present = (active: boolean) => act(async () => { setPresented(active); });
+    const open = (launchInput?: JsonValue) => mountNative(retained, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (actions[id]) return actions[id]!(input) as never;
+        if (id.startsWith('drafts/')) return host.invokeAction(id, (input ?? {}) as JsonValue, { surface: 'ui' });
+        if (id === 'action.spec.get') return {};
+        if (id === 'connectedServices.accounts.list') return { accounts: [alice, bob].map(ref => ({
+          account: { ref, displayName: ref.accountId, status: 'connected' } })) };
+        if (id === SOCIAL_ACTIONS.mediaPrepare) return { path: 'attachment.png', ...(input as object) } as never;
+        if (id === SOCIAL_ACTIONS.scheduledList) return { items: [], nextCursor: null };
+        return null;
+      },
+      openSurface: ({ view, input }) => { expect(guard.unsaved).toBe(false); opened.push([view, input]); },
+      setUnsavedChanges: ({ isDirty }) => { guard.unsaved = isDirty; },
+    }, launchInput);
+    const leave = async (page: PluginUiTestkit) => {
+      await page.dispose();
+      mounted.splice(mounted.indexOf(page), 1);
+    };
+    const saved = async () => (await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' })).rows.map(row => row.value);
+    return { put, open, present, opened, leave, saved, guard, host, store: collection };
+  }
+  const fieldValue = (label: string) => [...document.querySelectorAll<HTMLInputElement>('textarea,input')]
+    .find(field => field.getAttribute('aria-label') === label)?.value;
+
+  it('has the unfinished post waiting after leaving, and opens it with its accounts, campaign and own network copy', async () => {
+    const account = await draftAccount();
+    const first = await account.open();
+    await first.press(await first.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Lumen ships today.');
+    await enterText('Campaign tag', 'lumen');
+    await enterText('Text for LinkedIn', 'Longer for LinkedIn');
+    await first.press(await first.getByRole('switch', { name: 'Include alice' }));
+    await first.press(await first.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('Lumen ships today.'));
+    expect(await account.saved()).toEqual([expect.objectContaining({ text: 'Lumen ships today.', accounts: [bob], campaign: 'lumen',
+      overridesByNetwork: { linkedin: [{ text: 'Longer for LinkedIn' }] } })]);
+    await account.leave(first);
+
+    const second = await account.open();
+    await second.press(await buttonNamed(second, 'Lumen ships today.'));
+    expect(fieldValue('Post text')).toBe('Lumen ships today.');
+    expect(fieldValue('Campaign tag')).toBe('lumen');
+    expect(fieldValue('Text for LinkedIn')).toBe('Longer for LinkedIn');
+    expect(await second.getByRole('button', { name: 'Post to 1 accounts' })).toBeDefined();
+    const writes = account.put.mock.calls.length;
+    await second.press(await second.getByRole('button', { name: 'Back to posts' }));
+    expect(account.put).toHaveBeenCalledTimes(writes);
+  });
+
+  it('writes once per pause in typing, and nothing for a post that was only opened', async () => {
+    const account = await draftAccount();
+    const page = await account.open();
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    expect(account.put).not.toHaveBeenCalled();
+    await page.press(await page.getByRole('button', { name: 'New post' }));
+    for (const text of ['L', 'Lu', 'Lum']) await enterText('Post text', text);
+    expect(account.put).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(byTestId('social.compose.draftState')?.textContent).toBe('Saved as a draft'), 5_000);
+    expect(account.put).toHaveBeenCalledTimes(1);
+  });
+
+  it('deletes a draft from the list and brings it back with Undo', async () => {
+    const account = await draftAccount();
+    await account.put({ id: 'd1', text: 'Unfinished', accounts: [alice] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await page.findByRole('button', { name: 'Delete draft: Unfinished' }));
+    expect(await account.saved()).toEqual([]);
+    await page.press(await page.getByRole('button', { name: 'Undo' }));
+    expect(await account.saved()).toEqual([{ id: 'd1', text: 'Unfinished', accounts: [alice] }]);
+    expect(byTestId('social.drafts')?.textContent).toContain('Unfinished');
+  });
+
+  it('drops the draft once the post went out, and keeps it for the account that failed', async () => {
+    let failing = true;
+    const account = await draftAccount({
+      [SOCIAL_ACTIONS.publish]: input => ({ targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({
+        account: ref, outcome: failing && ref.accountId === 'bob' ? { status: 'failed', cause: { code: 'rate_limited' } }
+          : { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) }),
+    });
+    await account.put({ id: 'd1', text: 'Going out', accounts: [alice, bob] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Going out'));
+    await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(async () => expect(await account.saved()).toEqual([{ id: 'd1', text: 'Going out', accounts: [bob] }]));
+    failing = false;
+    await page.press(await buttonNamed(page, 'Going out'));
+    await page.press(await page.getByRole('button', { name: 'Post to 1 accounts' }));
+    await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
+    expect(await account.saved()).toEqual([]);
+    expect(byTestId('social.drafts')).toBeNull();
+  });
+
+  it.each(['approvalRequested', 'unconfirmed', 'failed'] as const)('keeps the text while the post is %s, addressed only to an account that surely has not got it', async outcome => {
+    const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => outcome === 'approvalRequested'
+      ? { kind: 'approval_request_created', artifactId: 'approval', actionId: 'happier.social/actions/post-publish' }
+      : { targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({ account: ref,
+          outcome: ref.accountId === 'bob' ? outcome === 'failed' ? { status: 'failed', cause: { code: 'rate_limited' } }
+              : { status: 'outcome_unknown', profileUrl: 'https://x.com/bob' }
+            : { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) } });
+    await account.put({ id: 'd1', text: 'Going out', accounts: [alice, bob] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Going out'));
+    await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    await account.leave(page);
+    await vi.waitFor(async () => expect(await account.saved()).toEqual([
+      { id: 'd1', text: 'Going out', accounts: outcome === 'failed' ? [bob] : [] }]));
+  });
+
+  it('does not bring a sent post back for an account that is no longer connected', async () => {
+    const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => ({
+      targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({
+        account: ref, outcome: { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) }) });
+    await account.put({ id: 'd1', text: 'Going out', accounts: [alice, accountOf('gone', 'x')] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Going out'));
+    await page.press(await page.getByRole('button', { name: 'Post to 1 accounts' }));
+    await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
+    await account.leave(page);
+    expect(await account.saved()).toEqual([]);
+  });
+
+  it('has the App ask before unsaved text is left, and no longer once it is saved', async () => {
+    const account = await draftAccount();
+    const page = await account.open();
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    expect(account.guard.unsaved).toBe(false);
+    await enterText('Post text', 'Not saved yet');
+    expect(account.guard.unsaved).toBe(true);
+    await vi.waitFor(() => expect(account.guard.unsaved).toBe(false), 5_000);
+    expect(await account.saved()).toEqual([expect.objectContaining({ text: 'Not saved yet' })]);
+  });
+
+  it('has nothing left to ask about once a new post goes out before its first save', async () => {
+    const account = await draftAccount({ [SOCIAL_ACTIONS.publish]: input => ({
+      targets: (input as { targets: { account: typeof alice }[] }).targets.map(({ account: ref }) => ({
+        account: ref, outcome: { status: 'published', posts: [{ id: '1', url: 'https://x.com/1' }] } })) }) });
+    const page = await account.open();
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Sent at once');
+    expect(account.guard.unsaved).toBe(true);
+    await page.press(await page.getByRole('button', { name: 'Post to 2 accounts' }));
+    await vi.waitFor(() => expect(byTestId('social.posted')).not.toBeNull());
+    expect(account.put).not.toHaveBeenCalled();
+    expect(account.guard.unsaved).toBe(false);
+  });
+
+  it('saves nothing after Discard while the page stays mounted out of sight', async () => {
+    const account = await draftAccount();
+    const page = await account.open();
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Not wanted');
+    account.guard.unsaved = false;
+    await account.present(false);
+    await new Promise(resolve => setTimeout(resolve, 1_300));
+    await account.leave(page);
+    expect(account.put).not.toHaveBeenCalled();
+    expect(account.guard.unsaved).toBe(false);
+  });
+
+  it('shows the latest text in the list at once, and Retry when it could not be saved', async () => {
+    let failing = true;
+    const account = await draftAccount();
+    const page = await account.open();
+    account.put.mockImplementation(async (...args) => {
+      if (failing) throw new PluginError({ code: 'plugin_collection_unavailable' });
+      return account.store.put(...args);
+    });
+    await page.press(await page.findByRole('button', { name: 'New post' }));
+    await enterText('Post text', 'Typed on a train');
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    expect(byTestId('social.drafts')?.textContent).toContain('Typed on a train');
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('Not saved'));
+    expect(account.guard.unsaved).toBe(true);
+    await page.press(await buttonNamed(page, 'Typed on a train'));
+    expect(fieldValue('Post text')).toBe('Typed on a train');
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    failing = false;
+    await page.press(await page.findByRole('button', { name: 'Retry' }));
+    await vi.waitFor(async () => expect(await account.saved()).toEqual([expect.objectContaining({ text: 'Typed on a train' })]));
+    expect(byTestId('social.drafts')?.textContent).not.toContain('Not saved');
+    expect(account.guard.unsaved).toBe(false);
+  });
+
+  it('keeps the newer text of another device beside this one', async () => {
+    const account = await draftAccount();
+    await account.put({ id: 'd1', text: 'Start', accounts: [alice] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Start'));
+    const stored = await account.store.get('d1');
+    await account.store.put({ id: 'd1', text: 'From the phone', accounts: [alice] }, { expectedRevision: stored!.revision });
+    await enterText('Post text', 'From the desktop');
+    await vi.waitFor(async () => expect(await account.saved()).toHaveLength(2), 5_000);
+    await enterText('Post text', 'More from the desktop');
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(async () => expect((await account.saved()).map(draft => draft.text)).toEqual(['More from the desktop', 'From the phone']));
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('From the phone'));
+    expect(byTestId('social.drafts')?.textContent).toContain('More from the desktop');
+  });
+
+  it('does not open a new post over the draft it could not read on the way back from Design', async () => {
+    const account = await draftAccount();
+    await account.put({ id: 'd1', text: 'The real text', accounts: [alice] }, { expectedRevision: 'absent' });
+    const read = vi.spyOn(account.store, 'get').mockRejectedValueOnce(new PluginError({ code: 'plugin_collection_unavailable' }));
+    const page = await account.open({ compose: { draftId: 'd1', text: 'Older text', media: [capture] } });
+    expect(fieldValue('Post text')).toBeUndefined();
+    read.mockRestore();
+    await page.press(await page.findByRole('button', { name: 'Retry' }));
+    await vi.waitFor(() => expect(fieldValue('Post text')).toBe('The real text'));
+    expect(byTestId('social.compose.media.0')).not.toBeNull();
+  });
+
+  it('brings a picture from Design back to the same draft, beside its accounts, campaign and first picture', async () => {
+    const account = await draftAccount();
+    const before = { id: 'd1', text: 'Lumen ships today.', accounts: [bob], campaign: 'lumen', media: [{ path: 'first.png', ...capture }] };
+    await account.put(before, { expectedRevision: 'absent' });
+    const composing = await account.open();
+    await composing.press(await buttonNamed(composing, 'Lumen ships today.'));
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await composing.press(await composing.getByRole('button', { name: 'Design visual' }));
+    await vi.waitFor(() => expect(account.opened).toHaveLength(1));
+    const [view, launch] = account.opened[0]!;
+    expect(view).toEqual({ pluginId: 'happier.design', localId: 'design-home' });
+    expect(await account.saved()).toEqual([{ ...before, text: 'Lumen 1.43 ships today.' }]);
+    await account.leave(composing);
+
+    // Design's own reader and writer of the hand-over, around one saved image.
+    const returned = designSocialLaunch([{ altText: 'Second card', result: {
+      artifactRef: { artifactId: 'second-card', revision: capture.artifactRevision },
+      mime: 'image/png', byteSize: 10, digest: 'c'.repeat(64) } }], readDesignSocialDraft(launch));
+    const back = await account.open(returned!);
+    expect(fieldValue('Post text')).toBe('Lumen 1.43 ships today.');
+    expect(fieldValue('Campaign tag')).toBe('lumen');
+    expect(byTestId('social.compose.media.0')).not.toBeNull();
+    expect(byTestId('social.compose.media.1')).not.toBeNull();
+    await back.press(await back.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(async () => expect(await account.saved()).toEqual([{ ...before, text: 'Lumen 1.43 ships today.',
+      media: [before.media[0], expect.objectContaining({ artifactId: 'second-card', altText: 'Second card' })] }]));
+    // The next new post is empty: the pictures belonged to that draft.
+    await back.press(await back.getByRole('button', { name: 'New post' }));
+    expect(fieldValue('Post text')).toBe('');
+    expect(byTestId('social.compose.media.0')).toBeNull();
+  });
+
+  it('keeps one draft when the same picture from Design is opened twice', async () => {
+    const account = await draftAccount();
+    const launch = { compose: { draftId: 'from-design', media: [capture] } };
+    for (let visit = 0; visit < 2; visit++) {
+      const page = await account.open(launch);
+      await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+      await vi.waitFor(async () => expect(await account.saved()).toEqual([
+        expect.objectContaining({ id: 'from-design', media: [expect.objectContaining({ artifactId: 'launch-card' })] })]));
+      await account.leave(page);
+    }
   });
 });
 

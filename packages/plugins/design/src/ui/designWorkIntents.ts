@@ -12,6 +12,7 @@ import type { DesignFrameV1, DesignWorkV1 } from '../artifacts/designWorkV1.js';
 import { inlineDesignCascade } from '../artifacts/designCode.js';
 import type { DesignRepoSaveBasis } from '../actions/designRepoContracts.js';
 import type { DesignExplorationMode } from '../workflows/designPanelResults.js';
+import type { DesignSocialDraft } from './designStudioRoutes.js';
 import type { DesignMarkupStroke } from './editor/designEditorParts.js';
 
 /**
@@ -239,12 +240,13 @@ export function readDesignCaptureReceipt(result: unknown) {
  * Send to Social: each `screenshot` capture saved as an Artifact, with the digest and MIME type the capture reported
  * (`designRenderActions.ts`), its alt text, and its preflight report as the Posts page's launch input. Social attaches them through
  * `media/prepare` without reading the images again. `null` when a capture is not an exact saved Artifact with its
- * digest, so nothing is handed over that Social would have to download and hash. `text` is the post text Social's
- * Design visual carried in (`readDesignSocialDraft`); the new post opens with it.
+ * digest, so nothing is handed over that Social would have to download and hash. `socialDraft` is the post
+ * Social's Design visual carried in (`readDesignSocialDraft`); the images return to it. A post begun here gets its
+ * draft id here, so opening this launch again finds the same draft.
  */
 export function designSocialLaunch(
   captures: readonly Readonly<{ result: unknown; altText?: string; designReport?: DesignLintResultV1 }>[],
-  text?: string,
+  socialDraft?: DesignSocialDraft,
 ): JsonValue | null {
   const media: JsonValue[] = [];
   for (const { result, altText, designReport } of captures) {
@@ -258,7 +260,8 @@ export function designSocialLaunch(
     });
   }
   if (!media.length) return null;
-  return { compose: { ...(text?.trim() ? { text } : {}), media } };
+  const { text, draftId = globalThis.crypto.randomUUID() } = socialDraft ?? {};
+  return { compose: { draftId, ...(text?.trim() ? { text } : {}), media } };
 }
 
 /** Start a Design panel (`panel/start`): the brief, this Work's frame at its current revision, and the chosen models. */

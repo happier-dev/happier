@@ -37,7 +37,8 @@ import { nativeProvider } from '../../providerRegistry.js';
 import type { SocialComposeMedia } from '../../composeLaunch.js';
 import { exactComposeAccount, type PublishComposeInput } from '../../composePublication.js';
 import type { StoredAttachment } from '../../postRecords.js';
-import { readCampaignKeywordLists, useSocialRead, type HostedCredentialChoice } from '../surfaceData.js';
+import { readCampaignKeywordLists, useSocialRead, type HostedCredentialChoice, type SocialDraftEntry } from '../surfaceData.js';
+import { useDraftAutosave, type SocialDraftContent, type SocialDraftSlot, type SocialDraftStore } from './draftAutosave.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import { SocialScheduleTime, useSocialScheduleTime } from './SocialScheduleTime.js';
 import {
@@ -110,8 +111,9 @@ export type SocialComposerIntents = Readonly<{
   requestScheduledSites?: () => void;
   nextSlot?: (accounts: readonly QualifiedConnectedAccountRef[], localTime: string) => Promise<number | null>;
   requestCloudCredentials?: () => void;
-  /** Open Happier Design to make this post's image; its Send to Social opens a new post with the image attached. */
-  designVisual: (draft: SocialComposerDraft) => void;
+  /** Open Happier Design to make this post's image; its Send to Social returns to this draft with the image attached. */
+  designVisual: (draft: SocialComposerDraft, draftId?: string) => void;
+  draftStore?: SocialDraftStore;
   /** Verify a project file or an Artifact through `media/prepare`; `null` when it was refused (the owner says why). */
   prepareMedia?: (source: SocialMediaSource) => Promise<StoredAttachment | null>;
   previewImage?: (receipt: ImageReceipt, signal: AbortSignal) => Promise<string | null>;
@@ -121,6 +123,11 @@ export type SocialComposerIntents = Readonly<{
 
 /** How many accounts a fully settled Composer draft posted to, scheduled and left for approval, for the posts page to confirm. */
 export type SocialComposerPosted = Readonly<Record<'published' | 'scheduled' | 'approvalRequested', number>>;
+
+/** The post is with this account's network or its schedule. An open approval or an unknown outcome may still come to nothing. */
+function reached(value: TargetSettlement | undefined) {
+  return value === 'published' || value === 'scheduled' || value === 'partial';
+}
 
 /** Accounts per outcome once every account this draft addressed settled, across retries; otherwise the Composer stays open. */
 function postedOutcomes(settled: ReadonlyMap<string, TargetSettlement>): SocialComposerPosted | undefined {
@@ -148,6 +155,10 @@ export type SocialComposerProps = Readonly<{
   initialMedia?: readonly SocialComposeMedia[];
   /** The post text carried through Design visual and back. */
   initialText?: string;
+  /** The saved draft this post continues; `initialMedia` is added to its own images. */
+  initialDraft?: SocialDraftEntry;
+  /** Where a new post is saved; absent, it gets an id of its own. */
+  slot?: SocialDraftSlot;
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
   sites?: readonly Readonly<{ id: string; displayName: string }>[];
@@ -214,6 +225,19 @@ function networkOverrides(drafts: Readonly<Record<string, OverrideDraft>>, netwo
   return overrides;
 }
 
+/** The copy each network was given, back in the fields it was typed in. */
+function overrideFields(overrides: SocialComposerDraft['overridesByNetwork']): Record<string, OverrideDraft> {
+  return Object.fromEntries(Object.entries(overrides ?? {}).map(([network, [copy]]) =>
+    [network, { text: copy?.text ?? '', title: copy?.article?.title ?? '' }]));
+}
+
+/** The images a draft holds, then those just handed over; one that is already there is not added twice. */
+function initialImages(draft: SocialDraftContent | undefined, added: readonly SocialComposeMedia[]): readonly SocialComposeMedia[] {
+  const kept = (draft?.media ?? []) as readonly SocialComposeMedia[];
+  const known = new Set(kept.map(({ artifactId, sha256 }) => `${artifactId}:${sha256}`));
+  return [...kept, ...added.filter(({ artifactId, sha256 }) => !known.has(`${artifactId}:${sha256}`))];
+}
+
 function projectKey(project: SocialScheduleProject) {
   return JSON.stringify([project.machineId, project.directory]);
 }
@@ -277,9 +301,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const t = usePluginTranslation();
   const attachmentSource = usePluginUiFocusTarget();
   const { clock } = props;
-  const [text, setText] = useState(props.initialText ?? '');
+  const initialDraft = props.initialDraft?.draft;
+  const [slot] = useState<SocialDraftSlot>(() => props.initialDraft?.slot ?? props.slot ?? { id: globalThis.crypto.randomUUID() });
+  const [text, setText] = useState(initialDraft?.text ?? props.initialText ?? '');
   const [selected, setSelected] = useState<readonly string[]>(() =>
-    props.accounts
+    initialDraft ? initialDraft.accounts.map(({ accountId, service }) => accountKey(accountId, service.localId, service.pluginId))
+    : props.accounts
       .filter((account) => !account.reconnectRequired)
       .map(targetKey),
   );
@@ -288,8 +315,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [imageStatus, setImageStatus] = useState<'idle' | 'loading' | 'failed'>('idle');
   const previewRequest = useRef<AbortController | null>(null);
   useEffect(() => () => previewRequest.current?.abort(), []);
-  const [campaign, setCampaign] = useState('');
-  const [keywordSelection, setKeywordSelection] = useState<{ campaign: string; ids: readonly string[] }>();
+  const [campaign, setCampaign] = useState(initialDraft?.campaign ?? '');
+  const [keywordSelection, setKeywordSelection] = useState<{ campaign: string; ids: readonly string[] } | undefined>(() =>
+    initialDraft?.campaign ? { campaign: initialDraft.campaign, ids: initialDraft.keywordListIds ?? [] } : undefined);
   const host = usePluginHostApi();
   const tag = campaign.trim();
   const [keywordLists, reloadKeywordLists] = useSocialRead(host, tag ? readCampaignKeywordLists : null);
@@ -298,13 +326,13 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [busy, setBusy] = useState(false);
   const [settled, setSettled] = useState<SocialComposerSubmission['settled']>(() => new Map());
   const [handedOff, setHandedOff] = useState(false);
-  const [media, setMedia] = useState<readonly SocialComposeMedia[]>(() => props.initialMedia ?? []);
+  const [media, setMedia] = useState<readonly SocialComposeMedia[]>(() => initialImages(initialDraft, props.initialMedia ?? []));
   // The last removed image and its place, so Undo restores it exactly; the draft owns it, nothing is saved.
   const [removed, setRemoved] = useState<Readonly<{ entry: SocialComposeMedia; index: number }> | null>(null);
   const [chosenSource, setSource] = useState<'path' | 'artifact'>('path');
   const [sourceValue, setSourceValue] = useState('');
   const [preparing, setPreparing] = useState(false);
-  const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>({});
+  const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>(() => overrideFields(initialDraft?.overridesByNetwork as SocialComposerDraft['overridesByNetwork']));
   const projects = props.projects ?? [];
   const [projectId, setProjectId] = useState<string | null>(null);
   const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
@@ -410,6 +438,23 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
       : {}),
   };
+  const accountRefs = new Map([...initialDraft?.accounts ?? [], ...props.accounts.map(targetAccount)].map(ref =>
+    [accountKey(ref.accountId, ref.service.localId, ref.service.pluginId), ref] as const));
+  const written = text.trim() !== '' || tag !== '' || media.length > 0 || Object.keys(overrides).length > 0;
+  // Reopened, the draft addresses only accounts that surely have not got the post, so posting again cannot repeat it.
+  const keptFor = (outcomes: SocialComposerSubmission['settled']): SocialDraftContent | null => !written ? null : {
+    text,
+    accounts: selected.filter(key => typeof outcomes.get(key) !== 'string').flatMap(key => accountRefs.get(key) ?? []),
+    ...(tag ? { campaign: tag } : {}),
+    ...(tag && selectedKeywordLists.length > 0 ? { keywordListIds: [...selectedKeywordLists] } : {}),
+    ...(media.length > 0 ? { media: media.map(entry => ({ ...sentMedia(entry),
+      ...(entry.designReport === undefined ? {} : { designReport: entry.designReport }) })) } : {}),
+    ...(Object.keys(overrides).length > 0
+      ? { overridesByNetwork: Object.fromEntries(Object.entries(overrides).map(([network, copy]) => [network, [copy]])) } : {}),
+  };
+  const kept = keptFor(settled);
+  const autosave = useDraftAutosave(slot, kept, initialDraft !== undefined && props.initialDraft?.work !== 'saveFailed'
+    && media.length === (initialDraft.media?.length ?? 0), props.intents.draftStore);
   const trackingInput = draft.attributionSiteId && JSON.stringify([draft.attributionSiteId, draft.accounts,
     draft.text, draft.campaign, draft.keywordListIds, draft.media, draft.overridesByNetwork]);
   const tracked = trackingInput && trackedPreview?.input === trackingInput ? trackedPreview.value : undefined;
@@ -630,7 +675,11 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
                 title={t('plugins.social.compose.designVisual', 'Design visual')}
                 variant="secondary"
                 size="small"
-                onPress={() => props.intents.designVisual(draft)}
+                onPress={async () => {
+                  // The draft has to be there when Design brings the image back.
+                  await autosave.flush();
+                  props.intents.designVisual(draft, kept ? slot.id : undefined);
+                }}
                 testID="social.compose.designVisual"
               />
             ) : null}
@@ -727,7 +776,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             tone="secondary"
             value={t(
               'plugins.social.compose.designVisual.description',
-              'Make the image in Happier Design. Send to Social there opens a new post with it attached.',
+              'Make the image in Happier Design. Send to Social there adds it to this post.',
             )}
           />
         ) : (
@@ -1110,7 +1159,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       <Row gap="small" align="center">
         <Stack grow>
           <Heading level={2}>
-            {t('plugins.social.compose.title', 'New post')}
+            {initialDraft ? t('plugins.social.compose.titleDraft', 'Edit draft') : t('plugins.social.compose.title', 'New post')}
           </Heading>
           <Text
             variant="meta"
@@ -1159,6 +1208,14 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             value={hint}
             testID="social.compose.hint"
           />}
+          {autosave.state === 'empty' ? null : <Text
+            variant="meta"
+            tone={autosave.state === 'failed' ? 'warning' : 'secondary'}
+            value={autosave.state === 'failed'
+              ? t('plugins.social.compose.draftUnsaved', 'This draft isn\u2019t saved. Happier tries again when you change it or leave.')
+              : t('plugins.social.compose.draftSaved', 'Saved as a draft')}
+            testID="social.compose.draftState"
+          />}
         </Stack>
         <Button
           title={primary}
@@ -1172,6 +1229,7 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
               const next = new Map([...settled, ...submission.settled]);
               setSettled(next);
               setHandedOff(submission.handoff === 'session');
+              await autosave.settle(next.size > 0 && [...next.values()].every(reached) ? null : keptFor(next));
               const posted = submission.complete ? postedOutcomes(next) : undefined;
               if (posted) props.intents.close(posted);
             } finally {

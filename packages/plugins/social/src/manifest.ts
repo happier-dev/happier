@@ -6,6 +6,7 @@ import { part, parts, scheduledCalendarRange, scheduledPosts, providerOperand, s
 import { accountInfo, accountInfoList, listProviders, prepareContentHash, previewPublication, publishedMetrics, publishedSiteVisits, replies, repliesInbox, reply } from './posting.js';
 import { composeAccount, previewPublicationInput } from './composePublication.js';
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
+import { deleteDraft, deleteDraftInput, listDrafts, listDraftsInput, saveDraft, saveDraftInput, socialDrafts } from './drafts.js';
 import { draftOverrideFields } from './postDraft.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
@@ -27,6 +28,8 @@ const effect = { ...global, dangerLevel: 'externalSideEffect' as const, changesA
 const network = 'social-api';
 const workspace = 'social-media';
 const storage = 'social-storage';
+// Only the person's own unsent text: their page saves it without a question, and everyone else asks first.
+const ownDraft = { ...global, dangerLevel: 'writesLocal' as const, changesAccount: true, confirmationWhen: { presentUserUi: false }, hostAccess: [storage] };
 const selected = {
     hostAccess: [SOCIAL_PURPOSE, network],
     connectedAccountPurposeBindings: [{ path: 'account', purpose: SOCIAL_PURPOSE }],
@@ -188,6 +191,19 @@ export const actions = {
         confirmation: { title: { key: 'plugins.social.text.cancelTheScheduledPostQuestion', fallback: 'Cancel the scheduled post?' } }, hostAccess: [storage],
         title: { key: 'plugins.social.text.cancelAScheduledSocialPost', fallback: 'Cancel a scheduled social post' }, inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
     },
+    [ids.draftsList]: {
+        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.listSocialDrafts', fallback: 'List social drafts' },
+        inputSchema: listDraftsInput, run: listDrafts,
+    },
+    [ids.draftsSave]: {
+        ...ownDraft, title: { key: 'plugins.social.text.saveASocialDraft', fallback: 'Save a social draft' }, inputSchema: saveDraftInput, run: saveDraft,
+        confirmation: { title: { key: 'plugins.social.text.saveThisDraftQuestion', fallback: 'Save this draft?' }, inputFields: [
+            { path: 'draft.text', title: { key: 'plugins.social.compose.text', fallback: 'Post text' } }] },
+    },
+    [ids.draftsDelete]: {
+        ...ownDraft, title: { key: 'plugins.social.text.deleteASocialDraft', fallback: 'Delete a social draft' }, inputSchema: deleteDraftInput, run: deleteDraft,
+        confirmation: { title: { key: 'plugins.social.text.deleteThisDraftQuestion', fallback: 'Delete this draft?' } },
+    },
 };
 
 const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
@@ -216,7 +232,7 @@ export const plugin = definePlugin({
     ], optional: [] },
     contributionPoints: { providers: socialProviderProtocol.point() },
     connectedAccountDescriptors: connectedAccounts,
-    accountCollections: { 'scheduled-posts': scheduledPosts },
+    accountCollections: { 'scheduled-posts': scheduledPosts, drafts: socialDrafts },
     actions,
     resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
         kind: 'asset' as const,
@@ -234,7 +250,7 @@ export const plugin = definePlugin({
             { id: 'social-settings', kind: 'reactNative', artifact: 'social-settings-native',
                 requiredHostMethods: ['executeAction', 'openConnectedAccounts', 'openSurface', 'writeClipboard'] },
             { id: 'social-posts', kind: 'reactNative', artifact: 'social-posts-native',
-                requiredHostMethods: ['executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'openExternalLink', 'openConnectedAccounts', 'openSurface'] },
+                requiredHostMethods: ['executeAction', 'openSideChat', 'publishCurrentUiContext', 'watchCurrentUiAction', 'openExternalLink', 'openConnectedAccounts', 'openSurface', 'setUnsavedChanges'] },
         ],
         settingsGroups: [{ id: 'social-settings-group', title: { key: 'plugins.social.text.social', fallback: 'Social' } }],
         settingsPages: [{ id: SOCIAL_SETTINGS_PAGE, group: { kind: 'plugin', localId: 'social-settings-group' }, title: { key: 'plugins.social.text.social', fallback: 'Social' }, renderer: 'social-settings' }],

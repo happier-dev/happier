@@ -745,11 +745,11 @@ function RedesignFlowSheet({
 
 export function DesignHomePage({
   hostApi,
-  socialDraftText,
+  socialDraft,
 }: Readonly<{
   hostApi: PluginUiHostApi;
-  /** The post text Social's Design visual opened Home with; every design opened from here carries it to the Studio. */
-  socialDraftText?: string;
+  /** The post Social's Design visual opened Home from; every design opened from here carries it to the Studio. */
+  socialDraft?: DesignStudioLaunch['socialDraft'];
 }>) {
   const serverId = useSurfaceContext().accountScope?.serverId;
   const works = useCatalog(hostApi, 'work');
@@ -873,7 +873,7 @@ export function DesignHomePage({
   };
   const studioLaunch = (extra?: Partial<DesignStudioLaunch>): DesignStudioLaunch | undefined => {
     const base: DesignStudioLaunch = {
-      ...(socialDraftText ? { socialDraft: { text: socialDraftText } } : {}),
+      ...(socialDraft ? { socialDraft } : {}),
       ...extra,
     };
     return Object.keys(base).length > 0 ? base : undefined;
@@ -1304,11 +1304,11 @@ export const renderSurface: RenderSurface = defineUiSurface(function DesignHomeS
   hostApi,
   launchInput,
 }) {
-  const socialDraftText = readDesignSocialDraft(launchInput)?.text;
+  const socialDraft = readDesignSocialDraft(launchInput);
   return (
     <DesignHomePage
       hostApi={hostApi}
-      {...(socialDraftText ? { socialDraftText } : {})}
+      {...(socialDraft ? { socialDraft } : {})}
     />
   );
 });

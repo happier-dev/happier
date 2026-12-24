@@ -19,7 +19,7 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SOCIAL_POSTS_TABS, SocialPostsPage, type SocialPostsTab } from './posts/SocialPostsPage.js';
 import { recordedPublicationTime, scheduledCopyUpdateReceipt, type StoredAttachment } from '../postRecords.js';
 import {
-  DESIGN_HOME_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialRead,
+  DESIGN_HOME_SURFACE, automationProject, projectSocialReadRecovery, providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, scheduleProjects, socialRef, useComposeHandoff, useOptionalPlugins, useSocialData, useSocialDrafts, useSocialRead,
   type HistoryRow, type HostedCredentialChoice, type RepliesInboxPage,
 } from './surfaceData.js';
 
@@ -115,7 +115,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const { accounts, rows, queue, now, timeZone, accountsRead, historyRead, retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
   const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || handoff !== null);
-  const resolvedHandoff = handoff === 'preparing' ? null : handoff;
+  const drafts = useSocialDrafts(hostApi, (activeTab ?? 'queue') === 'queue');
+  const resolvedHandoff = handoff === null || handoff === 'preparing' || 'retry' in handoff ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const inboxControllerRef = useRef<AbortController | null>(null);
   const inboxLoadingRef = useRef(false);
@@ -366,6 +367,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
 
   const historyRecovery = useMemo(() => projectSocialReadRecovery(historyRead, t), [historyRead, t]);
 
+  if (handoff !== null && handoff !== 'preparing' && 'retry' in handoff) {
+    return <ErrorState title={t('plugins.social.drafts.readFailed', 'Drafts could not be loaded')} onRetry={handoff.retry} />;
+  }
   if (handoff === 'preparing') {
     return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;
   }
@@ -418,10 +422,14 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     cloudCredentials={cloudCredentials}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
-      ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}) } : {})}
+      ...(resolvedHandoff.text ? { initialComposeText: resolvedHandoff.text } : {}),
+      ...(resolvedHandoff.draft ? { initialComposeDraft: resolvedHandoff.draft } : {}),
+      ...(resolvedHandoff.draftId ? { initialComposeDraftId: resolvedHandoff.draftId } : {}) } : {})}
+    drafts={drafts.items}
     composerContextHost={hostApi}
     composer={{
       submit: submitDraft,
+      draftStore: drafts.store,
       previewLinks: previewDraft,
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
@@ -431,7 +439,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
         return result && typeof result === 'object' && 'uri' in result && typeof result.uri === 'string' ? result.uri : null;
       },
-      designVisual: draft => hostApi.openSurface(DESIGN_HOME_SURFACE, draft.text.trim() ? { socialDraft: { text: draft.text } } : undefined),
+      designVisual: (draft, draftId) => hostApi.openSurface(DESIGN_HOME_SURFACE, draftId || draft.text ? { socialDraft: {
+        ...(draft.text ? { text: draft.text } : {}), ...(draftId ? { draftId } : {}),
+      } } : undefined),
     }}
     campaignIntents={{
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`),
@@ -439,6 +449,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }}
     feedback={<>
       {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
+      {drafts.failed && historyReady
+        ? <ErrorState layout="line" title={t('plugins.social.drafts.readFailed', 'Drafts could not be loaded')} onRetry={drafts.reload} /> : null}
       {accountsRead?.status === 'rejected'
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')}
           {...(historyFailed ? {} : { onRetry: retryFailedReads })} /> : null}

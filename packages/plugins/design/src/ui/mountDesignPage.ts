@@ -231,7 +231,7 @@ export async function mountDesignPage(context: RenderContext) {
         libraryPresentation: { hostApi, surface: context.surface },
         presentFailure: failureWords,
         expressionHost, fetchPublicReviewDiscussions,
-        socialDraftText: readDesignSocialDraft(launchInput)?.text,
+        socialDraft: readDesignSocialDraft(launchInput),
         ...(binary ? { binary } : {}),
         selfAccountId: accountId, onStatus: ((message, action, busy = false) => {
             if (signal.aborted) return;
@@ -381,7 +381,7 @@ export async function mountDesignPage(context: RenderContext) {
         };
     }
 
-    /** Design Home is the native rail page; the Studio returns to it through the host, still carrying Social's post text. */
+    /** Design Home is the native rail page; the Studio returns to it through the host, still carrying Social's post. */
     function goHome() {
         const socialDraft = readDesignSocialDraft(launchInput);
         void hostApi.openSurface(DESIGN_HOME_ID, socialDraft ? { socialDraft } : undefined, options).catch(unavailable);

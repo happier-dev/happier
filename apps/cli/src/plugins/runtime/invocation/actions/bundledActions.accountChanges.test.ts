@@ -69,7 +69,7 @@ describe('what our own plugins answer for another person in the Session', () => 
     'machine-services': 'health/remove',
     // Goes out in the Account's own name.
     jira: 'issues/create issues/comment', linear: 'linear/create linear/comment',
-    social: 'post-publish post-reply post-schedule post-scheduled-publish social-auto-plug-schedule evergreen-queue scheduled-update scheduled-cancel scheduled-reconcile',
+    social: 'post-publish post-reply post-schedule post-scheduled-publish social-auto-plug-schedule evergreen-queue scheduled-update scheduled-cancel scheduled-reconcile drafts/save drafts/delete',
     'scm-github': 'github/releases/draft-publish github/issue/delete github/pull-request/head-branch-delete github/pull-request/pending-review-delete',
     // Deletes at a service the Account connected, or creates there on its bill.
     'deployment-neon': 'projects-provision branches-create projects-delete branches-delete', 'deployment-supabase': 'projects-provision branches-create projects-delete branches-delete',

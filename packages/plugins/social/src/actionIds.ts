@@ -26,6 +26,9 @@ export const SOCIAL_ACTIONS = {
     scheduledCancel: 'scheduled-cancel',
     scheduledUpdate: 'scheduled-update',
     scheduledReconcile: 'scheduled-reconcile',
+    draftsList: 'drafts/list',
+    draftsSave: 'drafts/save',
+    draftsDelete: 'drafts/delete',
 } as const;
 
 export function socialActionId(localId: typeof SOCIAL_ACTIONS[keyof typeof SOCIAL_ACTIONS]) {

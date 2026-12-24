@@ -801,7 +801,7 @@ describe('Design Home (native)', () => {
   });
 
   it('carries the post text from Social’s Design visual into the Studio, whichever design it opens', async () => {
-    const draft = { socialDraft: { text: 'Lumen 1.43 ships today.' } };
+    const draft = { socialDraft: { text: 'Lumen 1.43 ships today.', draftId: 'draft-1' } };
     const view = await mount(renderHome, catalog, {}, draft);
     await view.pressStarting('Pricing');
     await view.press('New design');

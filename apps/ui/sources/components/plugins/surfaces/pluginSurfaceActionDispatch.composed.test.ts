@@ -13822,6 +13822,10 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'connection/create-v1', 'runs', 'durable-push continuation'],
         ['own_page', 'channels', 'connection/pairing-finalize-v1', 'runs', ''],
         ['own_page', 'scm-github', 'github/pull-request/close-native', 'asks', ''],
+        // A post saves itself as a draft while it is written, and goes once it is sent: neither may ask.
+        ['own_page', 'social', 'drafts/save', 'runs', ''],
+        ['own_page', 'social', 'drafts/delete', 'runs', ''],
+        ['html', 'social', 'drafts/save', 'asks', ''],
         // Its owner can change what a page on somebody else's computer does.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'on another person\'s computer'],
         // The same holds for an Action that names a Session, which is admitted for that Session first.
@@ -13847,6 +13851,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
     ] as const)('settles a press in %s on the %s Action %s for who chose it (%s) %s', async (from, plugin, localId, outcome, variant) => {
         const { PLUGIN_MANIFEST } = plugin === 'channels' ? await import('../../../../../../packages/plugins/channels/src/manifest')
             : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
+            : plugin === 'social' ? await import('../../../../../../packages/plugins/social/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);

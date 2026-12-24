@@ -17,12 +17,14 @@ import {
  * The Posts page's launch input (`hostApi.openSurface`) that opens the Composer with captured images, as Happier
  * Design's Send to Social hands them over: each an exact Artifact revision with the digest, MIME type and size its
  * capture reported. Each is attached through `media/prepare`, which keeps the digest without reading the bytes.
- * `text` is the post text the person had typed before leaving for Design visual; it comes back as the new post's text.
+ * `draftId` names the saved draft the person left for Design visual: the images join that post. When there is no such
+ * draft, a new post opens with `text` and is saved under that id.
  */
 export const socialComposeLaunchInput = defineProtocolObject(
   {
     compose: defineProtocolObject(
       {
+        draftId: text.optional(),
         text: text.optional(),
         media: defineProtocolArray(
           defineProtocolObject(

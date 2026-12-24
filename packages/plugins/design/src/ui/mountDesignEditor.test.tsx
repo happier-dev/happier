@@ -738,6 +738,10 @@ describe('hosted Design editor mounted observation', () => {
                         if (id === SOCIAL_ACTIONS.mediaPrepare) return social.invokeAction(id, input, { surface: 'ui' });
                         if (id === SOCIAL_ACTIONS.publish) return publishBoundary(input);
                         if (id === 'scheduled-list') return { items: [], nextCursor: null };
+                        // Social saved the post under this id before Design opened.
+                        if (id === SOCIAL_ACTIONS.draftsList) return { items: [{ revision: 1, draft: { id: 'draft-1', text: 'Pricing is live.',
+                            accounts: [{ accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } }] } }] };
+                        if (id === SOCIAL_ACTIONS.draftsSave) return { id: 'draft-1', revision: 2 };
                         if (id === 'connectedServices.accounts.list') return { accounts: [{
                             account: { ref: { accountId: 'designer', service: { pluginId: 'happier.social', localId: 'x' } },
                                 displayName: 'Designer', status: 'connected' },
@@ -759,7 +763,7 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: lifetime.signal, sessionId: 'session', serverId: 'home', chrome: 'studio',
             hostApi: { openSurface, openSideChat: async () => {}, publishCurrentUiContext() {}, watchCurrentUiAction: async () => ({ dispose() {} }) },
-            socialDraftText: 'Pricing is live.', onStatus() {}, presentFailure,
+            socialDraft: { text: 'Pricing is live.', draftId: 'draft-1' }, onStatus() {}, presentFailure,
             opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
         }); });
         async function click(label: string) {
@@ -826,7 +830,7 @@ describe('hosted Design editor mounted observation', () => {
             return;
         }
         expect(openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
-            text: 'Pricing is live.', media: [expect.objectContaining({
+            draftId: 'draft-1', text: 'Pricing is live.', media: [expect.objectContaining({
                 artifactId: 'saved-png', artifactRevision: revision, sha256: digest,
                 mimeType: 'image/png', size: 64, ...(hasHeadline ? { altText } : {}),
             })],
