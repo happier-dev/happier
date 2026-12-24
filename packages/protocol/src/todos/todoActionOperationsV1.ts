@@ -33,7 +33,8 @@ export type AccountJsonKvCollectionPort = Readonly<{
 const indexSchema = TodoIndexV1StoredSchema;
 const project = ({ settledClaim: _settledClaim, ...todo }: TodoItemV1, version: number) => ({ ...todo, state: resolveTodoStateV1(todo), version });
 const projectResource = (task: OpenedTaskResourceV1) => ({ ...project(task.todo, task.resource.version), ownerAccountId: task.resource.ownerAccountId, access: task.resource.access,
-  ...(task.resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: task.resource.ownerDisplayName }) });
+  ...(task.resource.ownerDisplayName === undefined ? {} : { ownerDisplayName: task.resource.ownerDisplayName }),
+  ...(task.resource.sharedByName === undefined ? {} : { sharedByName: task.resource.sharedByName }) });
 /** Retain the latest membership change in the same Task envelope and CAS. */
 function retainTaskLabelChange(todo: TodoItemV1, previous: TodoItemV1 | null, nextVersion: number): TodoItemV1 {
   const before = new Set(previous?.labels);

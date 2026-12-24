@@ -186,6 +186,8 @@ describe('Task routes: restricted Team sign-in', () => {
     });
     expect(read.statusCode, read.body).toBe(200);
     expect(read.json()).toMatchObject({ taskId, access: 'edit' });
+    // Readable through the Team, so not shared with this member by name.
+    expect(read.json()).not.toHaveProperty('sharedByName');
 
     const restricted = await sharedTask('restricted');
     const ownRead = await app.inject({

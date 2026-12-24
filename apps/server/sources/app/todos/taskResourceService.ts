@@ -14,7 +14,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEn
 import { RECIPIENT_READINESS_SELECT, type RecipientReadinessRow } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { mergeResourceGrantArmPages, resourceGrantPageAccessArms, projectResourceRecipientEnvelope,
-    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
+    readResourceGrantPrincipalAudienceInTx, resolveResourceGrantAudienceFromFacts, type ResourceGrantAccess, type ResourceGrantAccessDecision, type ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import type { Prisma } from '@prisma/client';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
@@ -40,7 +40,7 @@ async function readTaskRowInTx(tx: Tx, input: TaskActorInput, options?: Readonly
         select: taskReadSelect(input.actorAccountId, options) });
 }
 type TaskReadRow = NonNullable<Awaited<ReturnType<typeof readTaskRowInTx>>>;
-export interface TaskContext { row: TaskReadRow; access: ResourceGrantAccess; }
+export interface TaskContext { row: TaskReadRow; access: ResourceGrantAccessDecision; }
 
 /** Address metadata is not authority; the shared evaluator admits every request before content/CAS. */
 export async function resolveTaskContextInTx(
@@ -102,7 +102,8 @@ function projectTaskForCaller(context: TaskContext, actor?: TaskCallerReadiness 
     }
     return { ok: true, value: { ownerAccountId: row.accountId, taskId: row.key.slice('todo.'.length),
         ownerDisplayName: resolveAccountDisplayLabelV1(projectAccountDisplayProfileV1(row.account, false)),
-        version: row.version, content, access: access.level, encryptionMode: access.encryptionMode, encryptedDataKey } };
+        version: row.version, content, access: access.level, encryptionMode: access.encryptionMode, encryptedDataKey,
+        ...(access.matchedGrants.some(grant => grant.kind === 'account') ? { sharedByName: true as const } : {}) } };
 }
 
 /** Read the stored envelope for the admitted requester. */

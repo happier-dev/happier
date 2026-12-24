@@ -224,7 +224,7 @@ describe('resource-aware task operations', () => {
       scope: { serverId: 'home', accountId: 'peer' }, requireCurrent: () => {}, createId: () => 'unused',
       resources: { ...state.options('peer'), request: async request => {
         requests.push(request.path);
-        return { status: 200, body: { ...row, access: 'view',
+        return { status: 200, body: { ...row, access: 'view', sharedByName: true,
           content: { t: 'plain', v: { ...state.todo, ownerDisplayName: 'Forged content owner' } },
           ...(ownerDisplayName === undefined ? {} : { ownerDisplayName }) } };
       } }, port: {
@@ -235,7 +235,7 @@ describe('resource-aware task operations', () => {
         mutate: async () => { throw new Error('Read cannot write'); },
       } });
     expect(InternalTaskReadOutputSchema.parse(result)).toEqual({ status: 'applied', scope: { serverId: 'home', accountId: 'peer' }, todo: {
-      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', labelColors: [],
+      ...state.todo, version: row.version, state: 'unstarted', ownerAccountId: 'owner', access: 'view', sharedByName: true, labelColors: [],
       ...(ownerDisplayName === undefined ? {} : { ownerDisplayName }),
     } });
     expect(requests).toEqual(['/v1/tasks/owner/task']);

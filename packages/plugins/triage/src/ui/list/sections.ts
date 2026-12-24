@@ -242,7 +242,7 @@ export function planTriageListItemsV1(input: Readonly<{
     if (input.tasks.audience === 'everyone') return true;
     if (input.tasks.audience === 'agents') return input.tasks.hasSessions(triageEntryRowKey(ref));
     return row?.observations.some((observation) => observation.outcome.kind === 'present'
-      && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author')) ?? false;
+      && observation.outcome.viewer.involvement.some(role => role === 'assignee' || role === 'author' || role === 'shared')) ?? false;
   };
   const statusGroupOf = (row: TriageListRowV1, key: string): Exclude<TriageListGroupIdV1, 'pinned'> => (input.tasks !== undefined
     ? (row.content === null ? null : triageTaskStatusCategoryV1(row.content.outcome.snapshot.state)) ?? 'everythingElse'

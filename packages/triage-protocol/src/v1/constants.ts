@@ -192,6 +192,8 @@ export const TRIAGE_VIEWER_INVOLVEMENTS_V1 = [
     'mentioned',
     'subscribed',
     'participating',
+    /** Somebody shared the entry with the viewer by name, not through a Team. */
+    'shared',
 ] as const;
 
 /** Source-declared attention candidate levels; `none` is no meaningful candidate. */

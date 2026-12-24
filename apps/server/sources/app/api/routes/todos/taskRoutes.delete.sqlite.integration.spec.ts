@@ -55,7 +55,7 @@ describe('Task resource deletion', () => {
             }
             const intact = await app.inject({ method: 'GET', url: taskUrl, headers: granteeHeaders });
             expect(intact.statusCode, intact.body).toBe(200);
-            expect(intact.json()).toMatchObject({ access: 'admin', content, version: 0 });
+            expect(intact.json()).toMatchObject({ access: 'admin', content, version: 0, sharedByName: true });
             expect((await granteeChange()).cursor).toBe(before.cursor);
 
             const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });

@@ -158,15 +158,16 @@ describe('the PRs & Issues grouping axis', () => {
       snapshot: { ...base.content!.outcome.snapshot, taskCapabilities: { transitions: [] } } } }] };
     expect(planTriageListItemsV1({ ...input, rows: [refined] })[0]?.task).not.toHaveProperty('completingTransitionId');
   });
-  it('limits Mine to assignment or source-declared authorship, while Everyone and Agents keep their meaning', () => {
+  it('limits Mine to assignment, source-declared authorship or a share by name, while Everyone and Agents keep their meaning', () => {
     const rows = [row('assigned', { involvement: ['assignee'] }), row('authored', { involvement: ['author'] }),
       row('mentioned', { involvement: ['mentioned'] }), row('subscribed', { involvement: ['subscribed'] }),
-      row('participating', { involvement: ['participating'] }), row('review', { involvement: ['reviewRequested'] })];
+      row('participating', { involvement: ['participating'] }), row('review', { involvement: ['reviewRequested'] }),
+      row('shared', { involvement: ['shared'] })];
     const input = { rows, pins: [], workflowSubjectOf: pullRequests,
       tasks: { audience: 'mine' as const, isTask: () => true,
         hasSessions: (key: string) => key === triageEntryRowKey(rows[2]!.entryRef) } };
-    expect(planTriageListItemsV1(input).map(item => item.row.entryRef.entryId)).toEqual(['assigned', 'authored']);
-    expect(planTriageListItemsV1({ ...input, tasks: { ...input.tasks, audience: 'everyone' } })).toHaveLength(6);
+    expect(planTriageListItemsV1(input).map(item => item.row.entryRef.entryId)).toEqual(['assigned', 'authored', 'shared']);
+    expect(planTriageListItemsV1({ ...input, tasks: { ...input.tasks, audience: 'everyone' } })).toHaveLength(7);
     expect(planTriageListItemsV1({ ...input, tasks: { ...input.tasks, audience: 'agents' } })
       .map(item => item.row.entryRef.entryId)).toEqual(['mentioned']);
   });

@@ -202,7 +202,7 @@ describe('registered internal Happier task source', () => {
     const todos = [
       { ...predecessor, id: 'mine', state: 'unstarted', ownerDisplayName: 'Mara' },
       { ...predecessor, id: 'mine-explicit', state: 'unstarted', ownerAccountId: scope.accountId, access: 'owner' },
-      { ...predecessor, id: 'shared-view', state: 'unstarted', ownerAccountId: 'other', ownerDisplayName: 'Mara', access: 'view' },
+      { ...predecessor, id: 'shared-view', state: 'unstarted', ownerAccountId: 'other', ownerDisplayName: 'Mara', access: 'view', sharedByName: true },
       { ...predecessor, id: 'shared-edit', state: 'unstarted', ownerAccountId: 'third', owner: scope.accountId, access: 'edit' },
     ];
     await withSource(async (kit, calls) => {
@@ -210,6 +210,8 @@ describe('registered internal Happier task source', () => {
         v: 1, instance, page: { kind: 'initial', limit: 20 },
       }));
       if (scan.kind !== 'complete') throw new Error('Expected all tasks');
+      // Only the Task somebody shared by name is the reader's own work; one a Team can read is not.
+      expect(scan.observations.filter(item => item.viewer.involvement.includes('shared')).map(item => item.snapshot.title)).toHaveLength(1);
       const observations = scan.observations.map(observation => {
         const result = qualifySourceObservation({ source, declaredKindIds: ['task'],
           sourceInstanceId: instance.instance.sourceInstanceId, observedAtMs: 100, observation });

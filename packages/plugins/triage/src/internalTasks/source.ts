@@ -156,7 +156,8 @@ function observation(task: Task, list: Pick<TaskList, 'scope'>, children?: reado
       ...(title.truncated ? { projectionTruncated: true } : {}),
     },
     viewer: { involvement: [...(assignee === list.scope.accountId ? ['assignee' as const] : []),
-      ...(task.createdBy === list.scope.accountId ? ['author' as const] : [])], sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
+      ...(task.createdBy === list.scope.accountId ? ['author' as const] : []),
+      ...(task.sharedByName === true ? ['shared' as const] : [])], sourceAttention: { level: 'none' } }, sourceUpdatedAtMs: task.updatedAt,
   };
 }
 

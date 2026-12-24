@@ -23,7 +23,7 @@ export const InternalTaskSnapshotSchema = lazyZodSchema(() => z.extend(z.omit(To
   version: z.optional(TaskResourceV1Schema.shape.version),
   readiness: z.optional(asProtocolZod(TodoReadinessV1ProtocolSchema)),
   ownerAccountId: z.optional(z.string().check(z.minLength(1))), access: z.optional(ResourceCallerAccessV1Schema),
-  ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName,
+  ownerDisplayName: TaskResourceV1Schema.shape.ownerDisplayName, sharedByName: TaskResourceV1Schema.shape.sharedByName,
   labelColors: z.optional(z.array(TodoLabelColorV1Schema)) }));
 const taskAddress = { taskId: z.string().check(z.minLength(1)), ownerAccountId: z.optional(z.string().check(z.minLength(1))) };
 const expectedVersion = z.optional(TaskResourceV1Schema.shape.version);

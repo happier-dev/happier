@@ -58,6 +58,8 @@ export const TaskResourceV1Schema = lazyZodSchema(() => z.extend(TaskResourceAdd
   encryptionMode: z.enum(['plain', 'e2ee']),
   encryptedDataKey: z.nullable(SessionDataKeyEnvelopeBytesV1Schema),
   ownerDisplayName,
+  /** The owner shared the Task with this caller by name; a Team or Group share leaves it out. */
+  sharedByName: z.optional(z.literal(true)),
 }));
 export type TaskResourceV1 = z.infer<typeof TaskResourceV1Schema>;
 export const TaskResourceUnavailableV1Schema = lazyZodSchema(() => z.extend(TaskResourceAddressV1Schema, {
