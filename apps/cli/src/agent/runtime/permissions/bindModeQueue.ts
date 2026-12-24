@@ -442,6 +442,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const queuedPrompt: PermissionModeQueuedPrompt = {
       ...(discussionAddressing ? { discussionAddressing } : {}),
       ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
+      ...(message.meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.meta.sealedGitIdentityV1 } : {}),
       text: followDelivery ? '' : text,
       localId,
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),

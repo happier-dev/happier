@@ -31,16 +31,17 @@ const startContext = { caller: { kind: 'session' as const, sessionId: 'session',
   baseline: { machineId: 'machine', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' as const };
 
 /** Every port is a boundary here; the names say which one an Action reached. */
-function recordingExecutor() {
+function recordingExecutor(hasGitIdentity = false) {
   const reached: string[] = [];
   const deps = new Proxy({}, { get: (_target, port) => typeof port !== 'string' || absentPorts.has(port) ? undefined
+    : port === 'hasRequesterGitIdentity' ? async (turn: { sessionId: string; accountId: string }) => hasGitIdentity && turn.sessionId === 'session' && turn.accountId === 'guest'
     : port === 'actionAutomations' ? createEmptyActionAutomationPortV1()
     : port === 'resolveAgentStartContext' ? async () => startContext
     : port === 'readActionsSettings' ? () => ActionsSettingsV1Schema.parse({ v: 1 }) : async () => {
     reached.push(port);
     return port === 'approvalsCreate' ? { artifactId: 'ask' } : { ok: false, errorCode: 'reached', error: 'reached' };
   } }) as ActionExecutorDeps;
-  return { executor: createActionExecutor(deps), reached };
+  return { executor: createActionExecutor(deps), reached, deps };
 }
 
 const refusal = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request') };
@@ -239,7 +240,24 @@ describe('Actions that change what belongs to the executing Account', () => {
     }
   });
 
-  it('writes no commit in the owner\u2019s name for another person', async () => {
+  it('asks for the name of the turn for another person\u2019s commit, whatever the Agent says, and passes no name on', async () => {
+    const inputs: unknown[] = [];
+    const base = recordingExecutor(true);
+    const executor = createActionExecutor(new Proxy({}, { get: (_target, port) => port === 'interceptActionExecution' || port === 'prepareHostReviewedChildren' ? undefined
+      : port === 'scmActionExecute' ? async (args: { input: unknown }) => { inputs.push(args.input); return { ok: false, errorCode: 'reached', error: 'reached' }; }
+      : Reflect.get(base.deps, port) }) as ActionExecutorDeps);
+    const authored = { cwd: '/work', message: 'Change', gitIdentity: { name: 'Owner Person', email: 'owner@example.test' } };
+    await executor.execute('scm.commit.create', authored, turnOf('guest', { bypassApprovals: true }));
+    await executor.execute('scm.commit.create', authored, turnOf('owner', { bypassApprovals: true }));
+    expect(inputs).toEqual([
+      expect.objectContaining({ gitIdentityOfTurn: { sessionId: 'session', accountId: 'guest' } }),
+      expect.not.objectContaining({ gitIdentityOfTurn: expect.anything() })]);
+    expect(inputs[0]).not.toHaveProperty('gitIdentity');
+    const plan = await base.executor.execute('scm.diffSummary.commitPlan.accept', { cwd: '/work' }, turnOf('guest'));
+    expect(plan).toMatchObject({ ok: false, errorCode: 'permission_denied', error: expect.stringContaining('a person\u2019s name') });
+  });
+
+  it('writes no commit in the owner\u2019s name for another person who gave no name', async () => {
     const naming: readonly (readonly [ActionId, Record<string, unknown>?])[] = [['scm.commit.create'], ['scm.commit.backout'], ['scm.branch.merge'],
       ['scm.branch.rebase'], ['scm.branch.operation.continue'], ['scm.branch.operation.skip'], ['scm.stash.create'],
       ['scm.diffSummary.commitPlan.accept'], ['scm.diffSummary.commitPlan.includeHookChanges'],

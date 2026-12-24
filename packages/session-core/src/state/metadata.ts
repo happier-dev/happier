@@ -23,6 +23,7 @@ import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machin
 import { DiscussionSelectionSourceV1Schema } from '@happier-dev/protocol/discussions/references';
 import { SessionDirectoryV1ReadSchema } from '@happier-dev/protocol/sessions/metadata/directory';
 import { ShareStatementV1Schema } from '@happier-dev/protocol/teams/shareStatementV1';
+import { SessionGitIdentityKeyV1Schema } from '@happier-dev/protocol/scm/gitIdentity';
 
 /**
  * Persisted session option catalogs. The model and config catalogs are published under four
@@ -88,6 +89,7 @@ const MetadataObjectSchema = lazyZodSchema(() => z.looseObject({
     sessionDirectoryV1: z.catch(z.optional(SessionDirectoryV1ReadSchema), undefined),
     /** Whom a key holder shared this Session with; anything malformed counts as nobody. */
     teamShareStatementV1: z.catch(z.optional(ShareStatementV1Schema), undefined),
+    gitIdentityKeyV1: z.catch(z.optional(SessionGitIdentityKeyV1Schema), undefined),
     handoffV1: z.optional(z.object({
         v: z.literal(1),
         sourceMachineId: z.string(),

@@ -967,6 +967,32 @@ when the running daemon reconnects after the owner has kept its keys.
 
 Removing the keys stays the confirmed **Forget the old encryption key** Action.
 
+### A guest's Git name
+
+In 0.3 development, a guest's name and email address for commits travel with each
+message, sealed to the computer that runs the Session. Everybody who reads the
+Session holds its key, a public link's visitor included, so the Session key alone
+wouldn't keep the address from them. The Session's process derives an X25519 pair
+from the installation's private key, the Home identity and the Session id
+(`deriveSessionGitIdentitySeedV1`, its own HKDF label) and writes only the public
+key to the shared metadata, as `gitIdentityKeyV1: { v, publicKey }`. It keeps no
+private key and passes none on. Clients never write the field, and other writers
+keep it unchanged. Every start of the Session writes it again when it differs, so
+a move or a renewed installation replaces it.
+
+The value holds its purpose, the Session, the sender's Account, the message id and
+the name. The daemon opens it while it admits the turn and compares it with that
+turn's own Session, requester and message id. A value that doesn't open or match, a
+missing key and an older App all end the same way: Git refuses to commit. The name is
+never logged and never written to the transcript or the Session's record; it is in
+that Session's Git file until the turn ends. Each value is sealed with fresh random
+bytes; a message sent again brings the value it already waits or was sent with.
+
+Somebody who may edit the Session has its key and could put another public key
+there. They would learn a name and address that also stand in the commits. The
+Home can't do that in an encrypted Session. In a plain Session it could, as it
+could with everything else there.
+
 ## Overview
 
 ```mermaid

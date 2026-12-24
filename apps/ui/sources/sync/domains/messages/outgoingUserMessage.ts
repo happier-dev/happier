@@ -20,6 +20,10 @@ import { projectSessionMessageModelSelectionToLegacyModelV1, SESSION_MESSAGE_MOD
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { isModelRefGrantedV1, resolveEffectiveApiTokenModelRefV1, resolveEffectiveApiTokenPermissionModeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SentFrom } from '@happier-dev/protocol/sentFrom';
+import { ScmGitIdentitySchema, SessionGitIdentityKeyV1Schema } from '@happier-dev/protocol/scm/gitIdentity';
+import { sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
+import { getRandomBytes } from '@/platform/cryptoRandom';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
@@ -196,6 +200,31 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
             ? withSessionMessageModelSelectionV1(meta, structuredModelSelection)
             : meta,
     };
+}
+
+/**
+ * In somebody else's Session, commits of this message's turn carry the sender's name. It goes sealed to the computer that
+ * runs the Session: nobody else who reads the Session, a public link included, learns it. Without it Git refuses there.
+ */
+export function withSealedGitIdentity(record: RawRecord, input: Readonly<{
+    session: Pick<Session, 'id' | 'access' | 'accessLevel' | 'metadata'> | null | undefined;
+    accountId: string | null | undefined;
+    localId: string;
+    settings: Readonly<{ scmGitIdentity?: unknown }>;
+    /** The same message, already waiting: it keeps the value it was sent with, so Home knows it again. */
+    waiting?: RawRecord | null;
+}>): RawRecord {
+    if (record.role !== 'user') return record;
+    // An edited or repeated message brings the value of the message it came from.
+    const { sealedGitIdentityV1: previous, ...meta } = record.meta ?? {};
+    const { session, accountId } = input;
+    const key = SessionGitIdentityKeyV1Schema.safeParse(session?.metadata?.gitIdentityKeyV1);
+    const identity = ScmGitIdentitySchema.safeParse(input.settings.scmGitIdentity);
+    const sealedGitIdentityV1 = input.waiting ? input.waiting.meta?.sealedGitIdentityV1
+        : session && accountId && key.success && identity.success && !isSessionAccessOwner(session.access, session.accessLevel)
+            ? sealSessionGitIdentityV1({ key: key.data, sessionId: session.id, accountId, messageId: input.localId, identity: identity.data,
+                randomBytes: getRandomBytes }) : null;
+    return previous === undefined && !sealedGitIdentityV1 ? record : { ...record, meta: { ...meta, ...(sealedGitIdentityV1 ? { sealedGitIdentityV1 } : {}) } };
 }
 
 export function buildLocalOutboundPendingUserMessage(params: Readonly<{

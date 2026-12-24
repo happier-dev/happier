@@ -41,6 +41,7 @@ import {
     buildLocalOutboundAccountActor,
     buildOutgoingUserTextRecord,
     OutgoingUserTextRecordSchema,
+    withSealedGitIdentity,
 } from '@/sync/domains/messages/outgoingUserMessage';
 import {
     collectCommittedTranscriptLocalIds,
@@ -2730,6 +2731,7 @@ async function enqueuePendingMessageV2Owned(params: {
         : params.deliveryMode;
     const { rawRecord, acceptedComposerAdmission } = await (async () => {
         try {
+            const settings = isActiveScope() ? storage.getState().settings : settingsParse(loadAccountSettings(outboxScope).settings);
             const candidateRawRecord: unknown = existingOutboxRow?.rawRecord ?? (initialRawRecord
                 ? { ...initialRawRecord, content: { ...initialRawRecord.content, text }, meta: metaOverrides }
                 : buildOutgoingUserTextRecord({
@@ -2738,9 +2740,7 @@ async function enqueuePendingMessageV2Owned(params: {
                 permissionMode: session.permissionMode || 'default',
                 agentId: resolveAgentIdFromSessionMetadata(readSessionOwnerMetadataView(session)),
                 modelMode: session.modelMode,
-                settings: isActiveScope()
-                    ? storage.getState().settings
-                    : settingsParse(loadAccountSettings(outboxScope).settings),
+                settings,
                 session,
                 metaOverrides,
                 hostAdmissionOrigin: params.hostAdmissionOrigin,
@@ -2749,7 +2749,9 @@ async function enqueuePendingMessageV2Owned(params: {
                 inheritSessionExecutionOptions: params.inheritSessionExecutionOptions,
             }));
             const parsed = OutgoingUserTextRecordSchema.safeParse(candidateRawRecord);
-            const rawRecord = parsed.success && parsed.data.role === 'user' ? parsed.data : null;
+            const authored = parsed.success && parsed.data.role === 'user' ? parsed.data : null;
+            const rawRecord = authored && !existingOutboxRow
+                ? withSealedGitIdentity(authored, { session, accountId: outboxScope.accountId, localId, settings }) : authored;
             if (!rawRecord && !existingOutboxRow) {
                 throw new Error('Persisted pending outbox projection is invalid');
             }
@@ -3395,7 +3397,11 @@ export async function updatePendingMessageV2(params: {
         sessionId,
         message: { id: params.replacementLocalId ?? localId, localId: params.replacementLocalId ?? localId, content: rawRecord },
     });
-    const storedRecord = await attachPendingWakeProof({ rawRecord, sessionEncryptionMode, sessionEncryption,
+    const namedRecord = withSealedGitIdentity(rawRecord, { session, accountId: params.outboxScope.accountId,
+        localId: params.replacementLocalId ?? localId,
+        settings: areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
+            ? storage.getState().settings : settingsParse(loadAccountSettings(params.outboxScope).settings) });
+    const storedRecord = await attachPendingWakeProof({ rawRecord: namedRecord, sessionEncryptionMode, sessionEncryption,
         localId: params.replacementLocalId ?? localId, session, outboxScope: params.outboxScope,
         wakeProofCredentials: recipient ? undefined : params.wakeProofCredentials });
     const writeBody = {

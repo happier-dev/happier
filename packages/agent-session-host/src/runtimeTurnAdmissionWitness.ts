@@ -28,6 +28,8 @@ export type RuntimeTurnAdmissionInput =
     userMessageSeq: number | null;
     userMessageSeqs: readonly number[];
     actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionSchemaV1').ActionRequestAttributionV1;
+    /** The sender's Git name, sealed for the daemon that admits this turn. */
+    sealedGitIdentityV1?: string;
     causalPermissionAuthority?: import('@happier-dev/protocol')
       .SessionInputCausalPermissionAuthorityV1;
     callerPermissionMode?: import('@happier-dev/protocol')

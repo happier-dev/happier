@@ -845,6 +845,7 @@ describe('runner Agent session runtime source', () => {
         await source!.authorizeNewTurn(witness, { signal });
         await source!.authorizeNewTurn({
             ...witness,
+            sealedGitIdentityV1: 'sealed-name',
             inputId: 'input-2',
             turnId: 'turn-2',
         }, { signal });
@@ -859,6 +860,9 @@ describe('runner Agent session runtime source', () => {
                 witness: daemonWitness,
             }),
         }));
+        // For the daemon alone: the witness itself is repeated by later operations of the turn.
+        expect(admissionRequests[1]).toMatchObject({ operation: { sealedGitIdentityV1: 'sealed-name' } });
+        expect(JSON.stringify(admissionRequests[1]).match(/sealed-name/g)).toHaveLength(1);
     });
 
     it.skipIf(process.platform === 'win32')('names whose turn it is in the Git commands of an Agent in another computer', async () => {
@@ -912,29 +916,34 @@ describe('runner Agent session runtime source', () => {
             expect(author()).toMatchObject({ status: 128, stdout: '' });
             await start({ person: null });
             expect(commands).toHaveLength(2);
-            await start({ person: { name: "Guest O'Turn", email: 'guest@example.test' } });
+            await start({ accountId: 'guest', person: { name: "Guest O'Turn", email: 'guest@example.test' } });
             expect(author().stdout).toContain("Guest O'Turn <guest@example.test>");
+            // Whatever the Agent goes on with by itself is nobody's.
+            await source!.endTurn!('admitted');
+            await vi.waitFor(() => expect(author()).toMatchObject({ status: 128, stdout: '' }));
+            // A connection that hangs holds up no turn's end; the next turn waits for its own name, or doesn't start.
+            await start({ accountId: 'guest', person: { name: 'First Guest', email: 'first@example.test' } });
+            let answer!: () => void;
+            connection = new Promise(resolve => { answer = resolve; });
+            await source!.endTurn!('admitted');
+            const stopped = new AbortController();
+            const abandoned = start({ accountId: 'other', person: { name: 'Second Guest', email: 'second@example.test' } }, stopped.signal);
+            const refused = expect(abandoned).rejects.toMatchObject({ name: 'AbortError' });
+            setImmediate(() => stopped.abort());
+            await refused;
+            const waiting = start({ accountId: 'third', person: { name: 'Third Guest', email: 'third@example.test' } });
+            answer();
+            await waiting;
+            expect(author().stdout).toContain('Third Guest <third@example.test>');
+            await source!.endTurn!('admitted');
             await start('own');
+            await source!.endTurn!('admitted');
             expect(author().stdout).toContain('Settings Owner <owner@example.test>');
             // The Agent goes on by itself for somebody else: nobody is named there either, until that turn ends.
             await source!.nameNobody!('by-itself');
             await vi.waitFor(() => expect(author()).toMatchObject({ status: 128, stdout: '' }));
             await source!.endTurn!('by-itself');
             await vi.waitFor(() => expect(author().stdout).toContain('Settings Owner <owner@example.test>'));
-            // A connection that hangs holds up no turn; the next one waits for its own name, or doesn't start.
-            let answer!: () => void;
-            connection = new Promise(resolve => { answer = resolve; });
-            await source!.nameNobody!('by-itself');
-            await source!.endTurn!('by-itself');
-            const stopped = new AbortController();
-            const refused = expect(start({ person: { name: 'Second Guest', email: 'second@example.test' } }, stopped.signal))
-                .rejects.toMatchObject({ name: 'AbortError' });
-            setImmediate(() => stopped.abort());
-            await refused;
-            const waiting = start({ person: { name: 'Third Guest', email: 'third@example.test' } });
-            answer();
-            await waiting;
-            expect(author().stdout).toContain('Third Guest <third@example.test>');
             session.abort();
             // Out of reach, another person's turn must not start under the owner's name.
             await expect(start({ person: null })).rejects.toMatchObject({ failureCause: { code: 'session_target_unavailable' } });

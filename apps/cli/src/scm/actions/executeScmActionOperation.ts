@@ -1,6 +1,6 @@
 import { projectVerifiedExternalActionRequesterContext, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { readScmPersonGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
+import { readScmRequestGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
 import type { ScmBackendContext } from '@/scm/types';
 import { runWithScmHostingActionExecutor } from '../hostingProviders/executionAuthority';
 import { discoverScmRepositories } from '../repositoryDiscovery';
@@ -1312,11 +1312,9 @@ async function executeScmActionOperationInAccountScope(params: ExecuteScmActionO
         && isCustodianMachineAdmission({ actorAccountId: requester.requester.accountId, custodianAccountId });
     const result = localActionId === 'scm.diffSummary.generate' || localActionId === 'scm.diffSummary.draftPullRequest'
         ? await params.executeDiffSummary?.({ request })
-        : await runWithGitIdentity({
-            person: readScmPersonGitIdentity((request as scm.ScmRequestBase).gitIdentity, isCustodian),
+        : await runWithGitIdentity(
             // Private root custody is established by ingress; Manage is not custodian identity.
-            isCustodian,
-        }, () => runWithScmHostingActionExecutor(params.executeHostingProviderAction, () => runLocalScmAction({
+            readScmRequestGitIdentity(request as scm.ScmRequestBase, isCustodian), () => runWithScmHostingActionExecutor(params.executeHostingProviderAction, () => runLocalScmAction({
             ...params,
             actionId: localActionId,
             input: request,

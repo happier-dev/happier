@@ -28,6 +28,7 @@ import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/act
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { isUnapprovedWorkForAnotherPersonV1, type ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentLaunchGitIdentity } from '@/scm/gitIdentity';
+import { readGitTurnIdentity } from '@/scm/gitTurnIdentity';
 
 /** The retained producer owns review; its runner controller owns lifecycle and Stop. */
 function retainRunSetup(input: Readonly<{
@@ -143,8 +144,11 @@ export function createRunnerAgentProjectLaunchInvocation(input: Readonly<{
         ...(input.requester ? { requesterSessionBootstrap: input.requester.bootstrap } : {}) };
     let accountId = input.scopedSession?.accountId;
     const resolveLaunchGitIdentity = async (own?: Pick<AgentLaunchGitIdentity, 'person' | 'isCustodian'>): Promise<AgentLaunchGitIdentity | undefined> => {
-        if (isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: accountId, actionRequestAttributionV1: await input.readRunRequest?.() })) {
-            return { person: null, isCustodian: false, anotherPerson: true };
+        const request = await input.readRunRequest?.();
+        if (isUnapprovedWorkForAnotherPersonV1({ runtimeAccountId: accountId, actionRequestAttributionV1: request })) {
+            const requester = request?.requester?.accountId;
+            return { person: input.sessionId && requester ? readGitTurnIdentity({ sessionId: input.sessionId, accountId: requester }) : null,
+                isCustodian: false, anotherPerson: true };
         }
         return own && { ...own, ...(input.sessionId && input.followsSessionTurns ? { turnsOfSessionId: input.sessionId } : {}) };
     };

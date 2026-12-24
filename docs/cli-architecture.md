@@ -25,12 +25,33 @@ The daemon writes the file when it admits a turn, before the message reaches the
 Agent. It is empty in the Session person's own turns, which therefore behave as
 described above. In another person's turn it outranks the repository's own name,
 which is usually the owner's, and without a name of that person Git refuses to
-commit. The file is in the Happier folder, or on a computer with separate system
+commit.
+
+The other person's name comes from their own Settings, with each message and
+sealed: `meta.sealedGitIdentityV1` can be opened only by the daemon of the
+computer that runs the Session (`packages/protocol/src/scm/sessionGitIdentityV1.ts`,
+[Encryption](encryption.md#a-guests-git-name)). The App and `happier session send`
+add it in somebody else's Session when Settings have a name, so a name removed
+there is gone from the next message on. The daemon opens it with the turn's own
+Session, person and message id (`runnerAgentTurnAdmission.ts`) and puts the name
+into the turn file, which loses it when the turn ends: a turn the Agent starts by
+itself names nobody. With the Agent in another computer or container the end of a
+turn is written there without waiting: while that connection hangs, or after the
+write failed, a commit the Agent makes by itself can still carry the name. The next
+message corrects it or is refused. A Session Action that commits says only whose turn it is
+(`gitIdentityOfTurn`); this Machine's SCM owner and a Run's launch read the name
+from the turn file (`readGitTurnIdentity`) for the Machine's own Account. On
+another Machine there is no such file, and Git refuses. The name is what the
+sender says it is; nothing checks it.
+
+The file is in the Happier folder, or on a computer with separate system
 users in the shared tools folder, which the Agent's user can enter and only the
 daemon's user can write. Where separate users were set up before that folder
 existed, the Agent starts without the file and another person's turn is refused
 until the setup runs again. Deleting the Session removes the file. A Run keeps
-the identity of whoever asked for it from its launch.
+the identity of whoever asked for it from its launch. The file can be read by
+this computer's user alone. An isolated Agent is another system user, so there it
+is readable by path, in a folder nobody else can list.
 
 An Agent placed in another computer or container gets the same settings, and no
 other Git setting of this Machine. The name from Settings isn't among them when

@@ -133,6 +133,10 @@ import { buildImmutableSessionInputEqualityEnvelopeV1 } from './sessionInputEqua
 import { decodeTranscriptBody } from './transcript/transcriptBodyDecoder';
 import { configuration } from '@/configuration';
 import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
+import { getRandomBytes } from '@/api/encryption';
+import { SessionGitIdentityKeyV1Schema } from '@happier-dev/protocol/scm/gitIdentity';
+import { sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 
 export type ResolvedSessionTransportTarget = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
 
@@ -1979,6 +1983,22 @@ export async function sendSessionMessage(
   const sentByOwnAccount = binding && ('credentialId' in binding
     ? isOriginalSessionInputExternalActionCustody(binding) && !binding.homeMcp && !isApiTokenGrantRestrictedV1(binding.grant)
     : params.executionAuthority === 'present_user' && readAuthenticatedActionRequesterAccountIdV1(binding) !== null);
+  // A person in somebody else's Session: commits of this turn carry their name, which only its computer can open. Unreadable Settings say nothing.
+  const gitIdentityKey = sessionRole === 'recipient' && explicitSessionSend && params.executionAuthority === 'present_user' && credentialAccountId
+    ? SessionGitIdentityKeyV1Schema.safeParse(decryptedMetadata?.gitIdentityKeyV1).data : undefined;
+  const gitIdentity = gitIdentityKey && (await bootstrapAccountSettingsContext({ credentials: params.credentials, publication: 'invocation',
+    refresh: 'force', allowCacheFallback: false, honorAccountSettingsModeEnv: false, ...(params.signal ? { signal: params.signal } : {}) }).catch(() => null))?.settings.scmGitIdentity;
+  // A message sent again keeps the value Home already holds; another one would read as a different message.
+  const sentBefore = gitIdentityKey && params.localId ? await (await import('@/api/session/client/transcript/sessionUserMessageAdmissionRejoin')).findPersistedSessionUserMessageAdmission({ token: params.credentials.token, sessionId, localId,
+    queryContext: sessionTarget.mode === 'plain' ? { encryptionMode: 'plain' } : { encryptionMode: 'e2ee', ...sessionTarget.ctx },
+    ...(params.signal ? { signal: params.signal } : {}),
+    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+  }).catch(() => ({ meta: {} as Record<string, unknown> })) : null;
+  const sealedBefore = sentBefore?.meta.sealedGitIdentityV1;
+  const sealedGitIdentityV1 = sentBefore ? typeof sealedBefore === 'string' ? sealedBefore : null
+    : gitIdentityKey && gitIdentity && credentialAccountId
+      ? sealSessionGitIdentityV1({ key: gitIdentityKey, sessionId, accountId: credentialAccountId, messageId: localId, identity: gitIdentity,
+          randomBytes: getRandomBytes }) : null;
   const payload = sentByOwnAccount && decryptedMetadata && accountEncryptionCurrentness?.mode === 'e2ee'
     && !executionRunRecipient && !nextTurnNote && sessionRole === 'owner'
     && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
@@ -1991,7 +2011,7 @@ export async function sendSessionMessage(
         sessionKey: sessionTarget.ctx?.encryptionKey ?? null,
         launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
       }), resolveAccountProofKeys(params.credentials))
-    : record;
+    : sealedGitIdentityV1 ? { ...record, meta: { ...record.meta, sealedGitIdentityV1 } } : record;
   // An answer carries another Session's text, so a stopped receiver is checked before anything is sealed to its key.
   if (params.unattendedStart && params.informationDelivery === 'returned_answer' && sessionTarget.rawSession.active !== true
     && accountEncryptionCurrentness?.mode === 'e2ee' && !readProtectedSessionDataKeyScope(params.credentials)

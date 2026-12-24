@@ -1,6 +1,8 @@
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { ScmGitIdentitySchema, type ScmGitIdentity, type ScmGitIdentityResolution } from '@happier-dev/protocol/scm/gitIdentity';
+import type { ScmRequestBase } from '@happier-dev/protocol/scm/requestBase';
+import { readGitTurnIdentity } from './gitTurnIdentity';
 import type { ScmCommandInput, ScmCommandRunner } from './runtime';
 
 export type GitIdentityResolution = ScmGitIdentityResolution & Readonly<{
@@ -30,9 +32,15 @@ export type AgentLaunchGitIdentity = Readonly<{
 export async function resolveGitIdentity(input: Readonly<{
   person: ScmGitIdentity | null;
   isCustodian: boolean;
+  /** Another person's turn: the name in the repository isn't theirs. */
+  anotherPerson?: boolean;
   cwd: string;
   run: ScmCommandRunner;
 }>): Promise<GitIdentityResolution> {
+  if (input.anotherPerson) {
+    const environment = gitIdentityEnvironment(input.person);
+    return { source: input.person ? 'person' : 'none', identity: input.person, environment, processEnvironment: environment };
+  }
   // No override: Git itself owns repository, environment and native fallback precedence.
   if (input.isCustodian && !input.person) {
     const native = await input.run({ bin: 'git', cwd: input.cwd, args: ['var', 'GIT_COMMITTER_IDENT'] });
@@ -71,20 +79,26 @@ export async function resolveGitIdentityProcessEnvironment(input: AgentLaunchGit
   cwd: string;
   run: ScmCommandRunner;
 }>): Promise<Readonly<Record<string, string>>> {
-  if (input.anotherPerson) return gitIdentityEnvironment(input.person);
-  if (input.isCustodian && !input.person) return {};
+  if (input.isCustodian && !input.person && !input.anotherPerson) return {};
   return (await resolveGitIdentity(input)).processEnvironment;
 }
 
-type IdentityScope = { person: ScmGitIdentity | null; isCustodian: boolean; resolutions: Map<string, Promise<GitIdentityResolution>> };
+type IdentityScope = { person: ScmGitIdentity | null; isCustodian: boolean; anotherPerson?: boolean; resolutions: Map<string, Promise<GitIdentityResolution>> };
 const scope = new AsyncLocalStorage<IdentityScope>();
 /** Requester data, or the custodian's own Account preference; never the host's setting for a guest. */
 export function readScmPersonGitIdentity(person: ScmGitIdentity | undefined, isCustodian: boolean): ScmGitIdentity | null {
   const current = scope.getStore();
   return current ? current.person : person ?? (isCustodian ? getActiveAccountSettingsSnapshot()?.settings.scmGitIdentity : null) ?? null;
 }
-export function runWithGitIdentity<T>(input: Readonly<{ person: ScmGitIdentity | null; isCustodian: boolean }>, run: () => T): T {
+export function runWithGitIdentity<T>(input: Readonly<{ person: ScmGitIdentity | null; isCustodian: boolean; anotherPerson?: boolean }>, run: () => T): T {
   return scope.getStore() ? run() : scope.run({ ...input, resolutions: new Map() }, run);
+}
+
+/** Whose name a request's commits carry. In another person's turn it is theirs, or none; only this computer's own Account may ask by turn. */
+export function readScmRequestGitIdentity(request: Pick<ScmRequestBase, 'gitIdentity' | 'gitIdentityOfTurn'>, isCustodian: boolean) {
+  const turn = request.gitIdentityOfTurn;
+  return { isCustodian, anotherPerson: turn !== undefined,
+    person: turn ? (isCustodian ? readGitTurnIdentity(turn) : null) : readScmPersonGitIdentity(request.gitIdentity, isCustodian) };
 }
 
 /** Explicit describe and author-writing commands share the admitted operation's resolution. */

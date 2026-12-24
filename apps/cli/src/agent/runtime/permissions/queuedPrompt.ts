@@ -61,6 +61,8 @@ export type PermissionModeQueuedPrompt = Readonly<{
   fileReviewNoteContext?: readonly Readonly<{ note: FileReviewNoteV1; localId: string | null; userMessageSeq: number | null }>[];
   discussionAddressing?: DiscussionAddressingV1;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
+  sealedGitIdentityV1?: string;
   /** A schedule, a followed Session, an Automation, another Session's Agent or an answer brought it (`turnRequester.ts`). */
   nobodyTyped?: true;
   text: string;
@@ -177,6 +179,7 @@ export function combinePermissionModeQueuedPrompts(
     ...(localIds.length === 0 ? {} : { localIds }),
     ...(maxUserMessageSeq === null ? {} : { userMessageSeq: maxUserMessageSeq }),
     ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
+    ...(prompts.length === 1 && first?.sealedGitIdentityV1 ? { sealedGitIdentityV1: first.sealedGitIdentityV1 } : {}),
     ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentOwner] === true
       ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
     ...(first?.causalPermissionAuthority

@@ -352,6 +352,8 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   kind: z.literal('turn.admission.authorize'),
   requestId: OpaqueIdSchema,
   witness: AgentRuntimeDaemonServiceTurnWitnessV1Schema,
+  /** The sender's Git name, sealed for this daemon. It isn't part of the witness, which later operations repeat. */
+  sealedGitIdentityV1: z.optional(z.string()),
 });
 
 const TurnContributionsResolveOperationSchema = z.strictObject({

@@ -127,6 +127,12 @@ export function deriveChildSessionOwnerFactsRootV1(parentDataKey: Uint8Array, se
   return hkdf(sha256, parentDataKey, undefined, encodeUtf8(`happier:child-session-owner-facts:v1\0${sessionId}`), 32);
 }
 
+/** The pair another person's name for commits is sealed to: only the computer that runs this Session can derive it. */
+export function deriveSessionGitIdentitySeedV1(input: Readonly<{ installationPrivateKey: Uint8Array; homeId: string; sessionId: string }>): Uint8Array {
+  return hkdf(sha256, input.installationPrivateKey, undefined,
+    encodeUtf8(JSON.stringify(['happier:session-git-identity:v1', input.homeId, input.sessionId])), 32);
+}
+
 /** Signs what the person lets a limited API token do; see `embedSessionRecipientBindingV2`. */
 export function deriveApiTokenPermissionSigningSeedV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:api-token-permission:v1');

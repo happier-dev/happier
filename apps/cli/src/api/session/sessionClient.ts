@@ -29,6 +29,7 @@ import { registerPluginCatalogSignal } from './client/registerPluginCatalogSigna
 import { createDaemonPluginToolCatalogReader } from '@/mcp/server/daemonPluginToolCatalogReader';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
+import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { createSessionRpcAuthorization } from './client/sessionRpcAuthorization';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readLastStoredTypedSender } from '@/session/services/transcript/typedSender';
@@ -4034,6 +4035,23 @@ export class ApiSessionClient extends EventEmitter {
             await this.traceMetadataTuplePhase('metadata', 'locked_mutation', () =>
                 this.updateMetadataLocked(handler, undefined, options?.expectedMetadataRevision));
         });
+    }
+
+    /**
+     * Lets other people of this Session send their Git name to this computer alone (`sessionGitIdentityV1.ts`). Written
+     * at every start, so a moved Session or a renewed installation replaces it. Only the daemon opens what is sealed to it.
+     */
+    async publishGitIdentityKey(): Promise<void> {
+        const homeId = this.getServerIdentityId();
+        const installation = readInstallationIdentityIfExistsSync();
+        if (!homeId || !installation) return;
+        const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId, sessionId: this.sessionId,
+            installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') });
+        if (this.metadata?.gitIdentityKeyV1?.publicKey === gitIdentityKeyV1.publicKey) return;
+        const update = (metadata: Metadata): Metadata => ({ ...metadata, gitIdentityKeyV1 });
+        // The protected host can publish shared facts with its Session key.
+        await (this.hasOwnerMetadataAuthority() && !this.canWriteOwnerMetadata()
+            ? this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)) : this.updateMetadata(update));
     }
 
     updateMetadataAsCurrentPublisher(

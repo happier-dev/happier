@@ -797,6 +797,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
     let index = 0;
 
     const admittedRevisions: number[] = [];
+    const sealedNames: Array<readonly [string, string | undefined]> = [];
     const completed: string[] = [];
     const opens: string[] = [];
     const failures: unknown[] = [];
@@ -814,7 +815,8 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         }, lease: createLease(agentId),
         createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
         // Daemon new-turn admission is an RPC boundary; the host path beneath it is real.
-        authorizeNewTurn: async () => {
+        authorizeNewTurn: async witness => {
+            sealedNames.push([witness.inputId, witness.sealedGitIdentityV1]);
             if (!available && refusalDelivery === 'admission') throw new SessionTurnPublicationRejectedError({
                 code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
             if (daemonRestartedWithoutReopen) throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
@@ -878,7 +880,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
     const created = await plan.config.createSessionRuntime({ directory: '/tmp/team-recovery', metadata: {}, machineId: 'machine',
         session, transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler, getPermissionMode: () => 'default',
         setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
-    queue.push({ text: 'first', localId: 'first' }, { permissionMode: 'default' });
+    queue.push({ text: 'first', localId: 'first', sealedGitIdentityV1: 'sealed-name' }, { permissionMode: 'default' });
     try {
         await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined, session, messageQueue: queue,
             permissionHandler, runtime: created.operations,
@@ -886,6 +888,8 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
             keepAlive() {}, setThinking() {}, sendReady() {
                 index++;
+                if (index === 1) expect(sealedNames).toEqual([['first', 'sealed-name']]);
+                if (index === 2) expect(sealedNames[1]).toEqual(['second', undefined]);
                 if (index === 2 && daemonRestart) {
                     daemonRestartedWithoutReopen = true;
                     bindingAdmissions = 0;

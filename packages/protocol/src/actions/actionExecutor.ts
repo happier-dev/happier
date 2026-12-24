@@ -55,7 +55,7 @@ import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1,
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
-import { readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './executor/accountChangeRefusal.js';
+import { nameRequesterCommitV1, readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './executor/accountChangeRefusal.js';
 import { readForeignPageRefusalV1 } from './executor/foreignPageRefusal.js';
 import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
@@ -3827,7 +3827,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (foreignPageRefusal) return foreignPageRefusal;
       const accountChangeRefusal = requestedEffect
         ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
-      if (accountChangeRefusal) return accountChangeRefusal;
+      if (requestedEffect && accountChangeRefusal) {
+        const named = await nameRequesterCommitV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx, deps.hasRequesterGitIdentity);
+        if (!named || !('input' in named)) return named ?? accountChangeRefusal;
+        input = asks ? { ...readRecord(input), actionArgs: named.input } : named.input;
+      }
       // A read an admitted Action makes itself was decided with that Action.
       const accountReadRefusal = options?.hostInternal ? null : readActionAccountReadRefusalV1(actionId, input, ctx);
       if (accountReadRefusal) return accountReadRefusal;

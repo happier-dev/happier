@@ -31,6 +31,22 @@ source_kind="legacyUnknown"
 </happier_input_context>`;
 
 describe('registerPermissionModeMessageQueueBinding', () => {
+  it('keeps the sealed Git name of a message with that message alone', async () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
+      batcher: combinePermissionModeQueuedPrompts,
+    });
+    const harness = createSessionHarness();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {} });
+    const emit = (localId: string) => harness.emit({ role: 'user', localId, content: { type: 'text', text: localId },
+      meta: { sealedGitIdentityV1: `name-of-${localId}` } });
+    emit('one');
+    expect((await queue.waitForMessagesAndGetAsString())?.message.sealedGitIdentityV1).toBe('name-of-one');
+    emit('two');
+    emit('three');
+    expect((await queue.waitForMessagesAndGetAsString())?.message).not.toHaveProperty('sealedGitIdentityV1');
+  });
+
   it('does not attribute ordinary input with reaction-shaped metadata and a caller-chosen id', async () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,

@@ -1562,6 +1562,11 @@ export function writesScmPersonNameV1(id: string, input: unknown): boolean {
     && typeof input === 'object' && input !== null && Reflect.get(input, 'strategy') === 'stash_on_current_branch');
 }
 
+/** Those whose input carries that name; accepting a commit plan doesn't. */
+export function takesScmPersonNameV1(id: string, input: unknown): boolean {
+  return writesScmPersonNameV1(id, input) && !(ACTION_ID_FAMILIES_V1.scm_diff_summary as readonly string[]).includes(id);
+}
+
 export const ACTION_IDS: readonly ActionFamilyId[] = Object.freeze(Object.values(ACTION_ID_FAMILIES_V1).flat());
 
 /** Only these Machine roots prepare their existing deployment Environment access. */

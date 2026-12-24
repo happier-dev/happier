@@ -11199,6 +11199,7 @@ describe('native Agent session host adapter', () => {
         const handleToolCall = vi.fn(async () => ({ decision: 'denied' as const }));
         const cancelByPlugin = vi.fn(async () => undefined);
         const cancelByPluginTurn = vi.fn(async () => undefined);
+        const turnEnds: string[] = [];
         const operationServices = createUnavailablePluginServices();
         const currentGlobalExternalSessions = Object.freeze({
             ...operationServices.sessions.external,
@@ -11209,6 +11210,7 @@ describe('native Agent session host adapter', () => {
             backend: contributions.backend,
             agent: contributions.agent,
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            endTurn: async () => { await Promise.resolve(); turnEnds.push('ended'); },
             createInvocationServices: async (input) => {
                 const interactions = createPluginInteractionsService({
                     currentSession: input.session.current,
@@ -11313,7 +11315,7 @@ describe('native Agent session host adapter', () => {
         )).resolves.toMatchObject({ kind: 'confirmation', status: 'declined' });
         expect(handleToolCall).toHaveBeenCalledOnce();
         if (!created.nativeRuntime) throw new Error('expected the native session runtime');
-        created.nativeRuntime.subscribeRuntimeEvents(() => undefined);
+        created.nativeRuntime.subscribeRuntimeEvents(event => { turnEnds.push(event.kind); });
         for (const listener of nativeEventListeners) {
             listener({
                 sequence: 1,
@@ -11337,6 +11339,8 @@ describe('native Agent session host adapter', () => {
             'turn-1',
             'agent_turn-failed',
         ));
+        // What the turn alone was given is gone before the next input can be sent.
+        await vi.waitFor(() => expect(turnEnds).toEqual(['turn-start', 'ended', 'turn-failed']));
     });
 
     it.each(['opened', 'pre-effect-refusal', 'effect-unknown'] as const)(

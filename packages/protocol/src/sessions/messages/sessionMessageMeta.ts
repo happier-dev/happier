@@ -164,6 +164,8 @@ export function createSessionMessageMetaSchema(zod: typeof z) {
       allowedTools: zod.optional(zod.nullable(zod.array(zod.string()))),
       disallowedTools: zod.optional(zod.nullable(zod.array(zod.string()))),
       displayText: zod.optional(zod.string()),
+      // The sender's own name for commits in somebody else's Session, sealed to the computer that runs it.
+      sealedGitIdentityV1: z.catch(z.optional(z.string()), undefined),
       [SESSION_REACTION_WAKE_META_KEY_V1]: zod.catch(zod.optional(SessionReactionWakeMetaV1Schema), undefined),
       forkVisualOriginV1: z.catch(z.optional(SessionForkVisualOriginV1Schema), undefined),
       [SESSION_MESSAGE_PROVENANCE_META_KEY]: z.optional(SessionMessageProvenanceSchema),

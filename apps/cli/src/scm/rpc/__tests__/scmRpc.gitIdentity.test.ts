@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { executeScmActionOperation } from '@/scm/actions/executeScmActionOperation';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import type { RpcHandler } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -17,6 +18,8 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
   it.each([
     { worktree: false, label: 'person on own Machine', guest: false, person: true, local: false, expected: 'Guest Person <guest@example.test>' },
     { worktree: false, label: 'explicit repository choice', guest: true, person: true, local: true, expected: 'Test User <test@example.com>' },
+    { worktree: true, turn: true, label: "another person's turn in the owner's Session, over the owner's name in the repository", guest: false, person: true, local: true, expected: 'Guest Person <guest@example.test>' },
+    { worktree: true, turn: true, label: "another person asking for a turn's name", guest: true, person: false, local: true, expected: null },
     { worktree: true, label: 'worktree-local repository choice', guest: true, person: true, local: true, expected: 'Worktree Person <worktree@example.test>' },
     { worktree: false, label: 'guest on shared host', guest: true, person: true, local: false, expected: 'Guest Person <guest@example.test>' },
     { worktree: false, label: 'guest without repository or person identity describes none despite owner global identity', guest: true, person: false, local: false, expected: null },
@@ -51,12 +54,15 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
     }
     writeFileSync(join(cwd, 'change.txt'), 'change\n');
     setActiveAccountSettingsSnapshot({ source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      settings: accountSettingsParse({ scmGitIdentity: test.guest ? { name: 'Host Settings', email: 'host-settings@example.test' } : test.person ? person : null }) });
+      settings: accountSettingsParse({ scmGitIdentity: test.guest || 'turn' in test ? { name: 'Host Settings', email: 'host-settings@example.test' } : test.person ? person : null }) });
     const registry = createTestGitScmBackendRegistry();
     const handlers = new Map<string, RpcHandler>();
     registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, cwd, { registry });
+    const turn = { sessionId: `turn-${test.label}`, accountId: 'turn-person' };
+    if ('turn' in test) await writeGitTurnIdentity(turn.sessionId, { accountId: turn.accountId, person }, { isolated: false });
     const request = { cwd: '.', message: 'identity', scope: { kind: 'all-pending' }, outcomeVersion: 1,
       ...('amend' in test && test.amend ? { mode: 'amend' } : {}),
+      ...('turn' in test ? { gitIdentityOfTurn: turn } : {}),
       ...(test.person && test.guest ? { gitIdentity: person } : {}) };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-root', binding: {
       accountId: test.guest ? 'guest' : 'host', custodianAccountId: 'host', serverIdentityId: 'server',
@@ -83,13 +89,13 @@ describe.each(['rpc', 'action'] as const)('SCM requester identity through %s', e
       const author = 'amend' in test && test.amend ? 'Test User <test@example.com>' : test.expected;
       expect(runGit(cwd, ['show', '-s', '--format=%an <%ae>|%cn <%ce>', 'HEAD'])).toBe(`${author}|${test.expected}`);
     }
-    const described = await handlers.get(RPC_METHODS.SCM_BACKEND_DESCRIBE)!({ cwd: '.', ...(test.guest && test.person ? { gitIdentity: person } : {}) },
+    const described = await handlers.get(RPC_METHODS.SCM_BACKEND_DESCRIBE)!({ cwd: '.', ...('turn' in test ? { gitIdentityOfTurn: turn } : {}), ...(test.guest && test.person ? { gitIdentity: person } : {}) },
       { signal: new AbortController().signal, machineAdmission: { actorAccountId: test.guest ? 'guest' : 'host', custodianAccountId: 'host',
         machineId: 'machine-test', installationId: 'installation', role: 'use' in test ? 'use' : 'manage', encryptionMode: 'plain' } });
     const expectedIdentity = test.expected === null ? null : /^(.+) <(.+)>$/.exec(test.expected);
     expect(described).toMatchObject({ success: true, gitIdentity: expectedIdentity ? { name: expectedIdentity[1], email: expectedIdentity[2] } : null });
     expect(ScmBackendDescribeResponseSchema.parse(described)).toMatchObject({ gitIdentityResolution: {
-      source: test.local ? 'repository' : test.person ? 'person' : test.guest ? 'none' : 'native',
+      source: test.local && !('turn' in test) ? 'repository' : test.person ? 'person' : test.guest ? 'none' : 'native',
       identity: expectedIdentity ? { name: expectedIdentity[1], email: expectedIdentity[2] } : null,
     } });
   });

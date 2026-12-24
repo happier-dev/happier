@@ -1973,6 +1973,10 @@ async function runHostedSessionRuntime(
       pendingAttachedProviderBindingMetadataUpdate = false;
     }
 
+    // The next message of another person can then bring their Git name; until then Git refuses. The start doesn't wait.
+    void traceStartupAuthority('git_identity_key_publication', claimedSession, () => claimedSession.publishGitIdentityKey())
+      .catch(error => { logger.debug('[session] Git identity key publication failed', error); });
+
     if (publisherAuthority.status === 'unsupported') {
       modelTransitionOwnerCurrent = false;
     }

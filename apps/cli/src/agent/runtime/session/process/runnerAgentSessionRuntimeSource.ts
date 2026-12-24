@@ -2056,6 +2056,7 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             witness: projectAgentRuntimeDaemonServiceTurnWitnessV1(
                                 witness,
                             ),
+                            ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
                         },
                     }),
                 }));

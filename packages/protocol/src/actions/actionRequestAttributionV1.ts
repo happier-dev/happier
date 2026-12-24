@@ -118,7 +118,7 @@ export function readHostingAccountRefusalV1(context: RequesterContext | undefine
   } : null;
 }
 
-/** Until another person's own name reaches this Machine, a commit for them would carry the executing Account's. */
+/** A commit for another person would carry the executing Account's name, unless theirs comes with the Action (`nameRequesterCommitV1`). */
 export function readCommitNameRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',

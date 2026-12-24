@@ -14,3 +14,13 @@ export const ScmGitIdentityResolutionSchema = lazyZodSchema(() => z.strictObject
   identity: z.nullable(ScmGitIdentitySchema),
 }));
 export type ScmGitIdentityResolution = z.infer<typeof ScmGitIdentityResolutionSchema>;
+
+/**
+ * Where another person's message seals their name for commits: one public key per Session, in its shared metadata.
+ * It is derived per Session, so a public link's visitor can't tell which Sessions run on the same computer.
+ */
+export const SessionGitIdentityKeyV1Schema = lazyZodSchema(() => z.strictObject({
+  v: z.literal(1),
+  publicKey: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/)),
+}));
+export type SessionGitIdentityKeyV1 = z.infer<typeof SessionGitIdentityKeyV1Schema>;

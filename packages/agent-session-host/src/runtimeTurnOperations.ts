@@ -104,6 +104,8 @@ export type RuntimeTurnPromptMeta = Readonly<{
   discussionAddressing?: import('@happier-dev/protocol/discussions/participants').DiscussionAddressingV1;
   /** Exact host-admitted request cause; never Agent-authored send options. */
   actionRequestAttributionV1?: ActionRequestAttributionV1;
+  /** The sender's Git name, sealed for the daemon that admits this turn (`sessionGitIdentityV1.ts`). */
+  sealedGitIdentityV1?: string;
   /** Host-owned turn correlation; native Agent runtimes must preserve it when supplied. */
   turnId?: string | null;
   localId?: string | null;

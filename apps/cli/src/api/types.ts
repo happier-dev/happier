@@ -672,6 +672,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
     updatedAt: number
   },
   machineId?: string,
+  /** Where other people of the Session seal their Git name to (`sessionGitIdentityV1.ts`). */
+  gitIdentityKeyV1?: import('@happier-dev/protocol/scm/gitIdentity').SessionGitIdentityKeyV1,
   sessionGuardStateV1?: import('@happier-dev/protocol/machines/guard/sessionGuardStateV1').SessionGuardStateV1,
   sessionWorkspaceLocationV1?: SessionWorkspaceLocationV1,
   /** Presentation/routing marker; managed filesystem ownership remains daemon-owned. */

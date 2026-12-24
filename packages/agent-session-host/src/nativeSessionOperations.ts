@@ -887,7 +887,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             if (observation.providerContinuationContext) {
                 const { witness, authorityInputId } = observation.providerContinuationContext;
-                const { actionRequestAttributionV1: startedBy, ...started } = witness;
+                const { actionRequestAttributionV1: startedBy, sealedGitIdentityV1: _nameOfTypedMessage, ...started } = witness;
                 // Nobody typed this turn. Without an answer to whose limits apply it gets nobody's rights.
                 const limit = limitSelfStartedTurn?.(startedBy) ?? null;
                 selfStartedTurn = { turnId: event.turnId, limit };

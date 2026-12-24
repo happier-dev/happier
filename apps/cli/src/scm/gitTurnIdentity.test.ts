@@ -52,7 +52,7 @@ it.skipIf(process.platform !== 'linux')('keeps the turn of an isolated Agent in 
     await writeGitTurnIdentity(session, { person: { name: 'Turn Person', email: 'turn@example.test' } }, { isolated: true });
     expect(readFileSync(file, 'utf8')).toContain('Turn Person');
     expect(statSync(file).mode & 0o777).toBe(0o644);
-    expect(statSync(dirname(file)).mode & 0o777).toBe(0o755);
+    expect(statSync(dirname(file)).mode & 0o777).toBe(0o711);
     await writeGitTurnIdentity(session, 'own', { isolated: true });
     expect(readFileSync(file, 'utf8')).toBe('');
     expect(readFileSync(victim, 'utf8')).toBe('keep me');

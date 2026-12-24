@@ -1865,6 +1865,8 @@ type PlanClientActionDeps = {
 };
 
 export type ActionExecutorDeps = Readonly<{
+  /** Whether this Session's Machine holds a name for commits of this person's current turn. */
+  hasRequesterGitIdentity?: (turn: Readonly<{ sessionId: string; accountId: string }>) => Promise<boolean>;
   /** Captured Account host prepares one audience of private labels before the declared HTTP effect. */
   privateLabelPrepare?: (request: Readonly<{
     actionId: ActionId;

@@ -14927,8 +14927,10 @@ export async function startDaemonSessionControlRuntime(
           }
           if (request.operation.kind === 'turn.admission.authorize') {
             return await authorizeRunnerAgentTurnAdmission({ retainedAgent, witness: request.operation.witness,
+              ...(request.operation.sealedGitIdentityV1 ? { sealedGitIdentityV1: request.operation.sealedGitIdentityV1 } : {}),
               ...(executionRunSnapshotId ? {} : { brokeredTeamEndpoint: readSessionBrokeredTeamEndpoint(trackedSession),
                 session: { sessionId, accountId: readTrackedRequester(trackedSession, params.serverId)?.accountId ?? params.externalActionAccountId ?? null,
+                  readHomeId: async () => (await params.resolveCurrentMachineExecutionOriginContext?.(context.signal))?.serverIdentityId ?? null,
                   agentIsolation: params.agentIsolation?.read() } }) });
           }
           if (request.operation.kind === 'session.open.attest') {

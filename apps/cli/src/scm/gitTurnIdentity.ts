@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { chmod, mkdir, readFile, rm, truncate, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 import { resolveSeparateUserToolsRoot } from '@happier-dev/cli-common/firstPartyRuntime';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
+import { ScmGitIdentitySchema, type ScmGitIdentity } from '@happier-dev/protocol/scm/gitIdentity';
 
 import { configuration } from '@/configuration';
 
@@ -51,16 +52,19 @@ const commitsNamed = (person: ScmGitIdentity | null) => {
     + '[user]\n\tuseConfigOnly = true\n';
 };
 
-/** An isolated Agent reads it as another system user, whatever this process's own file mask is. */
-async function writeTurnFile(file: string, content: string): Promise<void> {
+/**
+ * An isolated Agent reads it as another system user, whatever this process's own file mask is. It is given the path;
+ * others can't list the folder, which all Sessions of the computer share.
+ */
+async function writeTurnFile(file: string, content: string, mode?: number): Promise<void> {
   await mkdir(dirname(file), { recursive: true });
   await writeFile(file, content);
-  await chmod(file, 0o644);
-  await chmod(dirname(file), 0o755);
+  if (mode) await chmod(file, mode);
+  await chmod(dirname(file), 0o711);
 }
 
 /** Written before the turn's message reaches the Agent. Without a name, Git itself refuses and says why. */
-export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Readonly<{ person: ScmGitIdentity | null }>,
+export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Readonly<{ accountId?: string; person: ScmGitIdentity | null }>,
   agent: Readonly<{ isolated: boolean }>): Promise<void> {
   const file = gitTurnIdentityFile(sessionId);
   if (turn === 'own') {
@@ -73,7 +77,18 @@ export async function writeGitTurnIdentity(sessionId: string, turn: 'own' | Read
     throw new PluginError({ code: 'agent_isolation_unavailable', retryable: false,
       message: 'This computer can\u2019t yet keep another person\u2019s commits apart from its owner\u2019s. Its owner needs to set up separate system users again and restart Happier there.' });
   }
-  await writeTurnFile(file, commitsNamed(turn.person));
+  // Whose turn it is, for the commits of an Action or Run this person asks for (`readGitTurnIdentity`).
+  const turnOf = turn.accountId && turn.person ? `# ${JSON.stringify({ accountId: turn.accountId, person: turn.person })}\n` : '';
+  await writeTurnFile(file, turnOf + commitsNamed(turn.person), agent.isolated ? 0o644 : 0o600);
+}
+
+/** The name this person's current turn has, or null: another turn has begun, or it brought none. */
+export function readGitTurnIdentity(turn: Readonly<{ sessionId: string; accountId: string }>): ScmGitIdentity | null {
+  try {
+    const [first] = readFileSync(gitTurnIdentityFile(turn.sessionId), 'utf8').split('\n', 1);
+    const { accountId, person } = JSON.parse(first!.slice(2)) as { accountId?: unknown; person?: unknown };
+    return accountId === turn.accountId ? ScmGitIdentitySchema.parse(person) : null;
+  } catch { return null; }
 }
 
 /**
@@ -106,15 +121,23 @@ export function createGitTurnFile(sessionId: string) {
     /** Once more for the same turn after a message sent meanwhile was refused: admitting it had already written its name. */
     nameNobody: (turnId: string) => inOrder(async () => {
       const content = await read();
-      await writeTurnFile(file, nobody);
+      // The first name on this computer: nothing in it is anybody's, and an isolated Agent has to read it.
+      await writeTurnFile(file, nobody, content ? undefined : 0o644);
       selfStarted = { turnId, before: content === nobody && selfStarted?.turnId === turnId ? selfStarted.before : content,
         replaced: admitting > 0 };
     }),
     endTurn: (turnId: string) => inOrder(async () => {
-      if (selfStarted?.turnId !== turnId) return;
+      // Another person's name was for their turn alone.
+      const withoutName = (content: string) => content.startsWith('# ') ? nobody : content;
+      const content = await read();
+      if (selfStarted?.turnId !== turnId) {
+        if (selfStarted) selfStarted.before = withoutName(selfStarted.before);
+        if (withoutName(content) !== content) await writeFile(file, nobody);
+        return;
+      }
       const { before, replaced } = selfStarted;
       selfStarted = null;
-      if (!replaced && await read() === nobody) await writeFile(file, before);
+      if (!replaced && content === nobody) await writeFile(file, before);
     }),
   };
 }

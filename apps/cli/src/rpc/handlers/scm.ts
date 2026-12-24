@@ -1,4 +1,4 @@
-import { readScmPersonGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
+import { readScmRequestGitIdentity, runWithGitIdentity } from '@/scm/gitIdentity';
 import { ScmRequestBaseSchema } from '@happier-dev/protocol/scm/requestBase';
 import { prepareProjectCheckoutRemoval, requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -377,9 +377,9 @@ export function registerScmHandlers(
                 // The one custody decision for this request; Git identity and credentials both read it.
                 const custody = selectScmRequesterCustody(context, deps?.admittedLocalRepositoryOperation !== true);
                 const isCustodian = custody.kind === 'custodian';
-                const person = readScmPersonGitIdentity(base.data.gitIdentity, isCustodian);
-                if (person && semanticInput && typeof semanticInput === 'object') semanticInput = { ...semanticInput, gitIdentity: person };
-                return runWithGitIdentity({ person, isCustodian }, () => runWithWorkspaceSourceDemand(selected, () => {
+                const gitIdentity = readScmRequestGitIdentity(base.data, isCustodian);
+                if (gitIdentity.person && semanticInput && typeof semanticInput === 'object') semanticInput = { ...semanticInput, gitIdentity: gitIdentity.person };
+                return runWithGitIdentity(gitIdentity, () => runWithWorkspaceSourceDemand(selected, () => {
                     const operationContext = context ?? Object.freeze({ signal: new AbortController().signal });
                     const machinePolicy = deps?.accessPolicy ?? resolveFilesystemAccessPolicy();
                     const handle = () => {

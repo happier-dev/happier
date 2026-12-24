@@ -36,6 +36,9 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
 
 import { ApiSessionClient } from './sessionClient';
 import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
 // G owns the Session; it runs on M's Machine. The restricted Session process
 // holds M's Machine bearer, a signed proof for reading G's one Session and the
@@ -44,6 +47,7 @@ const SESSION_ID = 'sess-guest';
 const SESSION_KEY = new Uint8Array(32).fill(9);
 const MACHINE_BEARER = 'machine-bearer-of-m';
 const DETAIL_PROOF = { 'x-happier-session-detail-proof': 'signed-for-sess-guest' };
+const HOME_ID = 'srv_home_of_the_session';
 const SHARED = { v: 1, summary: { text: 'G shared', updatedAt: 1 } };
 
 type GuestCase = Readonly<{
@@ -131,6 +135,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             transport: { ...createAccountSessionClientTransport(MACHINE_BEARER), sessionDetailProof: DETAIL_PROOF },
             metadataAuthority: { kind: 'shared_editor' },
             getAccountEncryptionCurrentness,
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: HOME_ID } } }) }),
         });
         clients.add(client);
         const tuplePatches = () => emitWithAck.mock.calls
@@ -195,6 +200,21 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             expect(readStoredCredentialsMock).not.toHaveBeenCalled();
         });
     }
+
+    it.each(cases)('publishes once, at start, the key other people seal their Git name to, for $name', async guest => {
+        const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId: HOME_ID, sessionId: SESSION_ID,
+            installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') });
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+        ]);
+        await client.publishGitIdentityKey();
+        const [patch, ...rest] = tuplePatches();
+        expect(rest).toEqual([]);
+        expect(guest.openAgentState(patch!.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, gitIdentityKeyV1 });
+        await client.publishGitIdentityKey();
+        expect(tuplePatches()).toHaveLength(1);
+    });
 
     it('keeps the name the person gave the Session themselves', async () => {
         const guest = cases[0]!;

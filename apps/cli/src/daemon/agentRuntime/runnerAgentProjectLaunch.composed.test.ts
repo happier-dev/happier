@@ -30,6 +30,9 @@ import { createRunnerAgentProjectLaunchInvocation } from './runnerAgentProjectLa
 import { authorizeRunnerAgentTurnAdmission } from './runnerAgentTurnAdmission';
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { decodeBase64, getRandomBytes } from '@/api/encryption';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { deriveSessionGitIdentityKeyV1, sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId } from '@/persistence';
 import { type AgentExecutionRunRuntimeContextV1,
   type AgentExecutionRunOpenRequest, type AgentExecutionRunConversationEventV1, type AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -740,8 +743,13 @@ it('names the person whose turn it is in the Git commands of a running Session A
     normalizedModulePath: 'agent.js', loadMode: 'immutable-js' });
   // The daemon admits turns of kept Sessions before it has read its computer's isolation record.
   const unread: HostAgentIsolationLaunchContext = { read: () => ({ enabled: true, status: { kind: 'unavailable', code: 'metadata_unavailable' }, workspaceRoots: [] }) };
-  const startTurn = async (accountId: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,
-    session: { sessionId: 'session', accountId: 'requester', agentIsolation: unread.read() },
+  const sessionOnThisComputer = { homeId: 'home-identity', sessionId: 'session',
+    installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') };
+  const sealName = (messageId: string) => sealSessionGitIdentityV1({ key: deriveSessionGitIdentityKeyV1(sessionOnThisComputer), sessionId: 'session',
+    accountId: 'guest', messageId, identity: { name: 'Guest "G" Person', email: 'guest@example.test' }, randomBytes: getRandomBytes })!;
+  const startTurn = async (accountId: string, sealedGitIdentityV1?: string) => expect(await authorizeRunnerAgentTurnAdmission({ retainedAgent,
+    ...(sealedGitIdentityV1 ? { sealedGitIdentityV1 } : {}),
+    session: { sessionId: 'session', accountId: 'requester', agentIsolation: unread.read(), readHomeId: async () => 'home-identity' },
     witness: { turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], actionRequestAttributionV1: {
       requester: { accountId, serverId: 'session-home' }, requestRef: 'input',
       persona: { serverId: 'session-home', sessionId: 'session' }, origin: null } } }))
@@ -768,7 +776,10 @@ it('names the person whose turn it is in the Git commands of a running Session A
       expect(() => commit(environment, cwd)).toThrow(/tell me who you are/i);
       expect(() => git(['stash', 'list'], environment, cwd)).not.toThrow();
     }
-    await writeGitTurnIdentity('session', { person: { name: 'Guest "G" Person', email: 'guest@example.test' } }, { isolated: false });
+    // A value taken from another message names nobody.
+    await startTurn('guest', sealName('another-input'));
+    expect(() => commit(shell.env)).toThrow(/tell me who you are/i);
+    await startTurn('guest', sealName('input'));
     for (const environment of [shell.env, hidden]) for (const cwd of [h.cwd, second]) {
       expect(commit(environment, cwd)).toBe(both('Guest "G" Person <guest@example.test>'));
     }
@@ -777,14 +788,16 @@ it('names the person whose turn it is in the Git commands of a running Session A
   } finally { await shell.release(); }
 });
 
-it.each([true, false])('starts a Run for another person (%s) with or without the name in the repository', async isForAnotherPerson => {
+it.each([['nobody named', true, false], ['their own name', true, true], ['the name in the repository', false, false]] as const)('starts a Run for a person with %s', async (_label, isForAnotherPerson, named) => {
   const h = await harness({ boundRequester: true, machineAccess: { custodianAccountId: 'requester', role: 'manage' } });
   const git = (args: string[], environment: Readonly<Record<string, string>> = {}) => execFileSync('git', args, {
     cwd: h.cwd, stdio: 'pipe', encoding: 'utf8', env: { ...environment, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
   git(['init']); git(['config', 'user.name', 'Owner Here']); git(['config', 'user.email', 'owner@example.test']);
+  await writeGitTurnIdentity('session', named ? { accountId: 'guest', person: { name: 'Guest Person', email: 'guest@example.test' } } : 'own', { isolated: false });
   const launch = await h.launchRun(isForAnotherPerson);
   try {
-    if (isForAnotherPerson) expect(() => git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toThrow(/empty ident/i);
+    if (named) expect(git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toContain('Guest Person <guest@example.test>');
+    else if (isForAnotherPerson) expect(() => git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toThrow(/empty ident/i);
     else expect(git(['var', 'GIT_AUTHOR_IDENT'], launch.env)).toContain('Owner Here <owner@example.test>');
   } finally { await launch.release(); }
 });

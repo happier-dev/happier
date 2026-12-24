@@ -1,5 +1,8 @@
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { openSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 
+import { decodeBase64 } from '@/api/encryption';
+import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
 import { isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchSnapshot } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import {
@@ -66,22 +69,37 @@ export async function authorizeRunnerAgentNewTurn(
   return evaluateRunnerAgentNewTurnAdmission(input);
 }
 
+/** The name another person's message brought. Whose message, which one and which Session comes from the admitted turn. */
+async function openTurnGitIdentity(input: Readonly<{ sealed?: string; accountId?: string; messageId: string;
+  session: Readonly<{ sessionId: string; readHomeId: () => Promise<string | null> }> }>) {
+  const { sealed, accountId, messageId, session } = input;
+  if (!sealed || !accountId) return null;
+  const installation = readInstallationIdentityIfExistsSync();
+  const homeId = installation && await session.readHomeId().catch(() => null);
+  return installation && homeId ? openSessionGitIdentityV1({ sealed, accountId, messageId, sessionId: session.sessionId, homeId,
+    installationPrivateKey: decodeBase64(installation.privateKey, 'base64url') }) : null;
+}
+
 /** The private service publishes the same retained-Agent decision with its exact input witness. */
 export async function authorizeRunnerAgentTurnAdmission(input: Readonly<{
   retainedAgent: unknown;
   brokeredTeamEndpoint?: RunnerSessionBrokeredTeamEndpoint;
   witness: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'turn.admission.authorize' }>['witness'];
+  sealedGitIdentityV1?: string;
   /** The Session whose Agent gets the turn, and whose Session it is. A Run has its own name from its launch. */
-  session?: Readonly<{ sessionId: string; accountId: string | null; agentIsolation?: HostAgentIsolationLaunchSnapshot }>;
+  session?: Readonly<{ sessionId: string; accountId: string | null; agentIsolation?: HostAgentIsolationLaunchSnapshot;
+    readHomeId: () => Promise<string | null> }>;
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const decision = await authorizeRunnerAgentNewTurn({ retainedAgent: input.retainedAgent,
     ...(input.brokeredTeamEndpoint ? { brokeredTeamEndpoint: input.brokeredTeamEndpoint } : {}) });
   if (decision.status === 'admitted' && input.session) {
     const isolation = input.session.agentIsolation;
+    const requester = input.witness.actionRequestAttributionV1?.requester?.accountId;
     // Before the message reaches the Agent, so no command of this turn can still carry the last person's name.
     await writeGitTurnIdentity(input.session.sessionId, isUnapprovedWorkForAnotherPersonV1({
       runtimeAccountId: input.session.accountId ?? undefined, actionRequestAttributionV1: input.witness.actionRequestAttributionV1,
-    }) ? { person: null } : 'own', {
+    }) ? { accountId: requester, person: await openTurnGitIdentity({ sealed: input.sealedGitIdentityV1, accountId: requester,
+      messageId: input.witness.inputId, session: input.session }) } : 'own', {
       // Until this computer's own record is read after a restart, nothing says it has separate system users.
       isolated: isolation?.enabled === true && !isHostAgentIsolationPolicyUnread(isolation) });
   }

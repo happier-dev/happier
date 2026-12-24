@@ -1,6 +1,6 @@
 import { readAccountChangeRefusalV1, readCommitNameRefusalV1, readHostingAccountRefusalV1 } from '../actionRequestAttributionV1.js';
-import { writesScmPersonNameV1, type ActionId } from '../actionIds.js';
-import type { ActionExecutorContext } from './types.js';
+import { takesScmPersonNameV1, writesScmPersonNameV1, type ActionId } from '../actionIds.js';
+import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { readsAccountContentV1 } from './accountReads.js';
 import { isScmHostingCredentialRpcMethod } from '../scmGitActionSpecs.js';
@@ -15,6 +15,19 @@ export function readActionAccountChangeRefusalV1(actionId: ActionId, input: unkn
   if (writesScmPersonNameV1(actionId, input)) return readCommitNameRefusalV1(context);
   const { changesAccount } = getActionSpec(actionId);
   return (typeof changesAccount === 'function' ? changesAccount(input) : changesAccount) ? readAccountChangeRefusalV1(context) : null;
+}
+
+/** Another person's commit from their turn: the request says whose, the Machine knows the name. Null: this Action doesn't take one. */
+export async function nameRequesterCommitV1(actionId: ActionId, input: unknown, context: ActionExecutorContext,
+  hasGitIdentity: ActionExecutorDeps['hasRequesterGitIdentity']): Promise<Readonly<{ input: unknown }> | NonNullable<ReturnType<typeof readCommitNameRefusalV1>> | null> {
+  const refusal = takesScmPersonNameV1(actionId, input) ? readCommitNameRefusalV1(context) : null;
+  const accountId = context.actionRequestAttributionV1?.requester?.accountId;
+  if (!refusal || !accountId) return refusal;
+  const turn = context.defaultSessionId ? { sessionId: context.defaultSessionId, accountId } : null;
+  if (!turn || !await hasGitIdentity?.(turn)) return { ...refusal,
+    error: 'This writes a commit or stash, which carries a person\u2019s name, and Happier has none for you. The changes stay in the files. Set your name and email under Settings, Source control, Git identity, then send your message again.' };
+  const { gitIdentity: _authored, ...rest } = input !== null && typeof input === 'object' ? input as Record<string, unknown> : {};
+  return { input: { ...rest, gitIdentityOfTurn: turn } };
 }
 
 /** The same refusal for a read that answers with the Account's own content from outside this Session. */

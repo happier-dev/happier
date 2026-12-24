@@ -9,6 +9,7 @@ import { loadPendingOutboxForSession, savePendingOutboxMessage } from '@/sync/do
 import type { Session } from '@/sync/domains/state/storageTypes';
 import {
     deletePendingMessageV2 as deletePendingMessageV2Impl,
+    enqueuePendingMessageV2,
     fetchAndApplyPendingMessagesV2,
     markPendingDeliveryHandledV2 as markPendingDeliveryHandledV2Impl,
     replayPersistedPendingOutboxForSession,
@@ -21,6 +22,7 @@ import {
     getSessionEncryptionOrThrow,
     resetPendingQueueState,
 } from './pendingQueueV2.testHelpers';
+import { deriveSessionGitIdentityKeyV1, openSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 
 describe('pendingQueueV2 updatePendingMessageV2', () => {
     const resetAction = {
@@ -45,6 +47,39 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
 
     beforeEach(async () => {
         await resetPendingQueueState(outboxScope);
+    });
+
+    it('seals the sender\u2019s commit name to each message in somebody else\u2019s Session, and drops it once their Settings have none', async () => {
+        const sessionId = 's_guest_name';
+        const host = { installationPrivateKey: new Uint8Array(64).fill(7), homeId: 'home', sessionId };
+        const scmGitIdentity = { name: 'Guest Person', email: 'guest@example.test' };
+        const guestSession = { ...buildSession({ sessionId }), encryptionMode: 'plain', accessLevel: 'edit',
+            metadata: { path: '/tmp', host: 'h', flavor: 'claude', gitIdentityKeyV1: deriveSessionGitIdentityKeyV1(host) } } as Session;
+        const setSession = (session: Session, name: typeof scmGitIdentity | null) => storage.setState({ ...storage.getState(),
+            settings: { ...storage.getState().settings, scmGitIdentity: name }, sessions: { ...storage.getState().sessions, [sessionId]: session } }, true);
+        const bodies: Array<{ content?: { v: { meta: { sealedGitIdentityV1?: string } } } }> = [];
+        const request = async (_path: string, init?: RequestInit) => {
+            const body = JSON.parse(String(init?.body ?? 'null'));
+            bodies.push(body);
+            return Response.json({ didWrite: true, localId: body.replacementLocalId, pending: { localId: body.localId ?? body.replacementLocalId }, requestedAction: body.requestedAction });
+        };
+        const enqueue = (localId: string) => enqueuePendingMessageV2({ sessionId, text: 'commit this', localId, encryption: null, request, outboxScope });
+        const sealed = () => bodies.at(-1)!.content!.v.meta.sealedGitIdentityV1;
+        const open = (messageId: string) => openSessionGitIdentityV1({ ...host, accountId: outboxScope.accountId, messageId, sealed: sealed()! });
+
+        setSession(guestSession, scmGitIdentity);
+        await enqueue('first');
+        expect(open('first')).toEqual(scmGitIdentity);
+        expect(JSON.stringify(bodies)).not.toContain('guest@example.test');
+        const edit = (replacementLocalId: string, pendingId: string) => updatePendingMessageV2({ sessionId, pendingId, replacementLocalId, text: 'commit that', encryption: null, request });
+        await edit('second', 'first');
+        expect(open('second')).toEqual(scmGitIdentity);
+        setSession(guestSession, null);
+        await enqueue('third');
+        expect(sealed()).toBeUndefined();
+        setSession({ ...guestSession, accessLevel: undefined } as Session, scmGitIdentity);
+        await enqueue('own');
+        expect(sealed()).toBeUndefined();
     });
 
     it('preserves outgoing meta fields when existing.rawRecord is missing', async () => {

@@ -449,6 +449,7 @@ import {
     buildLocalOutboundPendingUserMessage,
     buildOutgoingUserTextRecord,
     OutgoingUserTextRecordSchema,
+    withSealedGitIdentity,
 } from './domains/messages/outgoingUserMessage';
 import { HappyError } from '@/utils/errors/errors';
 import {
@@ -5414,7 +5415,7 @@ class Sync {
             };
 
             const sentFrom = resolveSentFrom();
-            const content = buildOutgoingUserTextRecord({
+            const authored = buildOutgoingUserTextRecord({
                 text,
                 displayText,
                 permissionMode,
@@ -5429,6 +5430,9 @@ class Sync {
                 allowedPermissionModes: options?.allowedPermissionModes,
                 inheritSessionExecutionOptions: options?.inheritSessionExecutionOptions,
             });
+            // An embedded Session runs without the person's own Account.
+            const content = withSealedGitIdentity(authored, { session, localId, settings: storage.getState().settings, waiting: pendingMessageBeforeSend?.rawRecord,
+                accountId: embedScope ? null : getActiveServerAccountScope()?.accountId });
             const selectedComposerAttachment = hasRawComposerAttachmentSelectionV1(content.meta);
             const usageTimingV1 = projectUsageSessionMessageTimingV1({
                 sessionId,
@@ -7241,14 +7245,16 @@ class Sync {
             const session = readExactServerScopedSession(sessionId, outboxScope.serverId);
             if (!session || !await isCurrent()) throw new Error('Pending Session authority is unavailable');
             const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
-            const rawRecord = buildOutgoingUserTextRecord({ text, displayText,
+            const settings = areServerAccountScopesEqual(storage.getState().settingsScope, outboxScope)
+                ? storage.getState().settings : settingsParse(loadAccountSettings(outboxScope).settings);
+            const authored = buildOutgoingUserTextRecord({ text, displayText,
                 permissionMode: session.permissionMode ?? 'default', modelMode: session.modelMode,
                 agentId: readSessionPresentationAgentId(session), session, metaOverrides,
                 allowedModels: options?.allowedModels, allowedPermissionModes: options?.allowedPermissionModes,
-                settings: areServerAccountScopesEqual(storage.getState().settingsScope, outboxScope)
-                    ? storage.getState().settings : settingsParse(loadAccountSettings(outboxScope).settings),
+                settings,
             });
             const localId = options?.localId ?? randomUUID();
+            const rawRecord = withSealedGitIdentity(authored, { session, accountId: outboxScope.accountId, localId, settings });
             const usageTimingV1 = projectUsageSessionMessageTimingV1({
                 sessionId,
                 message: { id: localId, localId, content: rawRecord },

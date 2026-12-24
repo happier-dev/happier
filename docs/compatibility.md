@@ -1024,6 +1024,8 @@ identity; pending Describe reads are shared with write admission. Periodic statu
 refreshes do no identity work. Missing identity is repaired through the same
 Account setting beside the commit composer. The same resolver supplies the retained Session and Execution
 Run launch overlay described in [CLI architecture](cli-architecture.md#agent-git-identity-at-native-launch-03-development).
+The strict shared Session metadata gained `gitIdentityKeyV1`; an unpublished 0.3
+client without it can't share a Session that has it until it is updated.
 Match unpublished 0.3 Protocol, SDK and requester/receiver sources; no shim,
 feature gate, credential field or wire epoch is introduced.
 
