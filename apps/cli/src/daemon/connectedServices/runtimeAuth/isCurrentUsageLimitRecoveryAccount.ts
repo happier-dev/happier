@@ -12,10 +12,10 @@ export function isCurrentUsageLimitRecoveryAccount(input: Readonly<{
   if (failure.kind !== 'usage_limit' || failure.groupId !== null || failure.quotaScope !== 'account') return false;
   if (failure.sourceProviderAccountId) {
     if (input.providerAccountId !== failure.sourceProviderAccountId) return false;
-    if (failure.sourceProviderOrganizationId) {
+    if (failure.sourceProviderOrganizationId && input.providerOrganizationId) {
       return input.providerOrganizationId === failure.sourceProviderOrganizationId;
     }
-    if (!input.requiresProviderOrganizationId) return true;
+    if (!failure.sourceProviderOrganizationId && !input.requiresProviderOrganizationId) return true;
   }
   return Boolean(failure.expectedCredentialRevision && input.credentialRevision === failure.expectedCredentialRevision);
 }

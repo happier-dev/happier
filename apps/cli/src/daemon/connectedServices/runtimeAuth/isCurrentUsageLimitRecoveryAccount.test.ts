@@ -31,6 +31,19 @@ describe('isCurrentUsageLimitRecoveryAccount', () => {
       providerOrganizationId: 'org-work', credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb' })).toBe(true);
   });
 
+  it('recognizes the unchanged sign-in when only the Agent learned its organization', () => {
+    const failure = { ...classification, sourceProviderOrganizationId: 'org-work' };
+    for (const requiresProviderOrganizationId of [true, false]) {
+      const saved = { classification: failure, providerOrganizationId: null, requiresProviderOrganizationId };
+      expect(isCurrentUsageLimitRecoveryAccount({ ...saved, providerAccountId: 'account-work',
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' })).toBe(true);
+      expect(isCurrentUsageLimitRecoveryAccount({ ...saved, providerAccountId: 'account-work',
+        credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb' })).toBe(false);
+      expect(isCurrentUsageLimitRecoveryAccount({ ...saved, providerAccountId: 'account-other',
+        credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa' })).toBe(false);
+    }
+  });
+
   it('accepts a rotated credential for the same provider account, not a relinked profile', () => {
     expect(isCurrentUsageLimitRecoveryAccount({ classification, providerAccountId: 'account-work',
       credentialRevision: 'csr_bbbbbbbbbbbbbbbbbbbbbb' })).toBe(true);
