@@ -295,6 +295,7 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
       setup: z.optional(PluginConnectedAccountSetupGuideV2Schema),
       machineSetup: z.optional(PluginConnectedAccountMachineSetupV1Schema),
       configuration: z.optional(PluginConnectedAccountConfigurationV2Schema),
+      /** An import that can hold either kind declares both: a saved key travels by this one, a sign-in by the next. */
       directExport: z.optional(PluginConnectedAccountDirectExportV2Schema),
       accessOnlyExport: z.optional(PluginConnectedAccountAccessOnlyExportV1Schema),
       /** Credential keys this mode's runtime stores secret material under; the canonical token keys need no entry. */
@@ -320,8 +321,6 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
           });
         }
       }
-      if (mode.directExport && mode.accessOnlyExport) context.addIssue({ code: 'custom', path: ['accessOnlyExport'],
-        message: 'A mode has one direct export contract.' });
       if (mode.credentialFieldKeys) {
         const declared = new Set(mode.fields.map(field => field.id));
         const keys = Object.values(mode.credentialFieldKeys);

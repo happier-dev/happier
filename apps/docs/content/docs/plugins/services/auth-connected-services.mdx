@@ -714,7 +714,8 @@ connected account for a Session on another person's Machine. `directExport` send
 saved key. `accessOnlyExport` sends the access token, its expiry and the
 `metadataKeys` you list, so never list a refresh token or a personal detail there.
 If the sign-in can give a token that doesn't run out, add `expiryOptional: true`;
-without it, a token with no known expiry isn't sent.
+without it, a token with no known expiry isn't sent. A mode that can hold either a key
+or a sign-in, such as an import, declares both.
 Happier doesn't renew a lent token. A mode that declares neither is refused when the
 person starts the Session.
 

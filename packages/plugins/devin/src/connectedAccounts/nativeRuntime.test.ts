@@ -6,6 +6,7 @@ import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime } f
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DEVIN_PLUGIN } from '../manifest.js';
 import { DEVIN_NATIVE_FILE } from './nativeCredentials.js';
+import { PluginConnectedAccountAuthenticationModeV2Schema, projectConnectedAccountLendableMaterialV1, resolveConnectedAccountExportDeclarationV1 } from '../../../../protocol/src/connect/pluginConnectedAccountAuthenticationV2.js';
 import { parse } from 'smol-toml';
 
 const fixtures = [
@@ -39,6 +40,13 @@ describe('registered Devin explicit native import', () => {
       if (result.kind !== 'files') throw new Error('Expected native material');
       expect(parse(new TextDecoder().decode(result.files[DEVIN_NATIVE_FILE]))).toEqual(parse(fixture.raw));
       expect(await readFile(path, 'utf8')).toBe(fixture.raw);
+
+      // Another person's Machine gets this login, whichever kind it is, and starts Devin with the same file.
+      const declared = PluginConnectedAccountAuthenticationModeV2Schema.parse(DEVIN_PLUGIN.manifest.contributes.connectedAccountDescriptors
+        ?.find(({ id }) => id === 'devin-account')?.authentication?.modes.find(({ id }) => id === 'native-import'));
+      const lent = projectConnectedAccountLendableMaterialV1({ ...resolveConnectedAccountExportDeclarationV1(declared, fixture.kind),
+        credential: { v: 1, values: Object.fromEntries(values) }, nowMs: Date.now() });
+      expect(lent).toEqual({ ok: true, credential: { v: 1, values: Object.fromEntries(values) } });
       values.clear();
       await writeFile(path, 'windsurf_api_key = "fake-secret"\nschema_version = 999\n');
       const rejected = await mode.complete({ fields: { source: 'native' } }, context);

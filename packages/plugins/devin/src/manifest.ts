@@ -26,6 +26,9 @@ const {
   ...DEVIN_AGENT_SETTINGS_DECLARATION
 } = DEVIN_AGENT_SETTINGS_CONTRIBUTION;
 
+/** Devin gives one session token, without an expiry and without a way to renew it. */
+const DEVIN_SESSION_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: 'sessionToken',
+  expiresAtMsKey: 'expiresAtMs', expiryOptional: true, metadataKeys: ['credentialMode', 'apiServerUrl', 'nativeGeneration', 'nativeMetadata'] } as const;
 const DEVIN_SECRET_CREDENTIAL_KEYS = ['sessionToken', 'seatToken', DEVIN_PERSONAL_ACCESS_TOKEN_KEY] as const;
 
 export const DEVIN_PLUGIN = definePlugin({
@@ -106,9 +109,7 @@ export const DEVIN_PLUGIN = definePlugin({
             id: 'browser-session', kind: 'oauthAuthorizationCode', title: { key: 'plugins.devin.text.signInWithDevin', fallback: 'Sign in with Devin' },
             callbackUrl: 'https://app.happier.dev/oauth/mcp/callback',
             scopes: [], pkce: 'required', allowRawAuthorizationCode: true, outcomeReconciliation: 'none',
-            // Devin gives one session token, without an expiry and without a way to renew it.
-            accessOnlyExport: { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1, accessTokenKey: 'sessionToken',
-              expiresAtMsKey: 'expiresAtMs', expiryOptional: true, metadataKeys: ['credentialMode', 'apiServerUrl', 'nativeGeneration', 'nativeMetadata'] },
+            accessOnlyExport: DEVIN_SESSION_EXPORT,
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
           }, {
             id: 'enterprise-seat', kind: 'manual', title: { key: 'plugins.devin.text.enterpriseSeatCredential', fallback: 'Enterprise seat credential' }, outcomeReconciliation: 'none',
@@ -139,6 +140,7 @@ export const DEVIN_PLUGIN = definePlugin({
           }, {
             id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' }, credentialOrigin: 'native_import',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            accessOnlyExport: DEVIN_SESSION_EXPORT,
             browserReachability: 'unreachable', outcomeReconciliation: 'none',
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, secret: false, default: 'native',
