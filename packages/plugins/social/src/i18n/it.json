@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Salva una bozza di Social",
   "plugins.social.text.saveThisDraftQuestion": "Salvare questa bozza?",
   "plugins.social.text.deleteASocialDraft": "Elimina una bozza di Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Eliminare questa bozza?"
+  "plugins.social.text.deleteThisDraftQuestion": "Eliminare questa bozza?",
+  "plugins.social.drafts.proposed": "Proposta",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Proponi i post social della prossima settimana",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Legge i tuoi post recenti e le bozze in attesa, e lascia alcune proposte come bozze nella pagina Social. Puoi modificarle, programmarle o eliminarle; non viene pubblicato nulla.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Leggi su cosa possono basarsi i post social della prossima settimana",
+  "plugins.social.text.saveProposedPosts": "Salva i post social proposti come bozze",
+  "plugins.social.text.saveProposedPostsQuestion": "Salvare questi post proposti come bozze?"
 }

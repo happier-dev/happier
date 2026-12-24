@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Enregistrer un brouillon Social",
   "plugins.social.text.saveThisDraftQuestion": "Enregistrer ce brouillon ?",
   "plugins.social.text.deleteASocialDraft": "Supprimer un brouillon Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Supprimer ce brouillon ?"
+  "plugins.social.text.deleteThisDraftQuestion": "Supprimer ce brouillon ?",
+  "plugins.social.drafts.proposed": "Proposition",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Proposer les posts sociaux de la semaine prochaine",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Lit vos posts récents et vos brouillons en attente, puis laisse quelques propositions en brouillon sur la page Social. Vous les modifiez, planifiez ou supprimez ; rien n’est publié.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Lire ce sur quoi appuyer les posts sociaux de la semaine prochaine",
+  "plugins.social.text.saveProposedPosts": "Enregistrer les posts sociaux proposés comme brouillons",
+  "plugins.social.text.saveProposedPostsQuestion": "Enregistrer ces posts proposés comme brouillons ?"
 }

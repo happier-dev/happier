@@ -13,6 +13,7 @@ import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { openAutomationStoredWorkflowDefinitionV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
@@ -35,6 +36,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 
 import { SOCIAL_ACTIONS as ids, SOCIAL_PURPOSE } from '../../../../../packages/plugins/social/src/actionIds';
 import { SOCIAL_GRANT_KEY } from '../../../../../packages/plugins/social/src/accounts';
+import { socialDrafts } from '../../../../../packages/plugins/social/src/drafts';
 import { plugin } from '../../../../../packages/plugins/social/src/manifest';
 import { scheduledPosts } from '../../../../../packages/plugins/social/src/postRecords';
 import { PUBLISH_SCHEDULED } from '../../../../../packages/plugins/social/src/scheduled';
@@ -93,6 +95,7 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
         projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
     });
     const { collection, control } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: plugin.manifest.id });
+    const drafts = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: plugin.manifest.id }).collection;
     const automations = new Map<string, AutomationDefinitionDetail>();
     const encryption = { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } } as const;
     let id = 0;
@@ -180,6 +183,7 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
     const owners = createProductionPluginInvocationServiceOwners({ actionExecutor, invokeContributedAction: unexpected, connectedAccounts: accounts,
         storagePaths: resolvePluginStorePaths({ happyHomeDir: fixture.happyHomeDir }),
         accountStorage: { bind: () => ({ collection: definition => {
+            if (definition.id === socialDrafts.id) return drafts;
             expect(definition.id).toBe(scheduledPosts.id);
             return collection;
         } }) as PluginAccountStorageScope },
@@ -215,7 +219,7 @@ async function createSocialFixture(send: SocialFixtureRequest, options: Readonly
     const address = (localId: string) => ({ pluginId: plugin.manifest.id, localId });
     const human = { surface: 'ui', authority: 'present_user', runtimeAccountId: owner,
         authenticatedLocalRootCustody: { accountId: owner, machineId: project.machineId, installationId: 'installation', serverIdentityId: 'home' } } as const;
-    return { kit, project, owner, account, accountRefs, collection, control, automations, encryption, invoke, address, human };
+    return { kit, project, owner, account, accountRefs, collection, drafts, control, automations, encryption, invoke, address, human };
 }
 
 it('publishes the retained one-shot Workflow and refuses bypasses at the committed CLI Action boundary', async () => {
@@ -323,6 +327,28 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     await refused(fire(), 'already_settled', 1);
     expect(control.inspect(scheduledPostId)?.revision).toBe(row?.revision);
     expect(JSON.stringify({ published, row })).not.toContain(providerToken);
+});
+
+it('saves a scheduled Run’s proposals without a question, unless the person asked to be asked', async () => {
+    const { owner, account, collection, drafts, invoke, address } = await createSocialFixture(async () => { throw new Error('Nothing may be posted'); });
+    const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'weekly', triggerRevision: 0, occurredAt: 1,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'weekly', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+        evidence: { scheduledFor: 1 } });
+    const context = { ...buildWorkflowActionContext({ runId: 'weekly-run', source: { kind: 'automation', automationId: 'weekly-proposals' },
+        automationCause: cause, authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } }), runtimeAccountId: owner };
+    const save = (settings: Partial<ActionExecutorContext> = {}) => invoke({ action: address(ids.proposalsSave), context: { ...context, ...settings },
+        input: { targets: [{ campaign: 'launch', accounts: [account], keywordListIds: [] }], proposals: [{ campaign: 'launch', text: 'What changed this week' }] } });
+    const stored = async () => (await drafts.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' })).rows.map(row => row.value);
+
+    const asked = await save({ actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        [formatQualifiedPluginActionId(address(ids.proposalsSave))]: { approvalRequiredSurfaces: ['agent'] } } }) });
+    expect(asked).toMatchObject({ ok: false });
+    expect(await stored()).toEqual([]);
+
+    const saved = await save();
+    expect(saved, JSON.stringify(saved)).toMatchObject({ ok: true, result: { draftIds: [expect.any(String)] } });
+    expect(await stored()).toEqual([expect.objectContaining({ text: 'What changed this week', proposed: true, campaign: 'launch', accounts: [account] })]);
+    expect((await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' })).rows).toEqual([]);
 });
 
 it('attributes both destinations from reviewed Social Preview through the provider and Collector to the chosen goal', async () => {

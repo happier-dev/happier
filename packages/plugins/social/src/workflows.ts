@@ -276,13 +276,20 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     };
 }
 
-export async function weeklyLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
-    const { invokedAtMs, signal, services } = context;
-    const report = await readWeeklyLearningDocument(request, { invokedAtMs, signal,
+/** The takeaways as this Account's Machine reads them; `selected` receives each saved post they cover. */
+export function readAccountLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext,
+    selected?: (post: SavedPostValue) => void) {
+    const { invokedAtMs, signal } = context;
+    return readWeeklyLearningDocument(request, { invokedAtMs, signal,
         readPage: cursor => readScheduledPostHistoryPage(cursor, context),
         readMetrics: (account, postId) => feedbackMetrics(account, postId, context),
-        readSiteVisits: rows => readPostSiteVisits(rows, context),
+        readSiteVisits: rows => { rows.forEach(row => selected?.(row)); return readPostSiteVisits(rows, context); },
     });
+}
+
+export async function weeklyLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext) {
+    const { signal, services } = context;
+    const report = await readAccountLearning(request, context);
     if (isPluginActionApprovalRequestCreated(report)) return report;
     const saved = await services.actions.execute('artifact.create', {
         header: { kind: 'markdown', title: report.title }, body: report.markdown,

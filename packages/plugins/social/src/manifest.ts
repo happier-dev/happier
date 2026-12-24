@@ -8,6 +8,7 @@ import { composeAccount, previewPublicationInput } from './composePublication.js
 import { prepareMedia, prepareMediaInput, previewImage, previewImageInput } from './media.js';
 import { deleteDraft, deleteDraftInput, listDrafts, listDraftsInput, saveDraft, saveDraftInput, socialDrafts } from './drafts.js';
 import { draftOverrideFields } from './postDraft.js';
+import { proposalsWorkflow, readProposalContext, saveProposals, saveProposalsInput, SOCIAL_WEEKLY_PROPOSALS } from './proposals.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
 import { X_API } from './providers/x.js';
@@ -204,6 +205,17 @@ export const actions = {
         ...ownDraft, title: { key: 'plugins.social.text.deleteASocialDraft', fallback: 'Delete a social draft' }, inputSchema: deleteDraftInput, run: deleteDraft,
         confirmation: { title: { key: 'plugins.social.text.deleteThisDraftQuestion', fallback: 'Delete this draft?' } },
     },
+    [ids.proposalsRead]: {
+        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.readWhatNextPostsCanBuildOn', fallback: 'Read what next week’s social posts can build on' },
+        inputSchema: learningInput, run: readProposalContext,
+    },
+    [ids.proposalsSave]: {
+        ...ownDraft, title: { key: 'plugins.social.text.saveProposedPosts', fallback: 'Save proposed social posts as drafts' }, inputSchema: saveProposalsInput, run: saveProposals,
+        // A condition that never holds: a scheduled Run saves its proposals without a question, unless the person chose Ask.
+        confirmationWhen: { presentUserUi: false, default: { op: 'eq' as const, path: 'proposals', value: null } },
+        confirmation: { title: { key: 'plugins.social.text.saveProposedPostsQuestion', fallback: 'Save these proposed posts as drafts?' }, inputFields: [
+            { path: 'proposals', title: { key: 'plugins.social.text.posts', fallback: 'Posts' } }] },
+    },
 };
 
 const translationLocales = ['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const;
@@ -239,7 +251,7 @@ export const plugin = definePlugin({
         path: `src/i18n/${locale}.json`,
         contentType: 'application/json',
     }])),
-    workflows: { [PUBLISH_SCHEDULED]: publishScheduled, ...creatorWorkflows },
+    workflows: { [PUBLISH_SCHEDULED]: publishScheduled, ...creatorWorkflows, [SOCIAL_WEEKLY_PROPOSALS]: proposalsWorkflow },
     skills: { 'social-posting': { directory: 'skills/social-posting',
             description: { key: 'plugin.social.skills.socialPosting', fallback: 'Draft, publish, and schedule posts or replies for a connected social account. Use for launch announcements, release updates, and social inbox work.' } } },
     ui: {

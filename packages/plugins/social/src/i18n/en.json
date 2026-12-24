@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Save a social draft",
   "plugins.social.text.saveThisDraftQuestion": "Save this draft?",
   "plugins.social.text.deleteASocialDraft": "Delete a social draft",
-  "plugins.social.text.deleteThisDraftQuestion": "Delete this draft?"
+  "plugins.social.text.deleteThisDraftQuestion": "Delete this draft?",
+  "plugins.social.drafts.proposed": "Proposed",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Propose next week’s Social posts",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Reads your recent posts and waiting drafts, and leaves a few proposed drafts on the Social page. You edit, schedule or delete them; nothing is posted.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Read what next week’s social posts can build on",
+  "plugins.social.text.saveProposedPosts": "Save proposed social posts as drafts",
+  "plugins.social.text.saveProposedPostsQuestion": "Save these proposed posts as drafts?"
 }

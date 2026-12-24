@@ -850,6 +850,7 @@ export default {
           'You see the exact account, text, images and alt text you are approving',
           'Press Edit to change the words; the rings count as you type',
           'Make the image in Happier Design and Send to Social: a new post opens with the image and its alt text attached',
+          'Posts you haven’t sent wait as drafts on all your devices; turn on weekly proposals and an agent adds a few marked ideas for you to edit, schedule or delete',
           'Turn on weekly Social learning to review editable takeaways before drafting your next posts, including with your Machines offline on Always-On Cloud',
           'Instagram, Threads and Facebook images publish when the post is scheduled from Home, which gives each one a short-lived public link',
         ],

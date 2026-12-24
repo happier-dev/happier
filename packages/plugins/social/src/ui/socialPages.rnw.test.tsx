@@ -2963,6 +2963,22 @@ describe('Social surface: drafts', () => {
   const fieldValue = (label: string) => [...document.querySelectorAll<HTMLInputElement>('textarea,input')]
     .find(field => field.getAttribute('aria-label') === label)?.value;
 
+  it('marks a proposed draft until the person changes it', async () => {
+    const account = await draftAccount();
+    await account.store.put({ id: 'proposal', text: 'Next week’s tip', proposed: true, accounts: [alice] }, { expectedRevision: 'absent' });
+    const page = await account.open();
+    await page.press(await buttonNamed(page, 'Next week’s tip'));
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('Proposed'));
+    expect(account.put).not.toHaveBeenCalled();
+    await page.press(await buttonNamed(page, 'Next week’s tip'));
+    await enterText('Post text', 'My tip');
+    await page.press(await page.getByRole('button', { name: 'Back to posts' }));
+    await vi.waitFor(() => expect(byTestId('social.drafts')?.textContent).toContain('My tip'));
+    expect(byTestId('social.drafts')?.textContent).not.toContain('Proposed');
+    expect(await account.saved()).toEqual([{ id: 'proposal', text: 'My tip', accounts: [alice] }]);
+  });
+
   it('has the unfinished post waiting after leaving, and opens it with its accounts, campaign and own network copy', async () => {
     const account = await draftAccount();
     const first = await account.open();

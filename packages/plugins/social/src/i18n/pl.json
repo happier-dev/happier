@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Zapisz szkic Social",
   "plugins.social.text.saveThisDraftQuestion": "Zapisać ten szkic?",
   "plugins.social.text.deleteASocialDraft": "Usuń szkic Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Usunąć ten szkic?"
+  "plugins.social.text.deleteThisDraftQuestion": "Usunąć ten szkic?",
+  "plugins.social.drafts.proposed": "Propozycja",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Zaproponuj posty społecznościowe na przyszły tydzień",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Czyta twoje ostatnie posty i czekające szkice, a potem zostawia kilka propozycji jako szkice na stronie Social. Edytujesz je, planujesz lub usuwasz; nic nie jest publikowane.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Odczytaj, na czym mogą się opierać posty społecznościowe na przyszły tydzień",
+  "plugins.social.text.saveProposedPosts": "Zapisz proponowane posty społecznościowe jako szkice",
+  "plugins.social.text.saveProposedPostsQuestion": "Zapisać te proponowane posty jako szkice?"
 }

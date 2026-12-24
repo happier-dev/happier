@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Social-Entwurf speichern",
   "plugins.social.text.saveThisDraftQuestion": "Diesen Entwurf speichern?",
   "plugins.social.text.deleteASocialDraft": "Social-Entwurf löschen",
-  "plugins.social.text.deleteThisDraftQuestion": "Diesen Entwurf löschen?"
+  "plugins.social.text.deleteThisDraftQuestion": "Diesen Entwurf löschen?",
+  "plugins.social.drafts.proposed": "Vorschlag",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Social-Posts für nächste Woche vorschlagen",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Liest deine letzten Posts und wartenden Entwürfe und legt einige Vorschläge als Entwürfe auf der Social-Seite ab. Du bearbeitest, planst oder löschst sie; nichts wird gepostet.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Grundlagen für die Social-Posts der nächsten Woche lesen",
+  "plugins.social.text.saveProposedPosts": "Vorgeschlagene Social-Posts als Entwürfe speichern",
+  "plugins.social.text.saveProposedPostsQuestion": "Diese vorgeschlagenen Posts als Entwürfe speichern?"
 }

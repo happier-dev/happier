@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Guardar un borrador de Social",
   "plugins.social.text.saveThisDraftQuestion": "¿Guardar este borrador?",
   "plugins.social.text.deleteASocialDraft": "Eliminar un borrador de Social",
-  "plugins.social.text.deleteThisDraftQuestion": "¿Eliminar este borrador?"
+  "plugins.social.text.deleteThisDraftQuestion": "¿Eliminar este borrador?",
+  "plugins.social.drafts.proposed": "Propuesta",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Proponer las publicaciones sociales de la próxima semana",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Lee tus publicaciones recientes y los borradores pendientes, y deja algunas propuestas como borradores en la página Social. Tú las editas, programas o eliminas; no se publica nada.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Leer en qué pueden basarse las publicaciones sociales de la próxima semana",
+  "plugins.social.text.saveProposedPosts": "Guardar las publicaciones sociales propuestas como borradores",
+  "plugins.social.text.saveProposedPostsQuestion": "¿Guardar estas publicaciones propuestas como borradores?"
 }

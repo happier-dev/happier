@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Desa un esborrany de Social",
   "plugins.social.text.saveThisDraftQuestion": "Vols desar aquest esborrany?",
   "plugins.social.text.deleteASocialDraft": "Suprimeix un esborrany de Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Vols suprimir aquest esborrany?"
+  "plugins.social.text.deleteThisDraftQuestion": "Vols suprimir aquest esborrany?",
+  "plugins.social.drafts.proposed": "Proposta",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Proposa les publicacions socials de la setmana vinent",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Llegeix les teves publicacions recents i els esborranys pendents, i deixa algunes propostes com a esborranys a la pàgina Social. Tu les edites, programes o suprimeixes; no es publica res.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Llegeix en què es poden basar les publicacions socials de la setmana vinent",
+  "plugins.social.text.saveProposedPosts": "Desa les publicacions socials proposades com a esborranys",
+  "plugins.social.text.saveProposedPostsQuestion": "Vols desar aquestes publicacions proposades com a esborranys?"
 }

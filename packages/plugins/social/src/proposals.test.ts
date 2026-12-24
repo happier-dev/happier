@@ -1,0 +1,97 @@
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { SOCIAL_SCHEDULED_POST_ACTION_V1, type ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
+import type { ProtocolJsonValue as JsonValue } from '@happier-dev/plugin-sdk/protocol';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { normalizePluginWorkflowContributionV1 } from '../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { SOCIAL_ACTIONS } from './actionIds.js';
+import { socialDrafts } from './drafts.js';
+import * as social from './manifest.js';
+import { scheduledPosts } from './postRecords.js';
+import { SOCIAL_WEEKLY_PROPOSALS } from './proposals.js';
+
+const day = 86_400_000;
+const now = Date.now();
+const alice = { service: { pluginId: social.manifest.id, localId: 'bluesky' }, accountId: 'alice' };
+const bob = { service: { pluginId: social.manifest.id, localId: 'x' }, accountId: 'bob' };
+
+async function fixture(seoInstalled = true) {
+    const posts = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: social.manifest.id }).collection;
+    const drafts = createInMemoryAccountCollection({ definition: socialDrafts, pluginId: social.manifest.id }).collection;
+    const effects: unknown[] = [];
+    const execute = vi.fn(async (action: string | { pluginId: string; localId: string }, _input: unknown, options?: ActionExecutionOptions) => {
+        if (action === SOCIAL_SCHEDULED_POST_ACTION_V1.list) { options?.cloudSocialPost?.openedPage?.({ rows: [] }); return { count: 0 }; }
+        if (typeof action !== 'string' && action.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', counts: { likes: 7 } };
+        if (typeof action !== 'string' && action.pluginId === 'happier.seo') {
+            if (!seoInstalled) throw new PluginError({ code: 'action_not_found' });
+            return { items: [{ id: 'phrases', name: 'Phrases', terms: [{ id: 'term', keyword: 'local first notes' }] },
+                { id: 'other', name: 'Other', terms: [{ id: 'term', keyword: 'unrelated' }] }], nextCursor: null };
+        }
+        effects.push(action);
+        return {};
+    });
+    const host = await createPluginTestkit({ manifest: social.manifest, module: social.plugin, services: {
+        storage: { account: { collection: ({ id }: { id: string }) => id === 'drafts' ? drafts : posts } }, actions: { execute },
+    } as never });
+    onTestFinished(() => host.dispose());
+    const publish = (id: string, age: number, text: string, account: typeof alice, campaign?: string) => posts.put({
+        id, account, scheduledAt: now - age * day, parts: [{ text }], automationId: null,
+        ...(campaign ? { campaign, keywordListIds: ['phrases'] } : {}),
+        outcome: { status: 'published', publishedAt: now - age * day, posts: [{ id, url: `https://social.example/${id}` }] },
+    }, { expectedRevision: 'absent' });
+    const run = (id: string, input: JsonValue) => host.invokeAction(id, input);
+    const saved = async () => (await drafts.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' })).rows.map(row => row.value);
+    return { publish, run, saved, drafts, effects };
+}
+type Context = { posts: number; targets: JsonValue; campaigns: JsonValue; takeaways: string; drafts: JsonValue };
+
+it('stores next week’s proposals as drafts marked Proposed, and schedules, publishes and writes nothing else', async () => {
+    const account = await fixture();
+    await account.publish('launch', 5, 'Lumen 1.43 ships today.', alice, 'lumen');
+    await account.publish('launch-x', 5, 'Lumen 1.43 is out.', bob, 'lumen');
+    await account.publish('tip', 2.5, 'Tip: press N.', alice);
+    await account.publish('old', 40, 'Too old to learn from.', bob);
+    await account.drafts.put({ id: 'mine', text: 'My own idea', accounts: [] }, { expectedRevision: 'absent' });
+
+    const context = await account.run(SOCIAL_ACTIONS.proposalsRead, {}) as Context;
+    expect(context).toMatchObject({ posts: 3, drafts: ['My own idea'], takeaways: expect.stringContaining('likes 7') });
+    expect(context.campaigns).toEqual(expect.arrayContaining([
+        { campaign: 'lumen', networks: expect.arrayContaining(['bluesky', 'x']), keywords: ['local first notes'],
+            posts: expect.arrayContaining(['Lumen 1.43 ships today.', 'Lumen 1.43 is out.']) },
+        { campaign: '', networks: ['bluesky'], keywords: [], posts: ['Tip: press N.'] },
+    ]));
+    expect(JSON.stringify(context)).not.toContain('Too old');
+
+    await account.run(SOCIAL_ACTIONS.proposalsSave, { targets: context.targets, proposals: [
+        { campaign: 'lumen', text: 'What changed in Lumen 1.43' }, { campaign: '', text: 'Tip: press K.' },
+        { campaign: 'never-used', text: '\n For no known account ' }, { campaign: 'lumen', text: ' \n' }, { campaign: '', text: '' },
+    ] });
+    const proposed = (await account.saved()).filter(draft => draft.id !== 'mine');
+    expect(proposed).toEqual(expect.arrayContaining([
+        { id: expect.any(String), text: 'What changed in Lumen 1.43', proposed: true, campaign: 'lumen', keywordListIds: ['phrases'],
+            accounts: expect.arrayContaining([alice, bob]) },
+        { id: expect.any(String), text: 'Tip: press K.', proposed: true, accounts: [alice] },
+        { id: expect.any(String), text: 'For no known account', proposed: true, accounts: [] },
+    ]));
+    expect(proposed).toHaveLength(3);
+    expect(account.effects).toEqual([]);
+});
+
+it('reads its context without the SEO plugin', async () => {
+    const account = await fixture(false);
+    await account.publish('launch', 5, 'Lumen 1.43 ships today.', alice, 'lumen');
+    await expect(account.run(SOCIAL_ACTIONS.proposalsRead, {})).resolves.toMatchObject({ campaigns: [{ campaign: 'lumen', keywords: [] }] });
+});
+
+it('is a bundled Workflow that asks an Agent only when there is something to learn from, and never schedules or publishes', () => {
+    const { definition } = normalizePluginWorkflowContributionV1(
+        social.manifest.contributes.workflows?.find(({ id }) => id === SOCIAL_WEEKLY_PROPOSALS), social.manifest.id);
+    const [read, propose] = definition.blocks;
+    expect(read).toMatchObject({ kind: 'action', actionId: 'happier.social/actions/proposals/read' });
+    expect(propose).toMatchObject({ kind: 'if', then: [
+        { kind: 'step', execution: { permissionMode: 'read-only' }, result: { kind: 'json' } },
+        { kind: 'action', actionId: 'happier.social/actions/proposals/save' },
+    ] });
+    expect(definition.blocks).toHaveLength(2);
+});

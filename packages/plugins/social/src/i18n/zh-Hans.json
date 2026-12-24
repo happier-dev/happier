@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "保存社交草稿",
   "plugins.social.text.saveThisDraftQuestion": "保存此草稿？",
   "plugins.social.text.deleteASocialDraft": "删除社交草稿",
-  "plugins.social.text.deleteThisDraftQuestion": "删除此草稿？"
+  "plugins.social.text.deleteThisDraftQuestion": "删除此草稿？",
+  "plugins.social.drafts.proposed": "提议",
+  "plugin.social.workflows.socialWeeklyProposals.title": "提议下周的社交帖子",
+  "plugin.social.workflows.socialWeeklyProposals.description": "读取你最近的帖子和待处理的草稿，并在 Social 页面留下几条提议草稿。由你编辑、安排或删除；不会发布任何内容。",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "读取下周社交帖子可参考的内容",
+  "plugins.social.text.saveProposedPosts": "将提议的社交帖子保存为草稿",
+  "plugins.social.text.saveProposedPostsQuestion": "将这些提议的帖子保存为草稿？"
 }

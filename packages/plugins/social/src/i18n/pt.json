@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Salvar um rascunho do Social",
   "plugins.social.text.saveThisDraftQuestion": "Salvar este rascunho?",
   "plugins.social.text.deleteASocialDraft": "Excluir um rascunho do Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Excluir este rascunho?"
+  "plugins.social.text.deleteThisDraftQuestion": "Excluir este rascunho?",
+  "plugins.social.drafts.proposed": "Proposta",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Propor as publicações sociais da próxima semana",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Lê as suas publicações recentes e os rascunhos pendentes, e deixa algumas propostas como rascunhos na página Social. Pode editá-las, agendá-las ou eliminá-las; nada é publicado.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Ler em que se podem basear as publicações sociais da próxima semana",
+  "plugins.social.text.saveProposedPosts": "Guardar as publicações sociais propostas como rascunhos",
+  "plugins.social.text.saveProposedPostsQuestion": "Guardar estas publicações propostas como rascunhos?"
 }

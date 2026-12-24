@@ -32,8 +32,8 @@ Cut stock greetings and promotional filler such as “excited to announce,” �
 
 ## Drafts
 
-- `happier.social/actions/drafts/list` returns the posts the person started and has not sent, on any of their devices, each as `draft` with its `revision`.
-- Save a post for later with `happier.social/actions/drafts/save`: `draft` with a new random `id`, `text`, and the `accounts`. To change a draft, read it, keep the fields you don't change, and pass its `revision` as `expectedRevision`. If the person changed it meanwhile, yours is saved beside it under the returned `id`.
+- `happier.social/actions/drafts/list` returns the posts the person started and has not sent, on any of their devices, each as `draft` with its `revision`. `proposed: true` marks one the weekly proposals wrote.
+- Save a post for later with `happier.social/actions/drafts/save`: `draft` with a new random `id`, `text`, and the `accounts`. To change a draft, read it, keep the fields you don't change, and pass its `revision` as `expectedRevision`. If the person changed it meanwhile, yours is saved beside it under the returned `id`. Omit `proposed`.
 - A draft has no time and is never sent by itself. After you publish or schedule its text, remove it with `happier.social/actions/drafts/delete` and that `expectedRevision`.
 
 ## Campaign context and weekly learning

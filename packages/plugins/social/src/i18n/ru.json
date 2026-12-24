@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "Сохранить черновик Social",
   "plugins.social.text.saveThisDraftQuestion": "Сохранить этот черновик?",
   "plugins.social.text.deleteASocialDraft": "Удалить черновик Social",
-  "plugins.social.text.deleteThisDraftQuestion": "Удалить этот черновик?"
+  "plugins.social.text.deleteThisDraftQuestion": "Удалить этот черновик?",
+  "plugins.social.drafts.proposed": "Предложение",
+  "plugin.social.workflows.socialWeeklyProposals.title": "Предложить посты для соцсетей на следующую неделю",
+  "plugin.social.workflows.socialWeeklyProposals.description": "Читает ваши недавние посты и ожидающие черновики и оставляет несколько предложений в черновиках на странице Social. Вы редактируете, планируете или удаляете их; ничего не публикуется.",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "Прочитать, на чём могут основываться посты следующей недели",
+  "plugins.social.text.saveProposedPosts": "Сохранить предложенные посты как черновики",
+  "plugins.social.text.saveProposedPostsQuestion": "Сохранить эти предложенные посты как черновики?"
 }

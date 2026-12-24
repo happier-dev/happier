@@ -451,5 +451,11 @@
   "plugins.social.text.saveASocialDraft": "ソーシャルの下書きを保存",
   "plugins.social.text.saveThisDraftQuestion": "この下書きを保存しますか？",
   "plugins.social.text.deleteASocialDraft": "ソーシャルの下書きを削除",
-  "plugins.social.text.deleteThisDraftQuestion": "この下書きを削除しますか？"
+  "plugins.social.text.deleteThisDraftQuestion": "この下書きを削除しますか？",
+  "plugins.social.drafts.proposed": "提案",
+  "plugin.social.workflows.socialWeeklyProposals.title": "来週のソーシャル投稿を提案",
+  "plugin.social.workflows.socialWeeklyProposals.description": "最近の投稿と保存中の下書きを読み取り、いくつかの提案を下書きとして Social ページに残します。編集、予約、削除はあなたが行います。投稿はされません。",
+  "plugins.social.text.readWhatNextPostsCanBuildOn": "来週のソーシャル投稿の参考情報を読み取る",
+  "plugins.social.text.saveProposedPosts": "提案されたソーシャル投稿を下書きとして保存",
+  "plugins.social.text.saveProposedPostsQuestion": "提案されたこれらの投稿を下書きとして保存しますか？"
 }

@@ -29,6 +29,8 @@ export const SOCIAL_ACTIONS = {
     draftsList: 'drafts/list',
     draftsSave: 'drafts/save',
     draftsDelete: 'drafts/delete',
+    proposalsRead: 'proposals/read',
+    proposalsSave: 'proposals/save',
 } as const;
 
 export function socialActionId(localId: typeof SOCIAL_ACTIONS[keyof typeof SOCIAL_ACTIONS]) {

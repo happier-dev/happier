@@ -2,7 +2,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString, DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, DesignLintResultV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { draftOverrideFields } from './postDraft.js';
 import { attachmentFields, closed, text } from './postRecords.js';
@@ -13,6 +13,8 @@ export const socialDraft = defineProtocolObject({
     campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional(),
     media: defineProtocolArray(defineProtocolObject({ ...attachmentFields, designReport: DesignLintResultV1Schema.optional() }, closed)).optional(),
     overridesByNetwork: draftOverrideFields.overridesByNetwork,
+    /** Written by the weekly proposals; the person's first edit saves the draft without it. */
+    proposed: defineProtocolLiteral(true).optional(),
 }, closed);
 export type SocialDraft = ReturnType<typeof socialDraft.parse>;
 

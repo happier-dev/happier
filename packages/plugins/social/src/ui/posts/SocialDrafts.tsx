@@ -42,6 +42,7 @@ export function SocialDrafts(props: Readonly<{
             titleNumberOfLines={1}
             subtitle={[
               failed,
+              draft.proposed && t('plugins.social.drafts.proposed', 'Proposed'),
               ...draft.accounts.flatMap(({ accountId, service }) => names.get(accountKey(accountId, service.localId, service.pluginId)) ?? []),
               draft.campaign,
               images === 0 ? undefined : images === 1 ? t('plugins.social.compose.oneImage', '1 image')
