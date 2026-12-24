@@ -4,6 +4,7 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ConversationBindingV1Schema, SessionPullRequestBindingInputV1Schema, SessionPullRequestBindingResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { GITHUB_PLUGIN } from '../../scm-github/src/manifest.js';
+import { githubNativeActionId } from '../../scm-github/src/actions/actionIds.js';
 import { githubNativeReadActionId } from '../../scm-github/src/triage/readActions.js';
 import { CHANNELS_PLUGIN } from './manifest.js';
 import { CHANNEL_STATE_COLLECTION } from './collections.js';
@@ -60,7 +61,8 @@ describe('registered GitHub PR source → native Channels relationships', () => 
       }, { surface: 'ui' })).toMatchObject({ kind: 'relations', links: [{ sessionId: 'session-1', bindingId: 'account-binding' }] });
       expect(query).toHaveBeenCalledTimes(1);
       expect(query.mock.calls[0]?.[0]).toMatchObject({
-        prefixes: [['binding', true, 'session-1'], ['binding', true, 'session-without-link']],
+        prefixes: [['binding', true, 'session-1'], ['binding', true, 'session-without-link'],
+          ['pull-request-relation', true, 'session-1'], ['pull-request-relation', true, 'session-without-link']],
       });
       query.mockClear();
       const readExact = () => core.invokeAction('session-pull-request-relations-v1', {
@@ -160,7 +162,7 @@ describe('registered GitHub PR source → native Channels relationships', () => 
     });
     let coreMachineId = 'machine-1';
     const targetedContributions = channelsProviderDescriptorFixture(GITHUB_PLUGIN.manifest);
-    const core = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest, module: CHANNELS_PLUGIN,
+    const channelsHost = (actionTargets: Awaited<ReturnType<typeof createPluginTestkit>>[] = []) => createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest, module: CHANNELS_PLUGIN, actionTargets,
       resolveCurrentPluginMaterializationRef: () => ({ pluginId: 'happier.channels', machineId: coreMachineId, materializationId: 'channels-registration' }),
       services: { targetedContributions, storage: { account: { collection(definition: { id: string }) {
         if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error('Unexpected Collection');
@@ -171,6 +173,9 @@ describe('registered GitHub PR source → native Channels relationships', () => 
         throw new Error(`Unexpected host Action ${actionId}`);
       } } as unknown as PluginServices['actions'] },
     });
+    // A retained Machine link is unlinked by the Channels placement on that Machine.
+    const machineCore = await channelsHost();
+    const core = await channelsHost([machineCore]);
     let machineId = 'machine-1';
     const source = await createPluginTestkit({ manifest: GITHUB_PLUGIN.manifest, module: GITHUB_PLUGIN, actionTargets: [core],
       resolveCurrentPluginMaterializationRef: () => ({ pluginId: 'happier.scm.forge.github', machineId, materializationId: 'github-registration' }),
@@ -286,11 +291,11 @@ describe('registered GitHub PR source → native Channels relationships', () => 
           .toEqual({ kind: 'complete', links: [] });
         expect(await state.get(binding.id)).not.toBeNull();
       }
-      expect(await source.invokeAction('triage/link-github-session', { ...readInput, sessionId: 'session-1', linked: false }, { surface: 'ui' })).toEqual({ status: 'unlinked' });
+      expect(await source.invokeAction(mode === 'native' ? githubNativeActionId('triage/link-github-session') : 'triage/link-github-session', { ...readInput, sessionId: 'session-1', linked: false }, { surface: 'ui' })).toEqual({ status: 'unlinked' });
       const remaining = await source.invokeAction(readActionId, readInput, { surface: 'ui' });
       expect(remaining).toMatchObject(mode === 'account'
         ? { kind: 'complete', links: [{ localRef, sessionId: 'session-2' }] }
         : { kind: 'complete', links: [] });
-    } finally { await source.dispose(); await core.dispose(); }
+    } finally { await source.dispose(); await core.dispose(); await machineCore.dispose(); }
   });
 });
