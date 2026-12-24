@@ -23,6 +23,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ActionExecuteResultSchema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { createScopedRuntimeActionSettingsProvider } from '@/settings/scopedRuntimeActionSettingsProvider';
 import { markExecutionRunStartPreparationFailure } from '@/agent/runtime/bridges/executionRun/errors';
@@ -286,6 +287,32 @@ describe('execution-run RPC Action settings provider', () => {
     expect(resolveProjectLaunchContext).toHaveBeenCalledOnce();
     expect(readProtectedRunSettings).toHaveBeenCalledTimes(2);
     expect(installs).toBe(1);
+  });
+
+  it.each([
+    ['an API token', { principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001',
+      grant: ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['execution.run.start'] },
+        targets: { sessions: [], machines: ['machine'] }, approve: false, origins: [], models: null, permissionModes: null, create: null }) },
+      'An API token can start a Run only in a Session. Choose a Session, or start this Run while signed in to Happier.'],
+    ['a sign-in whose custody is gone', { authentication: { kind: 'account', tokenEpoch: 0 } },
+      'Project launch requester custody is unavailable'],
+  ])('explains a Run without a Session refused for %s', async (_requester, principal, error) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => unusedBridgeMethod());
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-home-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', ...principal, accountEncryptionMode: 'plain', machineId: 'machine',
+      installationId: 'installation', serverIdentityId: 'home', actionId: 'execution.run.start', requestId: 'detached', target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId: 'detached', target, input: {} }),
+    } });
+    const { sessionId: _sessionId, ...request } = AGENT_EXECUTION_RUN_START_REQUEST;
+    await expect(createExecutionRunRpcActionExecutor({
+      manager: createExecutionRunBridgeWithRun({ start }),
+      context: { sessionId: null, cwd: '/workspace', resolveProjectLaunchContext: async () => null },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    }).execute('execution.run.start', { ...request, sessionId: null, intent: 'task', permissionMode: 'read_only' }, { surface: 'rpc', bypassApprovals: true, externalActionExecutionAuthorization }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'project_requester_credentials_unavailable', error });
+    expect(start).not.toHaveBeenCalled();
   });
 
   it('uses scoped runtime enablement when the endpoint environment permits the Action', async () => {

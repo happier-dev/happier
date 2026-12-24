@@ -91,6 +91,9 @@ computer or in one of your Sessions, and its findings are saved with the Review 
 created. It can't accept or dismiss a finding: you decide on each finding yourself.
 With an encrypted account, a token can't start a Review on a computer yet.
 
+A token can start a Run only in one of your Sessions. To start a Run without a
+Session, use the Happier app or CLI while signed in.
+
 A limited token can't start a Workflow Run on your own computer if one of its steps
 starts an Agent. The start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token

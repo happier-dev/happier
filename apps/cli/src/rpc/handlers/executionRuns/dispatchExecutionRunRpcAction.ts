@@ -1643,7 +1643,10 @@ export function createExecutionRunRpcActionExecutor(
             ?? ((childId, childInput, childContext) => executor.execute(childId, childInput, childContext)) },
         } } satisfies ExecutionRunProjectLaunchContext : launchContext;
         if (createsRun && params.context.resolveProjectLaunchContext && !projectLaunchContext) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
-          error: 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
+          // Without a Session the Agent would run on the computer's own sign-in, which no token carries.
+          error: context?.externalActionExecutionAuthorization && 'credentialId' in context.externalActionExecutionAuthorization.binding
+            ? 'An API token can start a Run only in a Session. Choose a Session, or start this Run while signed in to Happier.'
+            : 'Project launch requester custody is unavailable', details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') };
         context = { ...context, [runInvocation]: {
           protectedSettings, requesterQualification, projectLaunchContext: projectLaunchContext ?? undefined, projectSetupOperation,
         } };
