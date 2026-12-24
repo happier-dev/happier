@@ -191,14 +191,15 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         return { kind: 'powerPending', provider: context.provider ?? t('common.machine'), state: t(`managedMachines.actions.${pendingIntent}`) };
     }
     if (machine.observation?.power === 'stopped') {
-        const diskDeletionAt = resolveProviderDeletionNoticeV1({
+        // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage,
+        // and starts it before a provider would delete them earlier.
+        const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;
+        const diskDeletionAt = deleteAt !== undefined ? undefined : resolveProviderDeletionNoticeV1({
             observation: 'deletionNotices' in machine.observation
                 ? { deletionNotices: machine.observation.deletionNotices }
                 : undefined,
             retentionCapabilities: machine.reviewedFacts?.retentionCapabilities,
         })?.at;
-        // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage.
-        const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;
         return machine.observation.storage === 'retained' || deleteAt !== undefined
             ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
                 ...(context.startWaiting ? { startWaiting: true } : {}),

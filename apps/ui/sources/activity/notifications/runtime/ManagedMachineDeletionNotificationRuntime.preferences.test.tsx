@@ -153,4 +153,37 @@ describe('managed Machine deletion reminder Account preference', () => {
         expect(native.scheduleNotificationAsync).toHaveBeenCalledTimes(scheduledBeforeWithdrawal);
         expect(attention).toEqual([]);
     });
+
+    it('reminds of the day the Home deletes a computer it pays for, not of the provider\'s earlier one', async () => {
+        const now = Date.now(), day = 24 * 60 * 60 * 1_000;
+        const homeId = 'srv_home_paid_reminder';
+        const machine = ManagedMachineV1Schema.parse({ id: 'home-paid', homeId, custodianAccountId: 'owner',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            hostedLifecycle: { state: 'stopped', stoppedAt: now, archiveAt: null, deleteAt: now + 30 * day },
+            observation: { observedAt: now, availability: 'present', power: 'stopped', storage: 'retained',
+                deletionNotices: [{ kind: 'stopped-storage', at: now + 14 * day,
+                    rule: { kind: 'after-stop', afterMs: 14 * day }, consequence: 'disk-deleted' }] },
+        });
+        const homes = await serveActionHomes({ homes: [{ key: 'paid', serverUrl: 'https://home-paid.test', serverIdentityId: homeId,
+            accountId: 'owner', currentAccount: true, settings: { managedMachineDeletionReminderLeadTimeMs: 2 * day },
+        }], route: request => {
+            if (request.path !== '/v1/machines/managed/actions/list') return undefined;
+            const archivedOnly = request.body && typeof request.body === 'object' && 'archived' in request.body && request.body.archived === true;
+            return Response.json({ machines: archivedOnly ? [] : [machine] });
+        } });
+        onTestFinished(() => homes.dispose());
+        const { ManagedMachineDeletionNotificationRuntime } = await import('./ManagedMachineDeletionNotificationRuntime');
+        const screen = await renderScreen(<ManagedMachineDeletionNotificationRuntime serverIds={[homes.homes.paid!.id]} />);
+        onTestFinished(() => screen.unmount());
+        await vi.waitFor(async () => {
+            await act(async () => {});
+            expect(native.scheduleNotificationAsync).toHaveBeenCalledTimes(1);
+        });
+        expect(native.scheduleNotificationAsync).toHaveBeenCalledWith(expect.objectContaining({
+            trigger: { type: 'date', date: new Date(now + 28 * day) },
+        }));
+    });
 });

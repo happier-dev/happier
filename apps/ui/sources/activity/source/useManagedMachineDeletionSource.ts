@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { resolveProviderDeletionReminderV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
 import { readManagedMachineDeletionAttention } from '@/activity/attention/managedMachineDeletionAttention';
@@ -11,6 +11,7 @@ import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAcc
 const DELETION_SETTING_KEYS = ['managedMachineDeletionReminderLeadTimeMs'] as const;
 
 type DeletionFacts = Pick<Parameters<typeof resolveProviderDeletionReminderV1>[0], 'observation' | 'retentionCapabilities'>;
+type DeletionNotices = NonNullable<DeletionFacts['observation']>['deletionNotices'];
 export type ManagedMachineDeletionEntry = DeletionFacts & Readonly<{
     key: string; serverId: string; accountId: string; managedId: string; name: string; href: ReturnType<typeof INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route>;
 }>;
@@ -23,7 +24,12 @@ export function useManagedMachineDeletionSource(serverIds: readonly string[]): r
     return React.useMemo(() => {
         const rows = Object.entries(inventory.entries).flatMap(([serverId, entry]) => entry.machines.flatMap(machine => {
             if (isManagedOpaquePresetMachineV1(machine)) return [];
-            const observation = machine.observation?.deletionNotices;
+            // The Home keeps the files of a computer it pays for until its own date, also at a provider that would delete them earlier.
+            const { hostedLifecycle } = machine;
+            const observation: DeletionNotices = hostedLifecycle
+                ? hostedLifecycle.deleteAt === null ? [] : [{ kind: 'stopped-storage', at: hostedLifecycle.deleteAt,
+                    rule: { kind: 'after-stop', afterMs: HOSTED_SANDBOX_DELETE_AFTER_MS }, consequence: 'disk-deleted' }]
+                : machine.observation?.deletionNotices;
             const retentionCapabilities = machine.reviewedFacts?.retentionCapabilities?.deletionNotices;
             if (!observation && !retentionCapabilities) return [];
             return [{ key: JSON.stringify([serverId, entry.accountId, machine.id]), serverId, accountId: entry.accountId,

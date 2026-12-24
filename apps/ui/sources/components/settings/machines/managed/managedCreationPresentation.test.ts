@@ -277,7 +277,9 @@ describe('managed creation presentation', () => {
   });
   it.each([[undefined, 9_000_000], ['retained', 9_000_000]] as const)('says when a stopped machine Happier pays for is deleted (storage: %s)', (storage, deleteAt) => {
     const stopped: ManagedMachineV1 = { ...machine, enrolledMachineId: 'guest', desired: 'stop',
-      observation: { observedAt: 3, availability: 'present', power: 'stopped', ...(storage ? { storage } : {}) },
+      // The Home starts it before the provider would delete it, so the provider's own date never comes.
+      observation: { observedAt: 3, availability: 'present', power: 'stopped', ...(storage ? { storage } : {}),
+        deletionNotices: [{ kind: 'stopped-storage', at: 6_000_000, rule: { kind: 'after-stop', afterMs: 5_999_997 }, consequence: 'disk-deleted' }] },
       hostedLifecycle: { state: 'stopped', stoppedAt: 3, archiveAt: 5_000_000, deleteAt } };
     const state = managedCreationState(stopped);
     expect(state).toEqual({ kind: 'stoppedStorage', deleteAt });
