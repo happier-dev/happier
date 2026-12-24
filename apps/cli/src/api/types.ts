@@ -41,7 +41,8 @@ import {
   type SessionMessageReplySourceTurnReleaseResultV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SentFromSchema } from '@happier-dev/protocol/sentFrom';
-import type { SessionNativeVendorResumeIdFieldV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { ExternalSessionStorageStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
+import type { SessionLifecycleStateReason, SessionNativeVendorResumeIdFieldV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type {
   AcceptedPendingSettlementRequestV1,
   AcceptedPendingSettlementResponseV1,
@@ -541,6 +542,7 @@ export const CreateSessionResponseSchema = lazyZodSchema(() => z.object({
     createdAt: z.number(),
     updatedAt: z.number(),
     archivedAt: z.optional(z.nullable(z.number())),
+    currentStorageState: mini.optional(ExternalSessionStorageStateV1Schema),
     metadata: z.string(),
     metadataVersion: z.number(),
     agentState: z.nullable(z.string()),
@@ -787,6 +789,7 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   // Lifecycle state management
   lifecycleState?: 'running' | 'archiveRequested' | 'archived' | string,
   lifecycleStateSince?: number,
+  lifecycleStateReason?: SessionLifecycleStateReason,
   archivedBy?: string,
   archiveReason?: string,
   flavor?: string,

@@ -2,7 +2,7 @@ import { webcrypto } from 'node:crypto';
 import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicyPluginCatalog } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
-import type { createRegistryHostV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
+import type { createRegistryHostV1, RegistryRemoteSourceDescriptorV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
 
 type RegistriesModule = typeof import('@happier-dev/protocol/registries');
 let registriesModulePromise: Promise<RegistriesModule> | undefined;
@@ -38,7 +38,7 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 /** The Community index the Home itself offers. A Home that doesn't answer has none, and the other sources stay. */
-async function readHomeCommunitySource(serverHttpBaseUrl: string, signal?: AbortSignal): Promise<RegistrySourceDescriptorV1 | null> {
+async function readHomeCommunitySource(serverHttpBaseUrl: string, signal?: AbortSignal): Promise<RegistryRemoteSourceDescriptorV1 | null> {
   const home = await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, signal }).catch(() => null);
   if (home?.status !== 'ready' || readServerEnabledBit(home.features, 'communityIndex') !== true) return null;
   const profile = serverHttpBaseUrl === resolveActiveHomeHttpBaseUrl() ? await getActiveServerProfile({ required: false }) : null;

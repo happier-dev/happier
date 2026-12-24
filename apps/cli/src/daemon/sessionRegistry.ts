@@ -75,7 +75,7 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   })),
   // What limits the start: its person's own settings don't open on this Machine. Null sets no limit; a missing value counts as the stricter one.
   limits: z.optional(z.strictObject({
-    allowedTools: z._default(z.nullable(z.array(z.string())), []),
+    allowedTools: z._default(z.nullable(z.readonly(z.array(z.string()))), []),
     unlistedTools: z._default(z.nullable(z.enum(['ask', 'deny'])), 'deny'),
     nativeSandbox: z._default(z.nullable(z.enum(['on', 'off'])), 'on'),
     workspaceWrites: z._default(z.nullable(z.enum(['allow', 'deny'])), 'deny'),

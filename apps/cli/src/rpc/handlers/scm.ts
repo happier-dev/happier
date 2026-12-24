@@ -516,7 +516,7 @@ export function registerScmHandlers(
             // A folder on a server: the scoped registrar admitted this read and selected that server.
             const managed = actionId === 'scm.blame.get' ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
             if (managed) return { accepted: false,
-                response: await executeScmActionOperation({ actionId, input: managed.input, ...routeBase, rpcCompatibility: true }) };
+                response: await executeScmActionOperation({ actionId: 'scm.blame.get', input: managed.input, ...routeBase, rpcCompatibility: true }) };
             if (actionId !== 'scm.diff.file') return { accepted: true, input };
             // The scoped registrar already admitted the target. Preserve its
             // envelope for captured evidence's canonical Action admission.

@@ -730,6 +730,7 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   switchesThisTurn?: number;
   resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
   classification?: ConnectedServiceRuntimeFailureClassification;
+  requestedSwitch?: true;
   /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
 }>) => Promise<
@@ -4994,6 +4995,7 @@ export function startDaemonControlServer({
     resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
     classification: ConnectedServiceRuntimeFailureClassification;
     sourceAuthorization?: RuntimeAuthFailureSourceAuthorization;
+    requestedSwitch?: true;
   }>) => Promise<unknown>;
   completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
     ConnectedServiceRuntimeFailureClassification | null;

@@ -89,7 +89,7 @@ function projectSessionMessageSendActionResult(
 }
 /** A host without Account keys opens and seals with the key it holds for its one Session. */
 function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: string) {
-  const material = params.credentials.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
+  const material = params.credentials?.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
   return material ? { sessionId, material } : undefined;
 }
 

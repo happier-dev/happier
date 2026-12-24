@@ -39,7 +39,7 @@ export function readExecutionRunWorkAuthority(
 }
 
 /** What work was admitted for, held to a narrower mode: the lower of the two. */
-export function narrowWorkAuthority(work: SessionInputCausalPermissionAuthorityV1, mode: string): SessionInputCausalPermissionAuthorityV1 {
+export function narrowWorkAuthority(work: SessionInputCausalPermissionAuthorityV1, mode: string | null): SessionInputCausalPermissionAuthorityV1 {
   const chosen = resolveEffectivePermissionMode({ admittedPermissionCeiling: work.admittedPermissionCeiling, currentMode: mode });
   return withWorkSource({ ...work, admittedPermissionCeiling: chosen.ok && parseAgentPermissionIntentV1Alias(chosen.effectiveMode) || 'read-only' },
     work.sourceAuthority);

@@ -291,7 +291,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const unreadSettingsFailure = (actionId: ActionId, context: ActionExecutorContext) =>
     actionSettingsProvider.areAccountSettingsUnread?.() && !readExternalActionRequesterPolicy(actionId, context)
       && needsKnownAccountSettings(actionId, context) ? UNREAD_ACCOUNT_SETTINGS_FAILURE : null;
-  const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: ActionExecutorContext | undefined) => {
+  const requesterPrivateEffectAuthorityFailure = async (actionId: ActionId, input: unknown, context: RpcActionExecutorContext | undefined) => {
     const runActionId = readRecord(input)?.actionId;
     // On its person's own computer, a token or connected assistant uses exactly the Review comment Action
     // Home signed for it. Its own authority makes every call; Home decides what that person may read or change.

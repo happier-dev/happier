@@ -926,7 +926,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             const continuation = observation.providerContinuationContext;
             const goalSetter = !continuation && event.startedBy === 'provider' && isUnclaimedTurn(event.turnId)
                 ? directFacets?.goalTurnAuthority?.readSetter() : undefined;
-            const goalLimit = goalSetter ? limitSelfStartedTurn?.(undefined, goalSetter) : null;
+            const goalLimit = goalSetter ? limitSelfStartedTurn?.(undefined, goalSetter) ?? null : null;
             if (continuation || goalLimit) {
                 const witness: NativeAgentNewTurnAdmissionWitness = continuation?.witness ?? {
                     inputId: `goal:${event.turnId}`,

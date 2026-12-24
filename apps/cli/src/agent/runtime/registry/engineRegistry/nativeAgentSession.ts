@@ -3713,6 +3713,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     });
                 };
             }
+            const openedRequest = openRequest;
             const daemonKeepsConversation = !protectedRunner && openRequest.kind === 'create' && params.attestSessionOpen !== undefined
                 && hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false;
             if (daemonKeepsConversation) {
@@ -4006,8 +4007,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     } : {}),
                     cwd: agentCwd,
                     getWorkspaceWrites: hostRuntimeParams.getWorkspaceWrites,
-                    get connectedAccounts() { return openRequest.connectedAccounts ?? []; },
-                    get launchEnvironment() { return openRequest.launchEnvironment; },
+                    get connectedAccounts() { return openedRequest.connectedAccounts ?? []; },
+                    get launchEnvironment() { return openedRequest.launchEnvironment; },
                         capabilities: sessionCapabilities,
                         rollback: rollbackControl,
                         cancellation,

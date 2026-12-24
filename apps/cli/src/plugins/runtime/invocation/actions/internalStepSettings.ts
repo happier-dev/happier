@@ -1,4 +1,3 @@
-import type { ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { pluginActionIsInternalStep } from '@happier-dev/protocol/plugins/actions/internalStep';
 import type { QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ResolvedActionDefinition } from '@/plugins/projection/registry/types';
@@ -15,8 +14,12 @@ export function isCalledAsInternalStep(definition: Pick<ResolvedActionDefinition
 }
 
 /** What the person saved, without what names this one step: the Account's settings, or a profile's. */
-export function omitInternalStep<T extends Partial<Pick<ActionsSettingsV1,
-  'actions' | 'approvalWaivedSurfaces' | 'scopedApprovalPreferences' | 'profileActionDefaults'>>>(saved: T, id: QualifiedPluginActionId): T {
+export function omitInternalStep<T extends Readonly<{
+  actions?: Readonly<Record<string, unknown>>;
+  approvalWaivedSurfaces?: Readonly<Record<string, unknown>>;
+  scopedApprovalPreferences?: readonly Readonly<{ actionId: string }>[];
+  profileActionDefaults?: readonly Readonly<{ readOnly?: boolean }>[];
+}>>(saved: T, id: QualifiedPluginActionId): T {
   return {
     ...saved,
     ...(saved.actions ? { actions: omitKey(saved.actions, id) } : {}),

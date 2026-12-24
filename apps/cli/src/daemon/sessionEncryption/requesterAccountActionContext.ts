@@ -133,7 +133,8 @@ export function readRequesterAccountActionTransportContext(authorization?: Exter
  * the installed Account, or 'unavailable' when another person arrived without their own.
  */
 export function resolveReceivedSessionRequester(context?: Pick<RpcHandlerContext,
-  'requesterSessionBootstrap' | 'machineAdmission' | 'callerInputAuthorization'> & Readonly<{
+  'requesterSessionBootstrap' | 'callerInputAuthorization'> & Readonly<{
+    machineAdmission?: Pick<NonNullable<RpcHandlerContext['machineAdmission']>, 'actorAccountId' | 'custodianAccountId'>;
     externalActionExecutionAuthorization?: ExternalActionExecutionAuthorizationV1;
   }>): AdmittedRequesterSessionBootstrap | RequesterAccountActionContext | RequesterAccountActionTransportContext | 'unavailable' | null {
   if (context?.requesterSessionBootstrap) return context.requesterSessionBootstrap;

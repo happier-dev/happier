@@ -9,6 +9,7 @@ import type {
     AgentSessionRuntime,
     AgentSessionSendResult,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { logger } from '@/ui/logger';

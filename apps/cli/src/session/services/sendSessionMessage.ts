@@ -1596,7 +1596,7 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
 
 /** The own computer a sender's proof names. Without it the message still goes out, unproven, as in the App. */
 async function resolveOwnAccountPendingWakeTarget(params: Readonly<{
-  credentials: StoredCredentials; accountId: string; sessionId: string; machineId: unknown; homeId: string | null; signal?: AbortSignal;
+  credentials: StoredCredentials; accountId: string; sessionId: string; machineId: unknown; homeId: string | null | undefined; signal?: AbortSignal;
 }>): Promise<Parameters<typeof buildPendingSessionWakeBindingV1>[0]['target'] | null> {
   const { accountId, sessionId, machineId, homeId } = params;
   if (!homeId || typeof machineId !== 'string' || !machineId) return null;

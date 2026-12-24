@@ -216,7 +216,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           if (policy.status !== 'ready' || !agentIsolationMetadataFieldV1.equal(policy.policy, currentPolicy)) return false;
           const intent = await resolveAgentIsolationEffectIntent(mutation.enabled, effects, undefined, undefined,
             mutation.memberProvisioning).catch(() => null);
-          if (!intent || prepared.setupPlan.basis.kind !== 'agentIsolation') return false;
+          if (!intent || prepared.setupPlan.basis.kind !== 'agentIsolation' || !prepared.setupPlan.basis.review) return false;
           const { sessionsToReplace, ...reviewed } = prepared.setupPlan.basis.review;
           return intent.sessionsToReplace <= sessionsToReplace
             && sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls,
@@ -233,7 +233,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           if (effect.outcome === 'outcome_unknown') context?.localActionContext?.operationOwnerUpdate?.update({ state: 'running',
             outcome: { ok: false, errorCode: 'outcome_unknown', error: 'Elevated isolation effects could not be confirmed' } });
           return failed(effect.outcome === 'outcome_unknown' ? 'outcome_unknown'
-            : effect.reasonCode === 'cancelled' ? 'cancelled' : 'denied', operationId, effect.outcome === 'not_applied' ? effect : undefined);
+            : effect.outcome === 'not_applied' && effect.reasonCode === 'cancelled' ? 'cancelled' : 'denied', operationId, effect.outcome === 'not_applied' ? effect : undefined);
         };
         let checkedPlan: PreparedAgentIsolationEffects['setupPlan'] | undefined;
         const applyAttended = async (prepared: PreparedAgentIsolationEffects): Promise<MachineElevatedResultV1> => {
@@ -264,7 +264,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           if (!basis.attended || !basis.preview.plan.requiresAdmin) return undefined;
           const effect = await applyAttended(basis);
           if (effect.outcome === 'applied') { attended = basis; return undefined; }
-          if (effect.outcome === 'outcome_unknown' || effect.reasonCode !== 'plan_stale') return notApplied(effect);
+          if (effect.outcome !== 'not_applied' || effect.reasonCode !== 'plan_stale') return notApplied(effect);
           const fresh = await prepare().catch(() => null);
           return fresh ? await requireReview(fresh) : failed('unavailable', operationId);
         };
@@ -296,7 +296,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             }
             // Agents kept starting while the setup ran: more Sessions to replace than reviewed is a new review, not a write.
             if (attended && !await matchesReviewedEffect(attended, previous.policy)) {
-              changed = await prepare().catch(() => undefined);
+              changed = await prepare().catch(() => null) ?? undefined;
               return { status: 'unavailable' };
             }
             if (!await verify()) return { status: 'unavailable' };

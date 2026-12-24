@@ -6,6 +6,7 @@ import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends
 import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { BackendTargetRefV1, SessionOwnerMetadataEnvelopeV1, SessionOwnerMetadataV1, AccountEncryptionCurrentnessResponse, SessionManagerV1, SessionAwarenessOriginV1 } from '@happier-dev/protocol';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
+import type { ExternalSessionStorageStateV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { AgentState, Metadata, OpenedSessionBirth } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
@@ -153,6 +154,7 @@ function buildAttachSnapshot(params: Readonly<{
   rawSession: Readonly<{
     projectKey?: string | null;
     projectKeyNone?: true;
+    currentStorageState?: ExternalSessionStorageStateV1;
     acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
     manager?: SessionManagerV1;
     origin?: SessionAwarenessOriginV1;
