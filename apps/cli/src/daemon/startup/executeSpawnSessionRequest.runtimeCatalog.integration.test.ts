@@ -3987,7 +3987,7 @@ describe('executeSpawnSessionRequest', () => {
       ...(directMaterialOrigins ? { directMaterialOrigins } : {}),
     });
     expect(requestAuthRegistry.activate).toHaveBeenCalledWith({
-      subject: expect.objectContaining({ subjectId: 'agent-session:session-1' }),
+      subject: expect.objectContaining({ subjectId: 'agent-session:session-1', modelSourceSessionId: 'session-1' }),
       materializedRootDir: '/tmp/pi-materialized',
       materializationId: 'csm_pi_request_auth',
       httpPort: 18_765,

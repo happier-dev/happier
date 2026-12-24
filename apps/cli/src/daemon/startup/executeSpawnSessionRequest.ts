@@ -1846,6 +1846,7 @@ export async function executeSpawnSessionRequest(
                                 lease: activatedLease,
                                 subjectId: activatedLease.subjectId,
                                 parentSessionId: canonicalSessionId,
+                                modelSourceSessionId: canonicalSessionId,
                                 uses:
                                     agentPurposeBindingSnapshot.requestAuthUses,
                                 ...(catalogAgentId

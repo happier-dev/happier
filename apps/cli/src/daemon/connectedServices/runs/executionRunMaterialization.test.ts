@@ -471,6 +471,8 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             })],
         }, { parentSessionId });
         if (parentSessionId === null) expect(capturedSubject.current).not.toHaveProperty('parentSessionId');
+        // A refused request of this Run is not one of its parent Session's.
+        expect(capturedSubject.current).not.toHaveProperty('modelSourceSessionId');
         expect(requestAuthRegistry.activate).toHaveBeenCalledWith({
             subject: expect.objectContaining({
                 subjectId: purposeLease.subjectId,

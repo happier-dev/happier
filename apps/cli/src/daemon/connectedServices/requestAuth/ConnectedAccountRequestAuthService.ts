@@ -73,7 +73,7 @@ export type ConnectedAccountRequestAuthSubject = Readonly<{
     subjectId: string;
     /** Host-issued captured Session identity; never read from caller bodies or subjectId. */
     parentSessionId?: string;
-    /** The Session whose model requests a managed gateway sends with this capability. Says whose request was refused, never who may use an account. */
+    /** The Session whose model requests are sent with this capability, by its Agent or a managed gateway. Says whose request was refused, never who may use an account. A Run has none: its refusals are not its parent Session's. */
     modelSourceSessionId?: string;
     /** Issued by the host, retained only in memory; never accepted from a capability document. */
     bindingAuthority?: ConnectedAccountRequestAuthBindingAuthority;

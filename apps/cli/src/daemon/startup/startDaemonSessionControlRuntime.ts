@@ -2779,6 +2779,8 @@ export async function startDaemonSessionControlRuntime(
     input: Readonly<{
       accountContext: RequesterSessionRuntimeContext | null;
       parentSessionId: string | null;
+      /** The Session whose own model request was refused; null for a Run or another request made for the Session. */
+      refusedSessionId: string | null;
       service: QualifiedConnectedAccountServiceRef;
       failure: Parameters<
         ConnectedAccountRequestAuthRecoveryInput['switchAfterClassifiedFailure']
@@ -2790,13 +2792,13 @@ export async function startDaemonSessionControlRuntime(
     if (support !== 'advertised') {
       return null;
     }
-    const { accountContext, parentSessionId } = input;
+    const { accountContext, parentSessionId, refusedSessionId } = input;
     const serviceKey = buildQualifiedPluginContributionKey(input.service);
     // A Session that signs its Agent in with this service reports its failed turn itself,
     // and that recovery writes the notice. A pool used as its model source has no such report.
-    const noticeSessionId = parentSessionId && !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
-      .getBySessionId(parentSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey)
-      ? parentSessionId : null;
+    const noticeSessionId = refusedSessionId && !(accountContext?.connectedServiceRuntimeRegistry ?? connectedServiceRuntimeRegistry)
+      .getBySessionId(refusedSessionId)?.connectedServiceSelections.some(selection => selection.serviceId === serviceKey)
+      ? refusedSessionId : null;
     const refusedSession = noticeSessionId
       ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), noticeSessionId) : null;
     const refusal = refusedSession && isConnectedServiceAuthGroupLimiterFailureKind(input.failure.reason)
@@ -3078,6 +3080,7 @@ export async function startDaemonSessionControlRuntime(
             const result = await switchAfterConnectedAccountRequestAuthFailure({
               accountContext: bindingAccount.context,
               parentSessionId: ownPoolSessionId,
+              refusedSessionId: ownPoolSessionId === modelSourceSessionId ? ownPoolSessionId : null,
               service: input.resolved.account.service,
               failure,
             }).catch(() => null);
@@ -4063,6 +4066,7 @@ export async function startDaemonSessionControlRuntime(
               lease: sessionPurposeBindingLease,
               subjectId: sessionPurposeBindingLease.subjectId,
               parentSessionId: sessionId,
+              modelSourceSessionId: sessionId,
               uses: purposeSnapshot.requestAuthUses,
               ...(isLegacyServiceKeyedCompatibilityCatalogAgent(
                 contributions.catalogEntriesById[agentId],
@@ -17017,8 +17021,9 @@ export async function startDaemonSessionControlRuntime(
                 // A finished turn answers for the account the pool had moved to.
                 const answeredTurn = input.event === 'assistant_message_end' && input.terminalStatus !== 'failed' && turnCustody.status === 'recorded'
                   ? findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId) : null;
-                const continuedOn = answeredTurn ? modelSourceRefusals.get(answeredTurn)?.continuedOn : null;
-                if (answeredTurn) modelSourceRefusals.delete(answeredTurn);
+                const continuedOn = input.providerAnswered && answeredTurn ? modelSourceRefusals.get(answeredTurn)?.continuedOn : null;
+                // A turn without the provider's answer, such as a local command, leaves the recovery waiting for one.
+                if (answeredTurn && (input.providerAnswered || !modelSourceRefusals.get(answeredTurn)?.continuedOn)) modelSourceRefusals.delete(answeredTurn);
                 await recordConnectedServiceContinuationProviderActivity({
                   sessionId: input.sessionId,
                   observedAtMs: lifecycleObservedAtMs,

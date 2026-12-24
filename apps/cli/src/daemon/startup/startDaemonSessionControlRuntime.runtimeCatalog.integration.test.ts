@@ -7214,6 +7214,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(replacementPrincipal).toMatchObject({
                 subjectId:
                     'agent-session:session-request-auth-reattach',
+                modelSourceSessionId: 'session-request-auth-reattach',
                 legacyServiceKeyedCompatibility: true,
             });
             expect(controlInput?.connectedAccountRequestAuth
@@ -8265,13 +8266,15 @@ describe('startDaemonSessionControlRuntime', () => {
         }
     });
 
-    type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
+    type RefusedRequest = Readonly<{ sessionId?: string; accountId?: string; withoutPool?: true; fromRun?: true; httpStatus?: number; limitCategory?: 'usage_limit' | 'rate_limit' }>;
     type RunOnPool = (pool: Readonly<{
         staged: readonly unknown[]; readActive: () => string;
         refuseCurrentAccount: (resetsAtMs?: number, request?: RefusedRequest) => Promise<unknown>; reportFailedTurn: (sessionId?: string) => Promise<unknown>;
         /** Sends a request on the pool's current key; the vendor refuses it only when the returned call runs. */
         sendRequest: (sessionId: string) => Promise<() => Promise<unknown>>;
-        finishTurn: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
+        finishTurn: () => Promise<unknown>;
+        /** A command the Agent answers by itself, without its provider. */
+        finishLocalCommand: () => Promise<unknown>; startTurn: (turnId: string) => Promise<unknown>; stopTurn: (turnId: string) => Promise<unknown>; readRecoveryStatus: () => string | undefined;
         /** The usage-limit wait the Home shows for the Session. */
         readWait: () => string | undefined;
         retryAfterDaemonRestart: () => Promise<unknown>;
@@ -8399,7 +8402,7 @@ describe('startDaemonSessionControlRuntime', () => {
             const poolUse = { binding: { purpose: { consumer: service, purpose: 'upstream' }, target: { kind: 'group' as const, service, groupId: 'two-keys' } },
                 use: { purpose: { consumer: service, purpose: 'upstream' }, materialization: { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] } } };
             const readRequestSubject = async (sessionId: string) => road === 'gateway' ? await admitGatewayRequest(sessionId)
-                : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId, isCurrent: () => true, registerRedaction: () => {},
+                : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId, modelSourceSessionId: sessionId, isCurrent: () => true, registerRedaction: () => {},
                     resolvePurposeUse: () => poolUse, listPurposeUses: () => [poolUse] };
             // The daemon's own request owner; only the Home's saved pool and its keys are substituted.
             const { createConnectedAccountRequestAuthService } = await vi.importActual<
@@ -8415,11 +8418,12 @@ describe('startDaemonSessionControlRuntime', () => {
                         providerCode: 'openrouter_key_limit', evidenceSource: { kind: 'structured' } } } } });
             };
             /** The vendor refuses the pool's current key; the gateway reports it. */
-            const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, httpStatus = 403,
+            const refuseCurrentAccount = async (resetsAtMs?: number, { sessionId = 'pool-session', accountId = active, withoutPool, fromRun, httpStatus = 403,
                 limitCategory = 'usage_limit' }: RefusedRequest = {}) => {
                 const usedGeneration = generation;
                 return await dependencies.reportQuotaFailure({
-                    subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { subjectId: `agent-session:${sessionId}`, parentSessionId: sessionId,
+                    subject: road === 'gateway' ? await admitGatewayRequest(sessionId) : { parentSessionId: sessionId,
+                        ...(fromRun ? { subjectId: 'execution-run:run-1/runner:7793/agent:opencode' } : { subjectId: `agent-session:${sessionId}`, modelSourceSessionId: sessionId }),
                         isCurrent: () => true, registerRedaction: () => {}, resolvePurposeUse: () => null, listPurposeUses: () => [] },
                     resolved: { account: { service, accountId }, ...(withoutPool ? {} : { group: { groupId: 'two-keys', generation: usedGeneration } }), credentialRevision },
                     failure: { class: 'quota', evidence: { httpStatus, limitCategory, quotaScope: 'unknown',
@@ -8460,6 +8464,12 @@ describe('startDaemonSessionControlRuntime', () => {
                         sessionId: 'pool-session', turnId, event: 'task_started' }),
                     stopTurn: async turnId => await controlServerInput.handleConnectedServiceTurnLifecycle?.({
                         sessionId: 'pool-session', turnId, event: 'turn_cancelled' }),
+                    finishLocalCommand: async () => {
+                        const command = { sessionId: 'pool-session', turnId: 'local-command' };
+                        await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...command, event: 'task_started' });
+                        await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...command, event: 'assistant_message_end', terminalStatus: 'completed' });
+                        await new Promise(resolve => setImmediate(resolve));
+                    },
                     finishTurn: async () => {
                         const answered = { sessionId: 'pool-session', turnId: 'answered' };
                         await controlServerInput.handleConnectedServiceTurnLifecycle?.({ ...answered, event: 'task_started' });
@@ -8571,6 +8581,17 @@ describe('startDaemonSessionControlRuntime', () => {
                 expect(await reachReset()).toEqual({ status: 'inactive' });
                 expect(sendSessionMessageMock).toHaveBeenCalledOnce();
             }, false);
+        });
+
+        it('keeps a refusal of a Run apart from the Session that started it', async () => {
+            await withSessionsOnPool('direct', false, async ({ staged, readActive, refuseCurrentAccount, reportFailedTurn }) => {
+                await refuseCurrentAccount(undefined, { fromRun: true });
+                expect(readActive()).toBe('second');
+                // The Session's own turn fails for a reason of its own; none of its requests was refused.
+                expect(await reportFailedTurn()).toMatchObject({ status: 'not_applicable' });
+                expect(sendSessionMessageMock).not.toHaveBeenCalled();
+                expect(readNotices(staged)).toEqual([]);
+            });
         });
 
         it('repeats nothing when a single account pays, without a pool', async () => {
@@ -8706,9 +8727,12 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it('counts the recovery as done once the repeated message is answered', async () => {
-        await withSessionOnPool(false, async ({ refuseCurrentAccount, reportFailedTurn, finishTurn, readRecoveryStatus }) => {
+        await withSessionOnPool(false, async ({ refuseCurrentAccount, reportFailedTurn, finishTurn, finishLocalCommand, readRecoveryStatus }) => {
             await refuseCurrentAccount();
             await reportFailedTurn();
+            expect(readRecoveryStatus()).toBe('resumed_awaiting_proof');
+            // A command the Agent answered by itself says nothing about the next account.
+            await finishLocalCommand();
             expect(readRecoveryStatus()).toBe('resumed_awaiting_proof');
             await finishTurn();
             await vi.waitFor(() => expect(readRecoveryStatus()).toBe('recovered'));
