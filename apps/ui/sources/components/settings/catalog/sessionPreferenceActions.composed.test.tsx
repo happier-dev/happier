@@ -7,7 +7,7 @@ import { renderHook } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse, type Settings } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storage';
@@ -91,14 +91,15 @@ describe('Session preferences through the real Settings Action composition', () 
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui', 'agent'] } } },
             })); });
-            // A mounted UI control holds its value until the Inbox decision settles.
+            // A mounted UI control holds its value while the person answers their own Ask in place.
+            const confirmation = holdNativeConfirmation();
             let pending: ReturnType<ReturnType<typeof probe.getCurrent>['write']> | undefined;
             await act(async () => { pending = probe.getCurrent().write(); });
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
+            expect(account.artifacts.list()).toEqual([]);
             expect(account.settingsWrites).toEqual([]);
             expect(probe.getCurrent().value).toEqual(baseline[preference.key]);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
-            await act(async () => { await pending; });
+            await act(async () => { confirmation.settle(false); await pending; });
             expect(account.persistedSettings[preference.key]).toEqual(baseline[preference.key]);
             expect(account.settingsWrites).toEqual([]);
             await act(async () => { account.replaceSettings(settingsParse({ ...baseline,

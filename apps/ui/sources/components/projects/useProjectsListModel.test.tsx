@@ -787,8 +787,7 @@ it('shows the Forget refusal when the Home reports a link newer than the Project
         await act(async () => { outcome = await model.removeProject(ref); });
         expect(storage.getState().projectAccountRows?.relationships).toEqual([relationship]);
         expect(rows).toEqual(before);
-        // The first write named the graph it had read, so the Home refused it; the fresh read then refused the removal.
-        expect(homes.requestsFor(mutationPath)).toHaveLength(1);
+        expect(homes.requestsFor(mutationPath)).toEqual([]);
         const details = alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
         expect(details?.onPress).toBeTypeOf('function');
         const failure = ActionExecuteFailureSchema.parse(outcome);

@@ -68,7 +68,7 @@ beforeAll(async () => {
 });
 afterAll(() => disposeActionLoader?.());
 
-const boundary = vi.hoisted(() => ({ navigate: vi.fn(), denied: false, confirmDiscard: false, confirmPush: false, rootReadme: false,
+const boundary = vi.hoisted(() => ({ navigate: vi.fn(), denied: false, rootReadme: false,
     manifestPresent: true, scriptsPresent: true,
     alerts: [] as unknown[][],
     pathname: '/', routeParams: {} as Record<string, string | string[] | undefined>, writes: [] as { method: string; params: unknown }[],
@@ -81,10 +81,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
     renderCustomModals: true,
     // Native confirmation is the boundary; SCM policy, lock, transport and store remain real.
-    spies: { confirm: async () => boundary.confirmDiscard || boundary.confirmPush,
+    spies: { confirm: async () => false,
         alert: (...args) => { boundary.alerts.push(args); } },
 }).module);
 
+const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
 const { useWorkspaceScmCommitControls } = await import('@/components/projects/scm/useWorkspaceScmCommitControls');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { ScmChangeRow } = await import('@/components/workspaces/scm/changes/ScmChangeRow');
@@ -213,8 +214,6 @@ beforeEach(async () => {
     // The Action front door lazily loads the ordinary draft host. Bind its
     // module-level router as well as useRouter to this same OS boundary spy.
     vi.spyOn((await import('expo-router')).router, 'push').mockImplementation(boundary.navigate);
-    boundary.confirmDiscard = false;
-    boundary.confirmPush = false;
     boundary.rootReadme = false;
     boundary.manifestPresent = true;
     boundary.scriptsPresent = true;
@@ -273,6 +272,16 @@ async function mount(rootPath = '/repo', id: 'project_changes' | 'project_checko
         } else expect(screen.findHostByTestId('local-changes-footer-open')).not.toBeNull();
     });
     return screen;
+}
+
+/** Press a control whose Action asks first, answer that one Ask, and let what follows settle. */
+async function answerNextAsk(approved: boolean, press: () => Promise<unknown>) {
+    const ask = holdNativeConfirmation();
+    await press();
+    await vi.waitFor(() => expect(ask.presented).toHaveLength(1));
+    expect(boundary.writes).toEqual([]);
+    await act(async () => { ask.settle(approved); });
+    await flushHookEffects({ cycles: 12 });
 }
 
 describe('Project Local Changes', () => {
@@ -370,7 +379,7 @@ describe('Project Local Changes', () => {
         expect(opened).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
         expect(resolveNewSessionDraftRouteScope({ activeScope: storage.getState().profileScope,
             draftServerId: opened.params.draftServerId, draftAccountId: opened.params.draftAccountId,
-            requestedScopeResolution: { kind: 'unknown_home' } })).toEqual(scope);
+            requestedScopeResolution: { kind: 'bound', scope } })).toEqual(scope);
         // Placement and origin are opener context, readable by identity but not kept until authored.
         expect(listNewSessionDraftProjections(scope)).toEqual(draftsBefore);
         expect(readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })).toMatchObject({ selectedMachineId: 'm1', selectedPath: workspaceScope.rootPath,
@@ -480,7 +489,7 @@ describe('Project Local Changes', () => {
             expect(opened).toMatchObject({ pathname: '/new', params: { draftId: expect.any(String) } });
             expect(resolveNewSessionDraftRouteScope({ activeScope: storage.getState().profileScope,
                 draftServerId: opened.params.draftServerId, draftAccountId: opened.params.draftAccountId,
-                requestedScopeResolution: { kind: 'unknown_home' } })).toEqual(scope);
+                requestedScopeResolution: { kind: 'bound', scope } })).toEqual(scope);
             expect(listNewSessionDraftProjections(scope)).toEqual(before);
             const origin = readNewSessionDraftFromRepository({ scope, draftId: opened.params.draftId })?.authoringOrigin;
             expect(origin).toMatchObject({ page: 'overview', purpose: 'session' });
@@ -683,12 +692,9 @@ describe('Project Local Changes', () => {
         expect(screen.findHostByTestId('local-changes-clean')).toBeNull();
         expect(screen.findHostByTestId('local-changes-ahead')).not.toBeNull();
         expect(screen.findAllByType(ScmCommitComposerCard)).toEqual([]);
-        await screen.pressByTestIdAsync('local-changes-push');
-        await flushHookEffects({ cycles: 12 });
+        await answerNextAsk(false, () => screen.pressByTestIdAsync('local-changes-push'));
         expect(boundary.writes).toEqual([]);
-        boundary.confirmPush = true;
-        await screen.pressByTestIdAsync('local-changes-push');
-        await flushHookEffects({ cycles: 12 });
+        await answerNextAsk(true, () => screen.pressByTestIdAsync('local-changes-push'));
         await vi.waitFor(() => expect(boundary.writes, screen.getTextContent()).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_REMOTE_PUSH}`,
             params: expect.objectContaining({ cwd: '/repo', remote: 'origin', branch: 'main' }) })]));
         expect(screen.findHostByTestId('local-changes-ahead')).toBeNull();
@@ -836,12 +842,10 @@ describe('Project Local Changes', () => {
         storage.getState().applySettingsLocal({ experiments: true, featureToggles: { 'scm.writeOperations': true }, scmCommitStrategy: 'git_staging' });
         const screen = await mount('/repo', 'project_changes', { tall: true });
         await act(async () => screen.findByTestId('scm-change-row-container:src_a.ts')?.props.onFocus?.());
-        await act(async () => screen.findAllByType(ScmChangeOverflowMenu)[0].props.onDiscard());
-        await flushHookEffects({ cycles: 12 });
+        const discard = () => act(async () => { screen.findAllByType(ScmChangeOverflowMenu)[0].props.onDiscard(); });
+        await answerNextAsk(false, discard);
         expect(boundary.writes).toEqual([]);
-        boundary.confirmDiscard = true;
-        await act(async () => screen.findAllByType(ScmChangeOverflowMenu)[0].props.onDiscard());
-        await flushHookEffects({ cycles: 12 });
+        await answerNextAsk(true, discard);
         await vi.waitFor(() => expect(boundary.writes, screen.getTextContent()).toEqual([expect.objectContaining({ method: `m1:${RPC_METHODS.SCM_CHANGE_DISCARD}`,
             params: expect.objectContaining({ cwd: '/repo', entries: [{ path: 'src/a.ts', kind: 'modified' }] }) })]));
         expect(screen.findAllByType(ScmChangeRow).map(row => row.props.file.fullPath)).toEqual(['src/b.ts']);
@@ -1028,18 +1032,23 @@ describe('Project Local Changes', () => {
     it.each(['/repo', '/repo/feature'])('retains the selected checkout and file when promoting %s to Changes', async rootPath => {
         const accountScope = storage.getState().profileScope;
         if (!accountScope) throw new Error('Connected fixture has no Account scope');
+        // A worktree on the board is a checkout of its own, so its links open that checkout at its root.
+        const checkout = { id: rootPath === '/repo' ? 'wr_1' : 'wr_feature', serverId: runtime.serverId, machineId: 'm1', rootPath, projectKey: 'project', createdAtMs: 1 };
         storage.getState().activateProjectAccountRowsScope(accountScope);
         storage.getState().applyProjectAccountRowsForScope(accountScope, { scope: accountScope, status: 'ready', coverage: 'complete',
-            workspaceRefs: [{ id: 'wr_1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', createdAtMs: 1 }],
+            workspaceRefs: [{ id: 'wr_1', serverId: runtime.serverId, machineId: 'm1', rootPath: '/repo', projectKey: 'project', createdAtMs: 1 },
+                ...(rootPath === '/repo' ? [] : [checkout])],
             relationships: [], organizations: [], revisionsByPhysicalKey: {} });
         currentSnapshot = ScmWorkingSnapshotSchema.parse({ ...snapshot(['src/feature.ts']), repo: {
             ...snapshot([]).repo, rootPath, worktrees: [{ id: 'feature-checkout', path: '/repo/feature', branch: 'feature', isCurrent: rootPath !== '/repo' }],
         } });
-        const screen = await mount(rootPath, 'project_changes', { tall: true });
+        const screen = await mount(rootPath, 'project_changes', { tall: true, checkout });
         const row = screen.findByType(ScmChangeRow);
         await act(async () => row.props.onPress());
-        const query = Object.fromEntries(new URL(boundary.navigate.mock.calls.at(-1)?.[0], 'https://app.test').searchParams);
-        expect(query).toMatchObject({ serverId: runtime.serverId, worktreeId: rootPath === '/repo' ? '@root' : 'feature-checkout' });
+        const url = new URL(boundary.navigate.mock.calls.at(-1)?.[0], 'https://app.test');
+        expect(url.pathname).toBe(`/projects/${checkout.id}/changes`);
+        const query = Object.fromEntries(url.searchParams);
+        expect(query).toMatchObject({ serverId: runtime.serverId, worktreeId: '@root' });
         expect(query).not.toHaveProperty('initialFile');
         expect(readActiveReviewFile(activeReviewFileKeyForWorkspace({ serverId: runtime.serverId, machineId: 'm1', rootPath })).focusRequest)
             .toMatchObject({ path: 'src/feature.ts', comparison: { kind: 'workingTree' } });

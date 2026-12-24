@@ -27,6 +27,7 @@ import { useOnboardingWizardController } from '@/components/onboarding/surfaces/
 import { useAuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
 import { useAccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDecisionPanel';
+import { UNAUTH_BACK_TEST_ID } from '@/components/onboarding/unauthShell/stepBack';
 import { WizardModalShell } from '@/components/onboarding/ui/WizardModalShell';
 import { AuthenticatedAccountEntryRouteSurface } from './AuthenticatedAccountEntryRouteSurface';
 import { HomeRecoveryAuthenticationFlow } from '@/components/account/auth/HomeRecoveryAuthenticationFlow';
@@ -49,7 +50,8 @@ vi.mock('expo-router', async () => {
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+const modal = vi.hoisted(() => ({ confirm: vi.fn(async (..._args: unknown[]) => true) }));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: modal }).module);
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 vi.mock('socket.io-client', async importOriginal =>
@@ -78,6 +80,8 @@ afterEach(async () => {
 async function installStorageGlobals() {
     boundary.request.mockReset().mockImplementation(async () => new Response('{}', { status: 404 }));
     navigation.push.mockReset();
+    // A typed key against a Home that calls the Account unencrypted asks the person once.
+    modal.confirm.mockReset().mockResolvedValue(true);
     navigation.params = {};
     browser = await installBrowserRuntimeForTests({ url: 'https://app.happier.dev' });
     setRuntimeFetch((input, init) => {
@@ -113,12 +117,11 @@ it('shows the managed Account-service affordance for a foreign desktop deep link
 
 /** Answers the probe, challenge and auth legs every exact endpoint needs; the directory fixture owns the rest. */
 function answerCommonEndpointRequest(fixture: ReturnType<typeof createDirectoryHttpFixture>, homeAIdentity: Readonly<{ serverUrl: string }>, homeBUrl: string, endpoint: string, path: string): Response | null {
-    const currentness = createPlainAccountEncryptionCurrentnessHttpResponse(path);
-    if (currentness) return currentness;
     if (path === '/health') return json({ status: 'ok' });
     if (path === '/v1/auth/ping') return json({ ok: true });
     if (path === '/v2/account/settings') return json({ content: null, version: 0 });
-    if (path === '/v1/features') {
+    // A Home names the same sign-in methods to a signed-in reader.
+    if (path === '/v1/features' || path === '/v1/features/authenticated') {
         const directory = endpoint === fixture.service.endpointUrl;
         return json({ ...createRootLayoutFeaturesResponse({ capabilities: {
             auth: { keyChallenge: { v2: true }, methods: [{ id: 'key_challenge', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] }] },
@@ -275,7 +278,7 @@ it.each([...( ['directory', 'home'] as const).flatMap(journey => (['success', 'c
         await vi.waitFor(() => expect(screen!.findByTestId(keyAction), screen!.getTextContent()).not.toBeNull());
         if (outcome === 'cancel') {
             if (directoryJourney) await screen.pressByTestIdAsync('authenticated-account-entry-wizard-back');
-            else await screen.pressByTestIdAsync('home-auth-back');
+            else await screen.pressByTestIdAsync(UNAUTH_BACK_TEST_ID);
             expect(order).toEqual(['main-focused']);
         } else {
             await screen.pressByTestIdAsync(keyAction);
@@ -488,7 +491,8 @@ it.each(['route', 'wizard', 'cancel'])('%s retains service-key continuation unti
     }
     await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(homeB.serverUrl, { serverId: fixture.home.homeServerIdentityId })).toEqual({
         token: fixture.token,
-        ...(surface === 'wizard' ? { secret: encodeBase64(fixture.homeRecoverySecret, 'base64url') } : {}),
+        // The key typed for an unencrypted Account is kept as an earlier key: it still opens what 0.2 encrypted.
+        ...(surface === 'wizard' ? { secret: encodeBase64(fixture.homeRecoverySecret, 'base64url') } : { secret: 'A'.repeat(43), custody: 'historical' }),
     }));
     await vi.waitFor(() => expect(onExit).toHaveBeenCalledWith('/', ...(surface === 'wizard' ? [] : [{
         kind: 'home_entered', homeServerIdentityId: fixture.home.homeServerIdentityId, selection: 'explicit',
