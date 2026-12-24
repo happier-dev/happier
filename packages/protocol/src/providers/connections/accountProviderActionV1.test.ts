@@ -169,14 +169,17 @@ describe('shared Provider Account Action producer', () => {
     });
   });
   it.each(['enabled', 'refused', 'unreachable', 'hosted', 'off', 'no_machine'] as const)(
-    'enables a saved local endpoint on the chosen Machine as part of the save (%s)', async scenario => {
+    'settles a saved keyless endpoint on the chosen Machine as part of the save (%s)', async scenario => {
       const row = accountRow();
       const requests: unknown[] = [];
-      const refusal = createProviderErrorV1('provider_authorization_changed', { connectionId: 'pc_local', machineId: 'machine-a' });
+      // A public-looking name can lead to an address that only this Machine's own consent covers.
+      const refusal = createProviderErrorV1(scenario === 'hosted' ? 'provider_not_enabled_on_machine' : 'provider_authorization_changed',
+        { connectionId: 'pc_local', machineId: 'machine-a' });
       const execute = createProviderActionExecuteV1({ assertCurrent() {}, account: row.execute,
         rpc: async ({ request }) => {
           requests.push(request);
-          if (scenario === 'refused') return { status: 'error', error: refusal };
+          if (request.actionId === 'providers.connections.describe') return describeAccountProviderConnectionsV1(row.catalog, []);
+          if (scenario === 'refused' || scenario === 'hosted') return { status: 'error', error: refusal };
           if (scenario === 'unreachable') throw Object.assign(new Error('offline'), { code: 'machine_unavailable', effectAttempted: false });
           const described = describeAccountProviderConnectionsV1(row.catalog, []).connections[0]!;
           return { status: 'success', action: 'setEnabled', connection: { ...described, scope: 'machine', authorized: true,
@@ -191,13 +194,15 @@ describe('shared Provider Account Action producer', () => {
         ...(scenario !== 'no_machine' ? { machineId: 'machine-a' } : {}) }), {});
       expect(outcome).toMatchObject({ ok: true, result: { status: 'success', action: 'createCustom', created: true, connection: {
         connectionId: 'pc_local', grants: { accountEnabled: scenario !== 'off', enabledMachineIds: scenario === 'enabled' ? ['machine-a'] : [] },
-        authorizationError: scenario === 'refused' ? refusal
+        authorizationError: scenario === 'refused' || scenario === 'hosted' ? refusal
           : scenario === 'unreachable' ? { connectionId: 'pc_local', machineId: 'machine-a' } : null,
       } } });
-      // The save stands whatever the Machine answers; an address every Machine reaches needs no Machine.
+      // The save stands whatever the Machine answers; an address every Machine may reach is checked once.
       expect(row.catalog.connections).toHaveLength(1);
       expect(requests).toEqual(['enabled', 'refused', 'unreachable'].includes(scenario) ? [{ actionId: 'providers.connections.enabled.set',
-        input: { action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_local', machineId: 'machine-a' } }] : []);
+        input: { action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_local', machineId: 'machine-a' } }]
+        : scenario === 'hosted' ? (['providers.probe', 'providers.connections.describe'] as const).map(actionId =>
+          ({ actionId, input: { connectionId: 'pc_local', machineId: 'machine-a' } })) : []);
     });
   it('distinguishes pending declarations from a settled empty or failed declaration read', () => {
     const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [ProviderConnectionV1Schema.parse({

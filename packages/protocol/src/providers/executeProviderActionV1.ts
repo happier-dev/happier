@@ -80,7 +80,7 @@ function rpcErrorContext(request: RpcRequest) {
 
 /**
  * What a committed save still owes its chosen Machine, for Actions, Machine RPC and the SDK facade:
- * its own grant for an address only that Machine reaches, otherwise one check of the saved credential.
+ * its own grant for an address only that Machine reaches, otherwise one check of the saved key or keyless address.
  */
 export async function completeSavedProviderConnectionV1(request: ProviderActionRequestV1, saved: unknown, host: Readonly<{
   /** The Machine's own enable, which derives the grant from what it resolves. */
@@ -112,7 +112,9 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
       return { ...output, connection: { ...output.connection, authorizationError: error } };
     }
   }
-  if (!output.connection.credential?.accountBound) return saved;
+  const { credential } = output.connection;
+  // Without a key, an enabled address is still checked: its name may lead where only this Machine's own consent reaches.
+  if (!credential?.accountBound && (credential || !request.input.enable || !output.created)) return saved;
   try {
     const probe = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.probe'].parse(await host.probe({ machineId, connectionId }));
     if (probe.status === 'not_supported') return saved;

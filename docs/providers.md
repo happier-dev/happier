@@ -943,8 +943,9 @@ connection settings. These statuses alone cannot identify a rejected key.
 
 In 0.3 development, a contributed connection’s **Manage plugin** menu action opens the contributing plugin’s existing Store detail page. Its Update/review owns the current-to-proposed version and access changes; opening the link never starts an update. Providers remain plugin contributions, not a separate registry kind or revision-comparison surface. Custom connections and opaque contribution identities have no plugin destination.
 
-In 0.3 development, saving an API-key connection with a selected Machine runs
-the existing Provider probe once. The save remains committed when verification
+In 0.3 development, saving an API-key connection, or a new keyless connection
+with enablement, with a selected Machine runs the existing Provider probe once.
+The save remains committed when verification
 fails, and the Action returns the probe's typed refusal on the connection.
 An answered probe supplies the Machine's published health summary. Without a
 Machine, or when the network cannot verify the key, the connection remains
