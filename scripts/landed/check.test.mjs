@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -25,7 +25,7 @@ test('names new type errors with the commit that made them, and never calls an u
   };
   const unmeasured = 'types of apps/ui: not measured yet';
   const typecheck = 'cat messages; test ! -s messages';
-  write('package.json', JSON.stringify({ private: true, packageManager: JSON.parse(readFileSync(join(source, '../../package.json'), 'utf8')).packageManager }));
+  write('package.json', JSON.stringify({ private: true }));
   for (const [name, dependencies] of [['a', {}], ['b', { a: 'workspace:*' }], ['c', {}]]) {
     write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { typecheck } }));
     write(`packages/${name}/messages`, '');
@@ -33,6 +33,9 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', 'export const value = 1;\n');
   write('packages/b/src/use.ts', "import { value } from '@happier-dev/a/value';\n");
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
+  write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
+  write('.gitignore', 'node_modules\n');
+  execFileSync('pnpm', ['install', '--lockfile-only', '--offline'], { cwd: repo });
   git('init', '-q');
   commit('feat: start', 'ONE');
   const first = types();
@@ -81,6 +84,7 @@ test('reads messages with and without a file, takes the nearest tests first, sho
   const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",
     'apps/ui/sources/a.test.ts': "import { a } from './a'", 'apps/ui/sources/c.test.ts': "import './c'" };
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);
+  assert.match(render({ types: { notRun: ['types: only 7 GB disk free'], at: '2026-01-01T00:00:00Z', seconds: 0 } }, { restart: 'R' }), /types\*\*: not run yet[\s\S]*only 7 GB/u);
   assert.match(render({ tests: { sha: 'a'.repeat(40), at: '2026-01-01T00:00:00Z', seconds: 1, failures: { x: { text: 'x fails', known: false } } } }, { restart: 'R' }), /x fails\n {2}not known whether it was there before/u);
   assert.match(render({ types: { sha: 'a'.repeat(40), at: '2026-01-01T00:00:00Z', seconds: 1, failures: {}, notRun: ['x: no memory'] } }, { restart: 'R' }),
     /types\*\*: NOT COMPLETE[\s\S]*not run: x: no memory/u);

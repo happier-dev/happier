@@ -2,7 +2,8 @@
 // Says soon after landing whether generated files, types or tests broke, and which commit did it.
 //   node scripts/landed/check.mjs --follow DIR       here: repeat rounds on the worker, land generated files, write DIR/LANDED.md
 //   node scripts/landed/check.mjs --step NAME        on the worker, in its own clone: generated | types | tests, result as JSON
-// The worker's address is `git config happier.landedWorker` (ssh arguments), its folder `happier.landedWorkerDir`.
+// The worker's clone keeps its Git data beside it (`git clone --separate-git-dir`): one generator refuses uncommitted
+// inputs in a checkout that has a .git folder. The worker's address is `git config happier.landedWorker` (ssh arguments), its folder `happier.landedWorkerDir`.
 import { spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ const LIMIT = ['MemoryMax=16G', 'MemorySwapMax=0', 'OOMPolicy=continue', 'OOMSco
 const FREE_DISK = 9 * 2 ** 30;
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const LAND_GENERATED = false; // until then the patch is only written beside LANDED.md
+const TYPE_MINUTES = 20; // per round; the packages left over are first in the next one
 const TESTS_PER_ROUND = 300; // so that a round stays near ten minutes; the others wait for the next rounds
 
 /** Runs a shell command and returns its output, also when it fails. */
@@ -84,15 +86,18 @@ export function likelyCommit(file, commits, read = path => readFileSync(join(roo
 // Each returns { failures: Map(key -> { file, text, folder?, from? }), notRun: [text], notes: [text], keep?: failure => boolean, again? }.
 // `again` names what still has to run, with the last revision at which it had run; such failures are searched `from` there.
 
-async function generated({ sha, previous }) {
+/** Installs again only when what decides about dependencies has changed. */
+async function install(state, sha) {
   const inputs = "pnpm-lock.yaml pnpm-workspace.yaml patches ':(glob)**/package.json' package.json";
-  const moved = !previous?.installed || !existsSync(join(root, 'node_modules/.modules.yaml')) || (await sh(`git diff --quiet ${previous.installed} ${sha} -- ${inputs}`)).code !== 0;
-  if (moved) {
-    // The packages' own install scripts refuse outdated generated files, which is what this step repairs.
-    const install = await sh('pnpm install --frozen-lockfile', { env: { HAPPIER_INSTALL_SCOPE: 'none' } });
-    if (install.code !== 0) throw new Error(`pnpm install: ${install.reason}`);
-    needRoom();
-  }
+  if (state.installed && existsSync(join(root, 'node_modules/.modules.yaml')) && (await sh(`git diff --quiet ${state.installed} ${sha} -- ${inputs}`)).code === 0) return;
+  // The packages' own install scripts refuse outdated generated files, which the generated step repairs.
+  const run = await sh('pnpm install --frozen-lockfile', { env: { HAPPIER_INSTALL_SCOPE: 'none' } });
+  if (run.code !== 0) throw new Error(`pnpm install: ${run.reason}`);
+  needRoom();
+  state.installed = sha;
+}
+
+async function generated() {
   const { writeGenerated } = await import('./generated.mjs');
   const { failed, changed } = await writeGenerated({ log: line => console.error(line) });
   const safe = changed.filter(path => !failed.some(({ writes }) => writes.some(start => path.startsWith(start))));
@@ -102,7 +107,7 @@ async function generated({ sha, previous }) {
     patch = git('diff', '--binary', '--no-ext-diff', 'HEAD', '--', ...safe);
     git('reset', '--quiet');
   }
-  return { installed: sha, patch, changed: safe, notRun: [], notes: [`${safe.length} generated files were out of date`],
+  return { patch, changed: safe, notRun: [], notes: [`${safe.length} generated files were out of date`],
     failures: new Map(failed.map(({ name, reason }) => [`${name}: ${reason}`, { file: /(?:apps|packages|scripts)\/[\w./@-]+\.\w+/u.exec(reason)?.[0], text: `generator ${name}: ${reason}` }])) };
 }
 
@@ -121,16 +126,17 @@ export function diagnostics(output, folder) {
   return found;
 }
 
+const FIRST = ['packages/protocol', 'apps/cli', 'apps/server', 'apps/ui'];
+
 /** The packages whose types can differ after a change: the changed ones and all that depend on them. No change list means all. */
 export function packagesToCheck(packages, changed) {
   // These three read each other's sources without naming each other as dependencies.
   const apps = ['apps/cli', 'apps/server', 'apps/ui'];
-  const first = ['packages/protocol', ...apps];
   const everything = !changed || changed.some(path => /^(?:[^/]+\.(?:json|ya?ml)|patches\/.*|scripts\/workspaces\/.*)$/u.test(path));
   const found = new Set(packages.filter(({ folder }) => everything || changed.some(path => path.startsWith(`${folder}/`))));
   for (const one of found) for (const other of packages) if (other.uses.includes(one.name)) found.add(other); // a Set visits what is added on the way
   if (found.size) for (const one of packages) if (apps.includes(one.folder)) found.add(one);
-  const place = ({ folder }) => (first.indexOf(folder) + first.length + 1) % (first.length + 1);
+  const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
   return [...found].sort((a, b) => place(a) - place(b));
 }
 
@@ -141,13 +147,20 @@ async function types({ sha, previous }) {
       uses: Object.keys({ ...manifest.dependencies, ...manifest.devDependencies, ...manifest.peerDependencies, ...manifest.optionalDependencies }) };
   });
   const changed = previous?.sha && lines(git('diff', '--name-only', previous.sha, sha));
-  const due = new Set([...packagesToCheck(packages, changed), ...packages.filter(({ folder }) => folder in (previous?.again ?? {}))].filter(({ checked, folder }) => checked && !NOT_MEASURED.includes(folder)));
+  // The packages' own scripts want these few to be current. They take seconds; the generated step does the rest.
+  const { writeGenerated } = await import('./generated.mjs');
+  if (existsSync(join(root, 'packages/protocol/scripts'))) await writeGenerated({ groups: 2 });
+  const waiting = packages.filter(({ folder }) => folder in (previous?.again ?? {}));
+  const touched = packagesToCheck(packages, changed);
+  const due = new Set([...touched.filter(({ folder }) => FIRST.includes(folder)), ...waiting, ...touched].filter(({ checked, folder }) => checked && !NOT_MEASURED.includes(folder)));
   const failures = new Map();
   const notRun = NOT_MEASURED.map(folder => `types of ${folder}: not measured yet`);
   const again = {};
   const peaks = [];
+  const begun = Date.now();
   for (const { folder } of due) {
     const from = previous?.again && folder in previous.again ? previous.again[folder] : previous?.sha ?? null;
+    if (Date.now() - begun > TYPE_MINUTES * MINUTE) { again[folder] = from; continue; }
     const started = Date.now();
     const run = await sh('pnpm --silent run typecheck', { cwd: join(root, folder), minutes: 90 });
     const found = diagnostics(run.output, folder);
@@ -160,6 +173,8 @@ async function types({ sha, previous }) {
     again[folder] = from;
     notRun.push(`types of ${folder}: ${broken ?? run.reason}`);
   }
+  const left = Object.keys(again).length - (notRun.length - NOT_MEASURED.length);
+  if (left) notRun.push(`types of ${left} packages: they wait for the next round`);
   const ran = new Set([...due].map(({ folder }) => folder).filter(folder => !(folder in again)));
   const folders = new Set(packages.map(({ folder }) => folder));
   const largest = peaks.sort((a, b) => b[0] - a[0])[0];
@@ -264,11 +279,12 @@ async function step(name) {
   if (previous?.sha !== sha || previous.stopped || Object.keys(previous.again ?? {}).length) {
     try {
       needRoom();
+      await install(state, sha);
       const result = await { generated, types, tests }[name]({ sha, previous });
       patch = result.patch ?? '';
       const compared = compare(previous, result, sha, name);
       events = compared.events;
-      entry = { sha, installed: result.installed, again: result.again, ran: result.ran, failures: compared.failures, notRun: result.notRun, notes: result.notes };
+      entry = { sha, again: result.again, ran: result.ran, failures: compared.failures, notRun: result.notRun, notes: result.notes };
     } catch (error) {
       entry = { ...previous, stopped: true, notRun: [`${name}: ${error.message}`] };
     }
@@ -292,12 +308,12 @@ function limited(name) {
 
 export function render(state, { landing, restart }) {
   const out = ['# What has landed on v0.3: generated files, types, tests', ''];
-  for (const name of ['generated', 'types', 'tests']) {
+  for (const name of ['types', 'generated', 'tests']) {
     const entry = state[name];
-    if (!entry) { out.push(`- **${name}**: not run yet`); continue; }
+    if (!entry?.sha) { out.push(`- **${name}**: not run yet`); continue; }
     const count = Object.keys(entry.failures ?? {}).length;
     const verdict = entry.notRun?.length ? `NOT COMPLETE, ${count} failures known` : count ? `${count} failures` : 'green';
-    out.push(`- **${name}**: ${verdict} at ${(entry.sha ?? entry.seen).slice(0, 11)}, ${entry.at.slice(0, 16).replace('T', ' ')} UTC, ${entry.seconds} s${entry.notes ? ` (${entry.notes.join(', ')})` : ''}`);
+    out.push(`- **${name}**: ${verdict} at ${entry.sha.slice(0, 11)}, ${entry.at.slice(0, 16).replace('T', ' ')} UTC, ${entry.seconds} s${entry.notes ? ` (${entry.notes.join(', ')})` : ''}`);
   }
   if (landing) out.push(`- ${landing}`);
   const rows = ['generated', 'types', 'tests'].flatMap(name => Object.values(state[name]?.failures ?? {}));
@@ -328,17 +344,17 @@ async function follow(folder) {
   };
   for (;;) {
     const started = Date.now();
-    for (const name of ['generated', 'types', 'tests']) {
+    for (const name of ['types', 'generated', 'tests']) {
       const now = new Date().toISOString().slice(0, 16);
       try {
         const room = `test $(df -B1 --output=avail . | tail -1) -ge ${FREE_DISK} || { echo "less than ${FREE_DISK / 2 ** 30} GB disk free on the worker" >&2; exit 1; };`;
         const newest = 'git fetch -q --no-tags origin +refs/heads/v0.3:refs/remotes/origin/v0.3 && { test $(git rev-parse HEAD) = $(git rev-parse origin/v0.3) || { git checkout -qf --detach origin/v0.3 && git clean -fdq; }; } &&';
-        const result = await remote(name, `${room} rm -rf ${home}/tmp/*; ${name === 'generated' ? newest : ''}`);
+        const result = await remote(name, `${room} rm -rf ${home}/tmp/*; ${name === 'types' ? newest : ''}`);
         state = result.state;
         if (result.events.length) appendFileSync(join(folder, 'LANDED.log'), result.events.map(event => `${now} ${event}\n`).join(''));
         if (result.patch) landing = land(result, now, folder);
       } catch (error) {
-        state[name] = { failures: {}, seen: '?', ...state[name], at: new Date().toISOString(), seconds: 0, notRun: [error.message] };
+        state[name] = { ...state[name], at: new Date().toISOString(), seconds: 0, notRun: [error.message] };
         publish();
         break;
       }

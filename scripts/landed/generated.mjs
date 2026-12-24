@@ -72,8 +72,8 @@ export const generators = [
 
 const nameOf = ({ name, run }) => name ?? (typeof run === 'function' ? run() : run)[0].split('/').at(-1);
 
-/** Runs every writer. Returns the generated files that changed and the writers that failed. */
-export async function writeGenerated({ log = () => {} } = {}) {
+/** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */
+export async function writeGenerated({ log = () => {}, groups = generators.length } = {}) {
   const failed = [];
   const write = generator => new Promise(done => {
     const started = Date.now();
@@ -92,7 +92,7 @@ export async function writeGenerated({ log = () => {} } = {}) {
       done();
     });
   });
-  for (const group of generators) await Promise.all(group.map(write));
+  for (const group of generators.slice(0, groups)) await Promise.all(group.map(write));
   const owned = generators.flat().flatMap(({ writes }) => writes);
   const changed = git('status', '--porcelain', '--untracked-files=all', '--no-renames', '-z').split('\0').filter(Boolean).map(row => row.slice(3));
   return { failed, changed: changed.filter(path => owned.some(start => path.startsWith(start))) };
