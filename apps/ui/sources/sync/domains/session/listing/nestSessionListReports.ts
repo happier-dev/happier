@@ -149,6 +149,11 @@ export function projectOlderSessionRows(input: Readonly<{
     return groups.size === 0 ? EMPTY_OLDER_SESSION_ROWS : groups;
 }
 
+/** A Session that another Session or its Run started, rather than a person, a trigger or a Workflow. */
+export function isAgentStartedSession(row: Pick<SessionListRenderableSession, 'origin'> | null | undefined): boolean {
+    return row?.origin?.kind === 'session' || row?.origin?.kind === 'execution_run';
+}
+
 /** Only an admitted Agent start makes the origin Session the Run's list parent. */
 export function resolveWorkflowRunParentSessionId(summary: WorkflowRunSummaryV1 | null | undefined): string | null {
     return summary?.startedBy === 'agent' ? summary.origin.originSessionId ?? null : null;
@@ -190,7 +195,10 @@ export function nestSessionListReports(
             } else {
                 const lead = readSessionManagerSessionIdV1(row);
                 const candidate = lead ? byKey.get(sessionKey(item.serverId, lead)) : undefined;
-                if (candidate && candidate !== item) parent = candidate;
+                // The place a person gave an Agent's Session, a pin or a Section of its own, is where it stays.
+                const placed = isAgentStartedSession(row) && (item.groupKind === 'pinned'
+                    || item.groupKind === 'folder' && item.folderId != null && candidate?.type === 'session' && candidate.folderId !== item.folderId);
+                if (candidate && candidate !== item && !placed) parent = candidate;
             }
         } else if (item.groupKind !== 'attention') {
             // Promoted Runs stay visible in Needs you rather than disappearing
@@ -239,9 +247,13 @@ export function nestSessionListReports(
         if (visited.has(item) || orphanSteps.has(item)) return;
         visited.add(item);
         const movedGroup = depth > 0 && groups.get(item) !== groups.get(groupOwner);
-        const parent = item.type === 'session' && (children.get(item)?.length ?? 0) > 0;
+        const reports = children.get(item) ?? [];
+        const parent = item.type === 'session' && reports.length > 0;
+        // What an Agent started for its lead opens on request; a Session a person put there is in sight.
+        const childRows = parent ? reports.flatMap(child => child.type === 'session' ? [resolveSessionRow(child.serverId ?? null, child.sessionId)] : []) : [];
         const defaultCollapsed = parent && item.type === 'session'
-            && resolveSessionRow(item.serverId ?? null, item.sessionId)?.metadata?.bot?.kind === 'bot';
+            && (resolveSessionRow(item.serverId ?? null, item.sessionId)?.metadata?.bot?.kind === 'bot'
+                || childRows.length > 0 && childRows.every(isAgentStartedSession));
         const lead = depth > 0 ? parentByItem.get(item) : undefined;
         const parentNodeId = lead ? buildSessionListIndexNodeId(lead) : undefined;
         const leadRow = item.type === 'session' && lead?.type === 'session'
@@ -281,7 +293,6 @@ export function nestSessionListReports(
                 folderProjectGroupKey: groupOwner.type === 'session' ? groupOwner.folderProjectGroupKey : undefined,
             } : {}),
         });
-        const reports = children.get(item) ?? [];
         reports.forEach((child, index) => emit(child, depth + 1, groupOwner,
             { first: index === 0, last: index === reports.length - 1 }));
     };

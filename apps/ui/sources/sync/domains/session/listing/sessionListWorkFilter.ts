@@ -43,6 +43,8 @@ export type SessionListRowFilterFactsOptions = Readonly<{
     sessionProjectKeyResolver?: WorkspaceRefResolutionContextV1['sessionProjectKeyResolver'];
     storageKind?: 'persisted' | 'direct';
     scopeMatches?: SessionListFilterFactsV1['scopeMatches'];
+    /** The row is read as part of the Session that started it, as a step is of its Run: its own starter is not asked. */
+    followsLead?: boolean;
     underSessionMatches?: boolean;
     audiences?: SessionListFilterFactsV1['audiences'];
     tagIds?: readonly string[];
@@ -155,7 +157,7 @@ export function compileSessionListRowLocalFilter(
         const facts = buildSessionListRowFilterFacts(row, serverId, { ...options,
             includeStatus, includeSource: filter.source !== 'all',
             includeAgent: Boolean(filter.agents && filter.agents.include.length + filter.agents.exclude.length) });
-        return (local.startedBy.length > 0 && (facts.startedBy === undefined || row?.origin?.kind === 'run_step') ? legacyMatch : match)(facts, options.onUnavailable);
+        return (local.startedBy.length > 0 && (facts.startedBy === undefined || row?.origin?.kind === 'run_step' || options.followsLead) ? legacyMatch : match)(facts, options.onUnavailable);
     };
 }
 

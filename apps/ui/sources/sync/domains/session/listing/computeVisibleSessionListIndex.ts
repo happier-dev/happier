@@ -1,5 +1,5 @@
 import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgroundWorkAttention';
-import { nestSessionListReports, resolveWorkflowRunParentSessionId } from './nestSessionListReports';
+import { isAgentStartedSession, nestSessionListReports, resolveWorkflowRunParentSessionId } from './nestSessionListReports';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mergeWorkflowRunGroups, type WorkflowRunGroup } from './mergeWorkflowRunGroups';
 import { ALL_SESSION_LIST_STARTERS_V1, canSessionListFilterIncludeRunsV1, normalizeSessionListFilterV1, type SessionListFilterV1, type SessionListKindV1, SESSION_LIST_KINDS_V1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -17,7 +17,7 @@ import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuc
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import type { ServerSelectionPresentation } from '@/sync/domains/server/selection/serverSelectionTypes';
-import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
+import { isSessionListShortcutOccurrence, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionListIndexEntityId } from '@/sync/domains/sessionList/sessionListIndexIdentity';
 import { projectSessionListIndexGroupRollups,
     type SessionListGroupSubject, type SessionListIndexGroupRollupProjection } from '@/sync/domains/sessionList/sessionListGroupRollups';
@@ -153,6 +153,8 @@ type SessionMembership = Readonly<{
     viewerAccountId: string | undefined;
     tagIds: readonly string[] | undefined;
     match: SessionListFilterMatchV1;
+    /** The lead's key, when only the starter kept this Agent-started row out: it is shown wherever that lead is. */
+    leadKey?: string;
     ordinary: boolean;
     status?: WorkStatusPresentation;
 }>;
@@ -179,6 +181,8 @@ export type SessionListWorkMembershipProjection = Readonly<{
     runs: ReadonlyMap<string, RunMembership>;
     sessionPredicates: ReadonlyMap<string, ReturnType<typeof compileSessionListRowLocalFilter>>;
     runPredicate: ReturnType<typeof compileWorkflowRunSessionListFilter>;
+    /** Rows that stand under a matching lead, each with its lead's key. */
+    followedLeads?: ReadonlyMap<string, string>;
     groupSubjects?: ReadonlyMap<string, SessionListGroupSubject>;
     groupRollups?: SessionListIndexGroupRollupProjection;
     runFactsUnavailable: boolean;
@@ -377,20 +381,24 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
             && old.storageKind === item.storageKind && old.sectionId === sectionId && old.tagIds === tagIds
             && previous?.sessionPredicates.get(serverId) === predicate
             && (!usesProjects || sameProjects) && (!usesStatus || previous?.nowMs === nowMs);
-        const match = !ordinary ? 'miss' : unchanged ? old.match : !params.workFilter && !params.workflowRuns ? 'match' : predicate(row, {
+        const facts: Parameters<typeof predicate>[1] = {
             nowMs, workspaceRefs: params.workspaceRefs, storageKind: sourceKind ?? item.storageKind, viewerAccountId,
             workspaceRefsServerId: params.workspaceRefsServerId,
             sessionProjectKeyResolver,
             workspaceContext,
             tagIds,
             section: sectionId === undefined ? undefined : sectionId === null ? null : { serverId, sectionId },
-        });
+        };
+        const match = !ordinary ? 'miss' : unchanged ? old.match : !params.workFilter && !params.workflowRuns ? 'match' : predicate(row, facts);
+        const leadSessionId = ordinary && !unchanged && match === 'miss' && isAgentStartedSession(row) ? readSessionManagerSessionIdV1(row) : null;
+        const leadKey = unchanged ? old.leadKey : leadSessionId && predicate(row, { ...facts, followsLead: true }) === 'match'
+            ? encodeSessionPairKey(serverId, leadSessionId) : undefined;
         const status = params.includeNeedsYouEverywhere && row && sessionListRowMatchesCorpus(row, params.corpusStorage)
             ? old?.row === row && old.viewerAccountId === viewerAccountId && previous?.nowMs === nowMs && old.status
                 ? old.status : readSessionListRowWorkStatus(row, nowMs).status
             : undefined;
         return unchanged && old.status === status && old.sourceKind === sourceKind ? old
-            : { row, storageKind: item.storageKind, sourceKind, sectionId, tagIds, viewerAccountId, match, ordinary, status };
+            : { row, storageKind: item.storageKind, sourceKind, sectionId, tagIds, viewerAccountId, match, ordinary, status, ...(leadKey ? { leadKey } : {}) };
     };
 
     const buildPredicate = (serverId: string): ReturnType<typeof compileSessionListRowLocalFilter> => {
@@ -533,6 +541,32 @@ function projectWorkMembership(params: ComputeVisibleSessionListIndexParams): Se
         workspaceRefsServerId: params.workspaceRefsServerId, projectKeyResolver: sessionProjectKeyResolver, nowMs,
         querySectionIdsByServerId: params.querySectionIdsByServerId, workflowRunUnderSessionId: params.workflowRunUnderSessionId,
         sessions, runs, sessionPredicates, runPredicate, runFactsUnavailable };
+}
+
+/** The members a matching lead brings along: each row whose leads, followed upwards, end at a Session the filter matched. */
+function projectFollowedLeads(membership: SessionListWorkMembershipProjection, storageFilter?: SessionListStorageFilter): ReadonlyMap<string, string> {
+    const followed = new Map<string, string>();
+    if (!membership.filter.show.includes('sessions')) return followed;
+    const rejected = new Set<string>();
+    for (const [start, first] of membership.sessions) {
+        if (first.leadKey === undefined) continue;
+        const path: string[] = [];
+        let key = start;
+        let entry: SessionMembership | undefined = first;
+        while (entry?.leadKey !== undefined && !followed.has(key) && !rejected.has(key) && !path.includes(key)
+            && matchesSessionListStorageFilter(entry, storageFilter)) {
+            path.push(key);
+            key = entry.leadKey;
+            entry = membership.sessions.get(key);
+        }
+        const shown = followed.has(key) || entry?.ordinary === true && sessionListItemMatchesWorkFilter(entry, membership.filter)
+            && matchesSessionListStorageFilter(entry, storageFilter);
+        for (const member of path) {
+            if (shown) followed.set(member, membership.sessions.get(member)!.leadKey!);
+            else rejected.add(member);
+        }
+    }
+    return followed;
 }
 
 function sessionListRowMatchesCorpus(row: SessionListRenderableSession, corpusStorage: ComputeVisibleSessionListIndexParams['corpusStorage']): boolean {
@@ -1586,13 +1620,23 @@ function projectWorkflowRunRows(
     // Only a Run row reads Project titles; a Session-only list never builds them.
     let projectDisplayIndex: ReturnType<typeof buildProjectGroupDisplayIndex> | undefined;
     const projectDisplay = { get: (key: string) => (projectDisplayIndex ??= buildProjectGroupDisplayIndex(params.workspaceRefs ?? [])).get(key) };
+    const followed = membership.followedLeads;
+    const shownKeys = followed?.size ? new Set(visible.flatMap(item => item.type === 'session' && !isSessionListShortcutOccurrence(item)
+        ? [encodeSessionPairKey(item.serverId ?? '', item.sessionId)] : [])) : undefined;
+    // A lead another choice hid (inactive, archived) hides who works for it.
+    const standsUnderShownLead = (member: string): boolean => {
+        if (!shownKeys || !followed?.has(member)) return false;
+        for (let lead = followed.get(member); lead !== undefined; lead = followed.get(lead)) if (!shownKeys.has(lead)) return false;
+        return true;
+    };
     const sessionItems = visible.filter((item) => {
         if (item.type !== 'session') return item.type === 'header';
-        const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
+        const pairKey = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
+        const entry = membership.sessions.get(pairKey);
         if (!matchesSessionListStorageFilter(entry, storageFilter)) return false;
         const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
         return Boolean(key && params.supplementalNeedsYouSessionKeys?.has(key))
-            || sessionListItemMatchesWorkFilter(entry, filter);
+            || sessionListItemMatchesWorkFilter(entry, filter) || standsUnderShownLead(pairKey);
     });
     const summaryByKey = new Map(runs.map((run) => [encodeSessionPairKey(run.serverId, run.summary.id), run.summary]));
     const runGroups = new Map<string, WorkflowRunGroup>();
@@ -1788,12 +1832,14 @@ function admitSupplementalAttention(params: ComputeVisibleSessionListIndexParams
     const sourceKeys = new Set<string>();
     for (const item of params.source ?? []) {
         if (item.type !== 'session') continue;
-        const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
+        const pairKey = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
+        const entry = membership.sessions.get(pairKey);
         if (!entry?.row || !matchesSessionListStorageFilter(entry, params.storageFilter)) continue;
         const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
         if (!key) continue;
         sourceKeys.add(key);
         if (params.discoverAvailableKinds ? entry.match === 'match' : sessionListItemMatchesWorkFilter(entry, params.workFilter)) ordinaryKeys.add(key);
+        else if (membership.followedLeads?.has(pairKey)) ordinaryKeys.add(key);
     }
     const supplementalKeys = new Set<string>();
     for (const key of params.supplementalNeedsYouSessionKeys ?? []) {
@@ -1975,7 +2021,7 @@ function areWorkStatusPresentationsEqual(
 function isSameSessionMembershipEntry(left: SessionMembership | undefined, right: SessionMembership | undefined): boolean {
     if (left === right) return true;
     if (!left || !right) return false;
-    return left.match === right.match && left.sourceKind === right.sourceKind && left.ordinary === right.ordinary
+    return left.match === right.match && left.leadKey === right.leadKey && left.sourceKind === right.sourceKind && left.ordinary === right.ordinary
         && left.storageKind === right.storageKind
         && areWorkStatusPresentationsEqual(left.status, right.status);
 }
@@ -2087,7 +2133,8 @@ function computeVisibleSessionListProjectionScoped(
     }
     let membership = projectWorkMembership(params);
     const conditionValueCountProjection = projectSessionListConditionValueCounts(params, membership);
-    membership = { ...membership, conditionValueCountProjection };
+    const followedLeads = projectFollowedLeads(membership, params.storageFilter);
+    membership = { ...membership, conditionValueCountProjection, followedLeads };
     let attentionFactsUnavailable = false;
     const liveSupplementKeys = params.includeNeedsYouEverywhere ? new Set<string>() : undefined;
     if (params.includeNeedsYouEverywhere && membership.filter.show.includes('sessions')) {
@@ -2101,10 +2148,11 @@ function computeVisibleSessionListProjectionScoped(
             const key = normalizeSessionListKeyParts(item.serverId, item.sessionId, item.keyParts).sessionKey;
             if (!key || seen.has(key)) continue;
             seen.add(key);
-            const entry = membership.sessions.get(encodeSessionPairKey(item.serverId ?? '', item.sessionId));
+            const pairKey = encodeSessionPairKey(item.serverId ?? '', item.sessionId);
+            const entry = membership.sessions.get(pairKey);
             const attention = entry?.status?.attentionType;
             const needsYou = Boolean(attention && inboxItemViewV1(attention) === 'needs_you');
-            if (!entry?.row || entry.match === 'match' || (!needsYou && !retained?.has(key))
+            if (!entry?.row || entry.match === 'match' || followedLeads.has(pairKey) || (!needsYou && !retained?.has(key))
                 || !sessionListRowMatchesCorpus(entry.row, params.corpusStorage)
                 || !matchesSessionListStorageFilter(entry, params.storageFilter)
                 || !matchesSessionListStorageFilter(entry, membership.filter.source)) continue;
