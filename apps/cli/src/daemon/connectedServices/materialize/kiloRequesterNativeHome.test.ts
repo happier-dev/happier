@@ -36,7 +36,7 @@ it('starts Kilo Local with the requester credential and reopens without the cust
     const admitted = await resolveScopedSessionCredentialRefusal({
         agentId, registry: runtime.registry, connectedServices: undefined,
         environmentVariables: profileEnvironmentVariables,
-        grantedSecrets: undefined, sessionCredentialGrants: false,
+        suppliedProvider: false, grantedSecrets: undefined, sessionCredentialGrants: false, teamCredentialBindings: undefined,
     });
     expect(admitted, JSON.stringify(activation)).toBeNull();
     const processEnv = {
