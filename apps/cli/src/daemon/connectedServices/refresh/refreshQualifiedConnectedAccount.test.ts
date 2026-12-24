@@ -1,3 +1,4 @@
+import '@/testkit/http/vendorNetworkGuard';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -14,6 +15,8 @@ import {
 } from '@happier-dev/protocol';
 
 import type { StoredCredentials } from '@/persistence';
+import type { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { createAdmittedPluginRuntimeFixture, retireAdmittedPluginRuntimeRegistry } from '@/plugins/testkit/admittedRuntime';
 
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
@@ -21,10 +24,11 @@ import { requireConnectedAccountCryptoMaterial, resolveConnectedAccountCryptoMat
 import { refreshQualifiedConnectedAccount } from './refreshQualifiedConnectedAccount';
 import { revokeQualifiedConnectedAccount } from '../revokeQualifiedConnectedAccount';
 
-// Genuine HTTP boundary: Node's runtime uses the package's Undici fetch.
-vi.mock('undici', async importOriginal => {
-  const runtime = await importOriginal<typeof import('undici')>();
-  return { ...runtime, fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args) };
+// Home admits an E2EE credential write against the Account's current encryption identity.
+const accountHome = vi.hoisted(() => ({ answer: vi.fn<() => unknown>() }));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), accountHome.answer);
 });
 
 const service = Object.freeze({
@@ -67,6 +71,7 @@ async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' =
       secret: new Uint8Array(32).fill(5),
     },
   };
+  accountHome.answer.mockImplementation(async () => (await createAccountEncryptionCurrentnessRequestFixture(credentials)()).data);
   const contentMode = accountMode === 'plain' ? { accountMode: 'plain' as const } : {
     accountMode: 'e2ee' as const,
     material: requireConnectedAccountCryptoMaterial(credentials, resolveConnectedAccountCryptoMaterial(credentials)),
@@ -105,7 +110,7 @@ async function createHarness(idToken = 'id-old', accountMode: 'plain' | 'e2ee' =
     },
   });
   const getAccountEncryptionMode = vi.fn(async () => accountMode);
-  const mutateCredentialHealth = vi.fn(async () => ({
+  const mutateCredentialHealth = vi.fn(async (_input: Parameters<typeof mutateQualifiedConnectedAccountCredentialHealthV4>[0]) => ({
     success: true as const, credentialRevision, configurationRevision,
   }));
   let currentCredential = credentialSnapshot;
@@ -323,6 +328,23 @@ describe('refreshQualifiedConnectedAccount', () => {
     expect(harness.mutateCredential).not.toHaveBeenCalled();
   });
 
+  // The vendor's exchange consumes a single-use token, so a computer that cannot store the replacement must not start one.
+  it('keeps the current token when the Account encryption identity moved on from this computer', async () => {
+    const harness = await createHarness('id-old', 'e2ee');
+    const { data } = await createAccountEncryptionCurrentnessRequestFixture({ ...harness.credentials,
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(6) } })();
+    accountHome.answer.mockResolvedValue(data);
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600 })));
+    await expect(refreshQualifiedConnectedAccount({
+      account, token: harness.credentials.token, ownerId: 'machine-1:runtime-1',
+      leaseMs: 60_000, operationId: 'refresh-after-identity-rotation', expectedCredential: harness.credentialSnapshot,
+      resolveV4Support: () => 'advertised', establishedRuntimeOwner: harness.owner,
+      acquireRefreshLease: harness.acquireRefreshLease, mutateCredential: harness.mutateCredential,
+    })).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
+    expect(fetch).not.toHaveBeenCalled();
+    expect(harness.mutateCredential).not.toHaveBeenCalled();
+  });
+
   it.each(['not_attempted', 'unknown', 'confirmed'] as const)(
     'identifies a successful provider exchange when credential persistence is %s', async (persistenceOutcome) => {
       // Entropy is a genuine system boundary. Fail while sealing the E2EE
@@ -357,7 +379,8 @@ describe('refreshQualifiedConnectedAccount', () => {
       // A rotated token must never cause a second OAuth exchange on settlement failure.
       expect(fetch).toHaveBeenCalledOnce();
       expect(harness.mutateCredential).toHaveBeenCalledTimes(persistenceOutcome === 'not_attempted' ? 0 : 1);
-      expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
+      // The export declaration travels on the same write; no health may be reported for this outcome.
+      expect(harness.mutateCredentialHealth.mock.calls.filter(([{ patch }]) => !patch.exportProjection)).toEqual([]);
     },
   );
 

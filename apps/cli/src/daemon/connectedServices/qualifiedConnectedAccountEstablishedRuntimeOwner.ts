@@ -3,10 +3,9 @@ import { readHttpStatus } from '@/api/client/httpStatusError';
 import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/utils/logger';
-import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { createConnectedAccountEstablishedRuntimeOwner, readQualifiedConnectedAccountCredentialMaterial as readCredentialMaterial, type ConnectedAccountEstablishedRuntimeRegistry, type QualifiedConnectedAccountEstablishedRuntimeOwner as PortableEstablishedRuntimeOwner, type QualifiedConnectedAccountScheduledReceipt as PortableScheduledReceipt, type QualifiedConnectedAccountMaterialSnapshot, type QualifiedConnectedAccountScheduledOperationOptions, type QualifiedConnectedAccountEstablishedInvocationBasis, type QualifiedConnectedAccountCredentialMutationPreparationInput, type QualifiedConnectedAccountCredentialReplacementPreparation } from '@happier-dev/cli-common/connectedAccounts';
 import { QualifiedConnectedAccountCredentialConflictError, mutateQualifiedConnectedAccountCredentialHealthV4, readQualifiedConnectedAccountConfigurationV4, readQualifiedConnectedAccountCredentialV4 } from '@/api/client/qualifiedConnectedAccountApi';
-import { openConnectedAccountContent, sealConnectedAccountCredentialForWrite } from './accountScopedCryptoMaterial';
+import { admitConnectedAccountContentSeal, openConnectedAccountContent } from './accountScopedCryptoMaterial';
 import type { AccountEncryptionModeReadOptions, ConnectedServiceAccountEncryptionMode } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
 import type { ConnectedAccountDaemonPersistence } from './ConnectedAccountDaemonRuntime';
@@ -109,6 +108,8 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
 
   const serverBaseUrl = resolveServerHttpBaseUrl();
   const randomBytes = params.randomBytes ?? ((length: number) => new Uint8Array(nodeRandomBytes(length)));
+  const admitCredentialSeal = (accountMode: 'plain' | 'e2ee', signal?: AbortSignal) => admitConnectedAccountContentSeal({
+    kind: 'credential', accountMode, credentials: params.credentials, serverBaseUrl, randomBytes, signal });
   return createConnectedAccountEstablishedRuntimeOwner<Quota, TRegistry>({
     ...params,
     readScope: createEstablishedAccountReadScope(params),
@@ -122,9 +123,8 @@ export function createQualifiedConnectedAccountEstablishedRuntimeOwner<TRegistry
     readCredential: input => (params.readCredential ?? readQualifiedConnectedAccountCredentialV4)({ ...input, token: params.credentials.token }),
     readConfiguration: input => (params.readConfiguration ?? readQualifiedConnectedAccountConfigurationV4)({ ...input, token: params.credentials.token }),
     openContent: input => openEnvelope({ ...input, credentials: params.credentials, serverBaseUrl }),
-    sealCredentialContent: (accountMode, payload, signal) => accountMode === 'plain'
-      ? sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', payload, randomBytes })
-      : sealConnectedAccountCredentialForWrite({ credentials: params.credentials, serverBaseUrl, payload, randomBytes, signal }),
+    admitCredentialSeal,
+    sealCredentialContent: async (accountMode, payload, signal) => (await admitCredentialSeal(accountMode, signal))(payload),
     observePhase: observeMaterializationPhase,
   });
 }

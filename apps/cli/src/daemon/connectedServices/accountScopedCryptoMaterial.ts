@@ -25,7 +25,31 @@ export function requireConnectedAccountCryptoMaterial(
   );
 }
 
-/** Seal with the fresh Account mode, write policy and material admitted by Home. */
+/** Asks Home for the fresh Account mode, write policy and material once, then seals with them. */
+export async function admitConnectedAccountContentSeal(input: Readonly<{
+  credentials: StoredCredentials;
+  kind: QualifiedConnectedAccountContentKind;
+  accountMode: 'plain' | 'e2ee';
+  randomBytes: (length: number) => Uint8Array;
+  signal?: AbortSignal;
+  serverBaseUrl?: string;
+}>) {
+  const { credentials, kind, accountMode, randomBytes, signal, serverBaseUrl } = input;
+  if (accountMode === 'plain') {
+    return (payload: unknown) => sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode, payload, randomBytes });
+  }
+  const admitted = await resolveCliAccountContentStorageContext({ credentials, signal, serverBaseUrl });
+  if (admitted.mode !== 'e2ee') throw new Error('connected_account_storage_mode_mismatch');
+  return (payload: unknown) => sealQualifiedConnectedAccountContentEnvelope({
+    kind,
+    accountMode,
+    material: admitted.material,
+    payload,
+    randomBytes,
+    writePolicy: admitted.admittedWritePolicy,
+  });
+}
+
 export async function sealConnectedAccountCredentialForWrite(input: Readonly<{
   credentials: StoredCredentials;
   payload: unknown;
@@ -36,27 +60,9 @@ export async function sealConnectedAccountCredentialForWrite(input: Readonly<{
   return sealConnectedAccountContentForWrite({ ...input, accountMode: 'e2ee', kind: 'credential' });
 }
 
-export async function sealConnectedAccountContentForWrite(input: Readonly<{
-  credentials: StoredCredentials;
-  kind: QualifiedConnectedAccountContentKind;
-  accountMode: 'plain' | 'e2ee';
-  payload: unknown;
-  randomBytes: (length: number) => Uint8Array;
-  signal?: AbortSignal;
-  serverBaseUrl?: string;
-}>) {
-  const { credentials, kind, accountMode, randomBytes, payload, signal, serverBaseUrl } = input;
-  if (accountMode === 'plain') return sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode, payload, randomBytes });
-  const admitted = await resolveCliAccountContentStorageContext({ credentials, signal, serverBaseUrl });
-  if (admitted.mode !== 'e2ee') throw new Error('connected_account_storage_mode_mismatch');
-  return sealQualifiedConnectedAccountContentEnvelope({
-    kind,
-    accountMode,
-    material: admitted.material,
-    payload,
-    randomBytes,
-    writePolicy: admitted.admittedWritePolicy,
-  });
+export async function sealConnectedAccountContentForWrite({ payload, ...input }:
+  Parameters<typeof admitConnectedAccountContentSeal>[0] & Readonly<{ payload: unknown }>) {
+  return (await admitConnectedAccountContentSeal(input))(payload);
 }
 
 export async function openConnectedAccountContent(input: Readonly<{
