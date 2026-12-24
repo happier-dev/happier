@@ -3,7 +3,7 @@ import type { ManagedControllerV1, ManagedMachineV1 } from '@happier-dev/protoco
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 
 /** The admission owner identifies local resources; retention decides only their lifetime. */
-export function managedMachineSandboxController(machine: ManagedMachineV1): ManagedControllerV1 | null {
+export function managedMachineSandboxController(machine: Pick<ManagedMachineV1, 'acquisitionMode' | 'controller'>): ManagedControllerV1 | null {
     return machine.acquisitionMode === 'resource-bound' ? machine.controller ?? null : null;
 }
 
