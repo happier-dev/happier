@@ -74,6 +74,27 @@ describe('directory-written Team Group labels after rotation', () => {
         }
     });
 
+    it.each(['e2ee', 'plain'] as const)('refuses an encrypted Directory rename while the only Team member has no key (%s)', async encryptionMode => {
+        const author = await createRotatedE2eeAccount();
+        const keyless = await db.account.create({ data: { encryptionMode,
+            ...(encryptionMode === 'e2ee' ? createSignedAccountContentBinding() : {}) } });
+        const team = await db.team.create({ data: { name: 'Keyless Directory' } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: author.accountId, role: 'owner' },
+            { teamId: team.id, accountId: keyless.id, role: 'member' },
+        ] });
+        const groupId = `keyless-directory-group-${encryptionMode}`;
+        const initial = await inTx(tx => prepareTeamGroupNameForDirectoryInitialWriteInTx({
+            tx, authorAccountId: author.accountId, teamId: team.id, groupId, value: 'Initial label',
+        }));
+        if (initial.kind !== 'ready') throw new Error('Expected the authorized Directory Group label');
+        await db.teamMembership.deleteMany({ where: { teamId: team.id, accountId: author.accountId } });
+        // The new name has no server-readable fallback; it waits for someone who holds the key.
+        expect(await inTx(tx => prepareTeamGroupNameForAutomatedWriteInTx({
+            tx, teamId: team.id, groupId, currentSerialized: initial.serialized, nextValue: 'Provider-only rename',
+        }))).toEqual({ kind: 'recipient_unavailable' });
+    });
+
     it('opens initial and renamed labels with current custody and removes a departed recipient', async () => {
         const author = await createRotatedE2eeAccount({ seed: 56 });
         const member = await createRotatedE2eeAccount({ seed: 57 });
