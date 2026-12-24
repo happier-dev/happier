@@ -10631,6 +10631,11 @@ const enSession = {
       title: 'Message queued',
       body: 'It sends when you resume this session.',
     },
+    // A guest's message in a closed Session only its owner may start. `owner` is null until a name is known.
+    waiting_for_owner: {
+      title: ({ owner }: { owner: string | null }) => owner ? `Waits until ${owner} resumes this session` : 'Waits until its owner resumes this session',
+      body: 'Your message is queued and sends then.',
+    },
     queued_offline: {
       title: ({ machine }: { machine: string }) => `${machine} is offline`,
       body: 'Your message won’t send by itself.',

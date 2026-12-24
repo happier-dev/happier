@@ -22,6 +22,7 @@ import { readManagedWakeAuthorization } from '@/sync/domains/pending/managedWake
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { readSessionPresentationControl, type SessionPresentationRecord } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useServerScopedMachine } from '@/sync/domains/state/storage';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import { createLazyDefaultActionExecutor as createDefaultActionExecutor } from '@/sync/ops/actions/lazyDefaultActionExecutor';
@@ -84,6 +85,7 @@ function ActiveHomeManagedWakeRow(props: Readonly<{
         sessionId: session.id, session, ownerMetadata: metadata,
         machineReachable: reachability.machineReachability === 'unknown' ? null : reachability.machineReachable,
         canWrite,
+        canStart: canStartSession(session),
         pendingMessages: pending.messages,
         managedWakeProjection: wake.projection,
     });

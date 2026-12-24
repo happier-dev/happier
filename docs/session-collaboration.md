@@ -1915,7 +1915,11 @@ the input in the meantime, the same Action reports that it was already delivered
 
 In development source, the Session recovery control offers the existing person
 Resume action for an inactive, natively resumable Session when its Machine is
-reachable and the viewer retains write access, even with no Pending rows. It
+reachable and the viewer may start it, even with no Pending rows. Whether they
+may is decided once by `canStartSession` (`apps/ui/sources/sync/domains/session/control/sessionStartAccess.ts`),
+the App's copy of the Home rule: the Session's owner, wherever it runs, or anyone
+who may send to a cloud Session on the Home. Anybody else is told that the
+message waits until its owner resumes the Session. It
 does not substitute Ask Happier merely because the queue is empty. Rendering
 that action does not clear a person Stop or start work; the explicit click uses
 the ordinary present-user Session resume owner. Higher-priority queue, guard,

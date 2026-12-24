@@ -9632,6 +9632,7 @@ export const zhHans: TranslationStructure = {
             waiting: { title: '等待恢复', body: '守护进程恢复此会话时，你的消息会安全地保留在队列中。' },
             failed: { title: '无法恢复会话', body: '你的消息仍安全地保留在队列中。准备好后请重试。' },
             queued: { title: '消息已加入队列', body: "恢复此会话后消息就会发送。" },
+            waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢复此会话` : '等待所有者恢复此会话', body: '你的消息已在队列中，恢复后就会发送。' },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} 已离线`, body: "消息不会自动发送。" },
             actions: { retry: '重试', resume: '恢复', process_when_online: "上线后发送", chooseAccount: '选择其他账户', keepQueued: '保留在队列中', autoResumeOptions: '自动恢复选项' },
         },

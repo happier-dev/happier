@@ -6,6 +6,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 import { createScmCapabilities, type ScmWorkingSnapshot } from '@happier-dev/protocol/scm';
 import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } from '../sessionPaneRuntimeTestHarness';
@@ -89,6 +90,15 @@ describe('SessionRightPanelGitView (inactive session resume)', () => {
         await act(async () => storage.getState().applyMachines([createMachineFixture({ id: 'm1', storageMode: 'plain', active: false, activeAt: Date.now(), presenceProtocolVersion: 1 })], true, { sourceServerId: runtime.serverId }));
         await screen.pressByTestIdAsync('session-rightpanel-git-paused-action');
         expect(resume).toHaveBeenCalled();
+    });
+
+    it('offers no Resume for a shared Session only its owner can start', async () => {
+        storage.getState().updateSessionProjectScmSnapshot('s1', createSnapshot(), runtime.serverId);
+        await act(async () => storage.getState().applySessions([{ ...storage.getState().sessions.s1!,
+            access: createSessionAccessFixture('edit'), accessLevel: 'edit' }]));
+        const screen = await render(null);
+        expect(screen.findHostByTestId('session-rightpanel-git-paused')).not.toBeNull();
+        expect(screen.findHostByTestId('session-rightpanel-git-paused-action')).toBeNull();
     });
 
     it('says the Machine is offline with Retry, instead of loading without end, when no snapshot can arrive', async () => {

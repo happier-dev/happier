@@ -182,6 +182,7 @@ describe('whole-UI keyed storage subscription locality pass 2 cost contracts', (
                 ownerMetadata: targetSessionBase.metadata,
                 machineReachable: true,
                 canWrite: true,
+                canStart: true,
                 pendingMessages: emptyPending,
                 managedWakeProjection: null,
             });

@@ -5,7 +5,8 @@ export type SessionResumeAction = () => Promise<boolean>;
 const SessionResumeContext = React.createContext<SessionResumeAction | null>(null);
 
 export function SessionResumeProvider(props: {
-    onResumeSession: SessionResumeAction;
+    /** Null for a person who may not start this Session: no pane then offers its Resume. */
+    onResumeSession: SessionResumeAction | null;
     children: React.ReactNode;
 }): React.ReactElement {
     return (

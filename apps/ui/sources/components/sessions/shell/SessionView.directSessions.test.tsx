@@ -2609,7 +2609,7 @@ describe('SessionView (direct sessions)', () => {
     // selection test proves those policies; this case only proves the actual composer binding.
     storageState.sessions.s1 = createSessionFixture({
       ...storageState.sessions.s1,
-      active: false,
+      active: false, accessLevel: undefined, access: createSessionAccessFixture('owner'),
       metadata: writeSessionExplicitStopV1ToMetadata({
         machineId: 'machine-1', host: 'happy-host', path: '/tmp',
         flavor: 'codex', codexSessionId: 'native-session-1',
@@ -2652,7 +2652,7 @@ describe('SessionView (direct sessions)', () => {
     const { setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
     await setServerProfileIdentityForUrl('https://server-route-1', 'srv_resume_original_home');
     storageState.sessions.s1 = createSessionFixture({
-      ...storageState.sessions.s1, active: false,
+      ...storageState.sessions.s1, active: false, accessLevel: undefined, access: createSessionAccessFixture('owner'),
       metadata: writeSessionExplicitStopV1ToMetadata({
         machineId: 'machine-1', host: 'happy-host', path: '/tmp',
         flavor: 'codex', codexSessionId: 'native-session-1',

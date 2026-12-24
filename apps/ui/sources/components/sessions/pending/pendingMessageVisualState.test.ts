@@ -627,6 +627,16 @@ describe('pending delivery actions', () => {
         expect(canUseDirectPendingDeliveryActions(pendingMessage({ pendingDeliveryStatus: 'server_delivering' }))).toBe(false);
     });
 
+    it('offers no Send now on a closed Session this person cannot start, only the message the owner’s start delivers', () => {
+        const queued = pendingMessage({ pendingDeliveryStatus: 'server_queued' });
+        const session = { active: false, metadata: null };
+        const guest = { ...session, access: createSessionAccessFixture('edit') };
+        expect(canUseDirectPendingDeliveryActions(queued, undefined, guest)).toBe(false);
+        expect(canUseDirectPendingDeliveryActions(queued, undefined, { ...guest, active: true })).toBe(true);
+        expect(canUseDirectPendingDeliveryActions(queued, undefined, { ...guest, runtimePlacement: { kind: 'home' } })).toBe(true);
+        expect(canUseDirectPendingDeliveryActions(queued, undefined, { ...session, access: createSessionAccessFixture('owner') })).toBe(true);
+    });
+
     it('waits for the queue before the start-failure step is chosen, so a cold load never flips its words', () => {
         expect(readQueuedInputDeliverable([pendingMessage()], undefined, false)).toBeNull();
         expect(readQueuedInputDeliverable([pendingMessage({ pendingDecryption: { kind: 'loading' } })], undefined, true)).toBeNull();

@@ -20,6 +20,7 @@ import { getInactiveSessionUiState } from '@/components/sessions/model/inactiveS
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionCheckoutReachability } from '@/components/sessions/model/useSessionCheckoutReachability';
 import { CheckoutUnreachableState } from '@/components/workspaces/reachability/checkoutReachability';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { useSessionResumeAction } from '@/components/sessions/model/SessionResumeContext';
 import { emitSessionResumeRequest } from '@/components/sessions/model/sessionResumeRequests';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -235,7 +236,8 @@ export const SessionRightPanelGitView = React.memo((props: SessionRightPanelGitV
     });
     const startingLabel = inactiveUi.inactiveStatusTextKey === 'newSession.startingSession'
         ? t(inactiveUi.inactiveStatusTextKey) : undefined;
-    const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined : resumeSession ?? requestSessionResume;
+    const resumeGitSession = inactiveUi.resumeBlockedWhileStarting ? undefined
+        : resumeSession ?? (session && canStartSession(session) ? requestSessionResume : undefined);
     const checkoutReachability = useSessionCheckoutReachability(props.sessionId, props.serverId);
     const { blocked: branchWritesBlocked, sessionPaused } = useSessionBranchWritesBlocked(props.sessionId, props.serverId);
     const maxIntervalMs = SCM_VISIBLE_FILES_REFRESH_MAX_INTERVAL_MS;

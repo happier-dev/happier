@@ -4,6 +4,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { t } from '@/text';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -45,7 +46,7 @@ const queued = { id: 'wake-message', localId: 'wake-message', messageRole: 'user
     pendingDeliveryStatus: 'server_queued', deliveryStatus: 'queued', createdAt: 200, updatedAt: 200,
     text: 'Run the tests', displayText: 'Run the tests' } as unknown as PendingMessage;
 const session = createSessionFixture({ id: 's1', serverId: 'home-a', active: false, activeAt: 5,
-    access: { level: 'edit', capabilities: { submitAgentInput: true } } as never,
+    access: createSessionAccessFixture('owner'),
     pendingActivationAuthorization: { status: 'failed', requestId: 'wake-message', requestedAt: 200,
         failureCode: 'runtime_start_failed', managedWakeTargetV1: target } as never });
 

@@ -53,4 +53,13 @@ describe('pendingActivationLineCopy', () => {
       );
     },
   );
+
+  it('names the owner a guest’s message waits for, and says so plainly without a name', () => {
+    expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac', null, undefined, 'Alice Martin').text).toBe(
+      'Waits until Alice Martin resumes this session',
+    );
+    expect(pendingActivationLineCopy('waiting_for_owner', 'Studio Mac').text).toBe(
+      'Waits until its owner resumes this session',
+    );
+  });
 });

@@ -168,4 +168,34 @@ describe('resolvePendingActivationBanner', () => {
             })).toMatchObject({ managedWakeProjection: { kind }, primaryAction: null });
         }
     });
+
+    describe('for a person who may write but not start the Session', () => {
+        const guest = { authorization: null, activeAt: 100, active: false, machineReachable: true, canWrite: true,
+            canStart: false, pendingMessages: rows };
+
+        it('says the message waits for the owner and offers no start, whether the computer is on or off', () => {
+            for (const machineReachable of [true, false, null]) for (const authorization of [null, failed]) {
+                expect(resolvePendingActivationBanner({ ...guest, machineReachable, authorization })).toEqual({
+                    kind: 'waiting_for_owner', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings' });
+            }
+        });
+
+        it('says what really happens once a start is on its way', () => {
+            expect(resolvePendingActivationBanner({ ...guest, authorization: waiting })).toMatchObject({ kind: 'waiting', primaryAction: null });
+            expect(resolvePendingActivationBanner({ ...guest, resumingAt: 300 })).toBeNull();
+            expect(resolvePendingActivationBanner({ ...guest, active: true })).toBeNull();
+            expect(resolvePendingActivationBanner({ ...guest, active: true, machineReachable: false }))
+                .toMatchObject({ kind: 'queued_offline', primaryAction: null });
+        });
+
+        it('leaves a cloud computer the message wakes to its own stages, without Retry or Resume', () => {
+            const projection = { inputCustody: 'queued' as const, canWithdraw: true, canRequestWake: false };
+            expect(resolvePendingActivationBanner({ ...guest, authorization: waiting, managedWakeProjection: {
+                ...projection, kind: 'waiting', canRetryAgentStart: false, canResumeRuntime: true },
+            })).toMatchObject({ kind: 'waiting', managedWakeProjection: { kind: 'waiting' }, primaryAction: null });
+            expect(resolvePendingActivationBanner({ ...guest, authorization: failed, managedWakeProjection: {
+                ...projection, kind: 'agentStartFailed', canRetryAgentStart: true, canResumeRuntime: false },
+            })).toMatchObject({ kind: 'failed', primaryAction: null });
+        });
+    });
 });

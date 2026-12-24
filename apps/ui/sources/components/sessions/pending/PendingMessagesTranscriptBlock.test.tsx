@@ -910,7 +910,7 @@ describe('PendingMessagesTranscriptBlock', () => {
         });
 
         it('reads as queued again once the Session no longer carries the withdrawal', async () => {
-            sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('edit'),
+            sessionValue = { active: false, presence: 'offline', thinking: false, access: createSessionAccessFixture('owner'),
                 metadata: { path: '/repo' } };
             const screen = await renderQueued();
             expect(screen.getTextContent()).not.toContain(t('session.pendingMessages.deliveryStatus.held'));

@@ -50,6 +50,8 @@ import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/session
 import { useOpenSessionAgents } from '@/components/sessions/agents/navigation/useOpenSessionAgents';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
+import { useProjectDashboardOwner } from '@/components/projects/overview/useProjectDashboardOwner';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import type { SessionInstrumentStripQuota } from "@/components/sessions/agentInput/instrumentStrip";
 import type { AgentInputExtraActionChip, AgentInputStatusBadge, AgentInputStatusBadgeLabelSegment } from "@/components/sessions/agentInput/agentInputContracts";
@@ -1654,6 +1656,11 @@ export function useSessionComposerController({
     // `session.model.set` on its own (Change model without Send). The server rechecks the exact Action.
     const canSelectModel = hasWriteAccess
         || (!session.historicalContentReadOnly && embedded?.modelSelectionGranted === true && embedded.modelPicker === true);
+    // Send keeps its composer, but Resume is offered only to a person who may start this Session; an embed
+    // window spends its own grant.
+    const canOpenSession = isEmbedWindowContext()
+        ? hasWriteAccess && sync.canExecuteEmbedSessionAction(sessionId, 'session.open')
+        : canStartSession(session);
     const sessionMachineRecord = useServerScopedMachine(sessionRouteServerId, typeof machineId === 'string' ? machineId : '');
     const creationManagedRef = sessionManagedCreation && !sessionManagedCreation.ready ? sessionMachineRecord?.managedMachineRef : null;
     const creationMarkHomes = React.useMemo(() => creationManagedRef && sessionRouteServerId ? [sessionRouteServerId] : [],
@@ -1681,11 +1688,14 @@ export function useSessionComposerController({
     const { presentation: pendingActivationPresentation, deliveryFailure: sessionDeliveryFailure, autoResumeAdmission } = useSessionPendingActivationPresentation({
         sessionId, session, ownerMetadata,
         machineReachable: machineReachability === 'unknown' ? null : isMachineReachable,
-        canWrite: hasWriteAccess, pendingMessages,
+        canWrite: hasWriteAccess, canStart: canOpenSession, pendingMessages,
         managedWakeProjection: managedWakePresentation.projection,
         suppressed: isComposerSending,
         machineAccessRemoved: sessionMachineAccessRemoved,
     });
+    const waitingForOwner = useProjectDashboardOwner(sessionRouteServerId ?? '',
+        pendingActivationPresentation?.kind === 'waiting_for_owner' ? session.ownerAccountId ?? null : null);
+    const waitingForOwnerName = waitingForOwner?.named ? waitingForOwner.displayName : null;
     const [pendingActivationActionBusy, setPendingActivationActionBusy] = React.useState(false);
     const goalControlMachineId = controlMachineTarget?.machineId ?? machineId;
     const goalControlMachineRecord = useMachine(typeof goalControlMachineId === 'string' ? goalControlMachineId : '');
@@ -3275,8 +3285,6 @@ export function useSessionComposerController({
         && hasWriteAccess
         && (isEmbedWindowContext() ? sync.canExecuteEmbedSessionAction(sessionId, 'session.message.send')
             : !isSessionAccessOwner(session.access, session.accessLevel)));
-    // Send keeps its composer, but an explicit Resume spends Open authority.
-    const canOpenSession = !isEmbedWindowContext() || sync.canExecuteEmbedSessionAction(sessionId, 'session.open');
     const isResuming = sessionStatus.state === 'resuming';
     const sessionSubmitPort = React.useMemo(() => createSyncBackedSubmitPort(sync), []);
     const readLatestSessionForSubmit = React.useCallback(() => {
@@ -6162,7 +6170,7 @@ export function useSessionComposerController({
                 ? presentation.primaryAction
                 : presentation.secondaryAction && presentation.row?.localId ? 'keep_queued' : null;
             // Offline kinds name the Machine the message waits for.
-            const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.primaryAction, presentation.holdCause);
+            const copy = pendingActivationLineCopy(presentation.kind, pendingQueueMachineName, presentation.primaryAction, presentation.holdCause, waitingForOwnerName);
             return {
                 text: presentation.titleKey ? t(presentation.titleKey) : copy.text,
                 detail: presentation.holdReason === 'managed_power_required'
@@ -6172,7 +6180,7 @@ export function useSessionComposerController({
                 color: presentation.kind === 'failed' || presentation.holdReason === 'managed_power_required'
                     ? theme.colors.state.attention.textForeground : sessionStatus.statusColor,
             };
-        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground]);
+        }, [connectedServicesAuthRecoveryChip, hasWriteAccess, pendingActivationPresentation, pendingQueueMachineName, sessionDeliveryFailure, sessionStartApprovalId, sessionStatus.statusColor, theme.colors.state.attention.textForeground, waitingForOwnerName]);
         // An agent exchange paused for the person (lab T1): the held input carries its exact original root.
         const exchangeCheckInRoot = React.useMemo(() => findExchangeCheckInRoot(pendingMessages), [pendingMessages]);
         // The main transcript's queue size, said once on the line instead of a header over the queue.
@@ -6279,7 +6287,7 @@ export function useSessionComposerController({
             inactiveStatusText,
             endedReasonText: inactiveUi.inactiveStatusTextKey === 'session.accessWithdrawn' ? t('session.accessWithdrawn') : null,
             inactiveResumeAvailable: !inactiveUi.resumeBlockedWhileStarting && !isSessionActive && isResumable && isMachineReachable
-                && hasWriteAccess && canOpenSession && !sessionMachineAccessRemoved,
+                && canOpenSession && !sessionMachineAccessRemoved,
             inactiveStop: inactiveUi.inactiveStatusTextKey === 'session.inactiveResumable' ? {
                 session,
                 wakeOnMessageText: t('sessionInfo.inactiveNextMessageCanRestart'),
@@ -6360,10 +6368,11 @@ export function useSessionComposerController({
         const openAskHappier = useAskHappierOpener();
         // It is the status line's own recovery, so it ends that sentence (lab `b-ask E`).
         const askHappierStatusAction = React.useMemo(() => (
-            !embedded && isAskHappierStatusOfferState(sessionStatus.state)
+            // A closed Session only its owner may start is not in trouble: there is nothing to ask about.
+            !embedded && (isSessionActive || canOpenSession) && isAskHappierStatusOfferState(sessionStatus.state)
                 ? { label: t('bots.guide.offer'), onPress: () => { openAskHappier(); } }
                 : null
-        ), [embedded, openAskHappier, sessionStatus.state]);
+        ), [canOpenSession, embedded, isSessionActive, openAskHappier, sessionStatus.state]);
         const askHappierConnectionStatus = React.useMemo(() => (
             connectionStatus && askHappierStatusAction ? { ...connectionStatus, action: askHappierStatusAction } : null
         ), [askHappierStatusAction, connectionStatus]);
@@ -6609,7 +6618,7 @@ export function useSessionComposerController({
                     onCheckNow={() => fireAndForget(handleManagedWakeRecovery('inspect'), { tag: 'SessionView.managedWake.inspect' })}
                     {...(pendingActivationPresentation.primaryAction === 'retry' && pendingActivationPresentation.row
                         ? { onRetry: () => fireAndForget(handleManagedWakeRecovery('retry'), { tag: 'SessionView.managedWake.retry' }) } : {})}
-                    {...(pendingActivationPresentation.managedWakeProjection?.canResumeRuntime && pendingActivationPresentation.row
+                    {...(pendingActivationPresentation.primaryAction === 'resume' && pendingActivationPresentation.row
                         ? { onResume: () => fireAndForget(handleManagedWakeRecovery('resume'), { tag: 'SessionView.managedWake.resume' }) } : {})}
                     {...(pendingActivationPresentation.managedWakeProjection?.canWithdraw && pendingActivationPresentation.row
                         && pendingActivationPresentation.row.pendingDecryption?.kind !== 'loading'
@@ -6625,10 +6634,10 @@ export function useSessionComposerController({
         const managedWakeRow = pendingActivationPresentation?.row ?? null;
         // The banner and transcript consume the same failed-start recovery. Resume owns retrying the start.
         const startFailureRetry = React.useMemo(() => inactiveUi.shouldShowInput && inactiveUi.noticeKind === 'none'
-            && !sessionMachineAccessRemoved && hasWriteAccess && !offersPendingDeliverAndResume(pendingMessages, session)
+            && !sessionMachineAccessRemoved && canOpenSession && !offersPendingDeliverAndResume(pendingMessages, session)
             ? { busy: sessionStatus.state === 'resuming',
                 run: () => fireAndForget(handleResumeSession(), { tag: 'SessionView.startFailure.retry' }) }
-            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, hasWriteAccess,
+            : null, [inactiveUi.shouldShowInput, inactiveUi.noticeKind, sessionMachineAccessRemoved, canOpenSession,
                 pendingMessages, session, sessionStatus.state, handleResumeSession]);
         const managedCreationStatusBadge = React.useMemo<AgentInputStatusBadge | null>(() => {
             if (!sessionManagedCreation || sessionManagedCreation.operation.snapshot.state === 'succeeded') return null;
@@ -7128,13 +7137,13 @@ export function useSessionComposerController({
                             accessibilityLabel: t('session.composerBanners.hideBannerAction'),
                             onPress: agentTransitionOutcomeBanner.toggle,
                         })]}
-                        {...(armedContinuationNotice.recovery === 'resumeSession'
+                        {...(armedContinuationNotice.recovery === 'resumeSession' && canOpenSession
                             ? {
                                 actionTestID: 'session.agentTransitionOutcome.resume',
                                 actionLabel: t('session.agentContinuation.transition.resumeAction'),
                                 actionAccessibilityLabel: t('session.agentContinuation.transition.resumeAction'),
                                 actionBusy: isResuming,
-                                disabled: isResuming || !hasWriteAccess,
+                                disabled: isResuming,
                                 // Delegated, never re-implemented: this is the same
                                 // resume owner every other inactive-session path uses.
                                 onActionPress: handleArmedContinuationResume,
@@ -9330,6 +9339,6 @@ export function useSessionComposerController({
         sessionPresentationApplierRef,
         sessionStatusState: sessionStatus.state,
         openModelPicker: canSelectModel ? openSessionModelPicker : undefined,
-        handleResumeSession
+        handleResumeSession: canOpenSession ? handleResumeSession : null
     } };
 }

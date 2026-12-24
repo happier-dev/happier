@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
+import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScopeLifetime, useFriend, useUser } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
@@ -10,6 +11,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 export type ProjectDashboardOwnerDisplay = Readonly<{
     accountId: string;
     displayName: string;
+    /** False while this device has no name for the Account; `displayName` is then the generic label. */
+    named: boolean;
     imageUrl: string | null;
 }>;
 
@@ -38,6 +41,7 @@ export function useProjectDashboardOwner(serverId: string, ownerAccountId: strin
             viewerProfile,
             viewerAccountId: viewer.accountId,
         });
-        return { accountId: ownerId, displayName: presentation.displayName, imageUrl: presentation.avatar?.imageUrl ?? null };
+        return { accountId: ownerId, displayName: presentation.displayName, named: Boolean(person && (formatAccountDisplayName(person) || person.username)),
+            imageUrl: presentation.avatar?.imageUrl ?? null };
     }, [ownerId, person, viewer, viewerProfile]);
 }

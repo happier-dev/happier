@@ -1,5 +1,6 @@
 import { readSessionExplicitStopRefusal } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { resolveSessionReadStateAction } from '@/sync/domains/session/readState/sessionReadState';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { readSessionListRenderableOwnerMetadataView } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -86,9 +87,8 @@ export function createSessionActionTarget(params: Readonly<{
     const canRetireRunner = session.access?.capabilities.stopSession === true;
     const canStop = canRetireRunner && readSessionExplicitStopRefusal(deleteOwnerMetadata) === null;
     const canArchive = session.access?.capabilities.archiveSession === true && !isArchived && (!isActive || canRetireRunner);
-    const hasWriteAccess = session.access?.capabilities.submitAgentInput === true;
     const canResume = !isActive
-        && hasWriteAccess
+        && canStartSession(session)
         && (
             canResumeSessionWithOptions(ownerMetadata, params.resumeCapabilityOptions)
             || canContinueSessionWithFreshSpawn(ownerMetadata, params.resumeCapabilityOptions)

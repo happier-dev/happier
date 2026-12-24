@@ -1,5 +1,6 @@
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
 import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -665,9 +666,13 @@ export function isAcceptedLocalPendingProjection(message: PendingMessage): boole
 export function canUseDirectPendingDeliveryActions(
     message: PendingMessage,
     visualState = getPendingMessageVisualState(message),
-    session?: Pick<Session, 'active' | 'pendingActivationAuthorization' | 'metadata'> | null,
+    session?: Pick<Session, 'active' | 'pendingActivationAuthorization' | 'metadata'>
+        & Partial<HeldDeliverySession & Pick<Session, 'accessLevel' | 'runtimePlacement'>> | null,
 ): boolean {
     const deliveryState = visualState.kind === 'materializing' ? getPendingMessageVisualState(message) : visualState;
+    // Sending now starts a closed Session; a person who may not start it has only the owner's Resume to wait for.
+    if (session?.access && session.active !== true && !canStartSession(session)
+        && !canDeliverHeldInputByResume(session)) return false;
     return !isManagedPendingInputAwaitingWake(message, session)
         && !isSessionMachineAccessRemoved({ session })
         && !isLaunchOwnedPendingMessage(message)

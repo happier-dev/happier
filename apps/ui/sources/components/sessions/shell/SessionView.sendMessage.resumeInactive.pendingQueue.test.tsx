@@ -2396,6 +2396,33 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('tells a guest whom a message to a closed shared Session waits for, and offers no Resume', async () => {
+        updateSession({ access: createSessionAccessFixture('edit'), accessLevel: 'edit', ownerAccountId: 'alice', ownerMetadataView: null });
+        await act(async () => { storage.getState().applyUsers({ alice: { id: 'alice', firstName: 'Alice', lastName: 'Martin', name: 'Alice Martin',
+            username: 'alice', avatar: null, bio: null, badges: [], status: 'none' } as never }); });
+        const screen = await renderSessionView();
+        try {
+            expect(findAgentInput(screen).props.connectionStatus?.action).toBeUndefined();
+            await publishDurablePendingState(durablePendingRow('queued-row', 'enqueue'));
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting_for_owner.title');
+            expect(queueLine(screen)?.action).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps Resume for a person’s own stopped Session on somebody else’s computer', async () => {
+        updateSession({ access: createSessionAccessFixture('owner') });
+        await act(async () => { storage.getState().applyMachines([createMachineFixture({ id: 'm-target', storageMode: 'plain', active: true,
+            activeAt: Date.now(), access: { custodian: { accountId: 'alice', displayName: 'Alice Martin' }, role: 'use', resourceMode: 'plain',
+                accessState: 'ready', sessionStart: 'scoped' } as never })], true,
+            { sourceServerId: runtime.serverId }); });
+        const screen = await renderSessionView();
+        try {
+            await publishDurablePendingState(durablePendingRow('queued-row', 'enqueue'));
+            expect(queueLine(screen)?.text).toBe('session.pendingActivation.queued.title');
+            expect(queueLine(screen)?.action?.label).toBe('session.pendingActivation.actions.resume');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps the composer mounted when the owner Machine leaves and returns to the settled inventory', async () => {
         setMachineOnline(true);
         const screen = await renderSessionView();

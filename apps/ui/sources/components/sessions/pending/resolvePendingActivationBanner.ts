@@ -5,7 +5,9 @@ import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 import type { ManagedWakeProjection } from '@/sync/domains/pending/managedWakeProjection';
 
 export type PendingActivationBannerPresentation = Readonly<{
-    kind: 'waiting_offline' | 'waiting' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline';
+    kind: 'waiting_offline' | 'waiting' | 'failed' | 'queued' | 'queued_offline' | 'held' | 'held_offline'
+        /** The viewer may write but not start this Session: the message waits until its owner resumes it. */
+        | 'waiting_for_owner';
     row: PendingMessage | null;
     primaryAction: 'retry' | 'resume' | 'process_when_online' | null;
     secondaryAction: 'keep_queued' | null;
@@ -41,6 +43,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
     active: boolean;
     machineReachable: boolean | null;
     canWrite: boolean;
+    /** Whether the viewer may start this Session (`canStartSession`); a writer who may not is offered no start. */
+    canStart?: boolean;
     resumingAt?: number | null;
     pendingMessages: readonly PendingMessage[];
     managedWakeProjection?: ManagedWakeProjection | null;
@@ -48,9 +52,10 @@ export function resolvePendingActivationBanner(input: Readonly<{
     holdCause?: SessionInputHeldCauseV1 | null;
 }>): PendingActivationBannerPresentation | null {
     if (!input.canWrite) return null;
+    const canStart = input.canStart !== false;
     const managedWakeProjection = input.managedWakeProjection;
     const rows = input.pendingMessages.filter(isEligiblePendingUserRow).sort(comparePendingRows);
-    if (!input.active && input.resumingAt == null && rows.length > 0 && input.autoResumeAdmission === 'held_by_person') {
+    if (canStart && !input.active && input.resumingAt == null && rows.length > 0 && input.autoResumeAdmission === 'held_by_person') {
         return { kind: input.machineReachable === false ? 'held_offline' : 'held', row: rows[0], primaryAction: input.machineReachable === true ? 'resume' : null,
             secondaryAction: null, settingsAction: 'settings', ...(input.holdCause ? { holdCause: input.holdCause } : {}) };
     }
@@ -82,8 +87,8 @@ export function resolvePendingActivationBanner(input: Readonly<{
         return {
             kind: managedWakeProjection.kind === 'agentStartFailed' ? 'failed' : input.machineReachable === false ? 'waiting_offline' : 'waiting',
             managedWakeProjection, row,
-            primaryAction: row && managedWakeProjection.canRetryAgentStart ? 'retry'
-                : row && managedWakeProjection.canResumeRuntime ? 'resume' : null,
+            primaryAction: !row || !canStart ? null : managedWakeProjection.canRetryAgentStart ? 'retry'
+                : managedWakeProjection.canResumeRuntime ? 'resume' : null,
             secondaryAction: null,
             settingsAction: 'settings',
         };
@@ -93,13 +98,16 @@ export function resolvePendingActivationBanner(input: Readonly<{
     const authorization = input.authorization && input.authorization.requestedAt > input.activeAt
         ? input.authorization
         : null;
+    if (!canStart && !input.active && rows.length > 0 && authorization?.status !== 'waiting') return {
+        kind: 'waiting_for_owner', row: rows[0], primaryAction: null, secondaryAction: null, settingsAction: 'settings',
+    };
     if (authorization) {
         const row = rows.find((candidate) => candidate.localId === authorization.requestId) ?? null;
         if (authorization.status === 'failed') {
             return {
                 kind: 'failed',
                 row,
-                primaryAction: row && input.machineReachable !== null
+                primaryAction: row && canStart && input.machineReachable !== null
                     ? (input.machineReachable ? 'retry' : 'process_when_online')
                     : null,
                 secondaryAction: row ? 'keep_queued' : null,
@@ -118,7 +126,7 @@ export function resolvePendingActivationBanner(input: Readonly<{
     return {
         kind: input.machineReachable === false ? 'queued_offline' : 'queued',
         row: rows[0],
-        primaryAction: input.machineReachable === null ? null : input.machineReachable ? 'resume' : 'process_when_online',
+        primaryAction: !canStart || input.machineReachable === null ? null : input.machineReachable ? 'resume' : 'process_when_online',
         secondaryAction: null,
         settingsAction: 'settings',
     };
