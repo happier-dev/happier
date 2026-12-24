@@ -227,7 +227,7 @@ describe('Machine current access (real SQLite)', () => {
             actionId: 'session.spawn_new' })).toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
     });
 
-    it('refuses a reviewed foreign Workflow Start for every encrypted member and names the upgrade only when it is due', async () => {
+    it('admits an encrypted member’s reviewed Workflow Start only with Full access and names the upgrade only when it is due', async () => {
         const { owner, machine } = await fixture();
         const classical = await account('e2ee');
         const postQuantum = await createRotatedE2eeAccount({ seed: 105 });
@@ -236,18 +236,22 @@ describe('Machine current access (real SQLite)', () => {
             teamId: team.id, accountId, role: 'member',
         })) });
         expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, { actorAccountId: owner.id, machineId: machine.id,
-            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' })))
-            .toMatchObject({ kind: 'saved' });
-        const admitReviewedWorkflow = (actorAccountId: string) => inTx(tx => access.resolveMachineAdmissionInTx(tx, {
-            actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
-            requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id },
-        }));
+            principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
+        const start = { machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } as const;
+        const admitReviewedWorkflow = (actorAccountId: string, custodianAccountId = owner.id) => inTx(tx =>
+            access.resolveMachineAdmissionInTx(tx, { ...start, actorAccountId, requesterStart: { kind: 'workflow_review', custodianAccountId } }));
         expect(await admitReviewedWorkflow(classical.id))
             .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine', accountUpgradeRequired: true });
-        // The enrolled member's Account content can't open on the owner's installation:
-        // admission refuses before any placement, so no mint follows.
-        expect(await admitReviewedWorkflow(postQuantum.accountId))
-            .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine' });
+        // The reviewed Run brings only its own key, so the member's Account content stays closed there.
+        expect(await admitReviewedWorkflow(postQuantum.accountId)).toMatchObject({ kind: 'admitted', role: 'use',
+            custodianAccountId: owner.id, requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
+        // Without the member's review, or with a review for another owner's computer, nothing starts.
+        const refused = { kind: 'denied', code: 'pq_account_foreign_machine' };
+        expect(await access.resolveMachineAdmission({ ...start, actorAccountId: postQuantum.accountId })).toEqual(refused);
+        expect(await admitReviewedWorkflow(postQuantum.accountId, classical.id)).toEqual(refused);
+        // A Restricted share gives no Full place, reviewed or not.
+        await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
+        expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual(refused);
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {
