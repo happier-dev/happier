@@ -11,6 +11,7 @@ import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolv
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
 
@@ -224,7 +225,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
                 ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }),
                 ...(deleteAt === undefined ? {} : { deleteAt }) } : { kind: 'storageUnknown' };
     }
-    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady' };
+    if (machine.allocation !== 'unsubmitted') return { kind: 'resourceReady', ...(managedMachineSandboxController(machine) ? { sandbox: true as const } : {}) };
     // Provider calls run where the account lives: an offline controller is what nothing waits on but the user.
     return context.controller && !context.controller.online && context.provider
         ? { kind: 'controllerWaiting', name, controller: context.controller.name, provider: context.provider }

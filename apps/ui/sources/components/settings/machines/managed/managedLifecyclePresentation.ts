@@ -25,7 +25,8 @@ export type ManagedLifecycleState =
       provider: string;
     }>
   | Readonly<{ kind: 'creationDisabled' }>
-  | Readonly<{ kind: 'resourceReady' }>
+  /** `sandbox`: its computer runs it, so Happier never connects from inside it and there is nothing to wait for. */
+  | Readonly<{ kind: 'resourceReady'; sandbox?: true }>
   | Readonly<{ kind: 'observationUnavailable' }>
   | Readonly<{ kind: 'creationCanceledCleanup'; cost?: ManagedCost }>
   /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
@@ -196,7 +197,7 @@ export function describeManagedLifecycleState(
     case 'resourceReady':
       return present(
         'neutral',
-        { detail: t('managedMachines.creation.resourceReady') },
+        { detail: state.sandbox ? t('status.ready') : t('managedMachines.creation.resourceReady') },
         ['checkNow'],
       );
     case 'observationUnavailable':

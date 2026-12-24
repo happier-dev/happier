@@ -1425,6 +1425,12 @@ describe('managed creation presentation', () => {
       }),
     ).toMatchObject({ recoveryActions: [] });
   });
+  it('calls a sandbox its computer runs ready: Happier never connects from inside it', () => {
+    const controller = { machineId: 'controller', installationId: 'installation' };
+    expect(describeManagedCreation({ ...machine, acquisitionMode: 'resource-bound', controller }))
+      .toMatchObject({ line: t('status.ready'), tone: 'neutral' });
+    expect(describeManagedCreation({ ...machine, controller }).line).toBe(t('managedMachines.creation.resourceReady'));
+  });
   it('does not manufacture a running or failed installation from a bound resource', () => {
     expect(describeManagedCreation(machine)).toMatchObject({
       line: t('managedMachines.creation.resourceReady'),
