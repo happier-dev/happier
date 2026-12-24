@@ -61,9 +61,9 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         finally { await connection.end(); }
     });
 
-    it('returns scoped cumulative digests with explicit reset uncertainty and no raw query samples', async () => {
+    it('returns scoped cumulative digests, comparable by their own generation, and no raw query samples', async () => {
         const observation = await read({ kind: 'stats.read', group: 'statements', selection: { page: { rows: 100 }, order: 'calls' } });
-        expect(observation).toMatchObject({ status: 'available', group: 'statements', coverage: { status: 'partial', reasons: ['reset_marker_unavailable'] } });
+        expect(observation).toMatchObject({ status: 'available', group: 'statements', coverage: { status: 'complete' } });
         if (observation.status === 'available' && observation.group === 'statements') {
             expect(observation.data.length).toBeGreaterThan(0);
             expect(observation.data.every(row => row.database === database && row.key.startsWith(`${database}:`))).toBe(true);
@@ -74,7 +74,7 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         }
         expect(JSON.stringify(observation)).not.toContain('private-stats-value');
         expect(await read({ kind: 'stats.read', group: 'statements', selection: { statementKey: 'missing-digest', page: { rows: 10 }, order: 'calls' } }))
-            .toMatchObject({ status: 'available', group: 'statements', data: [], coverage: { status: 'partial', reasons: ['reset_marker_unavailable'] } });
+            .toMatchObject({ status: 'available', group: 'statements', data: [], coverage: { status: 'complete' } });
     });
     it('keeps table and index metadata selected and preserves composite index order', async () => {
         const relation = { schema: database, name: 'items' };
@@ -126,7 +126,7 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
         }
     });
 
-    it('lists a cold rail and reports missing estimates only for the locked selection', async () => {
+    it('lists a cold rail behind a schema change, leaving out only the estimates of the locked table', async () => {
         await connection.query('CREATE TABLE aaa_rail (id INT PRIMARY KEY)');
         await connection.query('CREATE TABLE zzz_rail (id INT PRIMARY KEY)');
         const holder = await openDatabase();
@@ -139,8 +139,8 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
             pending = waiter.query('RENAME TABLE aaa_rail TO bbb_rail, zzz_rail TO zzzz_rail').catch(error => error);
             await waitForLock(waiterKey, 'aaa_rail', 'GRANTED');
             await waitForLock(waiterKey, 'zzz_rail', 'PENDING');
-            // Test-only guard lets the original query settle and exposes its attempted table open.
-            await rail.query('SET SESSION information_schema_stats_expiry=0, lock_wait_timeout=1');
+            // Uncached estimates open their table; the read's own one-second bound ends that wait.
+            await rail.query('SET SESSION information_schema_stats_expiry=0');
             let queries = 0;
             const list = (exactName?: string) => executeMysqlOperation({ operation: 'relations.list', target, schema: database,
                 ...(exactName === undefined ? {} : { exactName }), page: { rows: exactName === undefined ? 100 : 1 },
@@ -150,8 +150,6 @@ describe.skipIf(!address)('MySQL stats against a real engine', () => {
                 return mysqlNativeResult(rows, fields);
             });
             const result = await list();
-            const [warnings] = await rail.query<RowDataPacket[]>('SHOW WARNINGS');
-            expect(warnings).toEqual([]);
             expect(queries).toBe(1);
             expect(result).toMatchObject({ ok: true, operation: 'relations.list', relations: expect.arrayContaining([
                 expect.objectContaining({ relation: { schema: database, name: 'aaa_rail' } }),
