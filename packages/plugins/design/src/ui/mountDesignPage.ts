@@ -691,9 +691,15 @@ export async function mountDesignPage(context: RenderContext) {
                         openWorkShare: anchor => hostApi.openResource({ kind: 'artifact', artifactId, presentation: 'share', ...projectSource },
                             anchor ? { ...options, anchor } : options),
                     } : {}),
-                    ...(studioProject?.checkout?.serverId === serverId ? {
-                        copyToRepo: { checkout: studioProject.checkout, onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)) },
-                    } : {}),
+                    copyToRepo: {
+                        ...(studioProject?.checkout?.serverId === serverId ? { checkout: studioProject.checkout } : {}),
+                        chooseCheckout: async () => {
+                            const selected = await hostApi.selectActionInput({ hostAction: { action: 'externalActionTarget', projection: 'projectCheckout' },
+                                projectQuery: { kind: 'saved' } }, options);
+                            return selected.kind === 'projectCheckout' ? selected.checkout : undefined;
+                        },
+                        onCopied: (ref: DesignRepoRef) => openRepoLocation(ref, designStudioWorkPath(artifactId)),
+                    },
                 }),
                 ...(!frozen && !signedInLink && basis.artifact.access !== 'view' ? {
                     onRefineNote: refine,

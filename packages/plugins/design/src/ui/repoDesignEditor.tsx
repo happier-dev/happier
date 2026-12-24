@@ -140,13 +140,17 @@ export function RepoDesignEditorNotice(props: Readonly<{
 
 export type CopyRepoCheckout = Readonly<Pick<DesignRepoRef, 'workspaceId' | 'machineId'>>;
 
-export function CopyToRepoForm({ checkout, pending, onCancel, onCopy }: Readonly<{
+/** The folder a design's name suggests; the person can type another. */
+const repoFolderName = (title: string) => title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-|-$/gu, '');
+
+export function CopyToRepoForm({ checkout, title, pending, onCancel, onCopy }: Readonly<{
   checkout: CopyRepoCheckout;
+  title: string;
   pending: boolean;
   onCancel(): void;
   onCopy(target: DesignRepoRef): void;
 }>) {
-  return <DesignForm aria-label="Save copy to repo" className="dce-repo-notice" onSubmit={form => {
+  return <DesignForm aria-label="Save a copy to a repository" className="dce-repo-notice" onSubmit={form => {
     const slug = String(new FormData(form).get('folder') ?? '').trim();
     const path = `${DESIGN_REPO_DIRECTORY}/${slug}/work.json`;
     const target = DesignRepoRefSchema.safeParse({ kind: 'repo', workspaceId: checkout.workspaceId, machineId: checkout.machineId, path });
@@ -163,7 +167,7 @@ export function CopyToRepoForm({ checkout, pending, onCancel, onCopy }: Readonly
     <div>
       <label htmlFor="design-copy-repo-folder">Repository folder name</label>
       <p>The copy is saved under <code>{DESIGN_REPO_DIRECTORY}/</code>.</p>
-      <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus disabled={pending}
+      <input id="design-copy-repo-folder" name="folder" type="text" required autoFocus defaultValue={repoFolderName(title)} disabled={pending}
         onChange={event => event.currentTarget.setCustomValidity('')} />
     </div>
     <div className="dce-repo-notice-actions">

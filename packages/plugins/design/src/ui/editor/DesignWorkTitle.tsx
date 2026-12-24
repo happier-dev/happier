@@ -16,6 +16,8 @@ export type DesignWorkPlacement = Readonly<{
   onPlace(project: DesignProjectChoice | null): void;
   /** Duplicate Work (`work/duplicate`): a new Work with every page, frame and token. */
   onDuplicate?(): void;
+  /** Copy to repo (`work/copy-to-repo`): a separate Work kept as files in a Project's checkout. */
+  onCopyToRepo?(): void;
   /** Add Dark mode (`modes/update`); absent once the Work has one. */
   onAddDarkMode?(): void;
   /** Viewports: the social presets and the Work's own sizes, each change one `viewports/update`. */
@@ -195,6 +197,13 @@ export function DesignWorkTitle({
                     onClick={() => { close(); place.onDuplicate?.(); }}>
                     <DesignIcon name="copy" size={14} />
                     <span className="t">Copy to</span>
+                  </button>
+                ) : null}
+                {place.onCopyToRepo ? (
+                  <button type="button" role="menuitem" className="dce-mi2"
+                    onClick={() => { close(); place.onCopyToRepo?.(); }}>
+                    <DesignIcon name="code" size={14} />
+                    <span className="t">Save a copy to a repository…</span>
                   </button>
                 ) : null}
                 {place.onAddDarkMode ? (

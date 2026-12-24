@@ -193,7 +193,12 @@ export type DesignEditorMountInput = Readonly<{
   openSourceControl?(): Promise<void>;
   repoProjectName?: string;
   openRepoFile?(): Promise<void>;
-  copyToRepo?: Readonly<{ checkout: CopyRepoCheckout; onCopied(ref: DesignRepoRef): Promise<void> }>;
+  copyToRepo?: Readonly<{
+    /** The checkout this Work was opened from; without one the person chooses. */
+    checkout?: CopyRepoCheckout;
+    chooseCheckout(): Promise<CopyRepoCheckout | undefined>;
+    onCopied(ref: DesignRepoRef): Promise<void>;
+  }>;
   /** The host's pushed room for this work (`hostApi.watchPresence`); absent where the host does not offer it. */
   watchPresence?: (
     location: Readonly<{ kind: 'artifact'; artifactId: string }>,
@@ -317,6 +322,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let title = input.opened.title;
   let projectKey = 'artifactId' in opened ? opened.projectKey : undefined;
   let copyingToRepo: 'editing' | 'saving' | undefined;
+  let copyCheckout: CopyRepoCheckout | undefined;
   let copyingToHome = false;
   let displayBasis: DesignWorkV1 | undefined;
   let displayRepoTokenModes: typeof repoTokenModes;
@@ -1307,6 +1313,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
   }
 
+  async function startCopyToRepo() {
+    if (!input.copyToRepo || copyingToRepo) return;
+    const checkout = input.copyToRepo.checkout ?? await input.copyToRepo.chooseCheckout();
+    if (!checkout || !root || input.signal.aborted) return;
+    copyCheckout = checkout;
+    copyingToRepo = 'editing';
+    render();
+  }
+
   async function copyArtifactToRepo(target: DesignRepoRef) {
     if (!input.copyToRepo || !artifact || copyingToRepo !== 'editing') return;
     copyingToRepo = 'saving';
@@ -1343,8 +1358,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       description: 'A read-only link pinned to this version.', onSelect: (anchor?: PluginUiOpenResourceAnchorV1) => reportOperation(() => openRepoShare(anchor))() }] : []),
     ...(repo ? [{ id: 'copy-home', label: 'Copy to Happier Home', icon: 'copy' as const,
       description: 'Create a separate Work in your Home.', onSelect: reportOperation(copyRepoToHome) }] : []),
-    ...(input.copyToRepo ? [{ id: 'copy-repo', label: 'Save copy to repo', icon: 'copy' as const,
-      description: 'Create a separate Work in this checkout.', onSelect: () => { copyingToRepo = 'editing'; render(); } }] : []),
   ];
 
   /**
@@ -2299,6 +2312,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
               ? { projectKey: project.projectKey, ...(project.sourceId ? { projectSourceId: project.sourceId } : {}) }
               : { projectKey: null }),
             onDuplicate: reportOperation(duplicateWork, 'This design could not be duplicated.'),
+            ...(input.copyToRepo ? { onCopyToRepo: reportOperation(startCopyToRepo, 'The Projects could not be opened.') } : {}),
             ...(canWrite() ? { formats: { rows: designFormatRows(work), onUpdate: updateViewports }, addFont } : {}),
             ...(canWrite() && designThemeModesWithDark(displayWork) ? { onAddDarkMode: addDarkMode } : {}),
             ...(input.sessionId || input.hostApi?.selectActionInput && input.hostApi.openNewSession ? { panel: {
@@ -2370,8 +2384,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
             onRefresh={() => { void refreshRepo(); }}
             onConfirmMarkup={canEdit && !repo.refreshing ? file => { repo.confirmedFiles.add(file); render(); } : undefined}
             onCopy={reportOperation(copyRepoToHome)}
-          /> } : input.copyToRepo && copyingToRepo ? { notice: <CopyToRepoForm
-            checkout={input.copyToRepo.checkout}
+          /> } : copyCheckout && copyingToRepo ? { notice: <CopyToRepoForm
+            checkout={copyCheckout}
+            title={title}
             pending={copyingToRepo === 'saving'}
             onCancel={() => { copyingToRepo = undefined; render(); }}
             onCopy={target => reportOperation(() => copyArtifactToRepo(target))()}
@@ -2455,7 +2470,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         />
       </DesignDiscussionDemand.Provider>
     );
-    const body = !repo && !(input.copyToRepo && copyingToRepo) && artifact && storeCopy && editable() && input.onStoreReplace && appearance
+    const body = !repo && !copyingToRepo && artifact && storeCopy && editable() && input.onStoreReplace && appearance
       ? <DesignStoreUpdate kind="designTemplate" copy={storeCopy} readSaved={readStoreSaved} artifactId={artifact.ref.artifactId}
           serverId={input.serverId} executeAction={input.executeAction} signal={input.signal} theme={appearance.theme}
           onReplaced={input.onStoreReplace} onCopy={id => { void input.openWork?.(id); }}>

@@ -84,7 +84,8 @@ export function ProjectRepositoryDesigns({ hostApi, checkout, onOpen }: Readonly
       ) : catalog === undefined ? (
         <LoadingState layout="line" title="Loading repository designs" />
       ) : catalog.rows.length === 0 ? (
-        <EmptyState layout="line" title="No designs in this checkout" />
+        <EmptyState layout="line" title="No designs in this checkout"
+          description="To keep one here, open it and choose Save a copy to a repository in the menu beside its name." />
       ) : null}
     </ItemGroup>
   );

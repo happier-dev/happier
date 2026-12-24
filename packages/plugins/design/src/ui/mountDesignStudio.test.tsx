@@ -1805,23 +1805,26 @@ it.each(['project', 'session'] as const)('reopens an alternate checkout from the
   expect(repoHeadline(studio.root).textContent).toBe('Alternate checkout Work');
 });
 
-it('offers a folder in the selected checkout when saving an Account Work copy to Git', async () => {
+it.each(['its Project', 'Design Home'] as const)('saves an Account Work copy to Git when the Work was opened from %s', async from => {
   const checkout = { serverId: 'home', workspaceId: REPO.workspaceId, machineId: REPO.machineId, rootPath: '/private/worktree' };
+  const selectActionInput = vi.fn(async () => ({ kind: 'projectCheckout' as const, checkout }));
   const studio = await mountStudio({
-    subPath: 'work/scratch',
-    launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } },
+    subPath: 'work/scratch', selectActionInput,
+    ...(from === 'its Project' ? { launchInput: { project: { projectKey: 'pricing', name: 'Pricing', checkout } } } : {}),
     async workAction(id, value) {
       if (id === DESIGN_ACTION_IDS.copyToRepo) {
         expect(value).toEqual({ ref: { serverId: 'home', artifactId: 'scratch' }, target: REPO });
         return { ref: REPO };
       }
       if (id === DESIGN_ACTION_IDS.read) return repoOpen(repoWork('Repository copy', 91), '9');
+      if (id === 'projects.list') return { v: 1, items: [], coverage: 'complete', truncated: false };
       throw new Error(id);
     },
   });
-  await act(async () => button(studio.root, 'Share').click());
-  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menu"] button')]
-    .find(candidate => candidate.textContent?.includes('Save copy to repo'))!.click());
+  await act(async () => studio.root.querySelector<HTMLButtonElement>('[aria-label*="rename or link to a Project"]')!.click());
+  await act(async () => [...studio.root.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+    .find(candidate => candidate.textContent?.includes('Save a copy to a repository'))!.click());
+  expect(selectActionInput).toHaveBeenCalledTimes(from === 'its Project' ? 0 : 1);
   const folder = studio.root.querySelector<HTMLInputElement>('input[name="folder"]')!;
   folder.value = 'pricing';
   await act(async () => button(studio.root, 'Save copy').click());
