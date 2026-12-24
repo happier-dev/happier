@@ -676,7 +676,8 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const card = view.screen.findAllByType(SurfaceStateCard)
         .find(item => item.props.testID === 'project-deployments.restore.result.restored');
-      expect(card?.props.kind).toBe('warning');
+      // Nothing went wrong and nothing is left to do: the sentence says the check was skipped.
+      expect(card?.props.kind).toBe('success');
       expect(card?.props.reason).toContain('amcheck');
       expect(card?.props.reason).not.toContain('administrator');
       expect(card?.props.reason).toContain('until the next restore');
@@ -686,7 +687,7 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     } finally { view.dispose(); }
   });
 
-  it('says that logins may have other access after a restore, and names it under the details', async () => {
+  it('says that logins may have other access after a restore, and names each one under Details', async () => {
     const view = await renderRestore(input => input.mode === 'prepare'
       ? { ok: true, result: prepared(String(input.environmentId), true) }
       : { ok: true, result: { kind: 'restored', verified: true, nextAction: 'none', evidence: { accessNotRestored: ['analyst: no longer owns its tables'] } } });
@@ -705,7 +706,9 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
         .find(item => item.props.testID === 'project-deployments.restore.result.restored');
       expect(card?.props.kind).toBe('warning');
       expect(card?.props.reason).toMatch(/some logins.*different access/i);
-      expect(card?.props.diagnosticDetail).toBe('analyst: no longer owns its tables');
+      expect(view.screen.getTextContent()).not.toContain('analyst');
+      await view.screen.pressByTestIdAsync('project-deployments.restore.result.restored-details-toggle');
+      expect(view.screen.getTextContent()).toContain('analyst: no longer owns its tables');
     } finally { view.dispose(); }
   });
 

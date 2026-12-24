@@ -5269,8 +5269,9 @@ An absent extension returns `kind: restored`, `verified: false`, and
 `integrity: { kind: unavailable, reason: amcheck_extension_missing,
 nextAction: installAmcheckAndRunIntegrityCheck }`; the top-level next action is
 the same. A database administrator can install amcheck in the restored database
-and run `pg_amcheck` separately. This is a warning, not an executable recovery
-Action or permission to escalate. An actual native integrity-check failure still
+and run `pg_amcheck` separately. The restore page says so in one sentence beside
+its success; there is nothing left to do. A login whose access differs afterwards
+is named under the result's Details. An actual native integrity-check failure still
 prevents activation or invokes the existing rollback path. Completed restores
 retire their prepare receipt's temporary prune protection even when integrity
 is unavailable. Normal retention still governs their backups. Data-safe Move

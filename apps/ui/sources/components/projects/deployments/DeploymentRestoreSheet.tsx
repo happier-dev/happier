@@ -566,12 +566,13 @@ function DeploymentRestoreSheet(
               testID={testID}
               size="details"
               layout="inline"
-              kind={restored && !integrityUnavailable && !guidance.points ? 'success' : 'warning'}
+              kind={restored && !guidance.points ? 'success' : 'warning'}
               title={title}
               reason={[failure?.reason ?? fallbackReason, ...(guidance.points?.flat() ?? []),
                 replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
                 earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
-              diagnosticCode={restored || superseded ? undefined : code}
+              // The card opens its details only beside a code.
+              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored' : restored || superseded ? undefined : code}
               diagnosticDetail={technicalDetails?.join('\n') ?? ([...guidance.details, ...copyDetails].join('\n') || undefined)}
             />
           )}
