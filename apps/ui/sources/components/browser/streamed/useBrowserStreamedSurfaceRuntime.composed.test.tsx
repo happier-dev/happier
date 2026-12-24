@@ -4,7 +4,7 @@ import * as React from 'react';
 import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDetails';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act } from 'react-test-renderer';
@@ -270,7 +270,8 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         try {
             if (asWindow) expect(await original.localWindow?.showAsWindow(command)).toMatchObject({ ok: true });
             else expect(await original.adapter.dispatchCommand(command)).toMatchObject({ status: 'dispatched' });
-            await writeFile(join(profileDirectories[0]!, 'Cookies'), 'retained sign-in fixture');
+            await mkdir(join(profileDirectories[0]!, 'Default'), { recursive: true });
+            await writeFile(join(profileDirectories[0]!, 'Default', 'Cookies'), 'retained sign-in fixture');
             await original.dispose?.();
             restarted = await makeDaemon();
             if (!restarted.ok) throw new Error(restarted.errorCode);
@@ -392,7 +393,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                 if (openNewView) await rendered.rerender({ selectedView: { ...view, viewId: 'new-view' } });
                 expect(profileDirectories).toHaveLength(2);
                 expect(profileDirectories[1]).toBe(profileDirectories[0]);
-                expect(await readFile(join(profileDirectories[1]!, 'Cookies'), 'utf8')).toBe('retained sign-in fixture');
+                expect(await readFile(join(profileDirectories[1]!, 'Default', 'Cookies'), 'utf8')).toBe('retained sign-in fixture');
                 expect(activeDaemon.adapter.listViews?.(view.browserSessionId)).toHaveLength(1);
                 if (openNewView) expect(activeDaemon.adapter.listTerminalViews?.(view.browserSessionId)).toEqual([]);
                 await flushHookEffects();
