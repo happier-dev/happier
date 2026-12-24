@@ -1969,6 +1969,8 @@ export async function sendSessionMessage(
   const requestedAction = shouldResumeInactiveSession && !params.recovery
     ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
     : authoredRequestedAction;
+  // A message that keeps its turn in the queue doesn't start the Session by its action, so it asks for the start itself.
+  const queuedMessageStartsSession = shouldResumeInactiveSession && !params.recovery && requestedAction.kind === 'enqueue';
   const requestEqualityEvidenceV1 = requiresMachineAdmission && sessionTarget.mode === 'e2ee'
     ? {
         kind: 'e2eeTag' as const,
@@ -2100,7 +2102,8 @@ export async function sendSessionMessage(
       machineAdmissionInvoked = true;
       const machineAdmissionRequest = {
         ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient }
-          : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}) }),
+          : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}),
+            ...(queuedMessageStartsSession ? { resumeWhenAvailable: true } : {}) }),
         sessionId,
         targetMachineId,
         localId,
@@ -2256,7 +2259,7 @@ export async function sendSessionMessage(
               ...(targetMachineId ? { targetMachineId } : {}),
               messageRole: 'user',
               requestedAction,
-              ...(resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
+              ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,
@@ -2274,7 +2277,7 @@ export async function sendSessionMessage(
               ...(targetMachineId ? { targetMachineId } : {}),
               messageRole: 'user',
               requestedAction,
-              ...(resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
+              ...(queuedMessageStartsSession || resumeThroughPendingActivation && crossesStopHold ? { resumeWhenAvailable: true } : {}),
               ...(nextTurnNote ? { nextTurnNote } : {}),
               ...(protectedAdmission?.request.v === 1 && protectedAdmission.request.followDeliveryV1 ? {
                 followDeliveryV1: protectedAdmission.request.followDeliveryV1,

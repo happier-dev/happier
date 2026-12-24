@@ -2210,6 +2210,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
     sourceAuthentication?: SessionAccessAuthentication;
     reply?: SessionMessageReplyAdmissionV1;
     recovery?: SessionPendingEnqueueByMachineRequestV1['recovery'];
+    resumeWhenAvailable?: boolean;
     accountId: string;
     sourceMachineId: string;
     targetMachineId: string;
@@ -2253,6 +2254,7 @@ export async function enqueuePendingMessageByAuthenticatedMachine(params: Readon
         ...(executionRunFrontier ? { executionRunFrontier } : {}),
         ...(params.reply ? { reply: params.reply } : {}),
         ...(params.recovery ? { recovery: params.recovery } : {}),
+        ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
         actorUserId: params.accountId,
         sessionId: params.sessionId,
         targetExecutionRunId: params.targetExecutionRunId,

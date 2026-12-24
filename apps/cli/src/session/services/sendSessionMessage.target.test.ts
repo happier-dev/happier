@@ -73,8 +73,10 @@ const cliActionContext = { surface: 'cli' as const, authority: 'present_user' as
 it('preserves explicit Run recovery while bootstrapping its inactive parent', () => {
   const recovery = { v: 2, kind: 'recover_execution_run' } as const;
   expect(resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: recovery })).toEqual(recovery);
+  // A queued message keeps its turn behind the ones that already wait.
   expect(resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: { v: 1, kind: 'enqueue' } }))
-    .toEqual({ v: 1, kind: 'send_now' });
+    .toEqual({ v: 1, kind: 'enqueue' });
+  expect(resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap' })).toEqual({ v: 1, kind: 'send_now' });
 });
 // Plain-account cases retain this key only to read historical encrypted rows.
 const credentials = { token: 'target-send-test', accountE2eeCustody: 'historical' as const,

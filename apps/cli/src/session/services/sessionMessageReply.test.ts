@@ -297,7 +297,9 @@ it.each([
       answeredBy: { kind: 'happierSession', sourceSessionId: 'manager' },
     } },
   } });
-  expect(sent[0]?.requestedAction).toEqual({ v: 1, kind: active ? 'enqueue' : 'send_now' });
+  expect(sent[0]?.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+  // Only an answer to a stopped Session asks for its start.
+  expect(sent[0] && 'resumeWhenAvailable' in sent[0] ? sent[0].resumeWhenAvailable : undefined).toBe(active ? undefined : true);
   if (active) expect(machineResumeTransport).not.toHaveBeenCalled();
   else expect(machineResumeTransport).toHaveBeenCalled();
 });

@@ -599,8 +599,9 @@ describe('sendSessionMessage machine admission', () => {
       token: 'token',
       sessionId: 'session-1',
     });
+    // It keeps its turn behind older messages and asks for the start beside that.
     expect(machineAdmissionTransport).toHaveBeenCalledWith(expect.objectContaining({
-      requestedAction: { v: 1, kind: 'send_now' },
+      requestedAction: { v: 1, kind: 'enqueue' }, resumeWhenAvailable: true,
     }), expect.objectContaining({ timeoutMs: 30_000 }));
     expect(mocks.requestInactiveSessionResume).toHaveBeenCalledOnce();
   });

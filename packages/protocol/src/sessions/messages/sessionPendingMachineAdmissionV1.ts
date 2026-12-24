@@ -69,6 +69,8 @@ export function refineSessionPendingMachineEqualityEvidenceV1(
 export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...SessionPendingEnqueueByMachineFieldsV1,
   recovery: z.optional(SessionInputRecoveryV1Schema),
+  /** Asks for the Session's start, as in the person's own Pending request; absent, the requested action decides. */
+  resumeWhenAvailable: z.optional(z.boolean()),
 }).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
 export type SessionPendingEnqueueByMachineRequestV1 = z.infer<
   typeof SessionPendingEnqueueByMachineRequestV1Schema

@@ -1816,7 +1816,8 @@ describe('sendSessionMessage', () => {
             sessionId: 'sess-1',
             body: expect.objectContaining({
                 localId: 'connected-service-continuation:test',
-                requestedAction: { v: 1, kind: 'send_now' },
+                requestedAction: { v: 1, kind: 'enqueue' },
+                resumeWhenAvailable: true,
             }),
         }));
         expect(materializeNextPendingQueueV2MessageViaHttp).not.toHaveBeenCalled();
