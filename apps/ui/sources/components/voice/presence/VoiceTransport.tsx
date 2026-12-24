@@ -286,9 +286,8 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
     const interrupt = turn?.canBargeIn ? secondary('interrupt', t('voicePresence.interrupt'), 'hand', turn.onBargeIn) : null;
     // A reply can be cancelled without ending the call (thinking, or speaking without barge-in).
     const cancelReply = turn?.canCancelTurn && !turn.canBargeIn
-        // The short verb fits three-up on the phone sheet beside Mute and End (lab As); the full
-        // "Cancel response" stays its accessible name.
-        ? secondary('cancel-reply', t('common.cancel'), 'stop', turn.onCancelTurn, t('voiceSurface.a11y.cancelTurn'))
+        // It ends the reply and whatever Voice is doing in a shared window, so it is the one Stop.
+        ? secondary('cancel-reply', t('common.stop'), 'stop', turn.onCancelTurn)
         : null;
     const end = !controls.end ? null : endWell ? (
         <IconButton

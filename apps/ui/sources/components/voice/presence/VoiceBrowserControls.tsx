@@ -42,11 +42,13 @@ const styles = StyleSheet.create(theme => ({
     column: { gap: theme.space.s8 },
     row: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     shared: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: theme.space.s8 },
-    page: { flexDirection: 'row', gap: theme.space.s4 },
+    page: { flexDirection: 'row', flexShrink: 1, gap: theme.space.s4 },
     pageName: { flexShrink: 1 },
 }));
 
-type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string; onStop(): void }>;
+type VisualControlsProps = Readonly<{ canUseBrowserTools: boolean; processor: string;
+    /** Given while Voice works and nothing beside this stops that. */
+    onStop?(): void }>;
 const selectMachines = (machines: readonly Machine[]) => machines;
 
 export function VoiceVisualControls({ canUseBrowserTools, processor, onStop }: VisualControlsProps) {
@@ -84,7 +86,8 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
     const readRegion = () => computerShare ? regionWatch?.read(computerShare) ?? null : null;
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
     if (computerShare) {
-        const status = t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') });
+        const name = computerShare.title ?? t('computerUse.presentation.tabFallback');
+        const status = t('computerUse.request.shared', { target: name });
         const controlStatus = !controlResult ? null
             : !controlResult.ok ? resolveActionExecutionFailureMessage(
                 controlResult.actionFailure ?? { ok: false, errorCode: controlResult.code }, t('common.requestFailed'),
@@ -98,7 +101,7 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
         const watchStatus = resolveComputerRegionWatchMessage(region);
         return <View style={styles.column}>
             <View style={styles.shared}>
-                <Text variant="meta">{status}</Text>
+                <SharedName name={name} access={computerShare.access} testID="voice-glance-computer-shared" />
                 {recording && recording.sourceId === computerShare.sourceId && isRunningComputerRecording(recording)
                     ? <BrowserRecordingCapsule recording={recording} testID="voice-glance-computer-recording"
                         onStop={() => fireAndForget(mounted!.feature.stopComputerRecording(computerShare, recording), { tag: 'VoiceComputer.recording.stop' })} />
@@ -108,12 +111,14 @@ function AttemptVisualControls({ attemptId, scope, canUseBrowserTools, processor
             {watchStatus ? <Text variant="meta">{watchStatus}</Text> : null}
             <PoliteAccessibilityStatus statusTestID="voice-computer-share-announcement"
                 transitionKey={controlStatus ?? 'computer-shared'} announcement={controlStatus ?? status} />
-            {mounted?.feature.canStopSharedWork() && <RoundButton size="small" display="secondary"
+            {onStop && mounted?.feature.canStopSharedWork() && <RoundButton size="small" display="secondary"
                 testID="voice-glance-computer-stop-work" title={t('common.stop')} onPress={onStop} />}
-            <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop"
-                title={t('computerUse.picker.stopSharing')} onPress={() => mounted?.feature.stopSharing(computerShare)} />
-            {region?.status === 'watching' && <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
-                title={t('voicePresence.heldPicture.stopWatch')} onPress={() => mounted?.feature.stopWatching(computerShare)} />}
+            <View style={styles.row}>
+                <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop"
+                    title={t('computerUse.picker.stopSharing')} onPress={() => mounted?.feature.stopSharing(computerShare)} />
+                {region?.status === 'watching' && <RoundButton size="small" display="secondary" testID="voice-glance-computer-stop-watch"
+                    title={t('voicePresence.heldPicture.stopWatch')} onPress={() => mounted?.feature.stopWatching(computerShare)} />}
+            </View>
         </View>;
     }
     if (!mounted) return null;
@@ -188,7 +193,7 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
             const title = row.title || row.url || t('computerUse.presentation.sourceBrowser');
             for (const access of accessChoices) {
                 const id = JSON.stringify([row.key, access]);
-                const accessLabel = browserAccessLabel(access);
+                const accessLabel = sharedAccessLabel(access);
                 nextChoices.set(id, {
                     item: { id, title, subtitle: [accessLabel, row.url].filter(Boolean).join(' · ') },
                     async share() {
@@ -258,19 +263,24 @@ function BrowserSharing({ feature, signal, attemptId, processor }: Readonly<{
     </View>;
 }
 
-/** The page the shared tab shows now. A long name gives way, so what Voice may do there stays readable. */
+/** The page the shared tab shows now. */
 function SharedPage({ selection }: Readonly<{ selection: VoiceVisualSelection }>) {
     const view = useSharedBrowserView(selection);
     const name = view?.title?.trim()
         || view && formatBrowserDisplayUrl(view.currentUrl, { displayHost: selectBrowserViewDisplayHost(view) })
         || t('computerUse.presentation.sourceBrowser');
+    return <SharedName name={name} access={selection.access} testID="voice-browser-shared-page" />;
+}
+
+/** What is shared and what Voice may do there. A long name gives way, so the second stays readable. */
+function SharedName({ name, access, testID }: Readonly<{ name: string; access: VoiceVisualAccess; testID: string }>) {
     return <View style={styles.page}>
-        <Text variant="meta" numberOfLines={1} style={styles.pageName} testID="voice-browser-shared-page">{name}</Text>
-        <Text variant="meta">{`· ${browserAccessLabel(selection.access)}`}</Text>
+        <Text variant="meta" numberOfLines={1} style={styles.pageName} testID={testID}>{name}</Text>
+        <Text variant="meta">{`· ${sharedAccessLabel(access)}`}</Text>
     </View>;
 }
 
-function browserAccessLabel(access: VoiceVisualAccess): string {
+function sharedAccessLabel(access: VoiceVisualAccess): string {
     return t(access === 'see' ? 'computerUse.picker.accessSee' : 'computerUse.picker.accessValue');
 }
 

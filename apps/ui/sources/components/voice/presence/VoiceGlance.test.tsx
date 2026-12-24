@@ -145,21 +145,31 @@ describe('VoiceGlance', () => {
         try {
             const feature = await getRegisteredVoiceVisualFeature();
             if (!feature?.available) return skip();
-            screen = await renderScreen(<VoiceGlance presentation="companion" model={surface({
+            const card = (state: Partial<VoiceSurfaceViewModel>) => <VoiceGlance presentation="companion" model={surface({
                 ...attempt(), canUseBrowserTools, serviceTitle: 'Voice service',
-            }, { providerLabel: canUseBrowserTools ? null : 'Voice service' })} />);
+            }, { providerLabel: canUseBrowserTools ? null : 'Voice service', ...state })} />;
+            screen = await renderScreen(card({ mode: 'listening', canBargeIn: false }));
             const browserPickerIsVisible = () => screen!.getTextContent().includes(t('voicePresence.browser.chooseTab'));
             if (canUseBrowserTools) await vi.waitFor(() => expect(browserPickerIsVisible()).toBe(true));
             else expect(browserPickerIsVisible()).toBe(false);
             const review = feature.reviewComputerShare({
                 source: { machineId: 'machine', provider: 'cua', target: { kind: 'display', displayId: 'display' } },
-                access: 'use', processingDestination: 'Voice',
+                access: 'use', processingDestination: 'Voice', title: 'Stock Ledger',
             }, {
                 sourceId: 'shared-display', signal: new AbortController().signal,
                 accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) },
             });
             await act(async () => { await review.share(); });
-            expect(screen.getTextContent()).toContain(t('computerUse.request.shared', { target: t('computerUse.presentation.tabFallback') }));
+            expect(screen.findByTestId('voice-glance-computer-shared')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Stock Ledger');
+            expect(screen.getTextContent()).toContain(t('computerUse.picker.accessValue'));
+            // Nothing runs, so there is nothing to stop but the sharing.
+            expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
+            // While Voice works there is one Stop: the reply's own, or the card's where a service can't cancel a reply.
+            await screen.update(card({ mode: 'thinking', canBargeIn: false, canCancelTurn: true }));
+            expect(screen.findByTestId('voice-glance-transport-cancel-reply')).not.toBeNull();
+            expect(screen.findByTestId('voice-glance-computer-stop-work')).toBeNull();
+            await screen.update(card({ mode: 'thinking', canBargeIn: false }));
             expect(browserPickerIsVisible()).toBe(false);
             // The web View reports any bare string inside it, an empty one included, as an unexpected text node.
             expect(screen.findAll(node => String(node.type) === 'View' && [node.props.children].flat().some(child => typeof child === 'string'))).toEqual([]);

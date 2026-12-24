@@ -124,6 +124,8 @@ export type VoiceVisualComputerShare = Readonly<{
     source: Readonly<{ machineId: string; provider: ComputerProviderIdV1; target: ComputerTargetV1 }>;
     access: VoiceVisualAccess;
     processingDestination: string;
+    /** What the person shared, in the words they chose it by. */
+    title?: string;
 }>;
 
 export type VoiceVisualHeldPicture = Readonly<{
