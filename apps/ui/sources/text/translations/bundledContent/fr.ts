@@ -61,6 +61,8 @@ export const bundledContentFr = {
                 checkReadAccessForTheFeaturesYou: "Vérifie l’accès en lecture pour les fonctionnalités que tu comptes utiliser. Cloudflare vérifie les droits d’écriture lorsque tu utilises chaque fonctionnalité.",
                 tokenOwner: "Propriétaire du jeton",
                 accountTokensSupportPagesTunnelAndDns: "Les jetons de compte prennent en charge Pages, Tunnel et DNS. Workers Builds nécessite un jeton d’utilisateur.",
+                userToken: "Jeton d’utilisateur",
+                accountToken: "Jeton de compte",
                 dnsZoneId: "ID de la zone DNS",
                 optionalZoneForDnsRecordChanges: "Zone facultative pour modifier les enregistrements DNS.",
                 runsAtTheEdgeOnCloudflaresNetwork: "S’exécute en périphérie, sur le réseau de Cloudflare",

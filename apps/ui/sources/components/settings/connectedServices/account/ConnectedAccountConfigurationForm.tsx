@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierChoiceField, HappierField, HappierPageRowFieldLayoutContext, type HappierPageRowFieldLayout } from '@happier-dev/plugin-ui/presentation';
+import {
+    HappierChoiceField, HappierField, HappierPageRowFieldLayoutContext, HappierPageSectionContext,
+    type HappierPageRowFieldLayout, type HappierPageSection,
+} from '@happier-dev/plugin-ui/presentation';
 
 import type {
     PluginConfigurationSettingFieldV2,
@@ -72,6 +75,8 @@ function compareFields(
 
 /** A select in the sheet spans its line, as the text fields above and below it do. */
 const SHEET_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ maxWidthPx: null, stacked: true });
+/** The rows of a choice in the sheet start on the edge of the fields around them. */
+const SHEET_CHOICE_ROWS: HappierPageSection = { rowDividerColor: 'transparent', rowInsetPx: 0 };
 
 function ConfigurationSelectField(props: Readonly<{
     field: PluginConfigurationSettingFieldV2;
@@ -393,36 +398,43 @@ export function useConnectedAccountConfigurationFields(
                 ? rawSelectedValues as PluginJsonValueV2[]
                 : [];
             const selectedIds = new Set(selectedValues.map((value) => JSON.stringify(value)));
+            const choices = (
+                <SchemaFieldControl
+                    control="multiSelect"
+                    options={options.map(option => {
+                        const id = JSON.stringify(option.value);
+                        const optionTitle = resolveProjectedLocalizedText(option.title, props.localize);
+                        return {
+                            id,
+                            title: optionTitle,
+                            subtitle: resolveProjectedLocalizedText(option.description, props.localize) || undefined,
+                            testID: `connected-account-configuration:${field.id}:${id}`,
+                            accessibilityLabel: invalid
+                                ? `${optionTitle}: ${t('connectedServices.account.configurationInvalid')}`
+                                : optionTitle,
+                            accessibilityHint: invalid ? t('connectedServices.account.configurationInvalid') : undefined,
+                        };
+                    })}
+                    selectedIds={selectedIds}
+                    disabled={disabled}
+                    onToggle={optionId => {
+                        const option = options.find(candidate => JSON.stringify(candidate.value) === optionId)!;
+                        updateDraft(field.id, selectedIds.has(optionId)
+                            ? selectedValues.filter(value => JSON.stringify(value) !== optionId)
+                            : [...selectedValues, option.value]);
+                    }}
+                />
+            );
             return (
                 <View
                     key={field.id}
                     ref={registerInvalidFieldTarget(field.id)}
                 >
-                    <SchemaFieldControl
-                        control="multiSelect"
-                        options={options.map(option => {
-                            const id = JSON.stringify(option.value);
-                            const optionTitle = resolveProjectedLocalizedText(option.title, props.localize);
-                            return {
-                                id,
-                                title: optionTitle,
-                                subtitle: resolveProjectedLocalizedText(option.description, props.localize) || undefined,
-                                testID: `connected-account-configuration:${field.id}:${id}`,
-                                accessibilityLabel: invalid
-                                    ? `${optionTitle}: ${t('connectedServices.account.configurationInvalid')}`
-                                    : optionTitle,
-                                accessibilityHint: invalid ? t('connectedServices.account.configurationInvalid') : undefined,
-                            };
-                        })}
-                        selectedIds={selectedIds}
-                        disabled={disabled}
-                        onToggle={optionId => {
-                            const option = options.find(candidate => JSON.stringify(candidate.value) === optionId)!;
-                            updateDraft(field.id, selectedIds.has(optionId)
-                                ? selectedValues.filter(value => JSON.stringify(value) !== optionId)
-                                : [...selectedValues, option.value]);
-                        }}
-                    />
+                    {inSheet ? (
+                        <HappierField theme={pluginTheme} label={title} description={description || undefined}>
+                            <HappierPageSectionContext.Provider value={SHEET_CHOICE_ROWS}>{choices}</HappierPageSectionContext.Provider>
+                        </HappierField>
+                    ) : choices}
                     {invalid ? (
                         <Text
                             testID={errorId}

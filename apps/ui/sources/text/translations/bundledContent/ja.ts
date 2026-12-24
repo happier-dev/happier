@@ -61,6 +61,8 @@ export const bundledContentJa = {
                 checkReadAccessForTheFeaturesYou: "使う予定の機能に対する読み取りアクセスを確認します。書き込み権限は、各機能を使うときにCloudflareが確認します。",
                 tokenOwner: "トークンの所有者",
                 accountTokensSupportPagesTunnelAndDns: "アカウントトークンはPages、トンネル、DNSに対応しています。Workers Buildsにはユーザートークンが必要です。",
+                userToken: "ユーザートークン",
+                accountToken: "アカウントトークン",
                 dnsZoneId: "DNSゾーンID",
                 optionalZoneForDnsRecordChanges: "DNSレコードを変更する場合のゾーン（任意）。",
                 runsAtTheEdgeOnCloudflaresNetwork: "Cloudflareのネットワークのエッジで実行されます",

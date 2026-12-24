@@ -65,6 +65,8 @@ export const bundledContentEn = {
                 checkReadAccessForTheFeaturesYou: "Check read access for the features you plan to use. Cloudflare checks write permissions when you use each feature.",
                 tokenOwner: "Token owner",
                 accountTokensSupportPagesTunnelAndDns: "Account tokens support Pages, Tunnel and DNS. Workers Builds requires a user token.",
+                userToken: "User token",
+                accountToken: "Account token",
                 dnsZoneId: "DNS zone ID",
                 optionalZoneForDnsRecordChanges: "Optional zone for DNS record changes.",
                 runsAtTheEdgeOnCloudflaresNetwork: "Runs at the edge on Cloudflare’s network",

@@ -46,8 +46,12 @@ const tokenConfiguration = { ...accountConfiguration, fields: [...accountConfigu
     schema: { type: 'array', items: { type: 'string', enum: cloudflareFeatureNames } },
     default: [], required: false, secret: false },
   { id: 'tokenOwner', title: { key: 'bundledPlugins.deployCloudflare.text.tokenOwner', fallback: 'Token owner' }, description: { key: 'bundledPlugins.deployCloudflare.text.accountTokensSupportPagesTunnelAndDns', fallback: 'Account tokens support Pages, Tunnel and DNS. Workers Builds requires a user token.' },
+    presentation: { options: [
+      { value: 'user', title: { key: 'bundledPlugins.deployCloudflare.text.userToken', fallback: 'User token' } },
+      { value: 'account', title: { key: 'bundledPlugins.deployCloudflare.text.accountToken', fallback: 'Account token' } },
+    ] },
     schema: { type: 'string', enum: ['user', 'account'] }, default: 'user', required: false, secret: false },
-  { id: 'zoneId', title: { key: 'bundledPlugins.deployCloudflare.text.dnsZoneId', fallback: 'DNS zone ID' }, presentation: { advanced: true }, description: { key: 'bundledPlugins.deployCloudflare.text.optionalZoneForDnsRecordChanges', fallback: 'Optional zone for DNS record changes.' },
+  { id: 'zoneId', title: { key: 'bundledPlugins.deployCloudflare.text.dnsZoneId', fallback: 'DNS zone ID' }, description: { key: 'bundledPlugins.deployCloudflare.text.optionalZoneForDnsRecordChanges', fallback: 'Optional zone for DNS record changes.' },
     schema: { type: 'string', pattern: '^[a-fA-F0-9]{32}$' }, required: false, secret: false },
 ] } as const;
 

@@ -61,6 +61,8 @@ export const bundledContentCa = {
                 checkReadAccessForTheFeaturesYou: "Comprova l’accés de lectura de les funcions que penses fer servir. Cloudflare comprova els permisos d’escriptura quan fas servir cada funció.",
                 tokenOwner: "Propietari del token",
                 accountTokensSupportPagesTunnelAndDns: "Els tokens de compte admeten Pages, Tunnel i DNS. Workers Builds requereix un token d’usuari.",
+                userToken: "Token d’usuari",
+                accountToken: "Token de compte",
                 dnsZoneId: "ID de la zona DNS",
                 optionalZoneForDnsRecordChanges: "Zona opcional per als canvis als registres DNS.",
                 runsAtTheEdgeOnCloudflaresNetwork: "S’executa a la vora de la xarxa de Cloudflare",

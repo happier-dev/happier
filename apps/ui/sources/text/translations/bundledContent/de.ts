@@ -61,6 +61,8 @@ export const bundledContentDe = {
                 checkReadAccessForTheFeaturesYou: "Prüfe den Lesezugriff für die Funktionen, die du nutzen möchtest. Schreibrechte prüft Cloudflare, wenn du die jeweilige Funktion verwendest.",
                 tokenOwner: "Inhaber des Tokens",
                 accountTokensSupportPagesTunnelAndDns: "Konto-Token unterstützen Pages, Tunnel und DNS. Workers Builds erfordert ein Benutzer-Token.",
+                userToken: "Benutzer-Token",
+                accountToken: "Konto-Token",
                 dnsZoneId: "ID der DNS-Zone",
                 optionalZoneForDnsRecordChanges: "Optionale Zone für Änderungen an DNS-Einträgen.",
                 runsAtTheEdgeOnCloudflaresNetwork: "Läuft am Rand des Cloudflare-Netzwerks",

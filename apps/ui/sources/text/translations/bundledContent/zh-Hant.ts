@@ -61,6 +61,8 @@ export const bundledContentZhHant = {
                 checkReadAccessForTheFeaturesYou: "請勾選你打算使用的功能的讀取權限。寫入權限由 Cloudflare 在你使用各項功能時檢查。",
                 tokenOwner: "權杖擁有者",
                 accountTokensSupportPagesTunnelAndDns: "帳戶權杖支援 Pages、通道和 DNS。Workers Builds 需要使用者權杖。",
+                userToken: "使用者權杖",
+                accountToken: "帳戶權杖",
                 dnsZoneId: "DNS 區域 ID",
                 optionalZoneForDnsRecordChanges: "用於 DNS 記錄變更的選用區域。",
                 runsAtTheEdgeOnCloudflaresNetwork: "在 Cloudflare 網路的邊緣執行",
