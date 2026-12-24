@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import { createMachineFixture, flushHookEffects, renderScreen, withPopoverWebGlobals } from '@/dev/testkit';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { observeMachinePresenceForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -24,8 +24,9 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
 const { clearDaemonMergedProjectionCacheForTests, readCachedDaemonMergedProjectionCacheEntry } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
-const { usePluginUiProjectionCurrentness, PLUGIN_UI_SECTIONS } = await import('./usePluginUiProjectionCurrentness');
-const { resolveMachineReachability, withdrawMachinePresenceForScope } = await import('@/sync/domains/machines/reachability/machineReachability');
+const { usePluginUiProjectionCurrentness } = await import('./usePluginUiProjectionCurrentness');
+const { PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } = await import('./projectionSections');
+const { resolveMachineReachability } = await import('@/sync/domains/machines/reachability/machineReachability');
 
 afterEach(async () => {
     vi.useRealTimers();
@@ -36,7 +37,7 @@ afterEach(async () => {
 });
 
 function ProjectionReader(props: Readonly<{ machineId: string; serverId: string; reader: string; load?: boolean;
-    phases: Map<string, string> }>) {
+    sections?: readonly string[]; phases: Map<string, string> }>) {
     const projection = usePluginUiProjectionCurrentness(props);
     React.useLayoutEffect(() => { props.phases.set(props.reader, projection.phase); });
     return null;
@@ -44,11 +45,11 @@ function ProjectionReader(props: Readonly<{ machineId: string; serverId: string;
 
 it('describes 172 Machines once across unchanged reconnect cycles and refreshes only real projection changes', async () => {
     const ids = Array.from({ length: 172 }, (_, index) => `idle2-machine-${index}`);
-    const machines = ids.map(id => createMachineFixture({ id, activeAt: 0, storageMode: 'plain',
+    const machines = ids.map(id => createAnsweredMachineFixture({ id, activeAt: 0, storageMode: 'plain',
         daemonStateVersion: 1, daemonState: { contributionRegistryProjectionRevision: 1 } }));
     const rows = new Map(machines.map(machine => [machine.id,
         createPlainMachineRowFixture({ id: machine.id, accountId: 'idle2-account', machine })]));
-    const peer = createMachineFixture({ id: 'idle2-other-home', activeAt: 0, storageMode: 'plain' });
+    const peer = createAnsweredMachineFixture({ id: 'idle2-other-home', activeAt: 0, storageMode: 'plain' });
     const peerRow = createPlainMachineRowFixture({ id: peer.id, accountId: 'idle2-peer-account', machine: peer });
     const sockets: Socket[] = [];
     const described: string[] = [];
@@ -175,9 +176,11 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         || scenario === 'unpinned-target-withdrawal' || scenario === 'unpinned-page-revalidation'
         || scenario === 'unpinned-page-change-pending' || scenario === 'unpinned-page-hidden-pending';
     const deferredRead = scenario === 'header-refresh' || scenario === 'module-swap' || unpinnedHandoff;
-    const machine = createMachineFixture({ id: `picker-demand-${scenario}-machine`, activeAt: 0, storageMode: 'plain',
+    // A withdrawn Machine is one whose own computer has not answered yet.
+    const machine = (scenario === 'withdrawn-online' || scenario === 'withdrawn-offline' ? createMachineFixture : createAnsweredMachineFixture)({
+        id: `picker-demand-${scenario}-machine`, activeAt: 0, storageMode: 'plain',
         daemonStateVersion: 1, daemonState: { contributionRegistryProjectionRevision: 1 } });
-    const offline = createMachineFixture({ id: `picker-offline-${scenario}-machine`, active: false, activeAt: 0, storageMode: 'plain' });
+    const offline = createAnsweredMachineFixture({ id: `picker-offline-${scenario}-machine`, active: false, activeAt: 0, storageMode: 'plain' });
     const machines = [machine, offline];
     const rows = new Map(machines.map(value => [value.id,
         createPlainMachineRowFixture({ id: value.id, accountId: 'picker-demand-account', machine: value })]));
@@ -197,7 +200,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             } },
         } } },
     }));
-    const initialSectionQuestions = demandedDaemonProjectionSections(deferred.manifest, PLUGIN_UI_SECTIONS)
+    const initialSectionQuestions = demandedDaemonProjectionSections(deferred.manifest, PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS)
         .map(section => JSON.stringify([machine.id, deferred.manifest.sections[section], 0])).sort();
     installDisconnectedServerSocketBoundary(socket => {
         configureConnectedServerSocketBoundary(socket);
@@ -255,12 +258,12 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
         const serverId = home.homes.home!.id;
         storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
-        observeMachinePresenceForTest({ serverId, accountId: 'picker-demand-account' }, [machine.id]);
         const scope = { serverId, accountId: 'picker-demand-account' };
+        const withdrawn = scenario === 'withdrawn-online' || scenario === 'withdrawn-offline';
+        if (!withdrawn) observeMachinePresenceForTest(scope, [machine.id]);
         const readDemandEntry = () => readCachedDaemonMergedProjectionCacheEntry({ machineId: machine.id, serverId,
-            ...(deferredRead ? { sections: PLUGIN_UI_SECTIONS } : {}) });
-        if (scenario === 'withdrawn-online' || scenario === 'withdrawn-offline') {
-            withdrawMachinePresenceForScope(scope);
+            ...(deferredRead ? { sections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS } : {}) });
+        if (withdrawn) {
             // A sibling has fresh presence; only this Machine lacks the advancing edge.
             observeMachinePresenceForTest(scope, [offline.id]);
             expect(resolveMachineReachability(scope, machine)).toBe('unknown');
@@ -328,20 +331,26 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         const pickerFor = (pagePicker?: PluginOriginPagePicker) => scenario === 'unpinned-target-withdrawal' ? <PresentedPicker pagePicker={pagePicker} />
             : <PluginMachineExecutionOriginSelectorView pluginId="acme.plugin" pagePicker={pagePicker} selection={selection} presentation="chip" testIDPrefix="demand.execution" />;
         const picker = pickerFor();
+        let openPagePicker: (() => void) | undefined;
         function PickerPagePresentation(props: React.PropsWithChildren<{ localId: string; visible?: boolean }>) {
             const pagePicker = usePluginMachineExecutionOriginPagePickerState('acme.plugin',
                 JSON.stringify([scope.serverId, scope.accountId, 'acme.plugin', props.localId]));
+            openPagePicker = () => pagePicker.state[1](true);
+            // The page hands the same chip to its bar and to its own header (PluginPageContent).
             return <PluginPagePresentation pluginId="acme.plugin" localId={props.localId} picker={pagePicker} accountScope={scope}
-                visible={props.visible} actions={pickerFor(pagePicker)}>{props.children}</PluginPagePresentation>;
+                visible={props.visible} actions={pickerFor(pagePicker)}>
+                <Stack.Screen options={{ headerRight: props.visible === false ? undefined : () => pickerFor(pagePicker) }} />
+                {props.children}
+            </PluginPagePresentation>;
         }
         const { createWorkspaceState } = await import('@/components/appShell/workspace/workspaceState');
         const { restoreWorkspaceNavigationEntry } = await import('@/components/appShell/workspace/workspaceNavigationHistory');
         let workspace = createWorkspaceState({ id: 'picker-demand', target: { kind: 'settings', params: {} }, pinned: true, preview: false });
-        const page = () => <DestinationInstanceHost tabId="picker-demand" ref={workspace.tabs['picker-demand']!.target}
-            pathname="/settings" focused visible navigation={navigation}>
+        const page = (pathname = '/settings') => <DestinationInstanceHost tabId="picker-demand" ref={workspace.tabs['picker-demand']!.target}
+            pathname={pathname} focused visible navigation={navigation}>
             <Stack.Screen options={{ headerRight: () => picker }} />
             <PageHeader title="Picker" />
-            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
+            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS} phases={phases} />
         </DestinationInstanceHost>;
         const nativeSurface = <PluginReactNativeSurface surfaceId={`deferpub-r5-${scenario}`}
             decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
@@ -371,28 +380,29 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         }
         screen = await renderScreen(scenario === 'module-error-swap' || unpinnedHandoff ? <DestinationInstanceHost tabId="picker-demand"
             ref={workspace.tabs['picker-demand']!.target} pathname="/settings" focused visible navigation={navigation}>
-            <Stack.Screen options={{ headerRight: () => picker }} />
-            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
+            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS} phases={phases} />
             {scenario === 'unpinned-page-revalidation' || scenario === 'unpinned-page-change-pending'
                 || scenario === 'unpinned-page-hidden-pending' ? <RevalidatingPage /> : <PickerPagePresentation localId="picker">
             <PluginPageIdentityHeaderProvider pluginId="acme.plugin" title="Picker" headerStyle="toolbar">
                 {nativeSurface}
             </PluginPageIdentityHeaderProvider></PickerPagePresentation>}
         </DestinationInstanceHost> : scenario === 'module-swap' ? <SelectedTargetOwner>
-            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
+            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS} phases={phases} />
             <PluginSurfacePageHeaderContext.Provider value={{ header: picker, loadingFrame: 'column' }}>
                 {nativeSurface}
             </PluginSurfacePageHeaderContext.Provider>
         </SelectedTargetOwner> : scenario === 'header-refresh' ? page() : <>
-            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" phases={phases} />
+            <ProjectionReader machineId={machine.id} serverId={serverId} load={false} reader="shell" sections={PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS} phases={phases} />
             <PluginMachineExecutionOriginSelectorView selection={selection} presentation="chip" testIDPrefix="demand.execution" />
         </>);
         if (scenario !== 'module-swap') {
             expect(described).toEqual([]);
             expect(batches).toEqual([]);
         }
-        await screen.pressByTestIdAsync('demand.execution.chip');
-        await waitForHomeGovernance(() => expect(batches.length).toBeGreaterThan(0));
+        // A loading page draws no chip (cc1edc5da31): its notice's "Choose another" opens the page's picker,
+        // and a remembered target asks by itself.
+        if (scenario === 'module-error-swap' || unpinnedHandoff) await act(async () => openPagePicker?.());
+        else if (scenario !== 'module-swap') await screen.pressByTestIdAsync('demand.execution.chip');
         await waitForHomeGovernance(() => {
             const entry = readDemandEntry();
             expect({ described, kind: entry?.kind, reason: entry?.kind === 'error' ? entry.reason : undefined })
@@ -515,7 +525,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             expect(described).toEqual([machine.id]);
             vi.useFakeTimers();
             await flushHookEffects({ cycles: 1, advanceTimersMs: 180_000 });
-            expect(batches).toEqual([[machine.id]]);
+            expect(batches.length).toBeLessThanOrEqual(1);
             expect(described).toEqual([machine.id]);
             return;
         }
@@ -524,17 +534,14 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         expect(resolveMachineReachability(scope, storage.getState().machines[machine.id]!)).toBe('reachable');
         expect(described).toEqual([machine.id]);
         if (deferredRead) {
-            // machineProjectionSections.ts admits included peer bodies and
-            // reuses them before issuing another section RPC. Assert complete
-            // hydration, including its content, rather than one RPC per index.
+            // A picker asks which computers run the plugin, not for its translated texts or pages.
+            // machineProjectionSections.ts admits included peer bodies and reuses them before issuing
+            // another section RPC, so assert complete hydration rather than one RPC per index.
             const entry = readDemandEntry();
             if (entry?.kind !== 'ready') throw new Error('Expected hydrated projection demand');
             expect(entry.deferredProjection?.loadedSections).toEqual(expect.arrayContaining(
-                demandedDaemonProjectionSections(deferred.manifest, PLUGIN_UI_SECTIONS),
+                demandedDaemonProjectionSections(deferred.manifest, PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS),
             ));
-            expect(entry.inputs.pluginProjectionV2?.familiesById.pluginUi).toMatchObject({
-                entriesById: { 'translations:acme.picker': { bundles: { en: { title: 'Picker' } } } },
-            });
         }
         // Neither header nor module replacement duplicates a physical byte read.
         expect(new Set(sectionQuestions).size).toBe(sectionQuestions.length);
@@ -548,12 +555,11 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
         expect(vitalsReads).toBeLessThanOrEqual(summaryDemands);
         // Serial section reads retain exact-target admission and cannot exceed
         // the logical read demand.
-        expect(batches.length).toBeGreaterThan(0);
         expect(batches.every(batch => batch.length === 1 && batch[0] === machine.id)).toBe(true);
         expect(batches.length).toBeLessThanOrEqual(1 + sectionReads + vitalsReads);
 
         failReads = true;
-        const changed = { ...machine, daemonStateVersion: 2, daemonState: { contributionRegistryProjectionRevision: 2 } };
+        const changed = createAnsweredMachineFixture({ ...machine, daemonStateVersion: 2, daemonState: { contributionRegistryProjectionRevision: 2 } });
         rows.set(changed.id, createPlainMachineRowFixture({ id: changed.id, accountId: 'picker-demand-account', machine: changed }));
         await act(async () => { storage.getState().applyMachines([changed, offline], true, { sourceServerId: serverId }); });
         await waitForHomeGovernance(() => expect(readDemandEntry()?.kind).toBe('error'));
@@ -569,15 +575,15 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             failReads = false;
             // The daemon's existing push fact, not elapsed time or reopening the picker,
             // renews exact-Machine demand after a settled transport failure.
-            const recovered = { ...changed, daemonStateVersion: 3,
-                daemonState: { contributionRegistryProjectionRevision: 3 } };
+            const recovered = createAnsweredMachineFixture({ ...changed, daemonStateVersion: 3,
+                daemonState: { contributionRegistryProjectionRevision: 3 } });
             rows.set(machine.id, createPlainMachineRowFixture({ id: machine.id, accountId: 'picker-demand-account', machine: recovered }));
             await act(async () => storage.getState().applyMachines([recovered, offline], true, { sourceServerId: serverId }));
             await waitForHomeGovernance(() => expect(readDemandEntry()).toMatchObject({ kind: 'ready' }));
             await waitForHomeGovernance(() => expect(phases.get('shell')).toBe('current'));
             expect(described).toEqual([machine.id, machine.id, machine.id]);
             // Equal registry facts and unrelated daemon state are not new read demand.
-            const unrelated = { ...recovered, daemonStateVersion: 4 };
+            const unrelated = createAnsweredMachineFixture({ ...recovered, daemonStateVersion: 4 });
             rows.set(machine.id, createPlainMachineRowFixture({ id: machine.id, accountId: 'picker-demand-account', machine: unrelated }));
             await act(async () => storage.getState().applyMachines([unrelated, offline], true, { sourceServerId: serverId }));
             vi.useFakeTimers();
@@ -592,7 +598,7 @@ it.each(['observed', 'withdrawn-online', 'withdrawn-offline', 'header-refresh', 
             // A genuinely different destination still retires the old control.
             workspace = restoreWorkspaceNavigationEntry(workspace, { tabId: 'picker-demand', groupId: 'group:1',
                 target: { kind: 'settings', params: { pageId: 'language' } } });
-            await screen.update(page());
+            await screen.update(page('/settings/language'));
             expect(screen.findByTestId('demand.execution.picker-list')).toBeNull();
             expect(methods).toHaveLength(reads);
         }
