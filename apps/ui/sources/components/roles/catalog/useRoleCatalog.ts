@@ -8,7 +8,7 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogRow } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
-import { observePromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
+import { observePromptLibraryCatalog, refreshPromptLibraryCatalog } from '@/sync/engine/settings/promptLibraryCatalogEngine';
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, serverAccountScopeKeySuffix,
     type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -135,7 +135,12 @@ function useRoleCatalogSelectionValue<T>(select: (entries: ReadonlyArray<RoleCat
     React.useEffect(() => active && scope ? observePromptLibraryCatalog(scope, 'role-overrides') : undefined, [active, scopeKey]);
     React.useEffect(() => active && scope && refreshOnMount ? loader.observe(targetFor(scope, lifetime)) : undefined,
         [active, scopeKey, refreshOnMount, lifetime]);
-    const refresh = React.useCallback(() => { if (scope) void loader.refresh(targetFor(scope, lifetime)); }, [scopeKey, lifetime]);
+    const refresh = React.useCallback(() => {
+        if (!scope) return;
+        // The list also needs the reader's own Role changes; a retry after they couldn't be read asks for them again.
+        if (getPromptLibraryCatalogValue(scope, 'role-overrides').status === 'unavailable') void refreshPromptLibraryCatalog(scope);
+        void loader.refresh(targetFor(scope, lifetime));
+    }, [scopeKey, lifetime]);
     return { selection, refresh, scopeKey, scope, subscribeCatalog };
 }
 
