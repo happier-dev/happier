@@ -109,6 +109,7 @@ import {
 } from './serverScopedRpc/resolveServerScopedTransport';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 import { subscribeIrohHomeTunnelRecoveryRequired } from '@/sync/runtime/nativeIrohTunnels';
+import { subscribeHomeClientCertificateEndpointRecovery } from '@/sync/runtime/homeClientCertificates/runtime';
 import {
     createConcurrentServerSocketTransport,
     type ConcurrentServerSocket,
@@ -287,7 +288,7 @@ let homeViewStateUnsubscribe: (() => void) | null = null;
 let homeCredentialMutationsUnsubscribe: (() => void) | null = null;
 let homeAccountDemandUnsubscribe: (() => void) | null = null;
 let networkAllowedUnsubscribe: (() => void) | null = null;
-let irohRecoveryUnsubscribe: (() => void) | null = null;
+let carrierRecoveryUnsubscribe: (() => void) | null = null;
 let reconcileTimer: ReturnType<typeof setTimeout> | null = null;
 let reconcileRequestRevision = 0;
 let applyingActiveServerId = '';
@@ -1941,7 +1942,7 @@ async function acquireConcurrentHomeTransport(
     if (target.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh')) {
         startNativeLoopbackTunnelRuntimeAppStateLifecycle();
     }
-    return await resolveServerScopedTransport({
+    const transport = await resolveServerScopedTransport({
         profile: {
             serverUrl: target.serverUrl,
             canonicalServerUrl: target.canonicalServerUrl ?? target.serverUrl,
@@ -1949,6 +1950,9 @@ async function acquireConcurrentHomeTransport(
         },
         credentials,
     });
+    // The certificate's local forwarder can also die while the App is suspended.
+    if (transport.certificateEndpoint) startNativeLoopbackTunnelRuntimeAppStateLifecycle();
+    return transport;
 }
 
 function resolveDesiredConcurrentTargets(): ConcurrentTarget[] {
@@ -2166,12 +2170,15 @@ export function startConcurrentSessionCacheSync(): void {
     applyingActiveServerId = '';
     startPushTokenReconciliation();
     homeAccountDemandUnsubscribe = subscribeHomeAccountChangeDemand(scheduleReconcile);
-    irohRecoveryUnsubscribe = subscribeIrohHomeTunnelRecoveryRequired((event) => {
-        const entry = [...managedServers.values()].find((candidate) => candidate.irohLease?.leaseId === event.leaseId);
+    const reconnectHomeOnLease = (leaseId: string) => {
+        const entry = [...managedServers.values()].find((candidate) => candidate.irohLease?.leaseId === leaseId);
         if (!entry) return;
         stopManagedServer(entry.id);
         scheduleReconcile();
-    });
+    };
+    const stopIrohRecovery = subscribeIrohHomeTunnelRecoveryRequired((event) => reconnectHomeOnLease(event.leaseId));
+    const stopCertificateRecovery = subscribeHomeClientCertificateEndpointRecovery(reconnectHomeOnLease);
+    carrierRecoveryUnsubscribe = () => { stopIrohRecovery(); stopCertificateRecovery(); };
     let lastAppliedActiveServerId = normalizeServerId(getAppliedActiveServerId());
 
     const releaseFocusedSecondaryOwnership = (serverIdRaw: string, clearProjection: boolean) => {
@@ -2300,10 +2307,8 @@ export function stopConcurrentSessionCacheSync(): void {
         networkAllowedUnsubscribe();
         networkAllowedUnsubscribe = null;
     }
-    if (irohRecoveryUnsubscribe) {
-        irohRecoveryUnsubscribe();
-        irohRecoveryUnsubscribe = null;
-    }
+    carrierRecoveryUnsubscribe?.();
+    carrierRecoveryUnsubscribe = null;
 
     for (const serverId of Array.from(managedServers.keys())) {
         stopManagedServer(serverId);

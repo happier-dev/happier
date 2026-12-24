@@ -4,15 +4,15 @@ import type { HomeCertificateBindingResolution } from '@/sync/runtime/homeClient
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 /** The device's certificate store and local forwarder: the only native part a certificate Home adds. */
-const certificateDevice = vi.hoisted(() => ({ origin: null as string | null, port: 49_151 }));
+const certificateDevice = vi.hoisted(() => ({ origin: null as string | null, port: 49_151, listening: true }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     homeClientCertificateNative: {
         async prepareBinding(origin: string): Promise<HomeCertificateBindingResolution> {
             return origin === certificateDevice.origin ? { status: 'ready', bindingId: 'approved' } : { status: 'unbound' };
         },
-        async startEndpoint() { return { handle: 'native-forwarder', port: certificateDevice.port, capability: 'approved-local-header' }; },
+        async startEndpoint() { return { handle: `native-forwarder-${certificateDevice.port}`, port: certificateDevice.port, capability: 'approved-local-header' }; },
         async stopEndpoint() {},
-        async isEndpointListening() { return true; },
+        async isEndpointListening(_origin: string, _binding: string, port: number) { return certificateDevice.listening || port !== 49_151; },
     },
 }));
 
@@ -34,7 +34,8 @@ beforeEach(() => h.reset());
 afterEach(async () => {
     for (const dispose of disposers.splice(0)) dispose();
     await h.cleanup();
-    certificateDevice.origin = null;
+    Object.assign(certificateDevice, { origin: null, port: 49_151, listening: true });
+    vi.stubGlobal('document', undefined);
 });
 afterAll(() => h.dispose());
 
@@ -455,6 +456,31 @@ describe('concurrent session cache supervised sockets', () => {
         expect(pings()).toBe(before + 1);
         // Neither the sign-in nor any other request goes to the Home without its certificate.
         expect(h.httpRequests.filter(({ url }) => url.origin === h.homeB.serverUrl)).toEqual([]);
+    });
+
+    it('reconnects a listed certificate Home whose local forwarder died while the App was suspended', async () => {
+        const { reactNativeWebAppState } = await import('@/dev/testkit/mocks/reactNative');
+        // The desktop host goes by its window's visibility, not by the reported app state.
+        const show = (visibilityState: 'hidden' | 'visible') => {
+            vi.stubGlobal('document', { visibilityState });
+            reactNativeWebAppState.emit(visibilityState === 'visible' ? 'active' : 'background');
+        };
+        certificateDevice.origin = h.homeB.serverUrl;
+        h.setResponder(async input => {
+            const url = new URL(String(input));
+            if (url.origin === h.homeB.serverUrl) return new Response(null, { status: 400 });
+            return url.hostname === '127.0.0.1' && url.pathname === '/v1/auth/ping' ? Response.json({}) : null;
+        });
+        const connectedAt = (port: number) => h.network.socketBoundaries.some(boundary =>
+            boundary.serverUrl === `http://127.0.0.1:${port}` && boundary.socket.connected);
+        h.startConcurrentSessionCacheSync();
+        await vi.waitFor(() => expect(connectedAt(49_151)).toBe(true));
+
+        show('hidden');
+        Object.assign(certificateDevice, { port: 49_152, listening: false });
+        show('visible');
+        await vi.waitFor(() => expect(connectedAt(49_152)).toBe(true));
+        expect(connectedAt(49_151)).toBe(false);
     });
 
     it('publishes loading, ready, refreshing and error without losing the last successful observation time', async () => {
