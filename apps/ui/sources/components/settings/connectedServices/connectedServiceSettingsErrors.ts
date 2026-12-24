@@ -83,6 +83,14 @@ export function resolveConnectedServiceSettingsErrorRecovery(error: unknown): 'e
     return status === 'rejected' || status === 'reconnectRequired' ? 'edit' : 'retry';
 }
 
+/** The account a repeated Connect found already there, named by the credential settlement owner. */
+export function readAlreadyConnectedAccountId(error: unknown): string | null {
+    if (readConnectedServiceSettingsErrorCode(error) !== 'connected_account_already_connected') return null;
+    const diagnostic = PluginDiagnosticDataV1Schema.safeParse(asErrorLike(error).diagnostic);
+    const details = diagnostic.success ? diagnostic.data.details : undefined;
+    return details && typeof details === 'object' && 'accountId' in details && typeof details.accountId === 'string' ? details.accountId : null;
+}
+
 /** A missing project is saved Account configuration, not an expired sign-in. */
 export function resolveConnectedAccountRepair(code: string | undefined): 'configuration' | undefined {
     return code === 'vercel_project_required' ? 'configuration' : undefined;
@@ -420,6 +428,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.account.configurationInvalid');
         case 'connect_credential_referenced_by_group':
             return t('connectedServices.errors.credentialReferencedByGroup');
+        case 'connected_account_already_connected':
+            return t('connectedServices.errors.accountAlreadyConnected');
         case 'connect_credential_mutation_superseded':
             return t('connectedServices.errors.generic');
         case 'connect_group_profile_runtime_cooldown':

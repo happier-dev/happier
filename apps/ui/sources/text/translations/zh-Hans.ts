@@ -5641,6 +5641,7 @@ export const zhHans: TranslationStructure = {
       accountOperationUnsupported: "Happier 无法确认是否支持此连接操作。请检查 Home、机器和服务插件是否为最新版本，然后刷新此页面。",
       accountConfigurationRequired: "此服务还需要更多账号设置才能连接。请填写必填字段后继续。",
       accountConfigurationChanged: "此账户的设置已更改。请刷新以查看当前设置。",
+      accountAlreadyConnected: "此账户已连接。",
       accountStateUncertain: "Happier 无法确认此操作的结果。再次尝试之前，请刷新此页面并检查当前的账号和连接状态。",
       accountAuthenticationRestartRequired: "此连接步骤已失效。请重新开始，并在出现提示时使用新的登录链接或代码。",
       accountOperationBusy: "另一项已连接账号的操作仍在收尾。请等它完成，刷新此页面后再继续。",

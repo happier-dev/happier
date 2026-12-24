@@ -107,7 +107,7 @@ import {
     readConnectedServiceSettingsErrorRequestId,
     readConnectedAccountOAuthDenialReason,
     resolveConnectedServiceSettingsErrorMessage,
-    resolveConnectedServiceSettingsErrorRecovery,
+    readAlreadyConnectedAccountId, resolveConnectedServiceSettingsErrorRecovery,
 } from '../connectedServiceSettingsErrors';
 import { ConnectedAccountConfigurationForm, displayedConnectedAccountConfigurationFields, type ConnectedAccountConfigurationSubmission } from './ConnectedAccountConfigurationForm';
 import { ConnectedAccountDeviceForm } from './ConnectedAccountDeviceForm';
@@ -1867,6 +1867,14 @@ const ConnectedAccountServiceController = React.memo(
             ? attempt.diagnostic : undefined,
     } : null;
     const setupErrorRecovery = resolveConnectedServiceSettingsErrorRecovery(setupError);
+    const existingAccountId = panelIntent?.kind === 'add' ? readAlreadyConnectedAccountId(setupError) : null;
+    const useExistingAccount = () => {
+        if (!service || existingAccountId === null) return;
+        setSubmittedManualDraft(null);
+        setErrorCode(null);
+        setAttempt(null);
+        completeSetup({ service, accountId: existingAccountId });
+    };
     // The key form is on screen: a failure then stands with it, above its footer, instead of below the sheet.
     const manualFormShown = !setupCompleted && activeMode?.kind === 'manual' && (attempt?.status === 'awaitingManual' || Boolean(accountDirectMode)
         || combinesManualConfiguration && (configuration !== null || combinedDraftSubmitted)
@@ -1893,7 +1901,12 @@ const ConnectedAccountServiceController = React.memo(
             title={readConnectedAccountOAuthDenialReason(setupError) ?? resolveConnectedServiceSettingsErrorMessage(setupError, errorPhase === 'load'
                 ? { phase: 'load', serviceName: title }
                 : errorPhase === 'oauthCompletion' ? { phase: 'oauthCompletion' } : undefined)}
-            action={retry ? {
+            action={existingAccountId !== null ? {
+                label: t('machineAgents.useThisAccount'),
+                testID: 'connected-account:error:use-existing',
+                disabled: busy,
+                onPress: useExistingAccount,
+            } : retry ? {
                 label: setupErrorRecovery === 'edit' ? t('common.edit') : t('common.retry'),
                 testID: 'connected-account:error:retry',
                 busy: retryingDescription,

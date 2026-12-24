@@ -5340,6 +5340,7 @@ const enConnectedServices = {
       'This service needs more account settings before it can connect. Complete the required fields and continue.',
     accountConfigurationChanged:
       "This account’s settings changed. Refresh to see the current settings.",
+    accountAlreadyConnected: "This account is already connected.",
     accountStateUncertain:
       'Happier could not confirm how this action finished. Refresh this page and check the current account and connection state before starting another attempt.',
     accountAuthenticationRestartRequired:

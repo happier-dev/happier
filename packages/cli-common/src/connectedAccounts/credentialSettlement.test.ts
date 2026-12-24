@@ -228,6 +228,37 @@ describe('Connected Account credential settlement', () => {
             plaintext: openQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain', envelope: written.content }) });
         expect(payload).toEqual({ v: 1, values: {}, secretRefs: { token: selection.ref } });
     });
+    it.each([
+        ['refused write', true], ['refused key promotion', true], ['refused write', false],
+    ] as const)('names the account that is already connected when it is added again (%s, exists: %s)', async (path, exists) => {
+        const account = { service: { pluginId: 'acme.cloud', localId: 'api' }, accountId: 'bot-1' };
+        const held = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ref: account, authenticationModeId: 'api-key',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null,
+            content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
+                payload: { v: 1, values: { token: 'first-key' } }, randomBytes: length => new Uint8Array(length) }),
+            metadata: { kind: 'token', displayName: 'Bot', scopes: [] }, health: { v: 1, status: 'connected', reconnectRequired: false } });
+        const owner = createConnectedAccountCredentialSettlement({
+            now: () => 1, resolveAccountMode: async () => 'plain',
+            seal: (kind, _accountMode, payload) => sealQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'plain', payload,
+                randomBytes: length => new Uint8Array(length) }),
+            open: (kind, _accountMode, envelope) => openQualifiedConnectedAccountContentEnvelope({ kind, accountMode: 'plain', envelope }),
+            parseConfigurationContent: value => value,
+            mutateCredentialHealth: async () => {},
+            mutateCredential: async () => { throw new Error('refused'); },
+            promoteCredentialSecrets: async () => ({ status: 'conflict' }),
+            readCredential: async () => exists ? held : null, readConfiguration: async () => null,
+            readHttpStatus: () => 409, readFailureCode: () => 'connect_credential_mutation_superseded',
+            readFailureReason: () => 'credential_revision_mismatch',
+        });
+        expect(await owner.settle({ intent: 'connect', service: account.service, accountId: account.accountId, authenticationModeId: 'api-key',
+            expectedCredentialRevision: null, expectedCredentialConfigurationRevision: null, expectedConfigurationRevision: 'unconfigured',
+            sourceCustody: { kind: 'managed', immutableGenerationId: 'artifact-1', installSource: 'archive' },
+            stagedCredentials: { token: 'second-key' },
+            ...(path === 'refused key promotion' ? { credentialSecretResources: { token: { resourceId: 'one-key', displayName: 'Key' } } } : {}),
+            displayName: 'Bot', scopes: [] })).toEqual(exists ? { status: 'conflict', code: 'connected_account_already_connected',
+            diagnostic: { code: 'connected_account_already_connected', severity: 'info', details: { accountId: 'bot-1' } } }
+            : { status: 'conflict', code: 'connect_credential_mutation_superseded.credential_revision_mismatch' });
+    });
     it.each(['applied', 'missing', 'invalid', 'unavailable'] as const)(
         'settles entered keys atomically or reports the promotion failure (%s)', async status => {
         const writes: unknown[] = [];

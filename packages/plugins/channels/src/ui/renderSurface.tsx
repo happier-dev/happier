@@ -5900,6 +5900,8 @@ function BindingCreateJourney(props: Readonly<{
   /** One request to open this journey with a just-created connection selected. */
   openRequest?: Readonly<{ connectionId: string; requestId: number }>;
   onOpenConsumed?: () => void;
+  /** The page already offers this step for a connection made just now. */
+  openerShownAbove?: boolean;
   /** Invoked with the new binding id when a link completes without pairing. */
   onCreated?: (bindingId: string) => void;
   /** Offers the new conversation's page beside the "created" confirmation. */
@@ -6777,7 +6779,7 @@ function BindingCreateJourney(props: Readonly<{
   return (
     <Stack gap="medium" testID="channels-binding-create">
       {/* A link needs a connection first: say so rather than offer a button that cannot succeed. */}
-      {availableConnections.length === 0 || stage !== 'closed' ? null : (
+      {availableConnections.length === 0 || stage !== 'closed' || props.openerShownAbove ? null : (
         <Button
           testID="channels-binding-create-open"
           title={props.t('plugins.channels.surface.bindingCreateAction', 'Add binding')}
@@ -14988,6 +14990,7 @@ function DaemonChannelsSurface(props: Readonly<{
                     onOpenCreated={openCreatedConversation}
                     openRequest={bindingCreateRequest}
                     onOpenConsumed={onBindingCreateOpened}
+                    openerShownAbove={pendingBindingConnection !== undefined}
                     onManageConnection={setExpandedConnectionId}
                     t={t}
                   />

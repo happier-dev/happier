@@ -12064,6 +12064,8 @@ describe('Channels first connection continuation', () => {
           document.querySelector('[data-testid="channels-connection-created-continue"]'),
         ).not.toBeNull();
       });
+      // One way on, not the same button twice.
+      expect(document.querySelector('[data-testid="channels-binding-create-open"]')).toBeNull();
       await pressByTestId('channels-connection-created-continue-open');
 
       // The two domain Actions stay separate; only their journeys compose, so

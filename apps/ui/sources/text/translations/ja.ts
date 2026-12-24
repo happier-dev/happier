@@ -6211,6 +6211,7 @@ localTailscale: {
       accountOperationUnsupported: "この接続操作に対応しているか確認できませんでした。Home、マシン、サービスのプラグインが最新であることを確認し、このページを更新してください。",
       accountConfigurationRequired: "このサービスに接続するには、アカウントの追加設定が必要です。必須項目を入力して続けてください。",
       accountConfigurationChanged: "このアカウントの設定が変更されました。更新して現在の設定を確認してください。",
+      accountAlreadyConnected: "このアカウントはすでに接続されています。",
       accountStateUncertain: "この操作がどう終わったか確認できませんでした。もう一度始める前に、このページを更新して現在のアカウントと接続の状態を確認してください。",
       accountAuthenticationRestartRequired: "この接続手順は無効になりました。もう一度始めて、表示された新しいサインインリンクかコードを使ってください。",
       accountOperationBusy: "接続済みアカウントの別の操作がまだ終わっていません。終わるのを待ち、このページを更新してから続けてください。",

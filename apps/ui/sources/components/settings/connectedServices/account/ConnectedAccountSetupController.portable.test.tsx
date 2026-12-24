@@ -18,7 +18,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createProviderSettingsHarness, installBundledProviderDeclarationsRpcBoundary, type ProviderSettingsHarness } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createMachineFixture, createPlainMachineRowFixture, createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
 import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -260,6 +260,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     const promotions: Array<ReturnType<typeof SharedSavedSecretPromoteInputV1Schema.parse>> = [];
     let creates = 0;
     let forgetDiscoveredAttempt = false;
+    let promotionsFromHome = false;
     let machineReads = 0;
     let machineRpcs = 0;
     const machineRpcMethods: string[] = [];
@@ -362,7 +363,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
                 }
                 return transaction;
             }
-            if (request.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']) {
+            if (request.pathname === SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote'] && !promotionsFromHome) {
                 const promotion = SharedSavedSecretPromoteInputV1Schema.parse(await new Response(init?.body).json());
                 promotions.push(promotion);
                 return Response.json(SharedSavedSecretPromoteOutputV1Schema.parse({ resourceId: promotion.resourceId, settingsVersion: 0,
@@ -397,6 +398,7 @@ async function restorePortableFixture(requestedService = service, homeClient = f
     }
     machineReads = 0;
     return { credentials, serverId, serverIdentityId, transactions, paths, promotions, vendorRequests, vendorCredentialMatches, machineRpcMethods, forgetOnNextDiscovery() { forgetDiscoveredAttempt = true; },
+        answerPromotionsFromHome() { promotionsFromHome = true; },
         get creates() { return creates; },
         get machineReads() { return machineReads; }, get machineRpcs() { return machineRpcs; } };
 }
@@ -954,6 +956,39 @@ it('says again why a sign-in cannot start when Retry meets the same refusal', as
         expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountAppServiceUnavailable'));
     } finally { await screen.unmount(); }
 });
+
+it('says that an account added a second time is already connected, and uses it', () => withPortableSheetBrowser(async () => {
+    const fixture = await restorePortableFixture(vercel);
+    let accountId: string | undefined;
+    homes.answer(fixture.serverId, `POST ${SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.promote']}`, { select: input => {
+        accountId = SharedSavedSecretPromoteInputV1Schema.parse(input).connectedAccountCredentialMutation!.ref.accountId;
+        return { status: 409, body: { error: 'revision_conflict' } };
+    } });
+    homes.answer(fixture.serverId, 'GET /v4/connect/qualified/credential', { select: () => ({
+        body: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+            ref: { service: vercel, accountId }, authenticationModeId: 'token', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: 'configured-account-1',
+            content: { t: 'plain', v: { v: 1, values: { token: 'first-token' } } },
+            metadata: { kind: 'token', displayName: 'Fixture team', scopes: [] },
+            health: { v: 1, status: 'connected', reconnectRequired: false },
+        }) }) });
+    fixture.answerPromotionsFromHome();
+    const onConnected = vi.fn();
+    const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={vercel} sheet onCancel={() => {}} onConnected={onConnected} />);
+    try {
+        await choosePortableTokenMethod(screen);
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        await act(async () => { screen.changeTextByTestId('connected-account-manual:token', 'second-token'); });
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:submit')!.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('connected-account-manual:submit');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('connectedServices.errors.accountAlreadyConnected')), { timeout: 10_000 });
+        expect(screen.findHostByTestId('connected-account:error:retry')).toBeNull();
+        expect(onConnected).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('connected-account:error:use-existing');
+        await vi.waitFor(() => expect(onConnected).toHaveBeenCalledOnce());
+        expect(onConnected.mock.calls[0]![0]).toEqual({ service: vercel, accountId });
+    } finally { await screen.unmount(); }
+}));
 
 it('leaves a native-addressed attempt alone when choosing an Account method', async () => {
     const fixture = await restorePortableFixture();

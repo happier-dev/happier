@@ -16,6 +16,9 @@ type SettledAccount = Readonly<{ account: QualifiedConnectedAccountRef; accountM
     credentialRevision: string; configurationRevision: string | null;
     completionObservation?: ConnectedAccountAttemptSettlementRequest['completionObservation'] }>;
 
+/** `details.accountId` of its diagnostic names the account that is already there. */
+export const CONNECTED_ACCOUNT_ALREADY_CONNECTED_CODE = 'connected_account_already_connected';
+
 /** Credential CAS and lost-ack reconciliation, shared by portable and native hosts. */
 export function createConnectedAccountCredentialSettlement(params: Readonly<{
     now(): number;
@@ -131,6 +134,15 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
             return await publish({ account, accountMode, credentialRevision: committed.credentialRevision,
                 configurationRevision: committed.configurationRevision }, request);
         };
+        /** A first connect refused because this account already exists: say so and name it. Any other conflict keeps its code. */
+        const writeConflict = async (code: string): Promise<SettlementResult> => {
+            const exists = request.intent === 'connect' && request.expectedCredentialRevision === null
+                && await params.readCredential(account).catch(() => null) !== null;
+            if (!exists) return { status: 'conflict', code };
+            return { status: 'conflict', code: CONNECTED_ACCOUNT_ALREADY_CONNECTED_CODE, diagnostic: {
+                code: CONNECTED_ACCOUNT_ALREADY_CONNECTED_CODE, severity: 'info', details: { accountId: account.accountId },
+            } };
+        };
         let savedSecretResourceUpdates: readonly SharedSavedSecretUpdateInputV1[] = [];
         try {
             const accountMode = await params.resolveAccountMode('fresh-authority');
@@ -212,7 +224,7 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                 const outcome = await params.promoteCredentialSecrets({ accountMode, credential: mutation,
                     secrets: resources.map(([key, resource]) => ({ ...resource, kind: 'apiKey', value: request.stagedCredentials[key]! })) });
                 if (outcome.status !== 'applied') {
-                    if (outcome.status === 'conflict') return { status: 'conflict', code: 'connected_account_settlement_conflict' };
+                    if (outcome.status === 'conflict') return await writeConflict('connected_account_settlement_conflict');
                     if (outcome.status === 'unavailable' || outcome.status === 'invalid') {
                         const code = 'connected_account_credential_secret_promotion_refused';
                         return { status: 'unavailable', code, diagnostic: { code, severity: 'error', details: {
@@ -245,10 +257,10 @@ export function createConnectedAccountCredentialSettlement(params: Readonly<{
                 } : code === 'managed_resources_review_required' ? { resources: [] } : {}),
             });
             if (refusal.success || params.readHttpStatus(error) === 409) {
-                return { status: 'conflict', code: refusal.success
+                return await writeConflict(refusal.success
                     ? refusal.data.error === 'connect_credential_mutation_superseded' && reason != null
                         ? `${refusal.data.error}.${refusal.data.reason}` : refusal.data.error
-                    : 'connected_account_settlement_conflict' };
+                    : 'connected_account_settlement_conflict');
             }
             if (failedStage === 'committed_payload') throw error;
             if (failedStage === 'held_credential_read') {
