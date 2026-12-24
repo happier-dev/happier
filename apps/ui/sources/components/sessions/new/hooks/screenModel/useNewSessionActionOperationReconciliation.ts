@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
 import {
@@ -154,7 +154,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
     localCreationInFlight: boolean;
     disableDraftPersistence: () => void;
     resetLaunchRequestId: (requestId: null) => void;
-    onOperationFailure?: (failure: ActionOperationFailureV1) => void;
+    onOperationFailure?: (operation: ActionOperationSnapshotV1) => void;
     router: NewSessionReentryRouter;
 }>): Readonly<{ isCreatingFromOperation: boolean; launchApproval: NewSessionLaunchApproval }> {
     const draft = params.draftScope ? readNewSessionDraftFromRepository({ scope: params.draftScope, draftId: params.draftId }) : null;
@@ -216,7 +216,7 @@ export function useNewSessionActionOperationReconciliation(params: Readonly<{
         handledTerminalOperationIdRef.current = operation.operationId;
         params.resetLaunchRequestId(null);
         if (operation.state === 'failed' && operation.error) {
-            params.onOperationFailure?.(operation.error);
+            params.onOperationFailure?.(operation);
         }
         void settleSpawnAttemptCustodyFromActionOperation({ scope: executionScope,
             userAttemptId: params.requestId, failedMachineId: operation.scope.machineId }).catch(error => {

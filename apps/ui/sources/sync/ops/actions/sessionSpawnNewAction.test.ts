@@ -645,7 +645,7 @@ describe('session.spawn_new Action failure presentation', () => {
         // A terminal operation failure carries no start reason: its closed details union refuses it, so producers drop it.
         expect(ActionOperationFailureV1Schema.safeParse({ errorCode: failure.errorCode, error: failure.error, details: failure.details }).success)
             .toBe(false);
-        const operationMessage = sessionSpawnNewAction.resolveSessionSpawnNewOperationFailureMessage({ errorCode: failure.errorCode, error: failure.error });
+        const operationMessage = sessionSpawnNewAction.resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode: failure.errorCode, error: failure.error } });
         expect(operationMessage).toContain('target_unavailable');
         expect(operationMessage).not.toContain('caller_depth_unavailable');
         for (const details of [

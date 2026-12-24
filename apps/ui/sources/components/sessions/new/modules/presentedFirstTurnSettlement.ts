@@ -34,7 +34,7 @@ export function createPresentedFirstTurnSettlement(params: Readonly<{
         if (lastResult?.ok) return null;
         const known = operation?.state === 'failed' || operation?.state === 'cancelled';
         if (lastResult && known) return resolveSessionSpawnNewActionFailureMessage(lastResult);
-        if (known && operation?.error) return resolveSessionSpawnNewOperationFailureMessage(operation.error);
+        if (known && operation?.error) return resolveSessionSpawnNewOperationFailureMessage(operation);
         return null;
     };
 

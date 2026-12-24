@@ -209,10 +209,9 @@ describe('useNewSessionActionOperationReconciliation', () => {
             expect(router.replace).not.toHaveBeenCalled();
             if (state === 'failed') {
                 expect(onOperationFailure).toHaveBeenCalledOnce();
-                expect(onOperationFailure).toHaveBeenCalledWith({
-                    errorCode: 'spawn_failed',
-                    error: 'Failed',
-                });
+                expect(onOperationFailure).toHaveBeenCalledWith(expect.objectContaining({
+                    error: { errorCode: 'spawn_failed', error: 'Failed' },
+                }));
             } else {
                 expect(onOperationFailure).not.toHaveBeenCalled();
             }

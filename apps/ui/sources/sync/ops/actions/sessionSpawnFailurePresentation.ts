@@ -3,7 +3,7 @@ import type { PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/me
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { SESSION_SPAWN_GUEST_RECONNECTED_WITHOUT_BIRTH, SessionSpawnNewActionResultV1Schema, projectSessionSpawnNewRefusalFailureV1, type SessionSpawnNewIncompatibleTargetV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readExternalActionEnvelopeRefusalStepV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -503,9 +503,14 @@ export function presentSessionSpawnNewConnectedAccountFailure(
 }
 
 /** Present a terminal operation failure through the same localized spawn-failure owner as the direct Action path. */
+/** A settled start keeps its typed refusal, so reading it again says what the live refusal said. */
 export function resolveSessionSpawnNewOperationFailureMessage(
-    failure: ActionOperationFailureV1,
+    operation: Pick<ActionOperationSnapshotV1, 'error' | 'result'>,
 ): string {
+    const refusal = readSessionSpawnNewFailure(operation.result);
+    if (refusal) return resolveSessionSpawnNewResultFailureMessage(refusal);
+    const failure = operation.error;
+    if (!failure) return t('newSession.failedToStart');
     return resolveRequesterAccountMaterialCauseCopy(failure.errorCode, failure.failureCause)
         ?? presentSessionCreationRefusal(failure.errorCode) ?? t('errors.errorWithCode', {
         message: t('newSession.failedToStart'),

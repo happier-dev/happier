@@ -43,9 +43,19 @@ describe('isolation refusal on a member’s session start (UI-LOGIC-R8, B-LAUNCH
     const messages = [
       resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'target_unavailable', retryable: false, failureCause }),
       resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', failureCause }),
-      resolveSessionSpawnNewOperationFailureMessage({ errorCode: 'target_unavailable', error: 'target_unavailable', failureCause }),
+      resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode: 'target_unavailable', error: 'target_unavailable', failureCause } }),
     ];
     for (const message of messages) expect(message).toContain(failureCause.nativeErrorReason);
+  });
+  it('says the same cause for a refused start read again later as when it was refused', async () => {
+    await preloadTranslations('en');
+    const result = { type: 'error', code: 'spawn_failed', retryable: false,
+      launchError: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'The folder is read-only.' },
+    } satisfies SessionSpawnNewResultV1;
+    const message = resolveSessionSpawnNewResultFailureMessage(result);
+    expect(message).toContain('The folder is read-only.');
+    expect(resolveSessionSpawnNewOperationFailureMessage({ result,
+      error: { errorCode: 'spawn_failed', error: 'spawn_failed' } })).toBe(message);
   });
   it('tells the person to run the Agent in the workspace when its controller cannot host workspace tools', async () => {
     await preloadTranslations('en');

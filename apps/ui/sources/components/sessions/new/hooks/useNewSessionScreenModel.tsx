@@ -296,7 +296,7 @@ import { notifyComposerPresentationTargetChanged } from '@/components/sessions/p
 import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components/atmosphere/atmosphereStage';
 import { useNewSessionActionOperationReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
 import { resolveSessionSpawnNewOperationFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
-import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
 import { useSessionPlacementCandidateRows } from '@/components/sessions/new/useSessionPlacementCandidateRows';
 import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/organization/useNewSessionOrganizationPlacement';
@@ -1624,7 +1624,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const actionOperationReconciliationCallbacksRef = React.useRef<Readonly<{
         disableDraftPersistence: () => void;
         resetLaunchRequestId: (requestId: null) => void;
-        onOperationFailure: (failure: ActionOperationFailureV1) => void;
+        onOperationFailure: (operation: ActionOperationSnapshotV1) => void;
     }>>({
         disableDraftPersistence: () => {},
         resetLaunchRequestId: () => {},
@@ -1636,8 +1636,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const resetLaunchRequestIdForActionOperation = React.useCallback((requestId: null) => {
         actionOperationReconciliationCallbacksRef.current.resetLaunchRequestId(requestId);
     }, []);
-    const presentActionOperationFailureForNewSession = React.useCallback((failure: ActionOperationFailureV1) => {
-        actionOperationReconciliationCallbacksRef.current.onOperationFailure(failure);
+    const presentActionOperationFailureForNewSession = React.useCallback((operation: ActionOperationSnapshotV1) => {
+        actionOperationReconciliationCallbacksRef.current.onOperationFailure(operation);
     }, []);
     const { isCreatingFromOperation, launchApproval } = useNewSessionActionOperationReconciliation({
         draftId,
@@ -3970,10 +3970,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     actionOperationReconciliationCallbacksRef.current = {
         disableDraftPersistence,
         resetLaunchRequestId: onLaunchUserAttemptIdChange,
-        onOperationFailure: (failure) => {
+        onOperationFailure: (operation) => {
             Modal.alert(
                 t('common.error'),
-                resolveSessionSpawnNewOperationFailureMessage(failure),
+                resolveSessionSpawnNewOperationFailureMessage(operation),
             );
         },
     };

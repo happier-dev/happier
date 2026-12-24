@@ -80,7 +80,7 @@ describe('a refused Team credential binding, said once for New Session and Fork'
     await preloadTranslations('en');
     setPreferredLanguageFromSettings('en');
     const errorCode = 'session_access_authentication_required';
-    expect(resolveSessionSpawnNewOperationFailureMessage({ errorCode, error: errorCode }))
+    expect(resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode, error: errorCode } }))
       .toBe(t('session.access.authenticationRequired'));
   });
 
@@ -100,7 +100,7 @@ describe('a refused Team credential binding, said once for New Session and Fork'
     const detail = normalizeSpawnSessionErrorDetail({ kind: 'session_creation_access_refused', code });
     expect([
       resolveSessionSpawnNewResultFailureMessage(result),
-      resolveSessionSpawnNewOperationFailureMessage({ errorCode: code, error: code }),
+      resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode: code, error: code } }),
       resolveSessionSpawnErrorDetailFailureMessage(detail),
     ]).toEqual([t(message), t(message), t(message)]);
   });
@@ -117,7 +117,7 @@ describe('a refused Team credential binding, said once for New Session and Fork'
     const message = `${t('teams.settings.externalSharingSection')}: ${t(policy)}`;
     expect([
       resolveSessionSpawnNewResultFailureMessage(result),
-      resolveSessionSpawnNewOperationFailureMessage({ errorCode: code, error: code }),
+      resolveSessionSpawnNewOperationFailureMessage({ error: { errorCode: code, error: code } }),
       resolveSessionSpawnErrorDetailFailureMessage(detail),
     ]).toEqual([message, message, message]);
   });
