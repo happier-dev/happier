@@ -28,7 +28,7 @@ import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
-import { AcquireResultV1Schema, ManagedBootstrapCarrierV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { MANAGED_NATIVE_NO_MATCH_V1, AcquireResultV1Schema, ManagedBootstrapCarrierV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { MachineAdminAccessFieldV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, resolveManagedMachineEnrollmentAdminAccessV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -93,7 +93,7 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
         preparation?: MachineProvisionerContributionV1['preparation']; actions?: Readonly<{ acquire: string; options?: string; bootstrap?: string; destroy?: string; power?: string; renew?: string; inspect?: string }>;
-        reconciliation?: Readonly<{ action: string }>; retention?: Readonly<{
+        reconciliation?: Readonly<{ action: string; continueAcquire?: true }>; retention?: Readonly<{
             supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][] }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string; putFile?: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -434,17 +434,21 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
             managedId: input.managedId, requestId: input.requestId, launch: choices,
         } }), previous);
     };
+    const { acquire: acquireAction } = provisioner.actions;
+    const acquire = async () => await report(await invoke(acquireAction,
+        { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
+            ...(server ? { bootstrapPublicKey: server.keys.login.publicKey, guestHostPublicKey: server.keys.host.publicKey } : {}) }));
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
-        : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-            { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
-                ...(server ? { bootstrapPublicKey: server.keys.login.publicKey, guestHostPublicKey: server.keys.host.publicKey } : {}) }));
+        : input.retainedResult ?? await acquire();
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
-            // The provider may have created the resource. Reconcile only; a
-            // repeated acquire could create a second billable sandbox.
+            // The provider may have created the resource, so a repeated acquire could create a second billable one. Only a
+            // provider that continues the same acquire is asked again, or a Home that stopped before the create waits for
+            // ever. The Broker (no guest) only looks: its paid time runs from its first request.
+            const continues = guest && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;
             await context.services.machineProvisioners.waitForNativeObservation();
-            result = await recoverByCorrelation(result);
+            result = continues ? await acquire() : await recoverByCorrelation(result);
         } else {
             if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
             await context.services.machineProvisioners.waitForNativeObservation();

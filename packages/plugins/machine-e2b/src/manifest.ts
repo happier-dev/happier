@@ -13,7 +13,7 @@ import { E2B_API_ORIGIN } from './api.js';
 import { nativeFetch } from './machine/credentials.js';
 import { createE2bNativeClient } from './machine/nativeClient.js';
 import { createE2bPreparationClient, E2B_PREPARATION_HOME, E2bPreparationInputSchema, E2bPreparedArtifactSchema, E2bPreparationOperationSchema, PREPARATION_SCHEMAS } from './machine/preparation.js';
-import { BILLING, E2B_BASE_TEMPLATE, RETENTION, sized, type E2bTemplateSize, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
+import { BILLING, E2B_BASE_TEMPLATE, reference, RETENTION, sized, type E2bTemplateSize, CONTRIBUTION, ROLE_SCHEMAS, RECONCILIATION, E2bLaunchSchema, E2bOptionsSchema, E2bResourceSchema, E2bOperationSchema } from './machine/schemas.js';
 
 export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
@@ -33,7 +33,7 @@ export const MACHINE_PROVISIONER = {
   billing: BILLING, retention: RETENTION,
   actions: { check: 'check', options: 'options', acquire: 'acquire', bootstrap: 'bootstrap', inspect: 'inspect', power: 'power', renew: 'renew', destroy: 'destroy' },
   bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
-  reconciliation: { nativeOperationSchema: E2bOperationSchema.jsonSchema, action: 'reconcile' },
+  reconciliation: { nativeOperationSchema: E2bOperationSchema.jsonSchema, action: 'reconcile', continueAcquire: true },
   preparation: { inputSchema: E2bPreparationInputSchema.jsonSchema, artifactSchema: E2bPreparedArtifactSchema.jsonSchema,
     nativeOperationSchema: E2bPreparationOperationSchema.jsonSchema, artifactLaunchPath: 'launch',
     actions: { build: 'prepare-build', inspect: 'prepare-inspect', destroy: 'prepare-destroy' } },
@@ -118,6 +118,8 @@ export const PLUGIN = definePlugin({
       } },
     acquire: { ...defaults, title: { key: 'plugins.machine.e2b.actions.acquire', fallback: 'Create E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: RECONCILIATION.result,
       async run(input, context) { if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
+        // Create leaves nothing to finish on a sandbox that exists.
+        if (input.resource) return { kind: 'bound', resource: { ...reference(input.resource), origin: 'created' } };
         const template = await preparationRuntime(context).resolveLaunchTemplate(input.launch, () => context.services.machineProvisioners.waitForNativeObservation());
         return template.kind === 'ready' ? runtime(context).acquire(input.launch, input.managedId, template.templateId) : template; } },
     reconcile: { ...defaults, title: { key: 'plugins.machine.e2b.actions.reconcile', fallback: 'Recover E2B sandbox' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.input, resultSchema: RECONCILIATION.result,

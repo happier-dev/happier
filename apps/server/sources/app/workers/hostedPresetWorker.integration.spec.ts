@@ -499,7 +499,7 @@ it.each([
     expect(creates[0]).not.toHaveProperty('ttlMinutes');
 });
 
-it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolved-transient', 'unresolved-late', 'unresolved-cancelled', 'stopped-before-create', 'orphaned-bootstrap', 'terms-required', 'terms-consented', 'account-erasure', 'provider-refused', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -536,6 +536,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                             schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300,
                                 ...(scenario === 'pool-enabled-without-lease' ? { size: 'small' } : {}) } },
                             { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }),
+                        // Without a kept image, the first start waits for E2B to copy its base.
+                        ...(scenario === 'stopped-before-create' ? { preparation: undefined, prepared: undefined } : {}),
                     } }, recipients: [],
                 } });
             expect(saved.statusCode, saved.body).toBe(200);
@@ -621,7 +623,10 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             return Buffer.concat([header, bytes]);
         };
         let recoverReads = 0;
+        let copyReady = scenario !== 'stopped-before-create';
+        const copyAwaited = deferred();
         let acquireRequests = 0;
+        const createKeys = new Set<string>();
         const recoveryEntered = deferred();
         const releaseRecovery = deferred();
         let recoverySignal: AbortSignal | undefined;
@@ -665,11 +670,18 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 expect(['kept-image', 'base-copy']).toContain(create.templateID);
                 createdForSeconds = create.timeout;
                 if (scenario === 'provider-refused') return new Response(null, { status: 403 });
+                createKeys.add(new Headers(init.headers).get('idempotency-key')!);
+                // E2B is still busy with the create that an earlier Home sent.
+                if (scenario === 'unresolved-late') return Response.json({ error_code: 'idempotency_in_progress' }, { status: 409 });
                 return Response.json({ sandboxID: 'sandbox-1' });
             }
             if (location.pathname === '/templates/aliases/happier-base-2cpu-4gb') return Response.json({ templateID: 'base-copy', public: false });
-            if (location.pathname === '/templates/base-copy') return Response.json({ templateID: 'base-copy', buildID: 'copy-build', public: false,
-                names: ['team/happier-base-2cpu-4gb'], builds: [{ buildID: 'copy-build', status: 'ready' }] });
+            if (location.pathname === '/templates/base-copy') {
+                if (!copyReady) copyAwaited.resolve();
+                return Response.json({ templateID: 'base-copy', buildID: 'copy-build', public: false,
+                    names: ['team/happier-base-2cpu-4gb'], builds: [{ buildID: 'copy-build', status: copyReady ? 'ready' : 'building' }] });
+            }
+            if (scenario === 'stopped-before-create' && !acquireRequests && location.pathname === '/v2/sandboxes' && init?.method === 'GET') return Response.json([]);
             if (location.origin === 'https://api.e2b.app' && location.pathname === '/sandboxes/sandbox-1') {
                 if (init?.method === 'DELETE') {
                     if (refuseDelete) return new Response(null, { status: 503 });
@@ -775,6 +787,20 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 } finally { await restarted.stop(); }
                 return;
             }
+            if (scenario === 'stopped-before-create') {
+                await Promise.race([copyAwaited.promise, worker.settled()]);
+                await worker.stop();
+                expect(await db.managedMachine.findFirstOrThrow({ where: { presetId } })).toMatchObject({ allocation: 'may-exist' });
+                expect(acquireRequests).toBe(0);
+                copyReady = true;
+                const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try {
+                    await vi.waitFor(async () => expect(await db.managedMachine.findFirstOrThrow({ where: { presetId } }))
+                        .toMatchObject({ allocation: 'bound' }), { timeout: 5_000 });
+                    expect(acquireRequests).toBe(1);
+                } finally { await restarted.stop(); }
+                return;
+            }
             if (scenario === 'concurrent') {
                 await vi.waitFor(() => {
                     expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: { kind: 'bound' } } });
@@ -876,9 +902,11 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 return;
             }
             if (scenario === 'unresolved-transient' || scenario === 'unresolved-late') {
-                expect(recoverReads).toBe(scenario === 'unresolved-late' ? 4 : 2);
+                // Nothing with this computer's mark: the create is sent again under the same key, so there is never a second one.
+                expect({ recoverReads, acquireRequests }).toEqual(scenario === 'unresolved-late'
+                    ? { recoverReads: 4, acquireRequests: 3 } : { recoverReads: 1, acquireRequests: 1 });
+                expect([...createKeys]).toEqual([(await db.managedMachine.findFirstOrThrow({ where: { presetId } })).id]);
                 expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
-                expect(acquireRequests).toBe(0);
             }
             if (scenario === 'unreported') {
                 expect(calls.filter(url => new URL(url).pathname === '/v2/sandboxes')).toHaveLength(1);

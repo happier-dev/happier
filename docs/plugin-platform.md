@@ -6238,6 +6238,10 @@ a running VM must already prove the reviewed sizes. On a stopped VM, Lume sends
 only changed CPU/memory and strictly larger disk sizes, skips an unchanged PATCH,
 and re-inspects all reviewed hardware before Start. A native configure refusal
 retains the exact resource for recovery because earlier settings may have applied.
+The same declaration lets a Home ask again for a computer it was making when it
+stopped: if reconciliation finds nothing with the computer's mark, the Home repeats
+the acquire. A provisioner may declare it only when a repeated acquire for one managed
+id ends at one resource. E2B does so through the idempotency key of its create.
 
 Fly's native process configuration skips an update when a running Machine already
 has the requested command and environment, avoiding the API's reboot side effect.

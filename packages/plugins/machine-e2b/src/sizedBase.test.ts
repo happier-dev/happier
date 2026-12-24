@@ -61,7 +61,7 @@ function team() {
 }
 async function open(vendor: ReturnType<typeof team>) {
   const kit = await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: vendor.services });
-  return { acquire: (managedId: string, launch: Record<string, unknown>) => kit.invokeAction('acquire', { managedId, launch }, { surface: 'plugin' }),
+  return { acquire: (managedId: string, launch: Record<string, unknown>, resource?: unknown) => kit.invokeAction('acquire', { managedId, launch, ...(resource ? { resource } : {}) }, { surface: 'plugin' }),
     options: async (input: Record<string, unknown>) => MachineProvisionerOptionsResultV1Schema.parse(await kit.invokeAction('options', input, { surface: 'plugin' })) };
 }
 
@@ -132,4 +132,12 @@ it('offers the sizes only for the E2B base, whose copy has them', async () => {
   const own = await options({ templateId: 'my-template', size: 'large' });
   expect(own.base?.launch).toEqual({ templateId: 'my-template' });
   expect(own.dimensions.size).toEqual([]);
+});
+
+it('continues an acquire whose sandbox is already known without asking E2B for anything', async () => {
+  const vendor = team();
+  const { acquire } = await open(vendor);
+  const resource = { sandboxId: 'sandbox-one', managedId: 'one' };
+  expect(await acquire('one', { templateId: 'base' }, resource)).toMatchObject({ kind: 'bound', resource: { value: resource, origin: 'created' } });
+  expect(vendor.calls).toEqual([]);
 });
