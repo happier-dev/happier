@@ -1,8 +1,8 @@
 import * as React from 'react';
-import { ScrollView } from 'react-native';
+import { ScrollView, View } from 'react-native';
 import { Collection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
-import { useHappierCollection, type HappierCollectionGrouping } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, useHappierCollection, type HappierCollectionGrouping } from '@happier-dev/plugin-ui/presentation';
 
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -22,6 +22,7 @@ const groupOf = (item: BoardCard) => item.status.bucket;
 const passThroughScroller = (children: React.ReactNode) => <>{children}</>;
 const fillStyle = { flex: 1 } as const;
 const scrollContentStyle = { flexGrow: 1 } as const;
+const widgetStackStyle = { gap: HAPPIER_PAGE_METRICS.cardGapPx } as const;
 
 /**
  * By status (lab `boards-B2`): five columns from the one vocabulary — Needs you · Working · Finished ·
@@ -92,9 +93,9 @@ export const BoardByStatus = React.memo(function BoardByStatus(props: Readonly<{
             {hasWidgets ? <PluginUiScrollActivityProvider tracker={widgetViewport}>
                 <ItemGroup testID="board-by-status:column:widgets" surface="none" title={t('boards.widgets.group')}
                     titleAccessory={<Text variant="meta">{widgets.length}</Text>}>
-                    {widgets.map(widget => <React.Fragment key={widget.key}>
+                    <View style={widgetStackStyle}>{widgets.map(widget => <React.Fragment key={widget.key}>
                         {props.renderWidget?.(widget, { grip: null, lifted: false, active: true })}
-                    </React.Fragment>)}
+                    </React.Fragment>)}</View>
                 </ItemGroup>
             </PluginUiScrollActivityProvider> : null}
         <Collection model={model} anatomy={anatomy} accessibilityLabel={t('boards.header.byStatus')}

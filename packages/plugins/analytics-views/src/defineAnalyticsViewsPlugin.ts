@@ -56,7 +56,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 title: { key: 'plugin.analyticsViews.widget', fallback: 'Data View' }, renderer,
                 description: { key: 'plugins.analytics-views.widget.description', fallback: 'The results of a saved query, for the period you choose.' },
                 home: { default: 'available' },
-                sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
+                sizeDeclaration: { sizes: ['wide', 'full', 'large'], defaultSize: 'full' },
                 inputs: { fields: [artifactInput,
                     { path: 'range', title: 'Period', widget: 'date_range' },
                     { path: 'parameters', title: 'Query parameters', widget: 'database_values' },

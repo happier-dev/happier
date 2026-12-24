@@ -7,6 +7,7 @@ import { createPluginTestkit, createTestResourceInvocationContext } from '@happi
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { getWidgetSizeFootprintV1, resolveWidgetSizeChoicesV1 } from '@happier-dev/protocol/widgets/widgetPresentationV1';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { plugin } from './manifest.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
@@ -74,6 +75,13 @@ describe('Analytics View widget documents and the text they show', () => {
         const { root } = await renderProductView('trend') as { root: { children: Array<{ kind: string }> } };
         expect(root.children.map(child => child.kind).slice(0, 2)).toEqual(['text', 'chart']);
         expect(root.children.map(child => child.kind)).toContain('action');
+    });
+
+    it('stands tall enough on a new Board tile to show its whole chart, and can be made lower', () => {
+        const widget = plugin.manifest.contributes.ui?.views?.find(view => view.container === 'widget');
+        const choices = resolveWidgetSizeChoicesV1('workBoard', widget?.container === 'widget' ? widget.sizeDeclaration : undefined);
+        expect(getWidgetSizeFootprintV1('workBoard', choices.defaultSize!)?.height).toBe('regular');
+        expect(choices.sizes).toContain('wide');
     });
 
     it('asks nobody again who pressed Save themselves, and still asks for an agent', () => {
