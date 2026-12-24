@@ -52,13 +52,8 @@ import { ApiClient } from '../../../../cli/src/api/api';
 import { runWithServerHttpBaseUrl } from '../../../../cli/src/api/client/serverHttpBaseUrl';
 import { readOrCreateInstallationIdentity } from '../../../../cli/src/daemon/identity/store';
 import { commitDaemonLaunchSession } from '../../../../cli/src/daemon/spawn/commitDaemonLaunchSession';
-import { resolveSpawnLaunchProfileDefaults } from '../../../../cli/src/daemon/spawn/resolveSpawnLaunchProfileDefaults';
-import { readProfilesFromAccountSettings } from '../../../../cli/src/settings/profiles/readProfilesFromAccountSettings';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { RoleInstructionsOverrideV1Schema } from '@happier-dev/protocol/prompts/roles/rolesV1';
-import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { bindRawSpawnStartCorrespondence } from '../../../../cli/src/session/shared/sessionCreationCorrespondence';
 import { readSessionLaunchHeaderV1, SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -150,25 +145,11 @@ describe('Session lifecycle scoped admission', () => {
             executionTarget: { kind: 'session' },
             trigger: { kind: 'sessionLifecycle', enabled: true, events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
         });
-        const role = RoleInstructionsOverrideV1Schema.parse({ roleId: 'assistant', automations: [afterTurn] });
-        const record = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, secretBindings: {},
-            definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId,
-                name: 'Matching Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget),
-                startsAs: { kind: 'role', roleId: 'assistant' }, automations: [afterTurn] } },
-        });
-        const profileCatalog = { status: 'ready', source: 'destination', authority: 'active', control: null,
-            controlRevision: 'absent', records: [{ record, revision: 1 }], diagnostics: [], referenceGuardRevision: 1,
-        } as const;
-        const admitted = await resolveSpawnLaunchProfileDefaults({
-            options: { directory, profileId: presetId, machineId: current.machineId },
-            rawSettings: {}, profileCatalog,
-            readRole: async roleId => resolveRoleSelectionV1({ roleId, settingsOverrides: { assistant: role } }),
-            profilesSnapshot: readProfilesFromAccountSettings({}, undefined, undefined, profileCatalog),
-        });
-        if (!admitted.ok || !admitted.startRecipe) throw new Error('Expected the daemon to admit the selected Preset');
-        expect(buildBackendTargetKeyV2(admitted.startRecipe.agentTarget)).toBe(buildBackendTargetKeyV2(agentTarget));
+        // The computer resolves the Preset before this birth (prepareForegroundAdmission); these are its results.
         const correspondence = bindRawSpawnStartCorrespondence({
-            recipe: admitted.startRecipe, execution: { machineId: current.machineId, directory: { kind: 'path', path: directory } },
+            recipe: { agentTarget, profileId: presetId, modelSelection: null, connectedServices: null, requestedPermissionMode: null,
+                transcriptStorage: null, capabilitySelection: null, configuration: null, codingPromptBehaviorOverrides: {} },
+            execution: { machineId: current.machineId, directory: { kind: 'path', path: directory } },
         });
         const posts: Array<{ launch: unknown; owner: unknown }> = [];
         await withAuthenticatedTestApp((app) => {
@@ -190,8 +171,8 @@ describe('Session lifecycle scoped admission', () => {
             const custodianApi = await ApiClient.create(custodianCredentials);
             const create = (birthCredentials = credentials, birthApi = api) => runWithServerHttpBaseUrl(serverUrl, () => commitDaemonLaunchSession({
                 api: birthApi, credentials: birthCredentials, directory, accountSettings: {}, localBirthMachineId: current.machineId,
-                initialTriggerDrafts: admitted.initialTriggerDrafts,
-                options: { ...admitted.options, sessionCreationCorrespondence: correspondence, sessionCreationTag: correspondence.sessionCreationTag,
+                initialTriggerDrafts: [afterTurn],
+                options: { directory, profileId: presetId, machineId: current.machineId, agentTarget, sessionCreationCorrespondence: correspondence, sessionCreationTag: correspondence.sessionCreationTag,
                     requesterWorkAttributionV1: { serverId, accountId: current.accountId, machineId: current.machineId,
                         installationId: installation.installationId } },
             }));
@@ -356,7 +337,7 @@ describe('Session lifecycle scoped admission', () => {
                 referenceGuardRevision: 1, control: null, controlRevision: 'absent',
                 records: ['profile-one', 'profile-two', 'other-profile'].map(id => ({ revision: 1,
                     record: ProfileRecordV1Schema.parse({ v: 1, id, enabled: true, promptStack: [], secretBindings: {},
-                        definition: { kind: 'inline', profile: { v: 2, id, name: id, createdAt: 1, updatedAt: 1 } } }),
+                        definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1 } } }),
                 })),
             },
         });
@@ -379,9 +360,10 @@ describe('Session lifecycle scoped admission', () => {
             runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
         // Git's own process trace observes capture without replacing a host/SCM owner.
         let tracePath = '';
-        const gitCommandCount = async () => (await readFile(tracePath, 'utf8')).trim().split('\n')
-            .filter(Boolean).map(line => JSON.parse(line) as { event: string })
-            .filter(event => event.event === 'start').length;
+        const gitCommands = async () => (await readFile(tracePath, 'utf8')).trim().split('\n')
+            .filter(Boolean).map(line => JSON.parse(line) as { event: string; argv?: string[] })
+            .filter(event => event.event === 'start');
+        const gitCommandCount = async () => (await gitCommands()).length;
         try {
             process.env.HAPPIER_SERVER_URL = 'http://automation-home.test';
             process.env.HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY = 'optional';
@@ -395,7 +377,7 @@ describe('Session lifecycle scoped admission', () => {
             await git('git', ['add', 'tracked.txt'], { cwd: root });
             await git('git', ['commit', '-m', 'initial'], { cwd: root });
             const sourceSessions: string[] = [];
-            const matchingTurnGitCommands: number[] = [];
+            const matchingTurnPatchReads: number[] = [];
             let second: Awaited<ReturnType<typeof createScopedAutomation>> | undefined;
             for (const [index, scenario] of [
                 { profileId: 'profile-one', changed: false, runs: 0 },
@@ -417,6 +399,7 @@ describe('Session lifecycle scoped admission', () => {
                 const base = createLifecycleParams();
                 const fixture = createMutableApiSessionClientFixture({ sessionId: source.id, metadata });
                 const terminals: Array<Extract<ReturnType<typeof SessionTurnMutationV1Schema.parse>, { action: 'complete' }>> = [];
+                const finishedTurnObservers = new Map<string, () => void>();
                 const failures: unknown[] = [];
                 const inputLocalId = randomUUID();
                 const userMessage = await createSessionMessage({ actorUserId: current.accountId,
@@ -441,6 +424,12 @@ describe('Session lifecycle scoped admission', () => {
                         messageSeq = written.message.seq;
                         return { persisted: true as const, delivered: true as const, committedSequence: messageSeq };
                     },
+                    // As the Session client does: tell whoever waits for a turn's end once Home has it.
+                    observeFinishedTurn: (turnId: string, onFinished: () => void) => {
+                        if (terminals.some(terminal => terminal.turnId === turnId)) onFinished();
+                        else finishedTurnObservers.set(turnId, onFinished);
+                        return () => { finishedTurnObservers.delete(turnId); };
+                    },
                     enqueueSessionEventCommitted: async () => ({ persisted: true as const, delivered: true as const }),
                     enqueueSessionTurnMutation: async (input: unknown) => {
                         const mutation = SessionTurnMutationV1Schema.parse(input);
@@ -448,7 +437,10 @@ describe('Session lifecycle scoped admission', () => {
                         expect(await applySessionTurnMutation({ actorUserId: current.accountId, authentication, mutation }))
                             .toMatchObject({ ok: true });
                         expect(await gitCommandCount()).toBe(commandsBeforeAdmission);
-                        if (mutation.action === 'complete') terminals.push(mutation);
+                        if (mutation.action === 'complete') {
+                            terminals.push(mutation);
+                            finishedTurnObservers.get(mutation.turnId)?.();
+                        }
                     },
                 });
                 let sequence = 0;
@@ -534,7 +526,8 @@ describe('Session lifecycle scoped admission', () => {
                     changedFiles: scenario.changed,
                 });
                 if (scenario.changed && scenario.profileId !== 'other-profile') {
-                    matchingTurnGitCommands.push(await gitCommandCount() - commandsBeforeTurn);
+                    matchingTurnPatchReads.push((await gitCommands()).slice(commandsBeforeTurn)
+                        .filter(command => command.argv?.includes('--patch')).length);
                 }
                 expect(await db.sessionTurn.findUniqueOrThrow({ where: { sessionId_turnId: {
                     sessionId: source.id, turnId: terminals[0].turnId,
@@ -551,8 +544,8 @@ describe('Session lifecycle scoped admission', () => {
                     { triggerId: second.trigger.id, causeSourceSessionId: source.id },
                 ]);
             }
-            expect(matchingTurnGitCommands[0]).toBeGreaterThan(0);
-            expect(matchingTurnGitCommands[1]).toBe(matchingTurnGitCommands[0]);
+            // One read of the turn's changes, with one automation and with two.
+            expect(matchingTurnPatchReads).toEqual([1, 1]);
             const runs = await db.automationRun.findMany({ where: { automationId: selected.automation.id },
                 select: { triggerId: true, causeSourceSessionId: true } });
             expect(runs.map(run => run.triggerId)).toEqual([selected.trigger.id, selected.trigger.id]);

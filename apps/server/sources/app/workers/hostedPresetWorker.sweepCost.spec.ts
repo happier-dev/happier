@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -121,6 +121,12 @@ async function seedHostedManagedSandbox(input: Readonly<{
 
     return { account, resourceId, presetId, managedId, enrolledMachineId, row };
 }
+
+// The first Home database of a file migrates its template; the cases below then only copy it.
+beforeAll(async () => {
+    const warm = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-template-' });
+    await warm.close();
+}, 120_000);
 
 describe('hostedPresetWorker machine-wake batching cost contract (N09)', () => {
     it('batches multiple woken machineIds into one lifecycle page query instead of M serial queries', async () => {
@@ -480,7 +486,7 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
                 localId: 'sandbox',
                 secretValue: 'e2b-secret',
                 choices: { templateId: 'base', timeoutSeconds: 3600 },
-                nativeResource: { sandboxId: 'e2b-timer-cut' },
+                nativeResource: { sandboxId: 'e2b-timer-cut', managedId: 'managed-timer-cut' },
             });
             await db.managedMachine.update({
                 where: { id: seeded.managedId },
@@ -492,6 +498,8 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
                 serverRole: 'all',
                 redisEnabled: false,
                 fallbackPollMs: 60_000,
+                fetch: async () => Response.json({ sandboxID: 'e2b-timer-cut', state: 'running',
+                    endAt: new Date(Date.now() + 3_600_000).toISOString(), metadata: { 'happier-managed-id': 'managed-timer-cut' } }),
                 stopHostedMachine: async () => { markStopped(); },
                 onError: error => { errors.push(error); },
             });
@@ -508,7 +516,8 @@ describe('hostedPresetWorker provider capability pre-mint guard (P-SW2-SW3-HOSTE
             await worker.settled();
 
             expect(errors).toEqual([]);
-            expect(runScans).toHaveLength(0);
+            // The stop may ask for this one computer's own Runs that still clean up, before or after this point.
+            expect(runScans.filter(scan => !scan.includes(`"assignments":{"some":{"machineId":"${seeded.enrolledMachineId}"}}`))).toEqual([]);
             const updated = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
             expect(updated.desired).toBe('stop');
         } finally {
