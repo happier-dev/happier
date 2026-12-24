@@ -119,8 +119,8 @@ describe('Voice presence captions for a bound Session target', () => {
     const voice = { ...base, surfaceState: 'thinking', statusCell: 'needs_you' } as const;
     expect(resolveVoicePresenceCaption(voice)).toBe(t('voicePresence.captions.needsYou'));
     expect(resolveVoiceCompactLine(voice, null, null)).toEqual({ kind: 'caption', text: t('voicePresence.captions.needsYou') });
-    // A muted call still says so first.
-    expect(resolveVoicePresenceCaption({ ...voice, muted: true })).toBe(t('voicePresence.captions.muted'));
+    // Mute keeps its own button; only this line can say that something waits for the person.
+    expect(resolveVoicePresenceCaption({ ...voice, muted: true })).toBe(t('voicePresence.captions.needsYou'));
   });
 
   it('names an ended call\'s target plainly instead of saying Voice is still talking to it', () => {

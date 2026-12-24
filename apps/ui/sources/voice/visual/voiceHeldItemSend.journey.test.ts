@@ -42,7 +42,7 @@ const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 await loadSyncSingletonForTests();
 const { admitVoiceVisualTurn, createVoiceToolHandlers, finishVoiceVisualTurn } = await import('../tools/handlers');
-const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
+const { beginVoiceSessionRuntimePreparation, getVoiceSessionSnapshot, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
 const { createVoiceSpokenDecisionLedger, registerActiveVoiceDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { storage } = await import('@/sync/domains/state/storage');
 const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
@@ -530,6 +530,55 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
             expect(held.received).toHaveLength(1);
         } finally {
             await screen.unmount();
+        }
+    });
+
+    it('says in the closed bar that a send waits for the tap, also while muted, and names its Session once on the card', async () => {
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { renderScreen } = await import('@/dev/testkit');
+        const { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { VoiceIsland } = await import('@/components/voice/presence/VoiceIsland');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const anchorRef = { current: null };
+        const ClosedBar = () => createElement(VoiceIsland, { voice: useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL), phone: true, width: 366,
+            anchorRef, sectionOpen: false, onOpenSection: () => {}, shouldSuppressPress: () => false });
+        const OpenCard = () => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        };
+        const { settings, sessions, applySessions } = storage.getState();
+        applySessions([sessions[TARGET]!]);
+        storage.setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation' } } });
+        setVoiceSessionSnapshot({ ...getVoiceSessionSnapshot(), micMuted: true });
+        const bar = await renderScreen(createElement(ClosedBar));
+        let open: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        try {
+            await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.muted')));
+            const heldItem = { kind: 'recording', recordingId: await held.record() };
+            await act(async () => { await held.call('sendSessionMessage', { sessionId: TARGET, message: 'What is this?', reply: 'none', heldItem }); });
+            const card = await held.card();
+            await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
+            expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.muted'));
+
+            open = await renderScreen(createElement(OpenCard));
+            await vi.waitFor(() => expect(open!.getTextContent()).toContain('What is this?'));
+            // Voice must always say whether it waits for an answer. "No" is nothing the person has to weigh.
+            expect(open.getTextContent()).not.toContain('No reply');
+            // A yes can only be tapped here, so nothing offers to say it.
+            expect(open.findByTestId('voice-glance-needs-you-hint')).toBeNull();
+            expect(errors.mock.calls.filter(([message]) => String(message).includes('"key" prop'))).toEqual([]);
+
+            // Every name is read by now, so a repeated one shows.
+            await vi.waitFor(() => expect(open!.getTextContent()).toContain(t('approvals.technicalDetails')));
+            expect(open.getTextContent().split('Blue notes')).toHaveLength(2);
+
+            await act(async () => { await card.decline(); await held.ending(); });
+            expect(bar.getTextContent()).toContain(t('voicePresence.captions.muted'));
+        } finally {
+            await open?.unmount();
+            await bar.unmount();
+            errors.mockRestore();
         }
     });
 

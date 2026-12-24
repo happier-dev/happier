@@ -13,6 +13,7 @@ export function projectVoiceAttemptControlSnapshot(input: Readonly<{
     hasRecovery: boolean;
     setupOffered: boolean;
     sessionStatus?: Parameters<typeof resolveVoiceAttemptControl>[0]['sessionStatus'];
+    cardWaitsForPerson?: boolean;
 }>): VoiceAttemptControl {
     const { snapshot } = input;
     const surfaceState = resolveVoiceSurfaceState(snapshot);
@@ -32,5 +33,6 @@ export function projectVoiceAttemptControlSnapshot(input: Readonly<{
         canDismissFailedAttempt: canDismissVoiceSessionFailedAttempt(snapshot),
         setupOffered: input.setupOffered,
         sessionStatus: input.sessionStatus,
+        cardWaitsForPerson: input.cardWaitsForPerson,
     });
 }

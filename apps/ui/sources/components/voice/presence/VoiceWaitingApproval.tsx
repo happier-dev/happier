@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { z } from 'zod/mini';
 import { StyleSheet } from 'react-native-unistyles';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -10,7 +9,6 @@ import { readApprovalPreviewSummary } from '@/components/approvals/actionApprova
 import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
-import { useApprovalReferenceReading } from '@/components/approvals/approvalReferenceReading';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Text } from '@/components/ui/text/Text';
@@ -24,7 +22,7 @@ import { useSharedBrowserView } from '@/voice/visual/sharedBrowserView';
 import type { VoiceBrowserStep } from '@/voice/visual/voiceBrowserWork';
 import type { VoiceWaitingRequest } from '@/voice/visual/voiceWaitingRequest';
 
-import { useVoiceVisualFeature } from './useVoiceVisualFeature';
+import { useVoiceWaitingRequests } from './useVoiceWaitingRequests';
 
 type OpenRequest = Readonly<{
     artifact: DecryptedArtifact;
@@ -56,26 +54,16 @@ function useDecision({ artifact, request }: OpenRequest, serverId: string, testI
     /> };
 }
 
-const SentMessage = z.object({ sessionId: z.string(), serverId: z.optional(z.string()), message: z.string() });
-
-const noSubscription = () => () => {};
-const NOTHING: readonly VoiceWaitingRequest[] = [];
-const readNothing = () => NOTHING;
-
-/** What Voice asked for and only the person's own tap can start. */
-export function useVoiceWaitingRequests(scope: ServerAccountScope | null): readonly VoiceWaitingRequest[] {
-    const requests = useVoiceVisualFeature(scope)?.waitingRequests;
-    const read = requests?.read ?? readNothing;
-    return React.useSyncExternalStore(requests?.subscribe ?? noSubscription, read, read);
-}
+const SentMessage = z.object({ message: z.string() });
 
 /** The requests of this call, beside Mute and End, so the person can go on talking while one waits. */
 export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals() {
     const scope = useStorage(state => state.profileScope);
-    return <>{useVoiceWaitingRequests(scope ?? null).map(request => <WaitingApproval key={request.artifactId} {...request} />)}</>;
+    return <>{useVoiceWaitingRequests(scope ?? null).map(request =>
+        <WaitingApproval key={request.artifactId} artifactId={request.artifactId} scope={request.scope} />)}</>;
 });
 
-function WaitingApproval({ artifactId, scope }: VoiceWaitingRequest) {
+function WaitingApproval({ artifactId, scope }: Pick<VoiceWaitingRequest, 'artifactId' | 'scope'>) {
     const open = useOpenRequest(artifactId, scope);
     return open ? <WaitingCard open={open} serverId={scope.serverId} /> : null;
 }
@@ -86,12 +74,10 @@ function WaitingCard({ open, serverId }: Readonly<{ open: OpenRequest; serverId:
     const message = request.actionId === 'session.message.send' ? SentMessage.safeParse(request.actionArgs).data : undefined;
     const { decision, bar } = useDecision(open, serverId, testID, message ? t('common.send') : undefined);
     const { title } = useApprovalRequestTitle(readApprovalArtifactTitleInput(artifact, parsed), serverId);
-    const session = useApprovalReferenceReading(message ? { kind: 'session', id: message.sessionId, serverId: message.serverId } : undefined,
-        message?.sessionId ?? '', serverId, { exactRead: true });
     const what = readApprovalPreviewSummary(request.preview, request);
-    // Where it goes and what goes along lead; the person's own words follow, and the rest waits behind Details.
+    // The title says where it goes; what goes along and the person's own words follow, and the rest waits behind Details.
     return <ApprovalPromptChrome testID={testID} tone="attention" title={title}
-        subtitle={joinHappierFacts(message ? session.text : null, what === title ? null : what)} subtitleNumberOfLines={3} footer={bar}>
+        subtitle={what === title ? null : what} subtitleNumberOfLines={3} footer={bar}>
         {message ? <Text style={styles.words} selectable>{message.message}</Text> : null}
         <ApprovalInlineFields decision={decision} serverId={serverId} collapsed summary={message?.message} />
     </ApprovalPromptChrome>;

@@ -368,4 +368,12 @@ describe('approval review input hints overlap policy (Option D)', () => {
       expect.objectContaining({ label: 'Maximum', value: '50000' }),
     ]));
   });
+
+  it.each([['none', true], ['wait', undefined], ['return', undefined]] as const)('reviews the reply mode %s of a Session message only when an answer follows', (reply, technical) => {
+    const { rows } = describeApprovalActionFields({ actionId: 'session.message.send', status: 'open',
+      actionArgs: { sessionId: 'session', message: 'Please look.', reply } });
+    const row = rows.find(row => row.path === 'reply');
+    expect(row).toBeDefined();
+    expect(row && 'technical' in row ? row.technical : undefined).toBe(technical);
+  });
 });

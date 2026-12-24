@@ -1586,7 +1586,7 @@ export function createBundledRealtimeProviderRuntime(
           host.machine.setMuted(controlSessionId, providerId, attemptId, settledMuted);
         }
       }
-      if (config.execution.kind === 'direct_media' && controlSessionId === host.globalVoiceSessionId) {
+      if (config.execution.kind === 'direct_media') {
         const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
         abortIfRequested(signal);
         stopPublishingSharedContext?.();

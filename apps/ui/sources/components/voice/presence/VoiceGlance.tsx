@@ -279,13 +279,11 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
       ) : null}
       {voice.statusCell === 'needs_you' &&
       voice.pendingRequestSessionAddress ? (
-        <>
-          <VoiceNeedsYouPrompts
-            address={voice.pendingRequestSessionAddress}
-            testID={`${props.testID}-needs-you`}
-          />
-          <VoiceNeedsYouHint testID={`${props.testID}-needs-you-hint`} />
-        </>
+        <VoiceNeedsYouPrompts
+          address={voice.pendingRequestSessionAddress}
+          testID={`${props.testID}-needs-you`}
+          hint={<VoiceNeedsYouHint testID={`${props.testID}-needs-you-hint`} />}
+        />
       ) : null}
       {model.delegatedWork ? (
         <VoiceGlanceHandoff model={model} testID={`${props.testID}-handoff`} />

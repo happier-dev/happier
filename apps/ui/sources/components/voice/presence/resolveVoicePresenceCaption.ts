@@ -24,9 +24,9 @@ export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null 
 
 /**
  * The call state's one helpful line (lab `voice-presence` captions): a failure's reason from the
- * projection (`captionLabel`) wins, then muted, then a waiting request (the status word already says
- * Needs you, so the caption cannot report the phase beneath it), otherwise the conversing/connection
- * state's caption.
+ * projection (`captionLabel`) wins, then a waiting request (the status word already says Needs you, so
+ * the caption cannot report the phase beneath it, and Mute shows itself on its own button), then
+ * muted, otherwise the conversing/connection state's caption.
  * A call waiting on Send says so: silence alone never ends the person's turn there.
  * Connecting to a bound Session reads its instructions (lab `b-voice C`, D38): one caption inside the
  * existing connecting state, not a new lifecycle step. `targetName` is null in global mode.
@@ -34,10 +34,10 @@ export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null 
 export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
     if (voice.surfaceState === 'ending') return t('voiceAssistant.ending');
     if (FAILED.has(voice.surfaceState)) return voice.captionLabel.trim() || null;
+    if (voice.live && voice.statusCell === 'needs_you') return t('voicePresence.captions.needsYou');
     if (voice.live && voice.muted) return t('voicePresence.captions.muted');
     const notice = resolveVoiceListeningNotice(voice);
     if (notice) return notice;
-    if (voice.live && voice.statusCell === 'needs_you') return t('voicePresence.captions.needsYou');
     if (voice.awaitingSend) return t('voicePresence.captions.listeningSend');
     if (voice.surfaceState === 'live') return voice.captionLabel.trim() || null;
     if (voice.live && waitsForReply(voice)) return t('voicePresence.captions.thinkingInputUnavailable');

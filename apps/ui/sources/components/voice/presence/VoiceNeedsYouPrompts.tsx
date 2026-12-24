@@ -36,6 +36,8 @@ export function useSessionPendingPrompts(address: SessionAddress, runId?: string
 export const VoiceNeedsYouPrompts = React.memo(function VoiceNeedsYouPrompts(props: Readonly<{
     address: SessionAddress;
     testID: string;
+    /** Drawn under the prompts, and only while there are any. */
+    hint?: React.ReactNode;
 }>) {
     const { session, prompts } = useSessionPendingPrompts(props.address);
     if (!session || !prompts) return null;
@@ -52,6 +54,7 @@ export const VoiceNeedsYouPrompts = React.memo(function VoiceNeedsYouPrompts(pro
                 userActions={prompts.userActions}
                 chrome="card"
             />
+            {props.hint}
         </AppSessionTranscriptSourceProvider>
     );
 });

@@ -23,13 +23,13 @@ import type { VoiceBrowserStep, VoiceBrowserWork, VoiceBrowserWorkState } from '
 
 import { VoiceBrowserStepApproval } from './VoiceWaitingApproval';
 import { useVoiceBrowserWork } from './useVoiceBrowserWork';
+import { findAskedBrowserStep } from './useVoiceWaitingRequests';
 
 /** The latest steps that fit beside the call; the page itself shows everything that was filled. */
 const SHOWN_STEPS = 4;
 const TESTID = 'voice-browser-work';
 
 const isOpen = (step: VoiceBrowserStep): boolean => step.status === 'running' || step.status === 'asked';
-const findAsked = (state: VoiceBrowserWorkState) => state.phase === 'working' ? state.steps.find(step => step.status === 'asked') : undefined;
 
 export function describeVoiceBrowserStep(step: VoiceBrowserStep): string {
     // Asked: the shared approval title, which also says what it would enter.
@@ -47,7 +47,7 @@ export function describeVoiceBrowserStep(step: VoiceBrowserStep): string {
 /** The state in words, for the card's title and for the one Voice live region. */
 export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): string {
     if (state.hold === 'taken') return t('browserPresence.youHaveControl');
-    if (findAsked(state)) return t('voicePresence.captions.needsYou');
+    if (findAskedBrowserStep(state)) return t('voicePresence.captions.needsYou');
     if (state.hold === 'paused') return t('voicePresence.browserWork.paused');
     switch (state.phase) {
         case 'working': return t('voicePresence.browserWork.working');
@@ -64,7 +64,7 @@ export function resolveVoiceBrowserWorkTitle(state: VoiceBrowserWorkState): stri
 export function resolveVoiceBrowserWorkAnnouncement(state: VoiceBrowserWorkState | null): string | null {
     if (!state) return null;
     const { review } = state;
-    const asked = findAsked(state);
+    const asked = findAskedBrowserStep(state);
     const lines = asked ? [describeVoiceBrowserStep(asked)] : review ? [...(review.changed ? [t('voicePresence.browserWork.changed')] : []),
         ...reviewFacts(review.form).map(({ label, value }) => `${label}: ${value}`)] : state.messages;
     return [resolveVoiceBrowserWorkTitle(state), ...lines].join('. ');
@@ -109,7 +109,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
     const run = (operation: Promise<unknown>) => fireAndForget(operation, { tag: 'VoiceBrowserWork.press' });
     const takeOver = () => run(work.takeOver());
     const { review, phase, hold } = state;
-    const asked = findAsked(state);
+    const asked = findAskedBrowserStep(state);
     const steps = (phase === 'working' || phase === 'cancelled') && hold !== 'taken' ? state.steps.slice(-SHOWN_STEPS) : [];
     const lines = [
         ...(phase === 'review' && review?.changed ? [t('voicePresence.browserWork.changed')] : []),

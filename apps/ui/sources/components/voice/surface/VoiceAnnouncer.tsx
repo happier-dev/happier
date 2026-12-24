@@ -6,7 +6,7 @@ import {
     VOICE_ATTEMPT_IDLE_TARGET_GLOBAL,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { useVoiceBrowserWork } from '@/components/voice/presence/useVoiceBrowserWork';
-import { useVoiceWaitingRequests } from '@/components/voice/presence/VoiceWaitingApproval';
+import { useVoiceWaitingRequests } from '@/components/voice/presence/useVoiceWaitingRequests';
 import { resolveVoiceBrowserWorkAnnouncement } from '@/components/voice/presence/VoiceBrowserWorkCard';
 import { resolveVoiceListeningNotice } from '@/components/voice/presence/resolveVoicePresenceCaption';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';

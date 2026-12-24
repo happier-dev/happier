@@ -1146,15 +1146,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('updates Hosted Voice when a Computer window is shared and sends its marked picture before a spoken response', async () => {
-    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
-    const raster = await installVoicePictureCanvas();
-    const browser = installVoiceWebRtcBrowserBoundary({
-      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
-    });
-    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+  /** Happier Voice's own service: it admits the call and accepts pictures as tool results. */
+  function serveHostedVoiceCalls(): void {
     class HostedVoiceSocket extends XaiVoiceWebSocket {
       private announcedSession = false;
 
@@ -1178,6 +1171,108 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         endpointUrl: 'wss://hosted.example.test/v1/realtime', reservedSeconds: 55, purpose: 'conversation' });
       if (path === '/v1/voice/session/complete' || path === '/v1/voice/session/release') return Response.json({ ok: true });
     });
+  }
+
+  it('uses what the person shares in a call started from a Session composer', async () => {
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { VoiceEnergyProvider } = await import('@/components/voice/light/useVoiceEnergy');
+    const { VoiceComposerPlanetMount } = await import('@/components/voice/composer/VoiceComposerPlanetMount');
+    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+    const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    const raster = await installVoicePictureCanvas();
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
+    resetServerFeaturesClientForTests();
+    await environment.configureVoice({
+      ...acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)),
+      providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+    });
+    const sessionAddress = { serverId: getActiveServerSnapshot().serverId, sessionId: 'open-session' };
+    storage.getState().applySessions([{ ...createSessionFixture({ id: sessionAddress.sessionId, active: true }), serverId: sessionAddress.serverId }]);
+    const mount = new AbortController();
+    const screen = await renderScreen(React.createElement(InjectedAuthProvider, {
+      credentials: environment.accountConnection.credentials,
+      children: React.createElement(VoiceEnergyProvider, {
+        state: { luminosity: 0.4, energized: false, direction: 'none' }, previewTimeMs: 0,
+        children: React.createElement(React.Fragment, null,
+          React.createElement(VoiceSessionRuntime),
+          React.createElement(VoiceComposerPlanetMount, { target: { kind: 'session', sessionAddress } })),
+      }),
+    }));
+    try {
+      await screen.pressByTestIdAsync('session-composer-voice');
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot()).toMatchObject({ status: 'connected', adapterId: HAPPIER_HOSTED_VOICE_PROVIDER_ID }));
+      expect(getVoiceSessionPresentedBinding()?.targetSessionAddress).toEqual(sessionAddress);
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      const told = () => sent().flatMap(event => event.item?.role === 'system'
+        ? event.item.content.map((part: { text: string }) => part.text) : [])
+        .filter(text => /(A Computer window is shared|Nothing is shared)/.test(text));
+
+      const feature = await getRegisteredVoiceVisualFeature(getVoiceSessionAttemptId());
+      const accountLifetime = captureActiveServerAccountScopeLifetime();
+      if (!feature?.available || !accountLifetime) throw new Error('Expected the mounted visual attempt');
+      const source = { machineId: 'shared-machine', provider: 'cua' as const,
+        target: { kind: 'window', displayId: ':1', windowId: 7, pid: 3 } as const };
+      const binding = await feature.reviewComputerShare({ source, access: 'see', processingDestination: 'Happier Voice' },
+        { sourceId: 'shared-window', accountLifetime, signal: mount.signal }).share();
+      if (!('marks' in binding)) throw new Error('Expected the shared window');
+      await vi.waitFor(() => expect(told().at(-1)).toMatch(/Computer window is shared.*computer\.recording\.start/));
+
+      feature.presentComputerCapture(binding, { ok: true, result: { status: 'captured', sourceId: 'shared-window', target: source.target,
+        provider: 'cua', captureId: 'window-now', geometry: { captureWidth: 3, captureHeight: 3, nativeWidth: 3, nativeHeight: 3,
+          scaleX: 1, scaleY: 1, originX: 0, originY: 0, crop: { x: 0, y: 0, width: 3, height: 3 } },
+        frame: { mimeType: 'image/png', base64: raster.uri.split(',')[1]! } } });
+      binding.marks.update(binding.marks.read()!.picture, 'person', [
+        { id: 'step', kind: 'step', size: 'm', color: 'red', at: { x: 2, y: 2 } },
+      ]);
+      const start = sent().length;
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'spoken', event_id: 'speech_start' });
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'spoken', event_id: 'speech_end' });
+      emit({ type: 'input_audio_buffer.committed', item_id: 'spoken', event_id: 'commit' });
+      emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: 'spoken',
+        event_id: 'transcript', transcript: 'Look at this window and record it.' });
+      await vi.waitFor(() => expect(sent().slice(start).map(event => event.type)).toContain('response.create'));
+      const useTool = async (callId: string, actionId: string) => {
+        emit({ type: 'response.created', event_id: `${callId}_started`, response: { id: `${callId}_reply`, status: 'in_progress' } });
+        emit({ type: 'response.done', event_id: `${callId}_done`, response: { id: `${callId}_reply`, status: 'completed', output: [
+          { type: 'function_call', call_id: callId, name: 'action_execute', arguments: JSON.stringify({ actionId, input: {} }) },
+        ] } });
+        const answer = () => sent().find(event => event.item?.call_id === callId)?.item.output;
+        await vi.waitFor(() => expect(answer()).toBeDefined(), { timeout: 20_000 });
+        return JSON.parse(answer());
+      };
+      expect(await useTool('look', 'computer.capture')).toMatchObject({ ok: true, result: { captureId: 'window-now' } });
+      // The start leaves the call for the shared window's Machine, which this Home does not have.
+      // Without the share it never leaves: `target_unavailable`.
+      expect(await useTool('record', 'computer.recording.start')).toMatchObject({ ok: false, errorCode: 'access_denied' });
+    } finally {
+      mount.abort();
+      const lifecycle = getVoiceSessionLifecycleController();
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('updates Hosted Voice when a Computer window is shared and sends its marked picture before a spoken response', async () => {
+    const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } = await import('@/voice/session/voiceSessionStore');
+    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+    const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
+    const raster = await installVoicePictureCanvas();
+    const browser = installVoiceWebRtcBrowserBoundary({
+      createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
+    });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    serveHostedVoiceCalls();
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     expect(voice.visual.observationMode).toBe('auto');
     await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
