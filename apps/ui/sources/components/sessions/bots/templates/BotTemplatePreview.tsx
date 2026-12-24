@@ -180,13 +180,13 @@ export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }
                     subtitle={t('botTemplates.noFirstTaskHint')} icon={<Icon name="sparkle" />} showChevron={false} mode="info" />}
         </ItemGroup>
         {showNeeds ? <ItemGroup title={t('botTemplates.whatItNeeds')}>
-            {needs.length > 0 || channels.length > 0 ? needs.map(({ kind, icon, label, need }) => <React.Fragment key={`${kind}:${need.key}`}>
-                <Item testID={`bot-template-need:${kind}:${need.key}`} title={need.name} subtitle={previewNeedLine(need, t(label))}
-                    icon={<Icon name={icon} />} showChevron={false} />
-                {'definition' in need ? <SectionContentRow>
+            {needs.length > 0 || channels.length > 0 ? needs.flatMap(({ kind, icon, label, need }) => [
+                <Item key={`${kind}:${need.key}`} testID={`bot-template-need:${kind}:${need.key}`} title={need.name} subtitle={previewNeedLine(need, t(label))}
+                    icon={<Icon name={icon} />} showChevron={false} />,
+                ...('definition' in need ? [<SectionContentRow key={`${kind}:${need.key}:definition`}>
                     <CodeBlockView code={JSON.stringify(need.definition, null, 2)} language="json" wrap />
-                </SectionContentRow> : null}
-            </React.Fragment>) : <Item testID="bot-template-needs-empty" title={t('botTemplates.needsNothing')}
+                </SectionContentRow>] : []),
+            ]) : <Item testID="bot-template-needs-empty" title={t('botTemplates.needsNothing')}
                 subtitle={t('botTemplates.needsNothingHint')} icon={<Icon name="check-circle" />} showChevron={false} mode="info" />}
             {channels.map(need => <Item key={need.key} testID={`bot-template-need:channels:${need.key}`}
                 title={need.name} subtitle={previewNeedLine(need, t('botTemplateRecipient.conversations'))}
