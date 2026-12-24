@@ -11,7 +11,10 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { acquireGitHubAppCloneToken, readGitHubAppCloneCredential } from './githubAppCloneCredential';
 
 vi.mock('@/daemon/identity/currentMachineInstallation', () => ({ readCurrentMachineInstallation: async () => null }));
-vi.mock('@/persistence', () => ({ readStoredCredentials: async () => null }));
+vi.mock('@/persistence', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/persistence')>(),
+    readStoredCredentials: async () => null,
+}));
 
 describe('GitHub App clone credential transport', () => {
     it('accepts a matching signed Session birth selection before opening controller custody', async () => {
