@@ -922,17 +922,7 @@ export class ApiMachineClient {
             const custodianAccountId = await this.machineRpcAdmissionBoundary.resolveCustodianAccountId(signal);
             return installationId && custodianAccountId ? { machineId: this.machine.id, installationId, custodianAccountId } : null;
         },
-        resolveSessionRequester: async (sessionId, signal) => {
-            const owner = this.lifecycleDependencies.requesterSessionRuntime;
-            if (!owner || owner.serverId !== this.machineRuntimeServerId) return null;
-            const runtime = await owner.resolve(sessionId, undefined, signal);
-            if (!runtime) return null;
-            const birth = runtime.bootstrap;
-            if (birth.getBoundSessionId() !== sessionId || birth.attribution.machineId !== this.machine.id
-                || birth.attribution.installationId !== this.machineRuntimeInstallationId
-                || signal?.aborted) { await owner.release(runtime); return null; }
-            return { bootstrap: birth, dispose: () => owner.release(runtime) };
-        },
+        resolveSessionRequester: (sessionId, signal) => this.resolveSessionRequester(sessionId, signal),
         executeNativeRpc: async ({ method, input, context, takeRequesterRelease, identity }) => {
             // Parse explicit launch intent before native preparation can mutate.
             // The same folder RPC without intent remains a background read.
@@ -6807,6 +6797,19 @@ export class ApiMachineClient {
         return await this.publishDaemonState(handler, options);
     }
 
+    /** Another person's sign-in that this Machine keeps for their Session here. */
+    private async resolveSessionRequester(sessionId: string, signal?: AbortSignal) {
+        const owner = this.lifecycleDependencies.requesterSessionRuntime;
+        if (!owner || owner.serverId !== this.machineRuntimeServerId) return null;
+        const runtime = await owner.resolve(sessionId, undefined, signal);
+        if (!runtime) return null;
+        const birth = runtime.bootstrap;
+        if (birth.getBoundSessionId() !== sessionId || birth.attribution.machineId !== this.machine.id
+            || birth.attribution.installationId !== this.machineRuntimeInstallationId
+            || signal?.aborted) { await owner.release(runtime); return null; }
+        return { bootstrap: birth, dispose: () => owner.release(runtime) };
+    }
+
     private getDaemonTerminalSessionMutationOutbox(
         sessionId: string,
         isShuttingDown: (() => boolean) | undefined = this.lifecycleDependencies.isDaemonQuiescing,
@@ -6816,6 +6819,7 @@ export class ApiMachineClient {
 
         const outbox = createDaemonSessionClientDurableMutationOutbox({
             token: this.token,
+            resolveToken: () => this.resolveDaemonTerminalSessionToken(sessionId),
             sessionId,
             getSocket: () => null,
             getSessionTurnServerContractMode: () => (
@@ -6830,15 +6834,25 @@ export class ApiMachineClient {
         return entry;
     }
 
-    /** Home takes the end of another person's turn only with the start it signed for them. The end is kept either way. */
-    private async authorizeDaemonTerminalSessionCalls(sessionId: string): Promise<void> {
+    /**
+     * Home takes the end of a turn only from the Session's own person: with their sign-in kept here for that Session,
+     * or, where none is kept, with the start Home signed for them. The end is kept either way.
+     */
+    private async resolveDaemonTerminalSessionToken(sessionId: string): Promise<string> {
+        const runsFor = this.lifecycleDependencies.requesterSessionRuntime?.readSessionRequester?.(sessionId)?.accountId;
+        const requester = runsFor && runsFor === readAccountIdFromToken(this.token) ? null : await this.resolveSessionRequester(sessionId);
+        if (requester) {
+            const { token } = requester.bootstrap.credentials;
+            await requester.dispose();
+            return token;
+        }
         await addScopedSessionHomeCallProof({ token: this.token, serverId: this.machineRuntimeServerId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl() }, sessionId)
             .catch(error => logger.warn('[API MACHINE] A scoped Session could not be authorized', { sessionId, error: serializeAxiosErrorForLog(error) }));
+        return this.token;
     }
 
     async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
-        await this.authorizeDaemonTerminalSessionCalls(mutation.sessionId);
         const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
         entry.pendingAdmissions += 1;
         try {
@@ -6883,7 +6897,6 @@ export class ApiMachineClient {
         retainedSessionIds = usageBindings.retainedSessionIds;
         for (const sessionId of sessionIds) {
             if (isShuttingDown()) break;
-            await this.authorizeDaemonTerminalSessionCalls(sessionId);
             const { outbox } = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
             if (isShuttingDown()) break;
             await outbox.awaitReady();

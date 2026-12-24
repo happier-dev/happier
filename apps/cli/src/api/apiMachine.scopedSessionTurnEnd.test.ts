@@ -13,7 +13,7 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 describe('a scoped Session whose runner is gone', () => {
   const guestSession = 'guest-session';
   const ownSession = 'own-session';
-  const sent: Array<Readonly<{ sessionId: string; withStart: boolean }>> = [];
+  const sent: Array<Readonly<{ sessionId: string; withStart: boolean; signIn: string | undefined }>> = [];
   const previousEnv = { home: process.env.HAPPIER_HOME_DIR, server: process.env.HAPPIER_SERVER_URL };
   let home: Server;
   let homeDir: string;
@@ -29,7 +29,7 @@ describe('a scoped Session whose runner is gone', () => {
         const signed = decodeExternalActionHttpBodyV1(received);
         const { sessionId } = (signed?.body ?? received) as ReturnType<typeof turnEnd>;
         const start = signed?.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
-        sent.push({ sessionId, withStart: start !== undefined });
+        sent.push({ sessionId, withStart: start !== undefined, signIn: request.headers.authorization });
         const accepted = sessionId === ownSession || start !== undefined;
         response.writeHead(accepted ? 200 : 403, { 'content-type': 'application/json' });
         response.end(JSON.stringify(accepted ? { success: true, receipt: { ...turnEnd(sessionId), decision: 'applied', appliedAt: 2 } } : { error: 'forbidden' }));
@@ -67,8 +67,26 @@ describe('a scoped Session whose runner is gone', () => {
 
   async function openMachine() {
     const { ApiMachineClient } = await import('./apiMachine');
+    const { configuration } = await import('@/configuration');
+    const { readInstallationIdentityIfExistsSync } = await import('@/daemon/identity/store');
+    const { createRequesterSessionRuntimeContextResolver, resolveRequesterSessionBootstrapFromCustody } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+    const serverId = configuration.activeServerId;
+    const attribution = { serverId, accountId: 'guest', machineId: 'machine', installationId: readInstallationIdentityIfExistsSync()!.installationId };
+    // As the daemon wires it. Nobody's sign-in is kept for the guest's Session, and the owner's must not stand in for it.
+    const resolve = createRequesterSessionRuntimeContextResolver({
+      trackedSessions: new Map([[legacyPidSessionTrackingKey(12_351), { startedBy: 'daemon', pid: 12_351, happySessionId: guestSession,
+        requesterWorkAttributionV1: attribution }]]),
+      getCreateRuntime: () => async () => { throw new Error('A sign-in was found where none is kept'); },
+      recoverBootstrap: request => resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: configuration.happyHomeDir, serverId,
+        sessionId: request.sessionId, serverHttpBaseUrl: configuration.serverUrl,
+        machineAdmissionBoundary: { machineId: 'machine', daemonToken: 'machine-bearer', isHomeCurrent: () => true,
+          readInstallation: readInstallationIdentityIfExistsSync, getObservedServerIdentityId: () => 'home' },
+        ...(request.attribution ? { expectedAttribution: request.attribution } : {}),
+        legacyOwnerCredentials: { token: 'machine-bearer', encryption: null } }),
+    });
     return new ApiMachineClient('machine-bearer', { id: 'machine', encryptionKey: new Uint8Array(32), encryptionVariant: 'legacy',
-      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
+      { requesterSessionRuntime: { serverId, resolve, release: async () => undefined } });
   }
   const turnEnd = (sessionId: string) => ({ v: 1, sessionId, mutationId: `daemon-observed-exit:${sessionId}`, action: 'end_session',
     turnId: 'turn-1', observedAt: 1 } as const);
@@ -80,7 +98,8 @@ describe('a scoped Session whose runner is gone', () => {
       await machine.enqueueDaemonTerminalExactTurnEnd(turnEnd(guestSession));
       await machine.enqueueDaemonTerminalExactTurnEnd(turnEnd(ownSession));
       await vi.waitFor(() => expect(new Set(sent.map(call => call.sessionId)).size).toBe(2), { timeout: 5_000 });
-      expect(sent).toEqual([{ sessionId: guestSession, withStart: true }, { sessionId: ownSession, withStart: false }]);
+      expect(sent).toEqual([{ sessionId: guestSession, withStart: true, signIn: 'Bearer machine-bearer' },
+        { sessionId: ownSession, withStart: false, signIn: 'Bearer machine-bearer' }]);
     } finally {
       await machine.shutdown();
     }
@@ -103,7 +122,7 @@ describe('a scoped Session whose runner is gone', () => {
     try {
       await machine.recoverDaemonTerminalSessionMutationJournals({
         bindUsageLimitRecoveryJournals: async boundSessionIds => ({ boundSessionIds, retainedSessionIds: [] }) });
-      expect(sent).toEqual([{ sessionId: guestSession, withStart: true }]);
+      expect(sent).toEqual([{ sessionId: guestSession, withStart: true, signIn: 'Bearer machine-bearer' }]);
     } finally {
       await machine.shutdown();
     }

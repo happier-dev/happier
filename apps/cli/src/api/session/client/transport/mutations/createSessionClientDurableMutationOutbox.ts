@@ -236,6 +236,8 @@ type RegisteredSessionStateFieldDeliveryResult =
 type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     signal?: AbortSignal;
     token: string;
+    /** Whose sign-in a delivery uses, asked at each one, when that isn't settled for the outbox's whole life. */
+    resolveToken?: () => Promise<string>;
     /** The daemon-signed proof another person's Session process reads its own Session with. */
     sessionDetailProof?: Readonly<Record<string, string>>;
     serverUrl?: string;
@@ -941,6 +943,10 @@ function createGenericSessionClientDurableMutationOutbox(
                         handles,
                     ).token;
                 },
+                resolveToken: async () => {
+                    const handle = selectActiveGenericSessionClientDurableMutationOutboxHandle(handles);
+                    return await handle.resolveToken?.() ?? handle.token;
+                },
                 get sessionDetailProof() {
                     return selectActiveGenericSessionClientDurableMutationOutboxHandle(
                         handles,
@@ -1320,6 +1326,8 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     token: string;
+    /** Whose sign-in each delivery uses. Without it every delivery uses `token`. */
+    resolveToken?: () => Promise<string>;
     serverUrl?: string;
     sessionId: string;
     getSocket: () => SessionClientDurableMutationSocket | null;
@@ -2233,7 +2241,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         if (mutation.kind === 'session_turn_mutation') {
             const result = await runWithServerHttpBaseUrl(serverUrl, async () => deliverSessionTurnMutation({
                 signal: params.signal,
-                token: params.token,
+                token: await params.resolveToken?.() ?? params.token,
                 socket: params.getSocket(),
                 mutation: mutation.payload,
             }));
@@ -2272,7 +2280,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             }
             const result = await runWithServerHttpBaseUrl(serverUrl, async () => deliverTranscriptMessageMutation({
                 signal: params.signal,
-                token: params.token,
+                token: await params.resolveToken?.() ?? params.token,
                 socket: params.getSocket(),
                 connectionContract: sessionSyncPendingInputServerContractResult,
                 mutation: readTranscriptAttemptPayload(mutation),
