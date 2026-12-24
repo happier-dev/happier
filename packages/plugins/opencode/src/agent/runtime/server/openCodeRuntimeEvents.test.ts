@@ -14,6 +14,17 @@ describe('projectOpenCodeTurnCancellationCause', () => {
     });
   });
 
+  it.each([
+    { label: 'Z.ai plan window', body: { error: { code: '1308', message: 'Usage limit reached' } }, headers: {}, source: 'usage_limit' },
+    { label: 'Claude subscription', body: { type: 'error', error: { type: 'rate_limit_error', message: 'Refused.' } },
+      headers: { 'anthropic-ratelimit-unified-status': 'rejected', 'retry-after': '14400' }, source: 'usage_limit' },
+    { label: 'request rate', body: { type: 'error', error: { type: 'rate_limit_error', message: 'Refused.' } },
+      headers: { 'retry-after': '20' }, source: 'agent_session_error' },
+  ])('names an HTTP 429 for $label as $source', ({ body, headers, source }) => {
+    expect(buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1, error: { name: 'APIError',
+      data: { statusCode: 429, responseHeaders: headers, responseBody: JSON.stringify(body) } } })).toMatchObject({ source });
+  });
+
   it.each([true, false])('retains the native APIError retryability decision (%s)', (retryable) => {
     const issue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1,
       error: { name: 'APIError', data: { statusCode: 503, isRetryable: retryable,

@@ -82,7 +82,7 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
     }),
     Object.freeze({
       pattern:
-        '^(insufficient_quota|usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|freeusagelimiterror|go_usage_limit|gousagelimiterror|exceeded_current_quota_error|api_key_spend_limit_exceeded)$',
+        '^(insufficient_quota|usage_limit_reached|usage_limit_exceeded|usagelimitreached|usagelimitexceeded|freeusagelimiterror|go_usage_limit|gousagelimiterror|exceeded_current_quota_error|api_key_spend_limit_exceeded|quota_exhausted|subscription_sharing_(workplace_individual_)?usage_limit_exceeded)$',
       category: 'usage_limit' as const,
       quotaScope: 'unknown' as const,
     }),
@@ -96,6 +96,12 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
     Object.freeze({
       // A spent team, project or key budget (vercel.com/docs/ai-gateway/observability-and-spend/budgets).
       pattern: '^quota_for_entity_exceeded$',
+      category: 'usage_limit' as const,
+      quotaScope: 'account' as const,
+    }),
+    Object.freeze({
+      // Z.ai plan windows (5 hours, week, month) and an empty balance (docs.z.ai/api-reference/api-code).
+      pattern: '^(1113|1308|1310|131[6-9]|132[01])$',
       category: 'usage_limit' as const,
       quotaScope: 'account' as const,
     }),
@@ -178,6 +184,7 @@ const PROVIDER_ERROR_EVIDENCE_FIELDS = [
   'data',
   'body',
   'response',
+  'violations',
   'cause',
   'innerError',
   'turn',
@@ -214,9 +221,28 @@ function readStatusCode(value: unknown, seen = new Set<object>()): number | null
   return fallback;
 }
 
+type CollectedEvidence = {
+  text: string[];
+  codes: string[];
+  /** Whose allowance a vendor field beside the general error code says is used up. */
+  spentAllowance: 'account' | 'model' | null;
+};
+
+/**
+ * Google names the exceeded window in `quotaId` (a day is spent, a minute is a throttle; gemini-cli
+ * googleQuotaErrors.ts). Anthropic's body says `rate_limit_error` for every 429; `rejected` in this
+ * header is its subscription limiter's word for a spent window (Claude Code 2.1.353).
+ */
+function readSpentAllowance(record: Readonly<Record<string, unknown>>): CollectedEvidence['spentAllowance'] {
+  if (/PerDay|Daily/u.test(normalizeString(record.quotaId) ?? '')) return 'model';
+  const headers = readRecord(record.responseHeaders) ?? readRecord(record.headers) ?? {};
+  return Object.entries(headers).some(([name, status]) =>
+    name.toLowerCase() === 'anthropic-ratelimit-unified-status' && status === 'rejected') ? 'account' : null;
+}
+
 function collectEvidence(
   value: unknown,
-  output: { text: string[]; codes: string[] },
+  output: CollectedEvidence,
   seen = new Set<object>(),
 ): void {
   if (typeof value === 'string') {
@@ -237,6 +263,7 @@ function collectEvidence(
     const code = normalizeString(record[field]);
     if (code) output.codes.push(code);
   }
+  output.spentAllowance ??= readSpentAllowance(record);
   for (const field of PROVIDER_ERROR_EVIDENCE_FIELDS) {
     collectEvidence(record[field], output, seen);
   }
@@ -329,9 +356,13 @@ export function classifyProviderLimitEvidence(
   value: unknown,
 ): ProviderLimitEvidenceClassification {
   const status = readStatusCode(value);
-  const evidence: { text: string[]; codes: string[] } = { text: [], codes: [] };
+  const evidence: CollectedEvidence = { text: [], codes: [], spentAllowance: null };
   collectEvidence(value, evidence);
   const text = evidence.text.join(' ').toLowerCase();
+
+  if (status === 429 && evidence.spentAllowance) {
+    return structuredClassification('usage_limit', { status, quotaScope: evidence.spentAllowance });
+  }
 
   for (const code of evidence.codes) {
     const structuredProviderCode = classifyStructuredProviderCode(code.toLowerCase());
@@ -378,7 +409,7 @@ export function classifyProviderLimitEvidence(
   if (/\b(account_rate_limit|rate_limit_error|ratelimit|ratelimiterror|rate[-_\s]+limit(?:ed)?|too many requests)\b/u.test(text)) {
     return diagnosticClassification('rate_limit', true);
   }
-  if (/\b(resource_exhausted|usage limit|limit reached|out of credits|credits exhausted)\b|\bquota(?:[_\s-]*(?:exceeded|exhausted|reached)|[_\s-]*limit[_\s-]*(?:exceeded|exhausted|reached))\b/u.test(text)) {
+  if (/\b(resource_exhausted|usage limit|weekly\/monthly limit exhausted|limit reached|out of credits|credits exhausted)\b|\bquota(?:[_\s-]*(?:exceeded|exhausted|reached)|[_\s-]*limit[_\s-]*(?:exceeded|exhausted|reached))\b/u.test(text)) {
     return diagnosticClassification('usage_limit', true);
   }
   if (/\b(upgrade|plan|billing|payment required|subscription|permission denied|not entitled|entitlement)\b/u.test(text)) {

@@ -2394,6 +2394,11 @@ account-scoped `usage_limit`: the managed runtime reports the code from a 402 bo
 and a pool moves to its next member. A request larger than the remaining credit can
 move the pool too, because the service may send the same code for it. A 402 for requests
 still in flight or a free-model daily 429 stays on the account.
+Some services answer a used-up allowance and a throttle both with 429. The classifier tells them apart
+only by what the service names: Z.ai's plan codes (1308, 1310, 1316 to 1321) and 1113 for an empty
+balance, Google's `quotaId` for a day or its `QUOTA_EXHAUSTED` reason, and `rejected` in Anthropic's
+`anthropic-ratelimit-unified-status`. Google's quota for a minute stays a throttle. A pool moves only for
+those that belong to the account, so not for Google's, which belong to the model or name no owner.
 A service without a usage reader has nothing to probe, so its pool moves on the refusal alone.
 Each Agent plugin names how its program says that an account is used up. Kiro sends a typed error.
 Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvidence` reads. Cursor ends

@@ -284,6 +284,39 @@ describe('provider limit evidence classification', () => {
     }
   });
 
+  // Z.ai: docs.z.ai/api-reference/api-code. Google: gemini-cli packages/core/src/utils/googleQuotaErrors.ts.
+  // OpenAI sharing codes: pi packages/ai/src/utils/retry.ts. Anthropic header: Claude Code 2.1.353, its own
+  // description of `status: rejected` as hard exhaustion.
+  const googleQuota = (...details: readonly unknown[]) => ({ status: 429, error: { error: {
+    code: 429, status: 'RESOURCE_EXHAUSTED', message: 'You exceeded your current quota, please check your plan and billing details.', details,
+  } } });
+  const violations = (...quotaIds: readonly string[]) => ({
+    '@type': 'type.googleapis.com/google.rpc.QuotaFailure', violations: quotaIds.map(quotaId => ({ quotaId })) });
+  const errorInfo = (reason: string) => ({ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason });
+  const anthropic = (responseHeaders: Readonly<Record<string, string>>) => ({ status: 429,
+    error: { type: 'error', error: { type: 'rate_limit_error', message: 'Refused.' } }, data: { data: { responseHeaders } } });
+  it.each([
+    ...['1113', '1308', '1310', '1316', '1317', '1318', '1319', '1320', '1321'].map(code =>
+      [`Z.ai ${code}`, { status: 429, error: { error: { code, message: 'Refused.' } } }, 'usage_limit', 'account'] as const),
+    ['Z.ai weekly sentence', { message: 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-28 10:00:00' }, 'usage_limit', 'unknown'],
+    ['Z.ai request rate 1302', { status: 429, error: { error: { code: '1302', message: 'Rate limit reached for requests' } } }, 'rate_limit', 'unknown'],
+    ['Z.ai load 1305', { status: 429, error: { error: { code: '1305', message: 'The service may be temporarily overloaded' } } }, 'rate_limit', 'unknown'],
+    ['Google day', googleQuota(violations('GenerateRequestsPerDayPerProjectPerModel-FreeTier')), 'usage_limit', 'model'],
+    ['Google day beside minute', googleQuota(errorInfo('RATE_LIMIT_EXCEEDED'),
+      violations('GenerateRequestsPerMinutePerProjectPerModel-FreeTier', 'GenerateRequestsPerDayPerProjectPerModel-FreeTier')), 'usage_limit', 'model'],
+    ['Google minute', googleQuota(violations('GenerateRequestsPerMinutePerProjectPerModel-FreeTier')), 'rate_limit', 'unknown'],
+    ['Google QUOTA_EXHAUSTED', googleQuota(errorInfo('QUOTA_EXHAUSTED')), 'usage_limit', 'unknown'],
+    ['Google RATE_LIMIT_EXCEEDED', googleQuota(errorInfo('RATE_LIMIT_EXCEEDED')), 'rate_limit', 'unknown'],
+    ['shared ChatGPT allowance', { status: 429, error: { code: 'subscription_sharing_usage_limit_exceeded' } }, 'usage_limit', 'unknown'],
+    ['shared ChatGPT member allowance', { status: 429, error: { code: 'subscription_sharing_workplace_individual_usage_limit_exceeded' } }, 'usage_limit', 'unknown'],
+    ['Claude subscription used up', anthropic({ 'anthropic-ratelimit-unified-status': 'rejected', 'retry-after': '14400' }), 'usage_limit', 'account'],
+    ['Claude request rate', anthropic({ 'anthropic-ratelimit-unified-status': 'allowed', 'retry-after': '20' }), 'rate_limit', 'unknown'],
+    ['Claude API key', anthropic({ 'retry-after': '20' }), 'rate_limit', 'unknown'],
+    ['unconfirmed quota_exceeded', { status: 429, error: { code: 'quota_exceeded' } }, 'rate_limit', 'unknown'],
+  ] as const)('tells a used-up allowance from a throttle: %s', (_case, evidence, category, quotaScope) => {
+    expect(classifyProviderLimitEvidence(evidence)).toMatchObject({ category, quotaScope });
+  });
+
   it('treats the capped Go allowance as a usage limit, as the upstream classifier does', () => {
     // https://github.com/anomalyco/opencode/blob/dev/packages/core/src/session/to-session-error.ts
     for (const code of ['GoUsageLimitError', 'go_usage_limit']) {
