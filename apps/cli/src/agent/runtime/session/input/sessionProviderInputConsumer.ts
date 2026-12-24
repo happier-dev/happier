@@ -140,6 +140,10 @@ function readExactIdleRuntimeActivityRevision(
   return tail.custody === null ? readSettledIdleRevision(tail.settlement) : undefined;
 }
 
+function readSettledSince(tail: RuntimeActivitySnapshotTail | undefined) {
+  return tail?.settlement?.settledSince ?? tail?.settlement?.committedProjection.observedAt;
+}
+
 function readSettledIdleRevision(settlement: RuntimeActivitySnapshotTail['settlement']): number | undefined {
   if (settlement === null) return undefined;
   if (
@@ -282,7 +286,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       || sharedFlags.hasPendingPermissionRequests || sharedFlags.hasPendingUserActionRequests ? 'active'
       : !record || agentState == null || confirmations?.success === false ? 'unknown' : 'settled';
     if (session === 'settled' && input === 'settled' && agents === 'settled' && attention === 'settled') {
-      const observedAt = tail?.settlement?.committedProjection.observedAt;
+      const observedAt = readSettledSince(tail);
       if (typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt >= 0) {
         settledAt = Math.max(settledAt ?? observedAt, observedAt, observedUnsettled ? Date.now() : 0);
         observedUnsettled = false;
@@ -298,11 +302,11 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   };
   const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
-    // (an observer's own re-read), so it is not a change. The host's committed settlement time is.
+    // (an observer's own re-read), so it is not a change. The time the Activity settled is.
     const { settledAt: _restamped, ...facts } = observedActivity
       ?? readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
     return JSON.stringify({ ...facts,
-      settlementObservedAt: tail?.settlement?.committedProjection.observedAt });
+      settledSince: readSettledSince(tail) });
   };
 
   const runPendingMaterializationExclusive = async <Value>(

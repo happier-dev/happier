@@ -102,6 +102,8 @@ async function startReportingRunner() {
     decision: () => inventory.getCurrentDecision(),
     /** What a Session process does after each lost connection: say its last activity again, then accept input again. */
     async reconnect() {
+      // The Home doesn't know what a Session does while its connection is gone, and dates what it says next anew.
+      home = { state: 'unknown', activeCount: 0, observedAt: clock, revision: home.revision + 1 };
       await say(outbox.readRuntimeActivitySnapshotTail().settlement!.desiredValue as Activity);
       await notifyDaemonSessionActivityChanged(sessionId, undefined, undefined, true, undefined, target);
       await new Promise(resolve => setTimeout(resolve, 100));

@@ -216,6 +216,8 @@ export type RuntimeActivitySnapshotTail = Readonly<{
         result: 'applied' | 'unchanged';
         committedProjection: SessionRuntimeActivityProjection;
         committedRevision: number;
+        /** When the value settled, if it was only repeated since: the Home dates each repetition anew. */
+        settledSince?: number;
     }> | null;
 }>;
 
@@ -3071,9 +3073,13 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                     && runtimeActivityTail.custody?.identity.admissionOrder
                         === runtimeActivitySettlementPendingDurableCut.identity.admissionOrder
                 ) {
+                    const repeated = runtimeActivityTail.settlement;
+                    const settledSince = repeated?.settledSince ?? repeated?.committedProjection.observedAt;
                     publishRuntimeActivityTail({
                         custody: null,
-                        settlement: runtimeActivitySettlementPendingDurableCut,
+                        settlement: typeof settledSince === 'number'
+                            ? { ...runtimeActivitySettlementPendingDurableCut, settledSince }
+                            : runtimeActivitySettlementPendingDurableCut,
                     });
                 } else if (
                     runtimeActivityRetirementPendingDurableCut !== null
