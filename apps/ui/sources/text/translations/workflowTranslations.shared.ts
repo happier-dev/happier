@@ -1297,7 +1297,7 @@ export const en = {
         generic: 'Happier could not finish that workflow request. Your work is unaffected.',
         needsRepair: 'This workflow has settings that need repairing before it can run.',
         triggerPlacementMismatch: 'This Workflow already has triggers with a different placement. Choose the same placement, or change the existing triggers first.',
-        targetUnavailable: 'The machine or agent this workflow needs is not available right now.',
+        targetUnavailable: 'The machine or agent needed here isn’t available right now.',
         requesterCustodyUnavailable: 'Re-save the schedule, or start again, on this Machine.',
         recipientKeyUnavailable: 'Restore Account encryption on the Machine that runs this Automation, then start a new Run.',
         recipientChanged: 'Your recovery key changed after this Run started. Start a new Run from your own device.',

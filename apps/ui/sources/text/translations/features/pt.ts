@@ -25886,7 +25886,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         botPaused: 'Este bot está em pausa. Retome-o na sua sessão antes de iniciar uma nova tarefa.',
         generic: 'O Happier não conseguiu concluir esse pedido do fluxo de trabalho. O teu trabalho não foi afetado.',
         needsRepair: 'Este fluxo de trabalho tem definições a corrigir antes de poder ser executado.',
-        targetUnavailable: 'A máquina ou o agente de que este fluxo de trabalho precisa não está disponível agora.',
+        targetUnavailable: 'A máquina ou o agente necessário aqui não está disponível agora.',
         requesterCustodyUnavailable: 'Salve a programação novamente, ou inicie de novo, nesta máquina.',
         recipientKeyUnavailable: 'Restaure a encriptação da conta na máquina que executa esta automação e depois inicie uma nova execução.',
         recipientChanged: 'A sua chave de recuperação mudou depois do início desta execução. Inicie uma nova execução no seu próprio dispositivo.',

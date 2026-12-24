@@ -25978,7 +25978,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         botPaused: 'Ce bot est en pause. Réactivez-le dans sa session avant de lancer une nouvelle tâche.',
         generic: 'Happier n’a pas pu terminer cette demande de flux de travail. Ton travail n’est pas affecté.',
         needsRepair: 'Ce flux de travail a des réglages à corriger avant de pouvoir être lancé.',
-        targetUnavailable: 'La machine ou l’agent dont ce flux de travail a besoin n’est pas disponible pour le moment.',
+        targetUnavailable: 'La machine ou l’agent nécessaire ici n’est pas disponible pour le moment.',
         requesterCustodyUnavailable: 'Enregistre à nouveau la planification, ou relance le workflow, sur cette machine.',
         recipientKeyUnavailable: 'Rétablis le chiffrement du compte sur la machine qui exécute cette automatisation, puis lance une nouvelle exécution.',
         recipientChanged: 'Ta clé de récupération a changé après le début de cette exécution. Lance une nouvelle exécution depuis ton propre appareil.',

@@ -25840,7 +25840,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         botPaused: 'Este bot está en pausa. Reanúdalo en su sesión antes de iniciar una tarea nueva.',
         generic: 'Happier no ha podido completar esa petición del flujo de trabajo. Tu trabajo no se ve afectado.',
         needsRepair: 'Este flujo de trabajo tiene ajustes que hay que arreglar antes de poder ejecutarlo.',
-        targetUnavailable: 'La máquina o el agente que necesita este flujo de trabajo no está disponible ahora mismo.',
+        targetUnavailable: 'La máquina o el agente que se necesita aquí no está disponible ahora mismo.',
         requesterCustodyUnavailable: 'Vuelve a guardar la programación, o inicia de nuevo, en esta máquina.',
         recipientKeyUnavailable: 'Restaura el cifrado de la cuenta en la máquina que ejecuta esta automatización y luego inicia una nueva ejecución.',
         recipientChanged: 'Tu clave de recuperación cambió después de iniciar esta ejecución. Inicia una nueva ejecución desde tu propio dispositivo.',

@@ -1171,7 +1171,7 @@ const workflowProblemCopy = {
   workDepthExceeded: { key: 'workflows.problem.workDepthExceeded', text: "This would go deeper than your delegation limit. Do it in this session, or raise the limit in Settings › Delegation." },
   definitionExceedsAuthority: { key: 'workflows.problem.definitionExceedsAuthority', text: "An agent can’t save or start a workflow that may do more than the agent itself. Save or start it yourself, or give the agent a wider permission mode." },
   needsRepair: { key: 'workflows.problem.needsRepair', text: "This workflow has settings that need repairing before it can run." },
-  targetUnavailable: { key: 'workflows.problem.targetUnavailable', text: "The machine or agent this workflow needs is not available right now." },
+  targetUnavailable: { key: 'workflows.problem.targetUnavailable', text: "The machine or agent needed here isn’t available right now." },
   githubWebhookHomeUnreachable: { key: 'workflows.problem.githubWebhookHomeUnreachable', text: "GitHub can’t reach this Home. Make the Home reachable, deploy manually, or ask an agent to deploy." },
   mcpWebhookHomeUnreachable: { key: 'workflows.problem.mcpWebhookHomeUnreachable', text: 'This Home needs a public HTTPS address to receive webhooks. Choose polling to receive events while the Machine is online.' },
   mcpWebhookSubscriptionForbidden: { key: 'workflows.problem.mcpWebhookSubscriptionForbidden', text: 'The MCP server refused the webhook subscription. Retry or choose polling.' },

@@ -25929,7 +25929,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         botPaused: 'Ten bot jest wstrzymany. Wznów go w jego sesji przed rozpoczęciem nowej pracy.',
         generic: 'Happier nie mógł dokończyć tego żądania przepływu pracy. Twoja praca jest nienaruszona.',
         needsRepair: 'Ten przepływ pracy ma ustawienia, które trzeba poprawić, zanim będzie mógł się uruchomić.',
-        targetUnavailable: 'Maszyna lub agent, których potrzebuje ten przepływ pracy, są teraz niedostępne.',
+        targetUnavailable: 'Potrzebna tutaj maszyna lub agent są teraz niedostępne.',
         requesterCustodyUnavailable: 'Zapisz harmonogram ponownie lub uruchom jeszcze raz na tej maszynie.',
         recipientKeyUnavailable: 'Przywróć szyfrowanie konta na maszynie, która uruchamia tę automatyzację, a następnie rozpocznij nowe uruchomienie.',
         recipientChanged: 'Twój klucz odzyskiwania zmienił się po rozpoczęciu tego uruchomienia. Rozpocznij nowe uruchomienie z własnego urządzenia.',

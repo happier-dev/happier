@@ -25837,7 +25837,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         botPaused: 'このボットは一時停止中です。新しい作業を始める前に、セッションで再開してください。',
         generic: 'Happier はそのワークフローの操作を完了できませんでした。作業には影響ありません。',
         needsRepair: 'このワークフローには、実行する前に直す必要がある設定があります。',
-        targetUnavailable: 'このワークフローに必要なマシンまたはエージェントが今は利用できません。',
+        targetUnavailable: 'ここで必要なマシンまたはエージェントが今は利用できません。',
         requesterCustodyUnavailable: 'このマシンでスケジュールを保存し直すか、もう一度開始してください。',
         recipientKeyUnavailable: 'このオートメーションを実行するマシンでアカウントの暗号化を復元してから、新しい実行を開始してください。',
         recipientChanged: 'この実行の開始後に復元キーが変更されました。自分のデバイスから新しい実行を開始してください。',

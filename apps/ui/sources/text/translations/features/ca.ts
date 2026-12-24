@@ -25918,7 +25918,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         botPaused: 'Aquest bot està en pausa. Reprèn-lo a la seva sessió abans d’iniciar una tasca nova.',
         generic: 'Happier no ha pogut completar aquesta petició del flux de treball. La teva feina no s’ha vist afectada.',
         needsRepair: 'Aquest flux de treball té paràmetres que cal arreglar abans de poder executar-lo.',
-        targetUnavailable: 'La màquina o l’agent que necessita aquest flux de treball no està disponible ara mateix.',
+        targetUnavailable: 'La màquina o l’agent que cal aquí no està disponible ara mateix.',
         requesterCustodyUnavailable: 'Torna a desar la programació, o inicia-ho de nou, en aquesta màquina.',
         recipientKeyUnavailable: 'Restaura l’encriptació del compte a la màquina que executa aquesta automatització i inicia una execució nova.',
         recipientChanged: 'La teva clau de recuperació ha canviat després de començar aquesta execució. Inicia una execució nova des del teu dispositiu.',

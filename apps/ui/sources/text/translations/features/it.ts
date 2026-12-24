@@ -25901,7 +25901,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         botPaused: 'Questo bot è in pausa. Riattivalo nella sua sessione prima di avviare una nuova attività.',
         generic: 'Happier non è riuscito a completare quella richiesta del flusso di lavoro. Il tuo lavoro non è stato toccato.',
         needsRepair: 'Questo flusso di lavoro ha impostazioni da sistemare prima di poter essere eseguito.',
-        targetUnavailable: 'La macchina o l’agente che serve a questo flusso di lavoro non è disponibile in questo momento.',
+        targetUnavailable: 'La macchina o l’agente che serve qui non è disponibile in questo momento.',
         requesterCustodyUnavailable: 'Salva di nuovo la pianificazione, o avvia di nuovo, su questa macchina.',
         recipientKeyUnavailable: 'Ripristina la crittografia dell’account sulla macchina che esegue questa automazione, poi avvia una nuova esecuzione.',
         recipientChanged: 'La tua chiave di recupero è cambiata dopo l’avvio di questa esecuzione. Avvia una nuova esecuzione dal tuo dispositivo.',

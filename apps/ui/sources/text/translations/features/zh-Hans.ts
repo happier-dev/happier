@@ -25777,7 +25777,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         botPaused: '此机器人已暂停。开始新工作前，请在其会话中恢复运行。',
         generic: 'Happier 无法完成该工作流请求。你的工作没有受到影响。',
         needsRepair: '这个工作流有一些设置需要先修复才能运行。',
-        targetUnavailable: '这个工作流需要的机器或智能体目前不可用。',
+        targetUnavailable: '这里需要的机器或智能体目前不可用。',
         requesterCustodyUnavailable: '请在此机器上重新保存计划，或重新启动。',
         recipientKeyUnavailable: '请在运行此自动化的机器上恢复账户加密，然后开始新的运行。',
         recipientChanged: '您的恢复密钥在此运行开始后已更改。请从您自己的设备开始新的运行。',
