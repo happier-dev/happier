@@ -11,7 +11,7 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
-import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
+import { isWorkspaceBundleLockActive, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
@@ -4629,6 +4629,69 @@ test('a rolling follower with outdated tooling stops between batches', { timeout
   assert.ok(batches[0].includes(`head=${head}`));
 });
 
+test('a rolling follower with outdated tooling keeps checking the CLI until its long check ends, then hands over before old comparisons', { timeout: 60_000 }, async t => {
+  // 2026-12-23 20:08 to 04:21 UTC: a packages check held the hand-over for eight hours and no CLI check started.
+  const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/rolling-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const tree = revision => execFileSync('git', ['rev-parse', `${revision}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+  const clean = dirs => new Map(dirs.map(dir => [dir, []]));
+  const options = { repo, env, log: () => {}, post: () => {} };
+  assert.equal(await runRollingHeadBatches({ ...options, remoteForScope: () => async (_tree, dirs) => clean(dirs) }), 0);
+  await rm(join(state, 'results', tree('HEAD'), 'packages__leaf.prepared-declarations.json'));
+  const cli = 'apps/cli/src/index.ts';
+  const leaf = 'packages/leaf/src/index.ts';
+  const gate = () => Promise.withResolvers();
+  const [cliStarted, finishCli, packagesStarted, finishPackages, secondCli, thirdCli, historyStarted, finishHistory, handedOver] = Array.from({ length: 9 }, gate);
+  const first = await commit(cli, 'export const value = 2;');
+  let outdated = false;
+  let second;
+  let third;
+  const running = runRollingHeadBatches({ ...options, follow: true, toolingChanged: () => outdated,
+    handOver: () => handedOver.resolve(isWorkspaceBundleLockActive(join(state, 'rolling.lock'))),
+    remoteForScope: scope => async (requested, dirs, side) => {
+      if (side === 'base') {
+        historyStarted.resolve();
+        await finishHistory.promise;
+        return clean(dirs);
+      }
+      if (scope === 'packages') {
+        packagesStarted.resolve();
+        await finishPackages.promise;
+        return new Map(dirs.map(dir => [dir, [{ file: leaf, line: 1, column: 14, code: 2322, text: 'new' }]]));
+      }
+      if (requested === tree(first)) {
+        cliStarted.resolve();
+        await finishCli.promise;
+      }
+      if (second && requested === tree(second)) secondCli.resolve('checked');
+      if (third && requested === tree(third)) thirdCli.resolve('checked');
+      return clean(dirs);
+    } });
+  const within = promise => {
+    let timer;
+    return Promise.race([promise, new Promise(resolve => { timer = setTimeout(resolve, 10_000, 'nothing'); })]).finally(() => clearTimeout(timer));
+  };
+  try {
+    await cliStarted.promise;
+    await commit(leaf, 'export const value: number = "wrong";');
+    await packagesStarted.promise;
+    outdated = true;
+    second = await commit(cli, 'export const value = 3;');
+    finishCli.resolve();
+    assert.equal(await within(secondCli.promise), 'checked');
+    third = await commit(cli, 'export const value = 4;');
+    assert.equal(await within(thirdCli.promise), 'checked', 'the CLI check follows new commits while the packages check runs');
+    finishPackages.resolve();
+    await historyStarted.promise;
+    assert.equal(await within(handedOver.promise), false, 'the successor starts on a free lock while an old comparison still runs');
+  } finally {
+    for (const { resolve } of [finishCli, finishPackages, finishHistory]) resolve();
+    await running;
+  }
+});
+
 test('kick recognizes a live rolling follower after its other scopes finish', async t => {
   const { repo } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
@@ -4762,6 +4825,9 @@ test('rolling HEAD alerts once when an individual compiler verdict is stale desp
   const state = join(repo, 'rolling-state');
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
   await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const now = join(repo, '.project/tmp/P03-ASSESS-1223/NOW.md');
+  await mkdir(dirname(now), { recursive: true });
+  await writeFile(now, '# Now\n- somebody else\n');
   let time = Date.now();
   const posts = [];
   const run = cliComplete => runRollingHeadBatches({
@@ -4781,7 +4847,9 @@ test('rolling HEAD alerts once when an individual compiler verdict is stale desp
   const alerts = posts.filter(post => post.includes('3 hours without a completed package typecheck'));
   assert.equal(alerts.length, 1);
   assert.match(alerts[0], /apps\/cli/u);
+  assert.match(await readFile(now, 'utf8'), /^# Now\n- somebody else\n- \*\*Full type check[^\n]*apps\/cli[^\n]*\n$/u);
   assert.equal(await run(true), 0);
+  assert.equal(await readFile(now, 'utf8'), '# Now\n- somebody else\n');
 });
 
 test('rolling HEAD publishes CLI and Server results while UI is still running', { timeout: 5000 }, async t => {

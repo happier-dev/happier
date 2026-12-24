@@ -5138,7 +5138,9 @@ function rollingBatchComparison({ repo, state, env, revision, verified, baseline
   let lockfile;
   const judgeScope = async (scope, dirs, onCurrent, afterHistory) => {
     const override = remoteForScope?.(scope);
-    const remote = override ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers });
+    // The CLI check names the errors that stop CLI builds. Priority jobs start in order of arrival,
+    // so it never passes a CLI build that already waits.
+    const remote = override ?? workerTreeRows({ repo, state, env, log, scope, activeWorkers, queueFirst: scope === 'apps/cli' });
     const { rowsAt } = treeTypechecker({ repo, state, env, log, remote });
     let rows;
     try {
@@ -5264,10 +5266,26 @@ function rollingCauseReport({ repo, git, scope, base, revision, items }) {
   ].join('\n') })) };
 }
 
+const ROLLING_NOW_FILE = '.project/tmp/P03-ASSESS-1223/NOW.md';
+const ROLLING_NOW_LINE = '- **Full type check overdue** (this line writes and removes itself): ';
+
+/** Leads read NOW.md, so an unfinished check is named there until it finishes. */
+function writeRollingNowLine(repo, text) {
+  const path = join(repo, ROLLING_NOW_FILE);
+  if (!existsSync(path)) return;
+  const current = readFileSync(path, 'utf8');
+  const kept = current.split('\n').filter(line => !line.startsWith(ROLLING_NOW_LINE)).join('\n');
+  const next = text ? `${kept.trimEnd()}\n${ROLLING_NOW_LINE}${text}\n` : kept;
+  if (next === current) return;
+  const temporary = `${path}.${process.pid}`;
+  writeFileSync(temporary, next);
+  renameSync(temporary, path);
+}
+
 /** Publish each exact batch from its own evidence while free scopes follow newer HEAD. */
 export async function runRollingHeadBatches({ repo, env = process.env, log = console.error,
   post = entry => postBoardEntry(repo, entry), remoteForScope, kickAttribution = () => {},
-  follow = false, now = Date.now, toolingChanged = () => false }) {
+  follow = false, now = Date.now, toolingChanged = () => false, handOver = () => {} }) {
   const git = gitAt(repo);
   const state = commitPackageTypecheckStateDir(repo, env);
   const head = () => git(['rev-parse', 'HEAD']).trim();
@@ -5292,6 +5310,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
   let attempted;
   for (;;) {
     const scopeTurns = new Map();
+    const settled = () => Promise.allSettled([...scopeTurns.values()].map(turn => turn.result));
     const runBatches = async () => {
       if (activeRollingScope(state)) {
         log('[rolling-head-typecheck] rolling did not start: a legacy rolling scope is still active');
@@ -5387,7 +5406,9 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         return turn.result;
       };
       for (;;) {
-        if (follow && toolingChanged()) return rollingToolingChanged;
+        // New tooling waits for the checks already running. Free scopes keep following HEAD until
+        // then: a packages check once held the hand-over for eight hours without one CLI check.
+        if (follow && toolingChanged() && ![...scopeTurns.values()].some(turn => turn.active)) return rollingToolingChanged;
         attempted = head();
         const revision = attempted;
         const lines = readLedger();
@@ -5403,12 +5424,25 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
         const inventory = rollingCompilerWorkspaces(repo, revision);
         const reportStalePackages = () => {
           const groups = new Map();
+          const overdue = new Map();
+          const changed = new Map();
+          // A workspace without a change since its last check owes no new one.
+          const changedSince = checked => {
+            if (!changed.has(checked)) {
+              changed.set(checked, new Set([...rollingCompilerScopes(repo, git, checked, git(['rev-parse', `${head()}^{tree}`]).trim()).values()].flat()));
+            }
+            return changed.get(checked);
+          };
           let next;
           for (const dir of inventory) {
             const last = completed.get(dir);
             const key = last?.head ?? '-';
-            if (alerted.get(dir) === key) continue;
             const deadline = (last?.at ?? monitoringSince) + ROLLING_PACKAGE_STALE_MS;
+            if (deadline <= now() && (!last || changedSince(last.head).has(dir))) {
+              const finished = last ? `last finished ${new Date(last.at).toISOString().slice(0, 16).replace('T', ' ')} UTC at ${key.slice(0, 11)}` : 'never finished';
+              overdue.set(finished, [...overdue.get(finished) ?? [], dir]);
+            }
+            if (alerted.get(dir) === key) continue;
             if (deadline > now()) {
               next = Math.min(next ?? deadline, deadline);
               continue;
@@ -5423,6 +5457,12 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
               for (const dir of dirs) alerted.set(dir, key);
               append(`ROLLING-PACKAGE-STALE head=${key} packages=${dirs.join(',')}`);
             }
+          }
+          try {
+            writeRollingNowLine(repo, [...overdue].map(([finished, dirs]) =>
+              `${dirs.length > 4 ? `${dirs.slice(0, 3).join(', ')} and ${dirs.length - 3} more` : dirs.join(', ')} ${finished}`).join('; '));
+          } catch (error) {
+            log(`[rolling-head-typecheck] NOW.md update failed: ${error.message}`);
           }
           return next;
         };
@@ -5563,7 +5603,7 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
               await Promise.all(busy.map(turn => turn.current.then(reportCurrent)));
               // Lookahead is now paused. Drain only current checks, never history.
               await Promise.all(required.map(([scope]) => scopeTurns.get(scope)?.current));
-              if (head() !== revision) continue;
+              if (head() !== revision || (follow && toolingChanged())) continue;
               busy.length = 0;
             }
             // A revert to verified inputs needs no turn. Detach the old history
@@ -5648,12 +5688,18 @@ export async function runRollingHeadBatches({ repo, env = process.env, log = con
       }
     };
     const status = await withRollingLane(state, 'rolling', async () => {
+      let status;
       try {
-        return await runBatches();
+        return status = await runBatches();
       } finally {
-        await Promise.allSettled([...scopeTurns.values()].map(turn => turn.result));
+        if (status !== rollingToolingChanged) await settled();
       }
     });
+    // Only comparisons with old revisions remain, in their own worktree. The successor need not wait for them.
+    if (status === rollingToolingChanged) {
+      handOver();
+      await settled();
+    }
     // A kick can see the lease held immediately before it is released.
     if (status === rollingToolingChanged || status === COMMIT_GATE_EXIT.unavailable || head() === attempted) return status;
   }
@@ -5671,10 +5717,9 @@ async function rolling(repo, follow) {
   };
   const loaded = follow && tooling();
   const status = await runRollingHeadBatches({ repo, follow, toolingChanged: () => tooling() !== loaded,
+    handOver: () => spawnRollingModes(repo, process.env, state, ['--rolling']),
     kickAttribution: () => spawnRollingModes(repo, process.env, state, ['--rolling-attribution']) });
-  if (status !== rollingToolingChanged) return status;
-  spawnRollingModes(repo, process.env, state, ['--rolling']);
-  return 0;
+  return status === rollingToolingChanged ? 0 : status;
 }
 
 function compilerWorkerRows(request, state, env = process.env, borrowed = false) {
