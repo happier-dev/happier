@@ -311,6 +311,8 @@ it('keeps the crew readable, says it is offline, and takes edits again when the 
     }));
     onTestFinished(() => storage.getState().resetEndpointConnectivity());
 
+    // The Home's own first check reports later than the page opens, and would overwrite this.
+    await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('online'));
     await connect('offline');
     await vi.waitFor(() => expect(f.find('crew.offline')).toBeTruthy());
     expect(f.find('crew.row.build')).toBeTruthy();
