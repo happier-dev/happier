@@ -923,8 +923,22 @@ describe('Home and Teams Action family', () => {
     }
   });
 
+  it('gives a person\'s own agent their referral link without a question, unless they chose Ask', () => {
+    const actionId = CUSTOMER_REFERRAL_LINK_ACTION_ID;
+    const spec = getActionSpec(actionId);
+    expect(spec.cli?.commands ?? []).toContainEqual({ path: ['plans', 'referral', 'link'], visibility: 'canonical' });
+    for (const surface of ['cli', 'agent', 'mcp'] as const) {
+      expect(resolveActionSurfaceAvailability({ actionId, surface })).toMatchObject({ available: true });
+      const context = { surface, authority: 'account_automation' } as const;
+      expect(resolveActionApprovalRouting({ actionId, spec, input: {}, context }).required, surface).toBe(false);
+      const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1(), actionId, surface, approvalRequired: true });
+      expect(resolveActionApprovalRouting({ actionId, spec, input: {}, settings, context }).required, surface).toBe(true);
+    }
+    // Another person's agent in a shared Session is refused as for every Account change.
+    expect(spec.changesAccount).toBe(true);
+  });
+
   it.each([
-    [CUSTOMER_REFERRAL_LINK_ACTION_ID, 'link'],
     [CUSTOMER_REFERRAL_CLAIM_ACTION_ID, 'claim'],
   ] as const)('offers %s through the existing protected approval on customer surfaces', (actionId, command) => {
     const spec = getActionSpec(actionId);

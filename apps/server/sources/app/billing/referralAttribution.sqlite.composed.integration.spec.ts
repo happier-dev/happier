@@ -136,7 +136,7 @@ describe('first-touch web subscription referral attribution', () => {
         }
     });
 
-    it('issues and claims through person approval for the Session requester on a differently owned Machine', async () => {
+    it('issues the own link without a question and claims through person approval for the Session requester on a differently owned Machine', async () => {
         const installed = await db.account.create({ data: { encryptionMode: 'plain' } });
         const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machineId = randomUUID();
@@ -196,17 +196,21 @@ describe('first-touch web subscription referral attribution', () => {
             };
             const issuer = await host(installed.id);
             const claimant = await host(requester.id);
-            const issued = await issuer.execute(CUSTOMER_REFERRAL_LINK_ACTION_ID, {});
-            expect(issued).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-            const linkRequest = ActionApprovalRequestCreatedResultSchema.parse(issued.ok && issued.result);
+            const ownSessionId = randomUUID();
+            await db.session.create({ data: { id: ownSessionId, tag: ownSessionId, accountId: installed.id, encryptionMode: 'plain',
+                metadata: JSON.stringify({ machineId }) } });
+            const ownAgent = { surface: 'agent' as const, authority: 'account_automation' as const, callerPermissionMode: 'default' as const,
+                defaultSessionId: ownSessionId, defaultSessionMachineId: machineId,
+                actionCaller: { kind: 'session' as const, sessionId: ownSessionId, starterDepth: 0, turnDepth: 0 } };
+            // A guest's turn in the owner's Session never reads the owner's link.
+            expect(await issuer.execute(CUSTOMER_REFERRAL_LINK_ACTION_ID, {}, { ...ownAgent,
+                actionRequestAttributionV1: { requestRef: 'guest-message', requester: { serverId, accountId: requester.id },
+                    persona: { serverId, sessionId: ownSessionId }, origin: null },
+            })).toMatchObject({ ok: false, errorCode: 'permission_denied' });
             expect((await db.account.findUniqueOrThrow({ where: { id: installed.id } })).customerReferralCode).toBeNull();
-            const link = await issuer.decide(linkRequest.artifactId);
-            expect(link).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
-                result: { code: expect.any(String), url: expect.any(String) },
-            } } });
-            if (!link.ok) throw new Error('Missing customer referral');
-            const { execution } = link.result as { execution: { result: unknown } };
-            const { code } = CustomerReferralLinkV1Schema.parse(execution.result);
+            const issued = await issuer.execute(CUSTOMER_REFERRAL_LINK_ACTION_ID, {}, ownAgent);
+            expect(issued, JSON.stringify(issued)).toMatchObject({ ok: true, result: { code: expect.any(String), url: expect.any(String) } });
+            const { code } = CustomerReferralLinkV1Schema.parse(issued.ok && issued.result);
             expect((await db.account.findUniqueOrThrow({ where: { id: installed.id } })).customerReferralCode).toBe(code);
 
             const mcpToken = await auth.createToken(requester.id, undefined, { kind: 'terminal',
