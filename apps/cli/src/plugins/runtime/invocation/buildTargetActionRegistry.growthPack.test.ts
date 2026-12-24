@@ -451,12 +451,18 @@ describe('Growth Pack Agent Session Connected Account custody', () => {
         expect(fixture.reviews).toHaveLength(1);
         const { input, confirmation, secretInputPaths } = fixture.reviews[0]!.action;
         const presentation = resolveTargetActionConfirmationPresentation(confirmation, projectTargetActionApprovalInput(input, secretInputPaths));
-        expect(describeApprovalRequestFields({ kind: 'plugin_target_action', input,
+        const review = describeApprovalRequestFields({ kind: 'plugin_target_action', input,
             inputFields: presentation?.inputFields, secretInputPaths: secretInputPaths ?? [],
-        }).postThreads).toMatchObject([
+        });
+        expect(review.postThreads).toMatchObject([
             { account: { accountId: sharedProfileId }, parts: [{ text: 'First variant' }] },
             { account: { accountId: secondProfileId }, parts: [{ text: 'Second variant' }] },
         ]);
+        // A plain question shows the rows alone, so they name every account too.
+        expect(review.rows.find(row => row.path === 'input.targets.[].account')).toMatchObject({ entries: [
+            { reference: { kind: 'connectedAccount', id: sharedProfileId } },
+            { reference: { kind: 'connectedAccount', id: secondProfileId } },
+        ] });
         expect(fixture.request).toHaveBeenCalledTimes(2);
         expect(put).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ account: expect.objectContaining({ accountId: sharedProfileId }) }), expect.anything());
 

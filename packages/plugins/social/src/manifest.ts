@@ -142,9 +142,7 @@ export const actions = {
             title: { key: 'plugins.social.text.publishThesePostsQuestion', fallback: 'Publish these posts?' }, inputFields: [accountField, contributedAccountField, postsField, ...overrideFields],
             variant: {
                 when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.publishToTheseAccountsQuestion', fallback: 'Publish to these accounts?' },
-                inputFields: [{ path: 'targets.[].parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const,
-                    accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
-                } }],
+                inputFields: targetFields,
             },
         }, run: publish,
     },
@@ -156,9 +154,7 @@ export const actions = {
             { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
             variant: {
                 when: { op: 'truthy' as const, path: 'targets' }, title: { key: 'plugins.social.text.schedulePostsForTheseAccountsQuestion', fallback: 'Schedule posts for these accounts?' },
-                inputFields: [{ path: 'targets.[].parts', title: { key: 'plugins.social.text.posts', fallback: 'Posts' }, preview: { kind: 'postThread' as const,
-                    accountPaths: ['targets.[].account', 'targets.[].contributedAccount'],
-                } }, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
+                inputFields: [...targetFields, { path: 'scheduledAt', title: { key: 'plugins.social.text.scheduledTime', fallback: 'Scheduled time' } }, ...projectFields],
             } },
     },
     [ids.scheduledPublish]: {

@@ -1990,13 +1990,14 @@ export function projectTargetActionApprovalOperandRows(
     }), { preserveStructuredValues: true }) : resolveText(label);
     const reference = choice == null && values.length === 1 ? describeApprovalOperandReference(field.path, value) : undefined;
     // A declared operand without a one-line reading reads as its own members; the exact literal stays in Technical details.
-    // Several matches of one path that each name something read as those names.
+    // Several matches of one path that each name something read as those names; structured ones read as one list.
     const named = choice == null && values.length > 1 ? values.flatMap((match, index): ApprovalStructuredValueEntry[] => {
       const reference = describeApprovalOperandReference(field.path, match);
       return reference ? [{ label: String(index + 1), value: reference.id, depth: 0, reference }] : [];
     }) : [];
     const entries = named.length > 0 && named.length === values.length ? named
-      : label === undefined && choice == null && !reference && values.length === 1 ? describeApprovalStructuredValue([value]) : undefined;
+      : label === undefined && choice == null && !reference ? describeApprovalStructuredValue(
+        values.length > 1 && values.some(match => !isApprovalScalar(match)) ? [values] : values) : undefined;
     return literal === null ? [] : [{
       kind: 'value', path: `input.${field.path}`, title: resolveText(field.title), value: literal,
       ...(reference ? { reference } : {}), ...(entries ? { entries } : {}), ...(segments.at(-1) !== 'v' && isTechnicalApprovalKey(segments.at(-1)) ? { technical: true as const } : {}),

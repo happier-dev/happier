@@ -467,6 +467,17 @@ describe('approval field presentation', () => {
     expect(undeclared.find(row => row.path === 'input.limit')).not.toHaveProperty('valueFormat');
   });
 
+  it('reads several structured values of one operand by their members, not as raw data', () => {
+    const inputFields = [{ path: 'targets.[].parts', title: 'Posts' }, { path: 'targets.[].note', title: 'Note' }];
+    const rows = describeApprovalRequestFields({ kind: 'plugin_target_action', secretInputPaths: [], inputFields, input: { targets: [
+      { parts: [{ text: 'First post' }], note: 'one' }, { parts: [{ text: 'Second post' }], note: 'two' },
+    ] } }).rows;
+    const posts = rows.find(row => row.path === 'input.targets.[].parts');
+    expect(posts?.kind === 'value' && posts.entries?.flatMap(entry => entry.value ?? [])).toEqual(['First post', 'Second post']);
+    expect(rows.find(row => row.path === 'input.targets.[].note')).toMatchObject({ value: 'one, two' });
+    expect(rows.find(row => row.path === 'input.targets.[].note')).not.toHaveProperty('entries');
+  });
+
   it('associates each admitted publication preview with its qualified account', () => {
     const account = (localId: string, accountId: string) => ({ service: { pluginId: 'happier.social', localId }, accountId });
     const first = account('x', 'one');
