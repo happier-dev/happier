@@ -31,9 +31,12 @@ export function createUiSessionDeleteAction(account: LazyActionAccountContext | 
             }
             account.assertCurrent();
             const metadata = readSessionOwnerMetadataView(snapshot.session);
-            if (!metadata) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+            // Home answers a person it's only shared with as if the Session were gone, which would read as deleted.
+            if (!metadata && snapshot.session.access?.capabilities.deleteSession !== true) {
+                return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+            }
             const machineId = resolveSessionMachineId(metadata);
-            // Imported histories without a native Machine have no managed-directory owner.
+            // Imported histories have no Machine, and a Session this device can't open doesn't name one. Home decides who may delete.
             if (!machineId) return deleteFromHome(undefined, metadata);
             const target = context.externalActionTarget;
             if (target && (target.kind !== 'machine' || target.machineId !== machineId)) {

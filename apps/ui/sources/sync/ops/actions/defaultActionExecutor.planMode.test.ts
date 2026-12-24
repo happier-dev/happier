@@ -21,7 +21,8 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import type { SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import { createSessionFixture, createSessionAccessFixture, createExistingSessionDirectoryPreflightResult, createLockedEncryptedSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -3174,6 +3175,23 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(result).toEqual({ success: true, ...(managed ? { filesNotRemoved: { machineId: 'machine-a' } } : {}) });
     expect(homes.requestsFor(`/v1/sessions/${sessionId}`).filter(request => request.method === 'DELETE')).toHaveLength(1);
     expect(homes.requestsFor('/v1/actions/session.delete')).toHaveLength(0);
+  });
+
+  it.each(['owner', 'admin'] as const)('deletes a Session this device cannot open only for its owner; access=%s', async level => {
+    const sessionId = 'unopened-delete';
+    const session = createSessionFixture({ id: sessionId, serverId, active: false, access: createSessionAccessFixture(level), accessLevel: level === 'owner' ? undefined : level,
+      encryptionMode: 'e2ee', encryptedContentAvailability: 'encrypted_content_unavailable', metadata: null, ownerMetadataView: null, agentState: null });
+    storage.setState({ sessions: { ...storage.getState().sessions, [sessionId]: session } });
+    const body = await createLockedEncryptedSessionByIdResponseFixture(session);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body });
+    homes.answer(serverId, `/v2/sessions/${sessionId}?accessProjectionVersion=1`, { body });
+    // The Home looks the Session up by its owner: to anyone else it doesn't exist.
+    homes.answer(serverId, `/v1/sessions/${sessionId}`, level === 'owner' ? { body: { success: true } }
+      : { status: 404, body: { error: 'Session not found or not owned by user' } });
+    const { executeSessionLifecycleAction } = await import('@/components/sessions/actions/sessionActionExecution');
+    const result = await executeSessionLifecycleAction('session.delete', sessionId, { serverId, confirmed: true });
+    expect(result).toMatchObject({ success: level === 'owner' });
+    expect(homes.requestsFor(`/v1/sessions/${sessionId}`).filter(request => request.method === 'DELETE')).toHaveLength(level === 'owner' ? 1 : 0);
   });
 
   it.each([false, true])('shows one stayed-files notice only for a managed own Session on a guest Machine; managed=%s', async managed => {

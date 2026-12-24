@@ -31,7 +31,7 @@ import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createLockedEncryptedSessionByIdResponseFixture, createPlainSessionByIdResponseFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -633,8 +633,10 @@ describe('/session/[id]/info', () => {
                 const record = sessionRecordForHttp;
                 if (!record || record.id !== decodeURIComponent(sessionRead[1]!) || record.serverId !== fixtureHomeId)
                     return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'not_found' }), { status: 404 });
-                // Locked E2EE cache fixtures have no plaintext HTTP producer to disclose.
-                if (record.encryptionMode !== 'plain') return Response.json({ error: 'unavailable' }, { status: 503 });
+                // The Home sends a locked encrypted Session as it stores it; one nobody has read yet stays unanswered.
+                if (record.encryptionMode !== 'plain') return record.encryptedContentAvailability === 'encrypted_content_unavailable'
+                    ? answerSessionHttp(Response.json(await createLockedEncryptedSessionByIdResponseFixture(record)), init?.signal)
+                    : Response.json({ error: 'unavailable' }, { status: 503 });
                 return answerSessionHttp(Response.json(sessionByIdForHttp), init?.signal);
             }
             if (url.pathname === '/v2/session-organization/folders' && method === 'POST') {
