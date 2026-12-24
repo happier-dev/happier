@@ -5182,7 +5182,7 @@ const ca: BoardsTranslations = {
         kind: 'Giny',
         gallery: 'Obre la galeria',
         galleryHint: 'Tots els ginys, amb una vista prèvia en directe',
-        addHint: 'Només tu veus els teus taulers',
+        addHint: 'Només el veus tu i les persones amb qui el comparteixes',
         widthOne: 'Una targeta',
         widthTwo: 'Dues targetes',
         moveEarlier: 'Mou abans',

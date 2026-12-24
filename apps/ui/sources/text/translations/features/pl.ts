@@ -5206,7 +5206,7 @@ const pl: BoardsTranslations = {
         kind: 'Widżet',
         gallery: 'Otwórz galerię',
         galleryHint: 'Wszystkie widżety z podglądem na żywo',
-        addHint: 'Tylko ty widzisz swoje tablice',
+        addHint: 'Tę tablicę widzisz tylko ty i osoby, którym ją udostępnisz',
         widthOne: 'Jedna karta',
         widthTwo: 'Dwie karty',
         moveEarlier: 'Przesuń wcześniej',

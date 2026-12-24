@@ -331,7 +331,7 @@ export const en: BoardsTranslations = {
         kind: 'Widget',
         gallery: 'Open the gallery',
         galleryHint: 'Every widget, with a live preview',
-        addHint: 'Only you see your boards',
+        addHint: 'Only you and the people you share it with see this board',
         widthOne: 'One card',
         widthTwo: 'Two cards',
         moveEarlier: 'Move earlier',

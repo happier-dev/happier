@@ -5141,7 +5141,7 @@ const ja: BoardsTranslations = {
         kind: 'ウィジェット',
         gallery: 'ギャラリーを開く',
         galleryHint: 'すべてのウィジェットをライブプレビューで',
-        addHint: 'ボードはあなただけに表示されます',
+        addHint: 'このボードはあなたと共有相手だけに表示されます',
         widthOne: 'カード1枚分',
         widthTwo: 'カード2枚分',
         moveEarlier: '前へ移動',

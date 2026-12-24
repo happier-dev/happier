@@ -18,6 +18,7 @@ import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
+import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -49,12 +50,15 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     dispatch: WorkBoardUiSaveQueue['dispatch'];
     /** Removes a pick with the board's live membership, so an item a section still holds keeps its place. */
     onRemoveItem: (ref: BoardItemRefV1) => void;
-    onDeleted: () => void;
+    /** Present only for who may delete the Board: its owner. */
+    onDeleted?: () => void;
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onAddByHand: () => void;
     /** Present only on a Board with a context to digest; the header keeps its lab actions (boards B1–B5, data-views v4). */
     onScheduleDigest?: () => void;
+    /** Present only for who may share the Board; the sheet hangs from the ⋯ it came from. */
+    onShare?: (anchor: ShareSheetAnchor) => void;
 }>) {
     const anchorRef = React.useRef<View>(null);
     const { onOpenChange } = props;
@@ -108,7 +112,8 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     onRemoveItem={props.onRemoveItem}
                                     onAddByHand={() => { close(); props.onAddByHand(); }}
                                     onScheduleDigest={props.onScheduleDigest ? () => { close(); props.onScheduleDigest?.(); } : undefined}
-                                    onDelete={async () => {
+                                    onShare={props.onShare ? () => { close(); props.onShare?.({ kind: 'view', ref: anchorRef }); } : undefined}
+                                    onDelete={props.onDeleted ? async () => {
                                         const confirmed = await Modal.confirm(
                                             t('boards.settings.deleteConfirmTitle'),
                                             t('boards.settings.deleteConfirmBody'),
@@ -119,8 +124,8 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                         // This exact Action was just confirmed here. Carry that fact to
                                         // canonical policy; explicit Ask-first still owns its approval.
                                         const outcome = await props.dispatch({ kind: 'delete', boardId: props.board.id }, { confirmed: true });
-                                        if (outcome.status === 'applied') props.onDeleted();
-                                    }}
+                                        if (outcome.status === 'applied') props.onDeleted?.();
+                                    } : undefined}
                                 />
                             </FloatingOverlay>
                         </View>
@@ -153,7 +158,8 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
     onRemoveItem: (ref: BoardItemRefV1) => void;
     onAddByHand: () => void;
     onScheduleDigest: (() => void) | undefined;
-    onDelete: () => void;
+    onShare: (() => void) | undefined;
+    onDelete: (() => void) | undefined;
 }>) {
     const { board, dispatch } = props;
     const [name, setName] = React.useState(board.name);
@@ -341,16 +347,17 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     )}
                 />
             </ItemGroup>
-            {props.onScheduleDigest ? (
+            {props.onShare || props.onScheduleDigest ? (
                 <ItemGroup surface="none">
-                    <Item
+                    {props.onShare ? <Item testID="board-settings.share" title={t('common.share')} onPress={props.onShare} /> : null}
+                    {props.onScheduleDigest ? <Item
                         testID="board-settings.schedule-digest"
                         title={t('boards.digest.menu')}
                         onPress={props.onScheduleDigest}
-                    />
+                    /> : null}
                 </ItemGroup>
             ) : null}
-            <ItemGroup surface="none">
+            {props.onDelete ? <ItemGroup surface="none">
                 <Item
                     testID="board-settings.delete"
                     title={t('boards.settings.delete')}
@@ -358,7 +365,7 @@ const BoardSettingsContent = React.memo(function BoardSettingsContent(props: Rea
                     showChevron={false}
                     onPress={props.onDelete}
                 />
-            </ItemGroup>
+            </ItemGroup> : null}
             </View> : undefined}
         />
     );

@@ -5081,7 +5081,7 @@ const zhHans: BoardsTranslations = {
         kind: '小组件',
         gallery: '打开图库',
         galleryHint: '所有小组件，附实时预览',
-        addHint: '看板仅你可见',
+        addHint: '仅你和你分享的人可以看到此看板',
         widthOne: '一张卡片宽',
         widthTwo: '两张卡片宽',
         moveEarlier: '前移',

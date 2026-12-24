@@ -4,6 +4,7 @@ import { useIsFocused } from 'expo-router/build/react-navigation/native/index';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createWorkBoardV1, buildWorkBoardItemKeyV1, buildWorkBoardWidgetKeyV1, type BoardItemRefV1, type WorkBoardIntentV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeWidgetSizeForSurfaceV1, type WidgetInstanceV1 } from '@happier-dev/protocol/widgets';
 import { HappierSurfaceStateFrame } from '@happier-dev/plugin-ui/presentation';
@@ -36,6 +37,8 @@ import { measureWindowBounds, readWindowBounds, toTreeDropMeasurableRef } from '
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { refreshWorkflowRunById } from '@/sync/engine/workflows/refreshWorkflowRun';
+import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
+import { useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { useStorage } from '@/sync/domains/state/storage';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { t } from '@/text';
@@ -264,6 +267,12 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const { theme } = useUnistyles();
     const routeFocused = useIsFocused();
     const { homes, membership, cards, widgets } = useBoardLiveCards(board, { enabled: routeFocused });
+    // The Board is an Artifact: what this person may do with it is the Artifact owner's answer, not the Board's.
+    const boardArtifactScope = React.useMemo(() => ({ artifacts: [board.id] as const }), [board.id]);
+    const boardArtifact = useStorage(state => state.artifacts[board.id] ?? null, boardArtifactScope);
+    const { canEdit } = readArtifactAccessCapabilities(boardArtifact);
+    const { canShare, share } = useArtifactOperations(boardArtifact);
+    const canDelete = boardArtifact !== null && canDeleteArtifactV1(boardArtifact);
     const dispatchIntent = useDispatchWorkBoardIntent({ board, membership, isHomeMounted: homes.isHomeMounted });
     const dispatch = React.useCallback((intent: WorkBoardIntentV1) => { void dispatchIntent(intent); }, [dispatchIntent]);
     const saveState = useWorkBoardSaveState();
@@ -313,7 +322,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
     const dropDom = useEntityDropDomBinding(binding?.runtime);
     const rootRef = React.useCallback((node: View | null) => { root.current = node; dropDom(node); }, [dropDom]);
     React.useEffect(() => {
-        if (!binding) return;
+        if (!binding || !canEdit) return;
         return binding.runtime.registerTarget({ id: targetId, scope: binding.scope, isCurrent: binding.isCurrent, getBounds,
             get acceptedKinds() {
                 const item = binding.runtime.getSnapshot().item;
@@ -329,11 +338,10 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             },
             execute: binding.execute,
         });
-    }, [binding, targetId, getBounds]);
+    }, [binding, canEdit, targetId, getBounds]);
 
     // ---- configured widgets (lab `dashboards` L1, G1): one writer, the Board's widget intents ----
-    const boardArtifactScope = React.useMemo(() => ({ artifacts: [board.id] as const }), [board.id]);
-    const boardOwnerAccountId = useStorage(state => state.artifacts[board.id]?.ownerAccountId, boardArtifactScope);
+    const boardOwnerAccountId = boardArtifact?.ownerAccountId;
     const admittedViewer = binding?.scope;
     // Unknown until the Board's read settles; widgets arrive with that read, so unknown counts as shared.
     const boardOthersCanWrite = useWorkBoardOthersCanWrite(board.id) !== false;
@@ -401,6 +409,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             scope={widgetSurface}
             admittedViewer={admittedViewer}
             othersCanWrite={boardOthersCanWrite}
+            readOnly={!canEdit}
             descriptor={widgetDescriptors[widgets.indexOf(widget.placement)] ?? null}
             size={widget.size!}
             index={widgets.indexOf(widget.placement)}
@@ -412,7 +421,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
             snapshotSlot={captureSlotFor(widget.placement.ref.instanceId)}
             testID={`board-widget:${widget.placement.instance.id}`}
         />
-    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, captureSlotFor, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
+    ), [admittedViewer, arrivals.arrived, board.id, board.context, boardOthersCanWrite, canEdit, captureSlotFor, dispatchIntent, routeFocused, widgetDescriptors, widgetSurface, widgets]);
 
     const onRemoveItem = React.useCallback((ref: BoardItemRefV1) => {
         dispatch({
@@ -449,12 +458,12 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         itemCount={membership.settled ? cards.length + widgets.length : null}
                         needYou={membership.settled ? needYou : null}
                         undetermined={membership.settled ? membership.undetermined : undefined}
-                        onPress={() => setSettingsOpen(true)}
+                        onPress={canEdit ? () => setSettingsOpen(true) : undefined}
                     />
                 )}
                 actions={(
                     <View style={styles.actions}>
-                        {phone ? null : (
+                        {phone || !canEdit ? null : (
                             <SegmentedTabBar
                                 testIDPrefix="board-header.layout"
                                 accessibilityLabel={t('boards.header.layoutA11y')}
@@ -467,16 +476,16 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                                 onSelectTab={(next) => dispatch({ kind: 'update', boardId: board.id, patch: { mode: next } })}
                             />
                         )}
-                        <AddToBoardButton
+                        {canEdit ? <AddToBoardButton
                             anchorRef={addAnchorRef}
                             open={addOpen}
                             onOpenChange={setAddOpen}
-                        />
+                        /> : null}
                         {sideChat && boardContext ? (
                             <RoundButton testID="board-header.ask-agent" title={t('sideChat.new')}
                                 display="secondary" onPress={askAgent} />
                         ) : null}
-                        <BoardSettingsButton
+                        {canEdit ? <BoardSettingsButton
                             board={board}
                             homes={homes}
                             pickedCards={pickedCards}
@@ -487,12 +496,13 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                             onOpenChange={setSettingsOpen}
                             onAddByHand={() => setAddOpen(true)}
                             onScheduleDigest={boardContext ? sendDigest : undefined}
-                            onDeleted={() => router.replace(BOARDS_ROUTE as never)}
-                        />
+                            onShare={canShare ? share : undefined}
+                            onDeleted={canDelete ? () => router.replace(BOARDS_ROUTE as never) : undefined}
+                        /> : null}
                     </View>
                 )}
             />
-            <AddToBoardPopover
+            {canEdit ? <AddToBoardPopover
                 anchorRef={addAnchorRef}
                 homes={homes}
                 onBoardKeys={onBoardKeys}
@@ -500,8 +510,8 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                 widgets={addWidgets}
                 open={addOpen}
                 onOpenChange={setAddOpen}
-            />
-            <BoardWidgetFilters board={board} scope={widgetSurface} candidates={widgetDescriptors} dispatch={dispatchIntent} />
+            /> : null}
+            <BoardWidgetFilters board={board} readOnly={!canEdit} scope={widgetSurface} candidates={widgetDescriptors} dispatch={dispatchIntent} />
             {/* The Board's state lines stand on the cards' edge, one inset for all of them (F9). */}
             <View style={styles.lines}>
                 <BoardReadState boardId={board.id} retained />
@@ -520,7 +530,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         kind="success"
                         size="line"
                         title={t('boards.widgets.arrived', { count: arrivals.pending.length })}
-                        action={{ label: t('boards.widgets.undo'), testID: 'board-widgets-arrived.undo', onPress: arrivals.undo }}
+                        {...(canEdit ? { action: { label: t('boards.widgets.undo'), testID: 'board-widgets-arrived.undo', onPress: arrivals.undo } } : {})}
                         secondaryAction={{ label: t('boards.widgets.dismiss'), onPress: arrivals.dismiss }}
                     />
                 </View>
@@ -532,9 +542,9 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                         layout="centered"
                         size={phone ? 'phone' : 'page'}
                         scene="emptyBoard"
-                        title={t(!hasSource ? 'boards.empty.title' : membership.undetermined.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
-                        subtitle={t(hasSource ? 'boards.empty.sourcedBody' : 'boards.empty.body')}
-                        action={<RoundButton testID="board-empty.add" size="normal" title={t('boards.empty.action')}
+                        title={t(!hasSource ? canEdit ? 'boards.empty.title' : 'boards.settings.addedByHandNone' : membership.undetermined.count > 0 || membership.taskItemsComplete === false ? 'boards.empty.uncheckedTitle' : 'boards.empty.sourcedTitle')}
+                        subtitle={!canEdit ? undefined : t(hasSource ? 'boards.empty.sourcedBody' : 'boards.empty.body')}
+                        action={!canEdit ? undefined : <RoundButton testID="board-empty.add" size="normal" title={t('boards.empty.action')}
                             leading={<Icon name="plus" color={theme.colors.button.primary.tint} />}
                             onPress={() => setAddOpen(true)} />}
                     />
@@ -554,6 +564,7 @@ const BoardBody = React.memo(function BoardBody(props: Readonly<{ board: WorkBoa
                     onOpen={onOpen}
                     onAction={onOpen}
                     binding={binding}
+                    readOnly={!canEdit}
                 />
             ) : null}
                 <BoardByStatus cards={cards} widgets={canvasWidgets} renderWidget={renderWidget} onOpen={onOpen} onAction={onOpen} stacked={phone}
@@ -580,14 +591,15 @@ const BoardSourceLine = React.memo(function BoardSourceLine(props: Readonly<{
     needYou: number | null;
     /** Unresolved candidates make the counts floors. */
     undetermined?: BoardUndeterminedMembership;
-    onPress: () => void;
+    /** Opens Board settings; absent for somebody who may only look. */
+    onPress: (() => void) | undefined;
 }>) {
     const { theme } = useUnistyles();
     const { board } = props;
     const source = describeBoardSources({ sections: [...board.source.sections ?? []], hasFilter: board.source.filter !== undefined, pickedCount: board.source.picked.length });
     return (
         <View style={styles.sourceLine}>
-            <Pressable
+            {props.onPress ? <Pressable
                 testID="board-header.source"
                 accessibilityRole="button"
                 accessibilityLabel={`${source}, ${t('boards.header.settings')}`}
@@ -597,7 +609,7 @@ const BoardSourceLine = React.memo(function BoardSourceLine(props: Readonly<{
                 <Icon name="funnel-simple" size={14} color={theme.colors.text.secondary} />
                 <Text numberOfLines={1} style={styles.meta}>{source}</Text>
                 <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
-            </Pressable>
+            </Pressable> : <Text testID="board-header.view-only" numberOfLines={1} style={styles.meta}>{t('session.sharing.viewOnly')}</Text>}
             {/* An empty board's empty state already says so; the meta line only counts what is there. */}
             {/* The chip's own gap parts it from the count; "·" only joins the facts after it (F9). */}
             {props.itemCount === null || props.itemCount === 0 ? null : <Text style={styles.meta}>{describeBoardItemCount(props.itemCount, props.undetermined)}</Text>}

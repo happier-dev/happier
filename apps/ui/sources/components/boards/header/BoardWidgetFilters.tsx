@@ -20,6 +20,8 @@ const EMPTY_CONTEXT = Object.freeze({});
 /** The Board's filters are the same inputs its widgets can follow, edited by the Board writer. */
 export function BoardWidgetFilters(props: Readonly<{
     board: WorkBoardV1;
+    /** The viewer reads the filters' values without a control. */
+    readOnly?: boolean;
     scope: WidgetSurfaceRefV1 | null;
     candidates: readonly (WidgetCandidate | null)[];
     dispatch: (intent: WorkBoardIntentV1) => Promise<WorkBoardSaveOutcome>;
@@ -52,14 +54,16 @@ export function BoardWidgetFilters(props: Readonly<{
     for (const { path } of editInputs.fields) {
         if (!readings.fields.some(({ field }) => field.path === path)) slots.add(path);
     }
-    const pins = [...slots].map(slot => {
+    const pins = [...slots].flatMap(slot => {
         const title = readWidgetBindingFieldTitle(eligibleBySlot.get(slot) ?? slot, readings.fields.filter(field => field.slot === slot));
         const label = readings.labels[slot];
-        return { slot, text: label ? `${title}: ${label}` : title };
+        // Somebody who may only look reads the filters that are set; an empty one says nothing.
+        return !label && props.readOnly ? [] : [{ slot, text: label ? `${title}: ${label}` : title }];
     });
+    if (props.readOnly && pins.length === 0) return null;
     return <View testID={`board-filters:${props.board.id}`} style={styles.bar}>
         <View ref={editor.anchorRef} collapsable={false} style={styles.pins}>
-            {pins.map(pin => <Pressable key={pin.slot} testID={`board-filters:${props.board.id}.${pin.slot}`}
+            {pins.map(pin => props.readOnly ? <View key={pin.slot} style={styles.pin}><Text style={styles.label}>{pin.text}</Text></View> : <Pressable key={pin.slot} testID={`board-filters:${props.board.id}.${pin.slot}`}
                 accessibilityRole="button" accessibilityLabel={pin.text} onPress={editInputs.onPress} style={styles.pin}>
                 <Text style={styles.label}>{pin.text}</Text>
                 <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />

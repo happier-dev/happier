@@ -49,6 +49,8 @@ export type BoardWidgetCardProps = Readonly<{
     /** Runtime routing from the Board's current binding, never its retained placement label. */
     scope: WidgetSurfaceRefV1 | null;
     admittedViewer?: ServerAccountScope;
+    /** The viewer may look, not change: the ⋯ keeps only what changes nothing. */
+    readOnly?: boolean;
     /** From the Board's own read: someone besides its owner can see or write it. Unknown counts as shared. */
     othersCanWrite?: boolean;
     /** The parent's current header projection, shared with Canvas sizing. */
@@ -77,7 +79,7 @@ export type BoardWidgetCardProps = Readonly<{
  * through the Board's one WorkBoard intent owner.
  */
 export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardWidgetCardProps) {
-    const { placement, boardId, dispatch, admittedViewer, othersCanWrite } = props;
+    const { placement, boardId, dispatch, admittedViewer, othersCanWrite, readOnly = false } = props;
     const { instance } = placement;
     const appRuntime = useAppShellPluginUiProjectionCurrentness();
     const scope = props.scope;
@@ -122,18 +124,20 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         [candidate?.sizeDeclaration],
     );
     const sizeControl: WidgetSizeControl | undefined = React.useMemo(
-        () => (candidate && choices.defaultSize ? {
+        () => (candidate && choices.defaultSize && !readOnly ? {
             surface: 'workBoard',
             sizes: choices.sizes,
             size,
             onSet: (nextSize: WidgetSizeV1) => { void edit({ kind: 'widget_size', size: nextSize }); },
         } : undefined),
-        [candidate, choices.defaultSize, choices.sizes, edit, size],
+        [candidate, choices.defaultSize, choices.sizes, edit, readOnly, size],
     );
     const actions = React.useMemo((): ItemAction[] => {
+        const onMention = scope ? () => { void mention({ kind: 'work-board-widget', scope: { serverId: scope.serverId, accountId: scope.accountId }, boardId, instanceId: instance.id }, title); } : undefined;
+        const about = buildWidgetDefinitionActions({ onAbout: definition.about });
+        if (readOnly) return orderWidgetMenu({ instance: buildWidgetInstanceActions({ onMention }), definition: about });
         return orderWidgetMenu({
-            instance: buildWidgetInstanceActions({ editInputs: inputs.editInputs, onRename: rename.begin,
-                ...(scope ? { onMention: () => { void mention({ kind: 'work-board-widget', scope: { serverId: scope.serverId, accountId: scope.accountId }, boardId, instanceId: instance.id }, title); } } : {}) }),
+            instance: buildWidgetInstanceActions({ editInputs: inputs.editInputs, onRename: rename.begin, onMention }),
             // The same declaration-filtered variants; the Canvas and grid retain their layout owners.
             size: buildWidgetSizeActions(sizeControl),
             frame: buildWidgetFrameStyleActions({
@@ -146,11 +150,11 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 labels: { earlier: t('boards.widgets.moveEarlier'), later: t('boards.widgets.moveLater') },
                 onMove: (delta) => { void edit({ kind: 'widget_move', toIndex: props.index + delta }); },
             }),
-            definition: buildWidgetDefinitionActions({ onAbout: definition.about }),
+            definition: about,
             remove: [{ id: 'remove', title: t('boards.widgets.remove'), icon: 'trash', destructive: true,
                 onPress: () => { void edit({ kind: 'widget_remove' }); } }],
         });
-    }, [boardId, definition.about, edit, inputs.editInputs, instance.id, mention, placement.frameStyle, scope, sizeControl, props.count, props.index, rename.begin, surfaceDefault, title]);
+    }, [boardId, definition.about, edit, inputs.editInputs, instance.id, mention, placement.frameStyle, scope, sizeControl, props.count, props.index, readOnly, rename.begin, surfaceDefault, title]);
 
     // Leaving the Board keeps each card's place: the body's last height stays while it holds no reads.
     const [bodyHeight, setBodyHeight] = React.useState(0);
@@ -181,11 +185,11 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 size={size}
                 appRuntime={appRuntime}
                 onDefinitionRead={onDefinitionRead}
-                {...(inputs.onRepairInputs ? { onRepairInputs: inputs.onRepairInputs } : {})}
+                {...(inputs.onRepairInputs && !readOnly ? { onRepairInputs: inputs.onRepairInputs } : {})}
                 testID={`${props.testID}.widget`}
             /></View></WidgetSnapshotCaptureContext.Provider>
         ) : <View testID={`${props.testID}.deferred`} style={{ minHeight: deferredBodyHeight }} />,
-    }), [activeWithScope, admittedViewer, othersCanWrite, appRuntime, candidate, definition.snapshotSlot, deferredBodyHeight, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.testID, recordRevision, scope, size, props.boardContext]);
+    }), [activeWithScope, admittedViewer, othersCanWrite, appRuntime, candidate, definition.snapshotSlot, deferredBodyHeight, inputs.onRepairInputs, instance, onBodyLayout, onDefinitionRead, props.testID, readOnly, recordRevision, scope, size, props.boardContext]);
 
     return (
         <>

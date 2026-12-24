@@ -5190,7 +5190,7 @@ const it: BoardsTranslations = {
         kind: 'Widget',
         gallery: 'Apri la galleria',
         galleryHint: 'Tutti i widget, con anteprima dal vivo',
-        addHint: 'Solo tu vedi le tue bacheche',
+        addHint: 'La vedete solo tu e le persone con cui la condividi',
         widthOne: 'Una scheda',
         widthTwo: 'Due schede',
         moveEarlier: 'Sposta prima',

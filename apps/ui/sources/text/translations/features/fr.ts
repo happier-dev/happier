@@ -5217,7 +5217,7 @@ const fr: BoardsTranslations = {
         kind: 'Widget',
         gallery: 'Ouvrir la galerie',
         galleryHint: 'Tous les widgets, avec un aperçu en direct',
-        addHint: 'Toi seul vois tes tableaux',
+        addHint: 'Visible par toi et les personnes avec qui tu le partages',
         widthOne: 'Une carte',
         widthTwo: 'Deux cartes',
         moveEarlier: 'Avancer',

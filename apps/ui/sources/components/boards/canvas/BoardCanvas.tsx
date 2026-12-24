@@ -71,6 +71,8 @@ export type BoardCanvasProps = Readonly<{
     positionsByItemRef: Readonly<Record<string, BoardCanvasPoint>>;
     snap: boolean;
     binding: WorkBoardEntityBinding;
+    /** The viewer may look, not arrange: no grip, drag or keyboard move. */
+    readOnly?: boolean;
     retainedLayout?: React.RefObject<BoardCanvasLayoutSnapshot | null>;
     placingKey?: string | null;
     onPlaced?: () => void;
@@ -217,7 +219,7 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     // A card being carried stays built when it travels outside the window.
     const [heldKey, setHeldKey] = React.useState<string | null>(null);
     const onHeld = React.useCallback((key: string, held: boolean) => setHeldKey(previous => held ? key : previous === key ? null : previous), []);
-    const cardProps = { binding: props.binding, canvas, onOpen, onAction,
+    const cardProps = { binding: props.binding, readOnly: props.readOnly === true, canvas, onOpen, onAction,
         verticalDemand, horizontalDemand, onReportRect: reportRect, onPlaced, onFocused: setFocusedKey, onHeld };
     return <View style={styles.scroll}>
         <ScrollView ref={canvas.viewportRef} testID="board-canvas" style={styles.scroll} contentContainerStyle={styles.scrollContent}
@@ -328,7 +330,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
             subtitle: latest.current.member.kind === 'work' ? latest.current.member.card.status.word : t('boards.widgets.kind') }),
     });
     const hoverCapablePrimaryPointer = useHoverCapablePrimaryPointer();
-    const dom = useEntityDragDomBinding({ runtime, sourceId, enabled: hoverCapablePrimaryPointer, describe: () => latest.current.member.title,
+    const dom = useEntityDragDomBinding({ runtime, sourceId, enabled: hoverCapablePrimaryPointer && !props.readOnly, describe: () => latest.current.member.title,
         canStart: (event, host) => {
             const element = typeof Element !== 'undefined' && event.target instanceof Element ? event.target : null;
             const control = element?.closest('button,input,textarea,a,[role="button"],[contenteditable="true"]');
@@ -497,13 +499,13 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
         liftScale.value = readReducedMotionPreference() ? target : withSpring(target, reanimatedMotionTokens.spring.travel);
     }, [lifted, liftScale]);
     const dragStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }, { translateY: translateY.value }, { scale: liftScale.value }] }));
-    const keyboardProps = Platform.OS === 'web' ? { onKeyDown, 'aria-grabbed': state.active } : {};
+    const keyboardProps = Platform.OS === 'web' && !props.readOnly ? { onKeyDown, 'aria-grabbed': state.active } : {};
     const moveActions = MOVE_ACTIONS.map(action => ({ name: action.name, label: t(`boards.card.moveActions.${action.direction}`) }));
     const onMoveAction = (event: { nativeEvent: { actionName: string } }) => {
         const action = MOVE_ACTIONS.find(candidate => candidate.name === event.nativeEvent.actionName);
         if (action) move(action.direction, false);
     };
-    const grip = <EntityDragGripChooser open={chooserOpen} onOpenChange={chooser.onOpenChange} closeOnSelect={false} sections={sections}
+    const grip = props.readOnly ? null : <EntityDragGripChooser open={chooserOpen} onOpenChange={chooser.onOpenChange} closeOnSelect={false} sections={sections}
         onSelect={id => chooser.select(destinations[Number(id)])}
         trigger={({ toggle }) => <GestureDetector gesture={gesture}><EntityDragGripTrigger testID={'board-canvas-organize:' + member.key}
             accessibilityLabel={t('entityDragDrop.organize.grip', { item: member.title })}
@@ -527,8 +529,9 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
                     gridInsetPx={gridInset}
                     renderTarget={() => <Pressable ref={ref} testID={'board-canvas-card:' + member.key} accessibilityRole="button"
                         style={styles.cardBody} onFocus={() => { setFocused(true); props.onFocused(member.key); }} onBlur={() => setFocused(false)}
-                        accessibilityLabel={member.title + ', ' + spoken} accessibilityHint={t('entityDragDrop.keyboard.hintsA11y')}
-                        accessibilityActions={moveActions} onAccessibilityAction={onMoveAction}
+                        accessibilityLabel={member.title + ', ' + spoken}
+                        {...(props.readOnly ? {} : { accessibilityHint: t('entityDragDrop.keyboard.hintsA11y'),
+                            accessibilityActions: moveActions, onAccessibilityAction: onMoveAction })}
                         onPress={() => { if (!state.active) props.onOpen(member.card); }} {...keyboardProps}>
                     </Pressable>} />
             </View> : <View testID={'board-canvas-widget:' + member.key}>

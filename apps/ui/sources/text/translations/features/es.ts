@@ -5077,7 +5077,7 @@ const es: BoardsTranslations = {
         kind: 'Widget',
         gallery: 'Abrir la galería',
         galleryHint: 'Todos los widgets, con vista previa en vivo',
-        addHint: 'Solo tú ves tus tableros',
+        addHint: 'Solo lo ven tú y las personas con quienes lo compartes',
         widthOne: 'Una tarjeta',
         widthTwo: 'Dos tarjetas',
         moveEarlier: 'Mover antes',

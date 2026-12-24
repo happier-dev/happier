@@ -20,6 +20,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { disconnectActiveServerConnection, restoreConnectionToActiveServer } from '@/sync/runtime/orchestration/connectionManager';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DestinationInstanceHost } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { t } from '@/text';
 import { BoardScreen, FilteredBoardScreen } from './BoardScreen';
 import { readFilteredBoardRoute } from './boardsRoutes';
 
@@ -47,7 +48,8 @@ afterEach(async () => {
 });
 
 async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: string) => void,
-    handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1) {
+    handleRequest?: (path: string, init?: RequestInit) => Promise<Response | null>, desktop = false, sharedWidget?: WidgetDefinitionV1,
+    sharedAccess: 'view' | 'edit' = 'edit') {
     if (desktop) { viewport.width = 1440; viewport.height = 900; }
     // This fixture admits an Account directly instead of starting unrelated cold Sync
     // acquisitions. All Board reads, codecs, navigation and overlay owners remain real.
@@ -68,7 +70,7 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
         seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
     });
-    if (sharedWidget) home.boundary.seedAccountGrant(board.id, 'viewer', 'edit');
+    if (sharedWidget) home.boundary.seedAccountGrant(board.id, 'viewer', sharedAccess);
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -95,12 +97,14 @@ async function mountBoard(source?: WorkBoardV1['source'], prepare?: (serverId: s
     return { serverId: home.home.id, find, expectReady, press, measure, navigation, dispose: async () => { await act(async () => root.unmount()); container.remove(); } };
 }
 
+const sharedTextWidget = () => WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
+    sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
+    inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
+    body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'The shared body rendered' } } },
+});
+
 it('renders the shared inline widget inside a Work Board opened by another Account', async () => {
-    const widget = WidgetDefinitionV1Schema.parse({ v: 1, id: 'shared-board-widget', name: 'Shared widget',
-        sizeDeclaration: { sizes: ['medium'], defaultSize: 'medium' }, inputs: { fields: [] },
-        inputSchema: { type: 'object', additionalProperties: false }, provenance: { source: { kind: 'authored' } },
-        body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'The shared body rendered' } } },
-    });
+    const widget = sharedTextWidget();
     const screen = await mountBoard(undefined, undefined, undefined, true, widget);
     try {
         const cardId = `board-widget:${widget.id}`;
@@ -111,6 +115,54 @@ it('renders the shared inline widget inside a Work Board opened by another Accou
             expect(screen.find(cardId)?.textContent).toContain('The shared body rendered');
         });
     } finally { await screen.dispose(); }
+});
+
+describe('What a person may do on a Board somebody shared with them', () => {
+    const openMenu = async (screen: Awaited<ReturnType<typeof mountBoard>>, widget: WidgetDefinitionV1) => {
+        await screen.expectReady(`board-widget:${widget.id}`);
+        await screen.measure();
+        await screen.expectReady(`board-widget:${widget.id}.menu`);
+    };
+
+    it('offers a viewer nothing that would change it, and says it is view only', async () => {
+        const widget = sharedTextWidget();
+        const screen = await mountBoard(undefined, undefined, undefined, true, widget, 'view');
+        try {
+            await openMenu(screen, widget);
+            await screen.expectReady('board-header.view-only');
+            for (const control of ['board-header.add', 'board-header.settings', 'board-header.source', 'board-header.layout:canvas']) {
+                expect(screen.find(control), control).toBeNull();
+            }
+            await screen.press(`board-widget:${widget.id}.menu`);
+            await waitForHomeGovernance(() => { expect(document.body.textContent).toContain(t('entityDragDrop.composer.mentionInComposer')); });
+            expect(document.body.textContent).not.toContain(t('boards.widgets.remove'));
+            expect(document.body.textContent).not.toContain(t('common.rename'));
+        } finally { await screen.dispose(); }
+    });
+
+    it('lets an editor change it, without the Share and Delete only its owner has', async () => {
+        const widget = sharedTextWidget();
+        const screen = await mountBoard(undefined, undefined, undefined, true, widget, 'edit');
+        try {
+            await openMenu(screen, widget);
+            expect(screen.find('board-header.view-only')).toBeNull();
+            expect(screen.find('board-header.add')).not.toBeNull();
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.name');
+            expect(screen.find('board-settings.share')).toBeNull();
+            expect(screen.find('board-settings.delete')).toBeNull();
+        } finally { await screen.dispose(); }
+    });
+
+    it('offers its owner Share and Delete in Board settings', async () => {
+        const screen = await mountBoard(undefined, undefined, undefined, true);
+        try {
+            await screen.expectReady('board-header.settings');
+            await screen.press('board-header.settings');
+            await screen.expectReady('board-settings.share');
+            expect(screen.find('board-settings.delete')).not.toBeNull();
+        } finally { await screen.dispose(); }
+    });
 });
 
 describe('Opening a Board card', () => {

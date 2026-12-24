@@ -146,7 +146,8 @@ const boardItemCount = createBoardFact(count => count);
 const boardHasItems = createBoardFact(count => count > 0);
 
 function useBoardFact<T extends BoardFact>(input: BoardFactInput, fact: ReturnType<typeof createBoardFact<T>>): T | null {
-    const binding = useSessionSystemRecordBinding<BoardFactBinding<T>>({ ...input, loading: BOARD_FACT_UNKNOWN, ...fact });
+    // A count nobody shows has no address, so it reads nothing.
+    const binding = useSessionSystemRecordBinding<BoardFactBinding<T>>({ ...input, sessionId: input.enabled ? input.sessionId : '', loading: BOARD_FACT_UNKNOWN, ...fact });
     return input.enabled && binding.status === 'ready' ? binding.value : null;
 }
 

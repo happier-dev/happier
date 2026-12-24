@@ -5102,7 +5102,7 @@ const zhHant: BoardsTranslations = {
         kind: '小工具',
         gallery: '開啟圖庫',
         galleryHint: '所有小工具，附即時預覽',
-        addHint: '看板只有你看得到',
+        addHint: '只有你和你分享的對象看得到此看板',
         widthOne: '一張卡片寬',
         widthTwo: '兩張卡片寬',
         moveEarlier: '往前移',
