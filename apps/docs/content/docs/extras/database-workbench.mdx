@@ -110,10 +110,14 @@ what the Team gets:
 
 - **A read-only login**: the database creates a new login that can only read.
   Your own login stays private.
-- **My own login**: the Team can do everything your login can do in the
-  database. The Workbench access level applies only to actions inside Workbench.
+- **My own login**: the Team can only look in Workbench, but it holds your login
+  and can do everything that login can do in the database outside Workbench.
   The Team keeps this login after you stop sharing. To end that, change its
   password in the database, or delete the shared Saved Secret and connect again.
+
+Each teammate finds the connection under **Databases**, by choosing the Team in
+**Show**. It opens on the Machine they use, not on yours, so that Machine must be
+able to reach the database.
 
 **Stop sharing with Team** takes the connection back and turns off the read-only
 login. If the database can't be reached, Workbench says that the login still

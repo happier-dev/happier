@@ -3,7 +3,7 @@ import { DATABASE_CONNECTION_COLLECTION_ID_V1 } from '@happier-dev/database-prot
 import { createCanonicalJsonSigningInput, DeploymentDatabaseEndpointV1Schema, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
     DatabaseReadRoleError, decideDatabaseAccessV1, generateDatabaseReadRoleName, resolveDatabaseRequesterKindV1, summarizeDatabaseAccessV1,
-    parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
+    builtinDatabaseConnectionEngine, parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
 } from '@happier-dev/databases';
 import {
     DatabaseConnectionSavedSecretReadResultV1Schema, DatabaseTeamLoginRetirementV1Schema,
@@ -186,11 +186,13 @@ export const readConnectionSavedSecretAction = {
     inputSchema: DatabaseConnectionRefV1Schema,
     resultSchema: DatabaseConnectionSavedSecretReadResultV1Schema,
     async run(input: JsonValue, context: PluginInvocationContext) {
-        const { row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
+        const { collection, row } = await ownedConnection(input as DatabaseConnectionRefV1, context);
         const { engine, savedSecretRef, teamReadSecretRef } = row.value;
+        const { grants } = await collection.sharing.listGrants(row.rowId, { signal: context.signal });
         const ref = parseSavedSecretRefV1(savedSecretRef);
         return { engine, ...(ref.kind === 'personal' ? { secretId: ref.personalId } : { sharedSecretRef: savedSecretRef }),
-            ...(teamReadSecretRef ? { teamReadSecretRef } : {}) };
+            ...(teamReadSecretRef ? { teamReadSecretRef } : {}),
+            teamIds: grants.flatMap(({ principal }) => principal.kind === 'team' ? [principal.teamId] : []) };
     },
 } satisfies PluginActionDefinition;
 
@@ -388,9 +390,16 @@ export function projectConnectionDescriptor(record: DatabaseConnectionV1, contex
     return descriptor;
 }
 
+/** The owner's connection runs where it was made. A teammate holds the shared login, so it runs on the Machine they use. */
+function connectionPlacement(record: DatabaseConnectionV1, { requesterAccount, chosenMachine }: ConnectionResolution) {
+    const origin = originPlacement(record.originScope, record.originMachine);
+    if (!origin || requesterAccount?.accountId === record.ownerAccountId) return origin;
+    return chosenMachine && { serverId: origin.serverId, machineId: chosenMachine.machineId, installationId: chosenMachine.installationId };
+}
+
 function readConnectionDescriptor(record: DatabaseConnectionV1, context: ConnectionResolution, mayWrite: boolean): DatabaseDescriptorV1 | undefined {
     const requester = resolveDatabaseRequesterKindV1(context);
-    const placement = originPlacement(record.originScope, record.originMachine);
+    const placement = connectionPlacement(record, context);
     if (!requester || !placement) return undefined;
     return {
         target: { kind: 'connection', ownerAccountId: record.ownerAccountId, connectionId: record.connectionId },
@@ -496,6 +505,12 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
         throw new PluginError({ code: 'database_target_unavailable' });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
+    // Without one, the PostgreSQL driver sends the password this Machine keeps for itself to the owner's server.
+    if (builtinDatabaseConnectionEngine(connectionString) === 'postgresql' && context.requesterAccount?.accountId !== value.ownerAccountId
+        && !parseDatabaseConnectionUrl(connectionString).password) {
+        throw new PluginError({ code: 'database_shared_login_password_missing',
+            message: 'This shared connection has no password. Ask its owner to share a login that has one.' });
+    }
     const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines,
         signal: context.signal, providerEndpoint: value.providerEndpoint });
     const { databaseName, engineVersion } = connection;

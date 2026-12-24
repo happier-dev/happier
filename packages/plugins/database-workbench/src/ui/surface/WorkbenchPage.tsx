@@ -22,6 +22,7 @@ import {
   useHappierPageName,
   usePluginTranslation,
   usePluginUiFocusTarget,
+  useSurfaceContext,
 } from '@happier-dev/plugin-ui';
 import { AutomationsSection, useHappierCollectionLayout } from '@happier-dev/plugin-ui/components';
 import {
@@ -74,6 +75,7 @@ import { databaseEngineName, databaseFacts } from './engines.js';
 function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void }>) {
   const translate = usePluginTranslation();
   const descriptor = useWorkbenchInstance().target(props.targetKey);
+  const viewer = useSurfaceContext().accountScope?.accountId;
   const machineLabel = useDatabaseMachineDisplayName(props.targetKey);
   const meta = [
     ...(descriptor.endpointLabel ? [{ key: 'endpoint', text: descriptor.endpointLabel }] : []),
@@ -96,8 +98,10 @@ function OverviewPane(props: Readonly<{ targetKey: string; onForgot?: () => void
       ) : null}
       {/* A database connected by hand is forgotten here, last and quiet, at its own width; the Action's review confirms it. */}
       {/* A one-time connection has nothing saved to share or remove; closing the page forgets it. */}
-      {props.onForgot && descriptor.target.kind === 'connection' && !isOneTimeConnectionTarget(descriptor.target) ? (
-        <Row><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
+      {/* A teammate it was shared with can do neither. */}
+      {props.onForgot && descriptor.target.kind === 'connection' && !isOneTimeConnectionTarget(descriptor.target)
+        && (viewer === undefined || viewer === descriptor.target.ownerAccountId) ? (
+        <Row align="flex-start"><SaveDatabaseForTeam target={descriptor.target} /><DatabaseForget target={descriptor.target} onForgot={props.onForgot} /></Row>
       ) : null}
     </Stack>
   );

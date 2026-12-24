@@ -2950,10 +2950,13 @@ describe('Database workbench surfaces', () => {
     const ref = { ownerAccountId: target.ownerAccountId, connectionId: target.connectionId };
     const shown = { ...descriptor, target };
     const teamLogin = 'happier:shared-secret:v1:team-read-login';
+    let shared = false;
     const openResource = vi.fn<NonNullable<NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']>['openResource']>>();
-    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => (
-      request.action === DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1
-        ? { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } } : { ok: true, result: { ok: true } }));
+    const write = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async request => {
+      shared = request.action !== DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1;
+      return shared ? { ok: true, result: { ok: true } }
+        : { ok: true, result: { ok: true, sharedSecretRef: teamLogin, teamLogin: { status: 'disabled' } } };
+    });
     const control = createPluginUiActionControlTestHost(write);
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'page-team-read-only', mountNonce: 'page-team-read-only' },
@@ -2962,7 +2965,9 @@ describe('Database workbench surfaces', () => {
       surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: { ...connectionResourceHandlers(shown), executeAction: async request => {
-        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return { secretId: 'owner-url', teamReadSecretRef: teamLogin };
+        if (request.action === DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1) return {
+          engine: 'postgresql', secretId: 'owner-url', teamIds: shared ? ['analytics'] : [], ...(shared ? { teamReadSecretRef: teamLogin } : {}),
+        };
         if (request.action === TEAM_LIST_ACTION_ID_V1) return TeamsPageV1Schema.parse({ items: [{ id: 'analytics', name: 'Analytics', description: null, logo: null,
           archivedAt: null, recovery: null, viewerRole: 'member', counts: null,
           policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed', defaultSessionHistoryAccess: 'from_membership',
@@ -2978,6 +2983,8 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
       await settle();
       expect(control.presentation('Share with Team')).toMatchObject({ disabled: true });
+      // Nothing is shared yet, so there is nothing to stop.
+      expect(await fixture.queryByRole('button', { name: 'Stop sharing with Team' })).toBeUndefined();
       // The Team is chosen by its name; nobody knows its id.
       await fixture.press(await fixture.getByRole('button', { name: 'Team' }));
       await settle();
@@ -2993,6 +3000,10 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('Delete the Team’s read-only login in Saved Secrets to retire it.')).toBeTruthy();
       await fixture.press(await fixture.getByRole('button', { name: 'Cancel' }));
       await fixture.press(await fixture.getByRole('button', { name: 'Share with Team' }));
+      await settle();
+      // A shared connection says with whom, and offers only to end it.
+      expect(await fixture.getByText('Shared with Analytics')).toBeTruthy();
+      expect(await fixture.queryByRole('radio', { name: 'A read-only login, The database makes a new one that can only read.' })).toBeUndefined();
       await act(async () => control.press('Stop sharing with Team'));
       await settle();
       expect(write.mock.calls.at(-1)?.[0]).toMatchObject({ action: DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, input: { target: ref } });

@@ -15,7 +15,7 @@ import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
-import { databaseConnections, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
+import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
 
@@ -62,13 +62,17 @@ it('projects the connection engine with its existing value-free login reference'
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
         storage: { ...createMemoryDaemonStorageFixture().storage, account: {
             get kv(): never { throw new Error('Connection references come from the Connection collection'); },
-            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+            collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, { ...collection, sharing: {
+                ...collection.sharing, listGrants: async () => ({ ownerAccountId: ref.ownerAccountId, access: 'owner', grants: [
+                    { principal: { kind: 'team', teamId: 'analytics' }, accessLevel: 'view', createdAt: 1, updatedAt: 1 },
+                ] }) as never,
+            } }),
         } },
     } });
     try {
         await expect(kit.invokeAction(DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, ref, {
             requesterAccount: { accountId: ref.ownerAccountId },
-        })).resolves.toEqual({ engine: 'postgresql', sharedSecretRef: savedSecretRef });
+        })).resolves.toEqual({ engine: 'postgresql', sharedSecretRef: savedSecretRef, teamIds: ['analytics'] });
     } finally {
         await kit.dispose();
     }
@@ -211,6 +215,50 @@ it('connects a database on the chosen Machine without a checkout, named after it
         await expect(connect('bob')).rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally {
         await kit.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+it('opens a connection shared with a teammate on the teammate’s own Machine', async () => {
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const directory = await mkdtemp(join(tmpdir(), 'dbw-team-connection-'));
+    const file = join(directory, 'shop.db');
+    const target = { kind: 'connection' as const, ownerAccountId: 'olivia', connectionId: 'shop' };
+    const ownerSecretRef = formatSharedSavedSecretRefV1('owner-login');
+    const teamReadSecretRef = formatSharedSavedSecretRefV1('team-login');
+    await collection.put({ connectionId: 'shop', ownerAccountId: 'olivia', savedSecretRef: ownerSecretRef, teamReadSecretRef,
+        agentAccess: 'read', label: 'Shop', engine: 'sqlite', placement: 'machine',
+        originMachine: { machineId: 'olivia-laptop', installationId: 'olivia-installation' },
+        originScope: { kind: 'machine', serverId: 'home', accountId: 'olivia' } }, { expectedRevision: 'absent' });
+    const shared = async () => ({ ...(await collection.get('shop'))!, ownerAccountId: 'olivia', access: 'view' as const });
+    const teamCollection = { ...collection, sharing: { ...collection.sharing, get: shared,
+        sharedWithMe: async () => ({ rows: [{ ...await shared(), sharedWithTeamScope: 'team' as const }], changeCursor: 1 }) } };
+    const accountStorage = {
+        get kv(): never { throw new Error('Connections are stored in their Collection'); },
+        collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, teamCollection),
+    } as never;
+    const signal = new AbortController().signal;
+    const invocation = { requesterAccount: { accountId: 'theo' }, chosenMachine: { machineId: 'theo-desktop', installationId: 'theo-installation' },
+        agentCaller: false, authority: 'present_user' as const, signal };
+    try {
+        new DatabaseSync(file).close();
+        const listed = await listDatabaseConnectionDescriptors({ accountId: 'theo', teamId: 'shop-team' },
+            { ...invocation, services: { storage: { account: accountStorage }, logger: { diagnostic: vi.fn() } } } as never);
+        expect(listed.targets).toMatchObject([{ target, placement: { serverId: 'home', machineId: 'theo-desktop', installationId: 'theo-installation' } }]);
+        const opened = await resolveConnection(target, 'read', { ...invocation, accountStorage, secrets: {
+            readSavedSecret: async ref => {
+                if (ref !== teamReadSecretRef) throw new Error('A teammate reads through the Team login only');
+                return `sqlite:${file}`;
+            },
+        } });
+        await opened.connection.close();
+        expect(opened.descriptor.placement.machineId).toBe('theo-desktop');
+        // The driver would fill in a password this Machine keeps for its own databases. The address decides the driver,
+        // and its owner can replace it after sharing.
+        await expect(resolveConnection(target, 'read', { ...invocation, accountStorage, secrets: {
+            readSavedSecret: async () => 'postgresql://app@127.0.0.1:1/shop',
+        } })).rejects.toMatchObject({ code: 'database_shared_login_password_missing' });
+    } finally {
         await rm(directory, { recursive: true, force: true });
     }
 });
