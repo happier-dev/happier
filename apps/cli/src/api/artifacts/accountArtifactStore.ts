@@ -53,10 +53,10 @@ import {
   readGainedAccessV1,
 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1, type SharedArtifactFolderActionIdV1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
-import { admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1,
+import { admitArtifactReadersV1, admitArtifactRecipientsV1, completeSharedFolderMutationV1, prepareChangedSharedFolderArtifactKeysV1, completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPreparationV1, sealArtifactRecipientKeyEnvelopesV1,
   type OpenedArtifactForSealingV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
 import { openArtifactSealedHeaderV1, sealArtifactHeaderForV1, type ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
-import { admitItemRecipientsV1, emptyItemSharesV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, emptyItemSharesV1, type ItemRecipientAdmissionV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1, shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
 import { editItemShares, readItemShareAdmissions } from '@/api/client/readShareRecord';
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
@@ -2244,6 +2244,17 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     createHeaderReader,
     readHeaders,
+    /** Whom this Account's comment on the item may reach, as the item's own encrypted header and this Account's record say. */
+    readCommentReaders: async (artifactId: string, signal?: AbortSignal): Promise<ItemRecipientAdmissionV1> => admitArtifactReadersV1({
+      accountId: contentAccountId ?? '',
+      readOpenedHeader: async () => {
+        const stored = readStoredHeaderItem((await fetchStoredHeaders([artifactId], { signal }))[0]);
+        if (!stored || stored.encryptionMode === 'plain') return null;
+        try { return openForSealing(await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint)), null, stored); }
+        catch (error) { if (error instanceof ArtifactEncryptionMaterialUnavailableError) return null; throw error; }
+      },
+      readRecorded: async () => (await readRecordedShares(signal)())({ artifactId }),
+    }),
     /** Header reads share the exact transport and header-only projection. */
     readHeader: (artifactId: string, options?: Parameters<typeof createHeaderReader>[0]) => createHeaderReader(options)(artifactId),
     /** Exposure admission reads existing grants/publications without opening content or repairing keys. */

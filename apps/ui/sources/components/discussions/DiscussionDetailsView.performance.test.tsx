@@ -33,6 +33,7 @@ import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '@happier-dev/protocol/account/authoringMemory';
@@ -159,7 +160,7 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
     losePost?: boolean;
     projectRows?: Parameters<typeof createPlainProjectAccountRowListFixture>[0];
     recentMachinePaths?: Array<{ machineId: string; path: string }>;
-    e2ee?: Readonly<{ secret: Uint8Array }>;
+    e2ee?: Readonly<{ secret: Uint8Array; discussionId: string }>;
 }>) {
     // Each fixture is a cold Home. Reusing an identity also reuses retained
     // Account projections, turning later cold-read cases into warm refreshes.
@@ -210,9 +211,10 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
         schemaVersion: 1, version: 0, pins: [], folders: [], folderAssignments: [], tags: [], tagAssignments: [], orderEntries: [], labels: [],
     } }) });
     const fixture = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false, losePost: options?.losePost,
-        ...(e2ee ? { mode: 'e2ee' as const } : {}) });
+        ...(e2ee ? { mode: 'e2ee' as const, discussionId: e2ee.discussionId } : {}) });
+    const discussionId = e2ee?.discussionId ?? 'committed-thread';
     let roster = DiscussionParticipantsListResponseV1Schema.parse({
-        discussionId: 'committed-thread', ownerAccountId: 'alice', access: 'owner', participants: [],
+        discussionId, ownerAccountId: 'alice', access: 'owner', participants: [],
         grants: Array.from({ length: 4 }, (_, index) => ({ principal: { kind: 'account', accountId: `person-${index}` },
             accessLevel: 'edit', createdByAccountId: 'alice', createdAt: 1, display: { name: `Person ${index}`, username: null } })),
         accountActors: ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)].map(accountId => ({
@@ -223,7 +225,7 @@ async function prepareDiscussionHome(configureSocket?: (socket: Socket) => void,
             },
         })),
     });
-    homes.answer(serverId, '/v1/discussions/committed-thread/participants', { select: () => ({ body: roster }) });
+    homes.answer(serverId, `/v1/discussions/${discussionId}/participants`, { select: () => ({ body: roster }) });
     for (const id of ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)]) {
         homes.answer(serverId, `/v1/user/${id}`, { body: { user: { id, firstName: id === 'alice' ? 'Alice' : `Person ${id.at(-1)}`,
             lastName: null, username: id, avatar: null, bio: null, status: 'none', publicKey: null } } });
@@ -1620,8 +1622,9 @@ it('posts a clicked inline pack sticker through Discussion and reopens its pinne
 });
 
 it('adopts a Store pack through the Account writer and posts its published sticker through the mounted Discussion picker', async () => {
+    const discussionId = deriveDiscussionIdV1({ createdByAccountId: 'alice', creationLocalId: 'store-thread' })!;
     const { serverId, scope, fixture, client, credentials } = await prepareDiscussionHome(undefined, {
-        e2ee: { secret: new Uint8Array(32).fill(25) },
+        e2ee: { secret: new Uint8Array(32).fill(25), discussionId },
     });
     if (!credentials) throw new Error('Expected E2EE credentials for the Store copy');
     const requestsBeforeCreate = homes.requests.length;
@@ -1710,7 +1713,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
 
     const messagesBefore = fixture.messages.length;
     const producerScreen = await renderScreen(<AppPaneProvider><DiscussionDetailsView
-        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+        target={{ kind: 'discussion', address: { serverId }, discussionId }} active />
     </AppPaneProvider>);
     let producerMounted = true;
     let consumerScreen: Awaited<ReturnType<typeof renderScreen>> | null = null;
@@ -1719,7 +1722,7 @@ it('adopts a Store pack through the Account writer and posts its published stick
         await producerScreen.pressByTestIdAsync('agent-input-expression');
         await producerScreen.pressByTestIdAsync('expression-picker-tab:stickers');
         await waitForHomeGovernance(() => expect(producerScreen.findByTestId('expression-sticker-test-blue-dot')).not.toBeNull());
-        const discussionPostPath = '/v1/discussions/committed-thread/messages';
+        const discussionPostPath = `/v1/discussions/${discussionId}/messages`;
         const postsBefore = homes.requestsFor(discussionPostPath).filter(request => request.method === 'POST').length;
         expect(catalogReads, 'the picker shows the copied pack without asking the Store').toEqual([catalogUrl]);
         await producerScreen.pressByTestIdAsync('expression-sticker-test-blue-dot');
@@ -1735,9 +1738,9 @@ it('adopts a Store pack through the Account writer and posts its published stick
 
         await producerScreen.unmount();
         producerMounted = false;
-        const reopened = await repository.openMessage(createDiscussionMessageRefV1({ serverId, discussionId: 'committed-thread' }, posted));
+        const reopened = await repository.openMessage(createDiscussionMessageRefV1({ serverId, discussionId }, posted));
         if (!reopened) throw new Error('Expected the persisted Store sticker message to reopen');
-        expect(homes.requests.some(request => request.path === `/v1/discussions/committed-thread/messages?messageId=${encodeURIComponent(posted.id)}`)).toBe(true);
+        expect(homes.requests.some(request => request.path === `/v1/discussions/${discussionId}/messages?messageId=${encodeURIComponent(posted.id)}`)).toBe(true);
         expect(reopened.content).toMatchObject({ v: 1, parts: [{ t: 'expression', attachment: { value: {
             kind: 'pack_asset', packId: publishedPackId, assetId: pack.items[0]!.id,
             version: source.version, label: pack.items[0]!.label,

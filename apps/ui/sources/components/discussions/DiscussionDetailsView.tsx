@@ -61,7 +61,7 @@ import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { ArtifactPassageQuote } from '@/components/artifacts/ArtifactPassageQuote';
-import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
+import { useArtifactTitleProjections, useOpenedArtifactHeaderProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { ArtifactEditProposal, type AdmittedDocRead } from '@/components/artifacts/ArtifactEditProposal';
 import { docProposalSelections } from '@/components/artifacts/docProposalSelection';
 import { createArtifactActionsClient, type ArtifactActionsClient } from '@/components/artifacts/artifactActionsClient';
@@ -181,6 +181,7 @@ import { answerPolicyLabel, DiscussionAgentsPanel, DiscussionParticipantsPanel, 
 import { DiscussionRoomReplyPolicyV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { DiscussionInviteButton } from '@/components/discussions/DiscussionInviteSheet';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useDiscussionListRows } from '@/sync/ops/discussions/useDiscussionListRows';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 
@@ -622,6 +623,9 @@ type DiscussionSource = Readonly<{
 function readableDiscussionAnchorTitle(source: SessionDisplayNameSource | null): string | null {
     return source?.archivedAt == null ? readableSessionDisplayTitle(source) : null;
 }
+/** The person who owns a Document somebody else commented on. A Team's Document needs no one person, and a Plain one says nothing about its readers. */
+const readOtherOwnerName = (artifact: Pick<DecryptedArtifact, 'access' | 'owner' | 'ownerDisplayName' | 'storageMode'>): string | null =>
+    artifact.storageMode !== 'e2ee' || artifact.access === 'owner' || artifact.owner?.kind === 'team' ? null : artifact.ownerDisplayName ?? null;
 /**
  * A thread that could not be read says so in its own words (the same ones whether the page or only the messages are
  * missing), with the one way out: Try again. Revoked access has its own state, and Loading none.
@@ -629,6 +633,8 @@ function readableDiscussionAnchorTitle(source: SessionDisplayNameSource | null):
 function threadReadFailureCard(
     thread: Readonly<{ status: string; errorCode: string | null }>,
     action: Readonly<{ label: string; onPress: () => void }>,
+    /** Who owns the commented Document, and so lets its other readers in. */
+    documentOwnerName?: string | null,
 ) {
     if (thread.status === 'offline') {
         return { kind: 'unavailable', title: t('sessionConversation.discussion.offlineTitle'),
@@ -636,7 +642,8 @@ function threadReadFailureCard(
     }
     if (thread.status === 'locked') {
         return { kind: 'error', title: t('sessionConversation.discussion.lockedTitle'),
-            reason: t('sessionConversation.discussion.lockedReason'), action, diagnosticCode: thread.errorCode ?? 'locked' } as const;
+            reason: documentOwnerName ? t('sessionConversation.discussion.lockedCommentReason', { name: documentOwnerName })
+                : t('sessionConversation.discussion.lockedReason'), action, diagnosticCode: thread.errorCode ?? 'locked' } as const;
     }
     const failure = { code: thread.errorCode };
     return { kind: 'error', title: resolveActionExecutionFailureTitle(failure, t('sessionConversation.discussion.errorTitle')),
@@ -877,6 +884,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         : discussion?.anchor?.kind === 'canvas' ? discussion.anchor.canvas.ref.artifactId : null;
     const anchorDocIds = React.useMemo(() => anchorDocId ? [anchorDocId] : [], [anchorDocId]);
     const anchorDocTitle = useArtifactTitleProjections(props.scope, anchorDocIds, props.active)[0] ?? null;
+    const anchorDocOwnerName = useOpenedArtifactHeaderProjections(props.scope, anchorDocIds, readOtherOwnerName)[0] ?? null;
     const embeddedItemThread = props.composerPresentation?.panelPresentation === 'document';
     const previousTaskEntriesRef = React.useRef<readonly TriageEntryRefV1[]>([]);
     const taskEntries = React.useMemo(() => {
@@ -1584,7 +1592,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" kind="loading" title={t('sessionConversation.discussion.loadingTitle')} />);
     }
     if (!discussion || !discussionId || !attachmentReader) {
-        return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" {...threadReadFailureCard(thread, retryAction)} />);
+        return stateChrome(<SurfaceStateCard testID="session-discussion-details-state" {...threadReadFailureCard(thread, retryAction, anchorDocOwnerName)} />);
     }
     // Retained content stays at full strength; a failed or offline refresh is one line under the
     // header with its Retry, never a second state over the messages.
@@ -1596,7 +1604,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         : thread.status === 'locked'
             ? t('session.access.preparing')
             : thread.status === 'error'
-                ? threadReadFailureCard(thread, retryAction).reason
+                ? threadReadFailureCard(thread, retryAction, anchorDocOwnerName).reason
                 : managedRuns.refreshFailed && managedRuns.phase !== 'failed'
                     ? t('session.collaboration.discussion.loadError') : null;
     const operationNotice = lifecycleFailure
@@ -1815,7 +1823,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         content={<DiscussionReactorResolverContext.Provider value={resolveReactor}>
             <View style={styles.messages}>
                 {threadReadFailed ? <View style={[styles.stateLine, threadColumn, styles.readFailure]}>
-                    <SurfaceStateCard testID="session-discussion-thread-state" {...threadReadFailureCard(thread, retryAction)} />
+                    <SurfaceStateCard testID="session-discussion-thread-state" {...threadReadFailureCard(thread, retryAction, anchorDocOwnerName)} />
                 </View> : <TranscriptListShell<DiscussionTimelineItem<DiscussionDisplayMessage>>
                     ref={transcriptListRef}
                     key={dataKey}

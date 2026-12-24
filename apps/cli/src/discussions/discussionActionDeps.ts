@@ -3,7 +3,8 @@ import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-de
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitArtifactCommentRecipientsV1, readCommentTargetArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
@@ -44,7 +45,7 @@ import { getRandomBytes } from '@/api/encryption';
 import { createResourceDataKey, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { resolveCliFeatureDecision, resolveCliFeatureDecisionForServer } from '@/features/featureDecisionService';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
@@ -457,14 +458,30 @@ export function createDiscussionActionDeps(options: Readonly<{
       }
       return { row, title, key: title ? key : null };
     }
-    /** Hands the key to the people this person chose who still wait. Anybody else's own choice stays theirs to deliver. */
+    // The record and a Document's own key belong to the Account of these credentials, so they can't answer for another requester.
+    const actsForOwnAccount = !signedBinding || signedBinding.accountId === readAccountIdFromToken(options.credentials.token);
+    const readArtifactReaders = (artifactId: string) => runWithServerHttpBaseUrl(serverUrl, () =>
+      createCredentialedAccountArtifactStore(options.credentials, { serverIdentityId: options.serverIdentityId }).readCommentReaders(artifactId, signal));
+    /**
+     * Hands the key to the people who still wait: those this person chose, and for a comment thread the readers of its
+     * Document. Anybody else's own choice stays theirs to deliver.
+     */
     async function deliverRecordedShares(row: DiscussionSummaryV1, key: ResourceDataKey) {
       const title = openTitle(key, row);
-      // The record belongs to the Account of these credentials, so it can't answer for another requester.
-      if (!title?.discussionId || signedBinding && signedBinding.accountId !== readAccountIdFromToken(options.credentials.token)) return;
+      const accountId = readAccountIdFromToken(options.credentials.token);
+      if (!title?.discussionId || !actsForOwnAccount || !accountId) return;
       const record = await openShareRecordForRead({ credentials: options.credentials, serverBaseUrl: serverUrl, ...(signal ? { signal } : {}) }, buildItemSharesKvKeyV1('discussion'));
       const recorded = record.mode === 'e2ee' ? await createItemShareStoreV1('discussion', record.transport).read() : null;
-      if (recorded?.items.some(item => item.id === row.id)) await prepareRecipients(row, key, admitDiscussionRecipientsV1(recorded, title));
+      const chosen = recorded?.items.some(item => item.id === row.id) ? admitDiscussionRecipientsV1(recorded, title) : null;
+      let readers: ItemRecipientAdmissionV1 | null = null;
+      if (row.anchor?.kind === 'doc' || row.anchor?.kind === 'canvas') {
+        // An Action signed for one Discussion read may not open the thread's first message; its chosen people still get the key.
+        const page = await request(bindDiscussionActionHttpRequestV1('discussion.read', { discussionId: row.id, afterSeq: 0, limit: 1 }))
+          .then(value => DiscussionMessagesResponseV1Schema.parse(value)).catch(() => null);
+        readers = await admitArtifactCommentRecipientsV1({ accountId, title, readArtifactReaders,
+          first: page?.messages.find(message => message.seq === 1 && message.discussionId === row.id) });
+      }
+      if (chosen || readers) await prepareRecipients(row, key, recipientId => chosen?.(recipientId) === true || readers?.(recipientId) === true);
     }
     async function prepareRecipients(discussion: DiscussionSummaryV1, key: ResourceDataKey | null, admits: ItemRecipientAdmissionV1) {
       if (discussion.encryptionMode === 'plain') return;
@@ -685,9 +702,10 @@ export function createDiscussionActionDeps(options: Readonly<{
         if (!taskKey && key.mode === 'e2ee' && discussionCreateHasOtherReadersV1({
           replyTarget: args.firstMessage.replyTarget, participants })) {
           try {
-            // The readers of the commented Document aren't in a record yet.
-            await prepareRecipients(value.discussion, key, discussionCreateHasOtherReadersV1({ replyTarget: args.firstMessage.replyTarget })
-              ? UNRECORDED_ITEM_RECIPIENTS_V1 : admitCreatedDiscussionRecipientsV1(openTitle(key, value.discussion), participants));
+            const chosen = admitCreatedDiscussionRecipientsV1(openTitle(key, value.discussion), participants);
+            const artifactId = readCommentTargetArtifactIdV1(args.firstMessage.replyTarget);
+            const readers = artifactId && actsForOwnAccount ? await readArtifactReaders(artifactId) : null;
+            await prepareRecipients(value.discussion, key, recipientId => chosen(recipientId) || readers?.(recipientId) === true);
           } catch (error) {
             if (error instanceof DiscussionRequestError || (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string')) throw error;
             return failure('outcome_unknown');

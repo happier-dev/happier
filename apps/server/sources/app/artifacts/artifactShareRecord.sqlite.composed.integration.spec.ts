@@ -217,6 +217,97 @@ describe("the record of a shared Artifact (SQLite integration)", () => {
         }
     }, 120_000);
 
+    it("lets a comment reach the readers whom the Document's owner recorded, and nobody whom the Home alone adds", async () => {
+        const app = createAuthenticatedTestApp({ authentication: "real" });
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+        kvRoutes(app);
+        registerDiscussionRoutes(app);
+        featuresRoutes(app);
+        const serverHttpBaseUrl = await app.listen({ host: "127.0.0.1", port: 0 });
+        try {
+            const cli = await loadCli();
+            const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+            const person = async () => {
+                const secret = tweetnacl.randomBytes(32);
+                const { secretKey: machineKey, publicKey } = tweetnacl.box.keyPair();
+                const { id } = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding(publicKey, tweetnacl.sign.keyPair.fromSeed(secret)) } });
+                await enrollE2eeFixtureAccount(id, secret);
+                const token = await auth.createToken(id, undefined, { kind: "account", authority: "present_user", signIn: { none: "readiness" } });
+                const credentials: Credentials = { token, encryption: { type: "dataKey", machineKey, publicKey, contentRoot: deriveAccountContentRootV2(secret) } };
+                const home = { token, credentials, serverId: serverIdentityId, serverIdentityId, serverHttpBaseUrl };
+                const deps = { ...cli.createUnavailableActionTransportDeps(), ...cli.createAccountServerActionDeps(home),
+                    ...cli.createCliActionDeps({ ...home, sessionId: "cli-global", mode: "e2ee", ctx: null }) };
+                const run = async (actionId: ActionId, input: object) => {
+                    const result = await createActionExecutor(deps).execute(actionId, input, { surface: "cli", bypassApprovals: true, serverId: serverIdentityId, serverIdentityId });
+                    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                    return (result as { result: unknown }).result;
+                };
+                const write = async (title: string) => (await cli.runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+                    cli.createCredentialedAccountArtifactStore(credentials, { serverIdentityId }).create({ header: { kind: "markdown", title }, body: title }))).artifactId;
+                return { id, run, write };
+            };
+            const [owner, commenter] = [await person(), await person()];
+            const [reader, added, named, late] = [await createRotatedE2eeAccount(), await createRotatedE2eeAccount(), await createRotatedE2eeAccount(), await createRotatedE2eeAccount()];
+            for (const [fromUserId, toUserId] of [[owner.id, commenter.id], [owner.id, reader.accountId], [owner.id, late.accountId], [commenter.id, named.accountId], [commenter.id, reader.accountId], [commenter.id, owner.id]] as const)
+                await db.userRelationship.create({ data: { fromUserId, toUserId, status: "friend" } });
+            const grant = (artifactId: string, accountId: string, createdByAccountId: string) =>
+                db.artifactGrant.create({ data: { artifactId, principalKind: "account", accountId, accessLevel: "view", createdByAccountId } });
+            const readers = async (discussionId: string) => (await db.discussionKeyEnvelope.findMany({ where: { discussionId } })).map(key => key.recipientAccountId).sort();
+            const comment = async (by: typeof owner, artifactId: string, localId: string, participants?: readonly object[]) => {
+                const result = await by.run("doc.comment.reply", { localId, content: { v: 1, parts: [{ t: "text", text: "Clearer?" }] }, ...(participants ? { participants } : {}),
+                    target: { ref: { kind: "doc", artifactId }, revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 4 }, quote: "Plan" } });
+                return (result as { message: { discussionId: string } }).message.discussionId;
+            };
+
+            const plan = await owner.write("Plan");
+            for (const accountId of [commenter.id, reader.accountId])
+                await owner.run("artifact.access.grants.set", { artifactId: plan, principal: { kind: "account", accountId }, accessLevel: "view" });
+            await grant(plan, added.accountId, owner.id);
+            // The commenter knows no other reader. The owner's device passes the key on to the ones the owner chose.
+            const thread = await comment(commenter, plan, "first");
+            expect(await readers(thread)).toEqual([owner.id]);
+            // Somebody who can't read the Document comes in by the thread's own press step, never by the Document's record.
+            await commenter.run("discussion.invite", { discussionId: thread, participant: { kind: "account", accountId: named.accountId } });
+            expect(await readers(thread)).toEqual([owner.id, named.accountId].sort());
+            expect(await owner.run("discussion.get", { discussionId: thread })).toMatchObject({ discussion: { title: "Document comments", recipientKeyPreparationRequired: true } });
+            expect(await readers(thread)).toEqual([owner.id, named.accountId, reader.accountId].sort());
+            // The Home still names the reader it added, and the owner's device still gives them nothing.
+            expect(await owner.run("discussion.get", { discussionId: thread })).toMatchObject({ discussion: { recipientKeyPreparationRequired: true } });
+            expect(await readers(thread)).toEqual([owner.id, named.accountId, reader.accountId].sort());
+            // Whom the commenter named is in the commenter's own record, so a later key reaches them too.
+            await db.discussionKeyEnvelope.deleteMany({ where: { discussionId: thread, recipientAccountId: named.accountId } });
+            await commenter.run("discussion.get", { discussionId: thread });
+            expect(await readers(thread)).toEqual([owner.id, named.accountId, reader.accountId].sort());
+            expect(await readers(await comment(owner, plan, "own"))).toEqual([commenter.id, reader.accountId].sort());
+            // Somebody the owner shares the Document with later reads the earlier comments too.
+            await owner.run("artifact.access.grants.set", { artifactId: plan, principal: { kind: "account", accountId: late.accountId }, accessLevel: "view" });
+            await owner.run("discussion.get", { discussionId: thread });
+            expect(await readers(thread)).toEqual([owner.id, named.accountId, reader.accountId, late.accountId].sort());
+
+            // A private thread that the Home alone attaches to the Document stays with its people.
+            const talk = await commenter.run("discussion.create", { creationLocalId: "talk", title: "Between us", participants: [{ kind: "account", accountId: owner.id }],
+                firstMessage: { localId: "hello", content: { v: 1, parts: [{ t: "text", text: "Only you" }] } } });
+            const { id: talkId } = (talk as { discussion: { id: string } }).discussion;
+            const attached = await db.discussionMessage.findFirstOrThrow({ where: { discussionId: thread, seq: 1 } });
+            const { anchorV1 } = await db.discussion.findUniqueOrThrow({ where: { id: thread } });
+            await db.discussion.update({ where: { id: talkId }, data: { anchorV1: anchorV1!, anchorArtifactId: plan } });
+            await db.discussionMessage.updateMany({ where: { discussionId: talkId }, data: { replyTargetV1: attached.replyTargetV1! } });
+            expect(await owner.run("discussion.get", { discussionId: talkId })).toMatchObject({ discussion: { title: "Between us", recipientKeyPreparationRequired: true } });
+            expect(await readers(talkId)).toEqual([owner.id]);
+
+            // Nothing sealed names the readers of a Plain Document, so only the people named with the comment get the key.
+            const { id: plainOwner } = await db.account.create({ data: { encryptionMode: "plain" } });
+            const plain = (value: object) => new Uint8Array(Buffer.from(encodePlainArtifactStoredContent(value), "base64"));
+            const { id: open } = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: plainOwner, kind: deriveArtifactStoredKindV1({ kind: "markdown" }), headerVersion: 1, bodyVersion: 1,
+                header: plain({ kind: "markdown", title: "Plan" }), body: plain({ body: "Plan" }), dataEncryptionKey: new Uint8Array(Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64")) } });
+            for (const accountId of [commenter.id, reader.accountId, added.accountId]) await grant(open, accountId, plainOwner);
+            expect(await readers(await comment(commenter, open, "plain", [{ kind: "account", accountId: reader.accountId }]))).toEqual([reader.accountId]);
+        } finally {
+            await app.close();
+        }
+    }, 120_000);
+
     it("gives the owner of a Plain Account what they share, for the record that starts when they turn encryption on", async () => {
         const [owner, reader, stranger] = [await db.account.create({ data: { encryptionMode: "plain" } }), await db.account.create({ data: {} }), await db.account.create({ data: {} })];
         const team = await db.team.create({ data: { name: "Team" } });

@@ -812,8 +812,11 @@ holds the current Discussion DEK. After actually opening that DEK, a client read
 only when the fact is true, and invokes the preparer only when that record has an entry for the
 Discussion, so repeated fully prepared detail refreshes issue no recipient-census request. A
 demanded repair reads the current admitted census and commits only missing or stale tuples of
-people in the record; list projection, rendering and
-timers never trigger wrapping, and a client that cannot open the DEK performs no
+people in the record. For a comment thread on a Document or canvas the readers of that Document count too
+([rule](encryption-sharing.md#the-owners-record-of-shared-items-03-development-contract)). The list of one Document's
+threads carries the same demand fact, computed in one set of reads, and the App answers it for that list, which it
+also loads right after the owner shares that Document or Design. Any other
+list projection, rendering and timers never trigger wrapping, and a client that cannot open the DEK performs no
 repair read. The server admits only the existing opaque census/commit phases and
 never receives the plaintext DEK. A failed maintenance attempt leaves the holder's
 readable open result intact and is retried on a later demanded open.
@@ -912,8 +915,8 @@ Doc post. Before atomic creation, the initial-grant owner includes the Doc's
 current owner and accessible people, including Team and Group readers, from
 the source audience already resolved by creation admission. These existing
 readers need no new friendship with the commenter. For a new encrypted passage
-thread in the signed-in App, the keyholder prepares recipient envelopes from
-the Doc's admitted audience. Home validates those envelopes against the initial
+or Design comment thread in the signed-in App, the keyholder prepares recipient envelopes for
+those people in the Doc's audience whom the Doc's own encrypted header or the owner's record names. Home validates those envelopes against the initial
 Discussion grants and commits them with the first message. Later grants and
 key repair use the Discussion's existing census and envelope owner.
 

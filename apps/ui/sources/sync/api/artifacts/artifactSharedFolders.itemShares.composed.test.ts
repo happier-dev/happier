@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { prepareCanvasDiscussionMutationV1, prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { ArtifactSealedForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { editItemShareV1, editSharedFolderV1, type ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -17,6 +20,7 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
+import { executeDiscussionActionInAccountContext } from '@/sync/api/discussions/discussionActions';
 import { placeArtifactInSharedFolder, previewArtifactSharedFolderPlacement, reparentArtifactSharedFolder, setArtifactSharedFolderGrant } from './apiArtifactSharedFolders';
 
 const accountId = 'owner';
@@ -40,6 +44,46 @@ async function fixture() {
   const home = await createArtifactShareHome({ homeId, ownerAccountId: accountId, currentness });
   const encryption = await createEncryptionFromAuthCredentials(credentials);
   const kv = createAccountKvHttpFixture();
+  const threads = new Map<string, DiscussionCreateResponseV1>();
+  /** The keys of comments that went out, as `thread person`. */
+  const commentKeys: string[] = [];
+  /** The Home's Discussions, as storage. It names everybody it lists as a reader of the commented item. */
+  const discussions = async (path: string, query: URLSearchParams, method: string, body: unknown) => {
+    if (path === '/v1/discussions' && method === 'POST') {
+      const made = DiscussionCreateRequestV1Schema.parse(body);
+      const id = deriveDiscussionIdV1({ createdByAccountId: accountId, creationLocalId: made.creationLocalId, anchor: made.anchor })!;
+      const root = { id: `${id}-root`, localId: made.firstMessage.localId, seq: 1, authorAccountId: accountId,
+        accountActor: { v: 1, accountId, profile: null }, producerV1: null, createdAt: 1 };
+      threads.set(id, DiscussionCreateResponseV1Schema.parse({ firstMessage: { ...root, discussionId: id, content: made.firstMessage.content,
+        mentionedAccountIds: [], replyTarget: made.firstMessage.replyTarget },
+        discussion: { id, ownerAccountId: accountId, encryptionMode: 'e2ee', anchor: made.anchor ?? null, access: 'owner', keyReadiness: true,
+          dataEncryptionKey: made.dataEncryptionKey, creationLocalId: made.creationLocalId, titleContent: made.titleContent,
+          latestMessage: { ...root, content: made.firstMessage.content }, messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+          recentAuthorAccountIds: [accountId], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+            askAgent: true, sendToSession: true, manageAccess: true, leave: false } } }));
+      return Response.json(threads.get(id));
+    }
+    if (path === '/v1/discussions') {
+      const doc = query.get('anchorDocArtifactId');
+      const canvas = query.get('anchorCanvasArtifactId');
+      return Response.json({ nextCursor: null, discussions: [...threads.values()].filter(({ firstMessage: { replyTarget } }) =>
+        replyTarget?.kind === 'doc_passage' ? replyTarget.doc.ref.artifactId === doc : replyTarget?.kind === 'canvas_node' && replyTarget.canvas.ref.artifactId === canvas)
+        .map(({ discussion, firstMessage }) => {
+          const { content: _content, ...latestMessage } = discussion.latestMessage;
+          return { ...discussion, latestMessage, firstMessage, recipientKeyPreparationRequired: true };
+        }) });
+    }
+    const { discussion, firstMessage } = threads.get(path.split('/')[3]!)!;
+    if (path.endsWith('/data-key/envelopes')) {
+      const sent = (body as { recipientKeyEnvelopes: { recipientAccountId: string }[] }).recipientKeyEnvelopes.map(row => row.recipientAccountId);
+      commentKeys.push(...sent.map(person => `${firstMessage.localId} ${person}`));
+      return Response.json({ appliedRecipientAccountIds: sent, skippedRecipientAccountIds: [] });
+    }
+    const { recipients } = await (await home.request('/v1/artifacts/plan/access/recipients')).json() as { recipients: { encryptedProvenanceDataKey: unknown }[] };
+    return Response.json({ discussionId: discussion.id, ownerAccountId: accountId, access: 'owner', encryptionMode: 'e2ee',
+      dataEncryptionKey: discussion.dataEncryptionKey, callerDataEncryptionKey: discussion.dataEncryptionKey,
+      recipients: recipients.map(({ encryptedProvenanceDataKey: _provenance, ...row }) => ({ ...row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null })) });
+  };
   /** Whom the Home names as new for the next folder change, and for which items. */
   const next: { gained: string[]; items: string[]; insideOthersFolder?: true } = { gained: [], items: [] };
   const folder = { id: 'folder', name: 'Designs', parentId: null, projectKey: null, ownerAccountId: accountId, access: 'owner' };
@@ -56,6 +100,7 @@ async function fixture() {
       const init = { method: request.method, ...(request.body == null ? {} : { body: JSON.stringify(request.body) }) };
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { automations: { enabled: true }, workflows: { enabled: true } } }));
       if (request.path.startsWith('/v1/kv')) return await kv.handleFetch(request.url, init) ?? undefined;
+      if (request.path.startsWith('/v1/discussions')) return await discussions(new URL(request.url).pathname, new URL(request.url).searchParams, request.method, request.body);
       if (/^\/v1\/artifacts\/[^/]+\/folder\/preview/u.test(request.path)) return Response.json({ currentFolderId: null, accessLost: [], ...named(next.gained) });
       if (/^\/v1\/artifacts\/[^/]+\/folder$/u.test(request.path)) return Response.json({ folder, ...change(next.gained) });
       if (request.path.endsWith('/parent')) return Response.json({ folder, ...change(next.gained) });
@@ -80,7 +125,17 @@ async function fixture() {
       return await use(record.store);
     } finally { account.dispose(); }
   };
-  return { home, scope, next,
+  return { home, scope, next, commentKeys,
+    comment: async (kind: 'doc' | 'canvas', artifactId: string, localId: string) => {
+      const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+      const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Clearer?' }] };
+      const revision = { headerVersion: 1, bodyVersion: 1 };
+      try {
+        return await executeDiscussionActionInAccountContext(account, 'available', { context: { surface: 'ui' }, ...(kind === 'doc'
+          ? prepareDocDiscussionMutationV1('doc.comment.reply', { localId, content, target: { ref: { kind: 'doc', serverId: scope.serverId, artifactId }, revision, range: { start: 0, end: 4 }, quote: 'Plan' } }, scope.serverId)
+          : prepareCanvasDiscussionMutationV1({ localId, content, target: { v: 1, ref: { serverId: scope.serverId, artifactId }, baseRevision: revision, frameId: 'frame', frameRevision: 1, nodeId: 'node' } }, scope.serverId)) });
+      } finally { account.dispose(); }
+    },
     /** An item sealed to this Account. Without `sealedFor`, its header is one of an earlier version. */
     add: async (id: string, sealedFor?: Partial<ArtifactSealedForV1>, row: object = {}, content: Readonly<{ header: Record<string, unknown>; body: string }> = { header, body: 'Plan' }) => {
       const dataKey = new Uint8Array(32).fill(keys.size + 60);
@@ -185,6 +240,20 @@ describe('sharing Artifacts and folders from the App with the owner\'s own recor
     if (!shared.ok) throw new Error(`Share refused: ${JSON.stringify(shared)}`);
     expect(await f.sealedFor('plan')).toEqual({ artifactId: 'plan', ownerAccountId: accountId });
     expect(f.home.holders('plan')).toEqual(['carol']);
+  });
+
+  it('passes the earlier comments on a Document and a Design on to the person a share names, and to nobody the Home adds', async () => {
+    const f = await fixture();
+    for (const id of ['plan', 'design']) await f.add(id, { ownerAccountId: accountId });
+    expect(await f.comment('doc', 'plan', 'on-plan')).toMatchObject({ firstMessage: { localId: 'on-plan' } });
+    expect(await f.comment('canvas', 'design', 'on-design')).toMatchObject({ firstMessage: { localId: 'on-design' } });
+    f.home.grants.add('dave');
+    for (const [artifactId, sent] of [['plan', ['on-plan carol']], ['design', ['on-plan carol', 'on-design carol']]] as const) {
+      expect(await createDefaultActionExecutor().execute('artifact.access.grants.set',
+        { artifactId, principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' },
+        { surface: 'ui', authority: 'present_user', serverId: f.scope.serverId, expectedAccountId: accountId, actionRequestId: `share-${artifactId}` })).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(f.commentKeys).toEqual(sent));
+    }
   });
 
   it.each(['share', 'placement'] as const)('keeps a Workflow of an earlier version usable after the %s that names it', async road => {

@@ -221,8 +221,21 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   key and are not recorded. A title without an id admits nobody: it opens as before, and sharing
   the Discussion seals the id into it first, through the ordinary rename. When somebody still
   waits, opening the Discussion delivers to the people in the opener's own record only. The thread
-  of a Happier Task has no key of its own and follows its Task. A comment on a Document has no
-  entry yet: the people the Home lists as readers of that Document still get the thread's key.
+  of a Happier Task has no key of its own and follows its Task.
+- **Comments on a Document or canvas** follow the Document's own decision (`admitArtifactReadersV1`),
+  and people named with a comment or invited later follow the Discussion entry above. For a Team's
+  Document that decision is everybody the Home lists; for your own it is you and the people in your
+  `artifact` record; for somebody else's it is only the owner whom the encrypted header names. So
+  the owner can read a comment at once, and the owner's device passes the key on to the other
+  readers when it loads the Document's comments or opens the thread, and in the App right after the
+  owner shares the Document with somebody. It does so only for a thread
+  that was started on that Document by one of its readers: the id sealed in the title has to follow
+  from the first message's author, its local id and the Document
+  ([`artifactCommentRecipientsV1.ts`](../packages/protocol/src/discussions/artifactCommentRecipientsV1.ts)).
+  The Home therefore shows the local id of a comment thread's first message to the thread's readers.
+  A Document without encryption names no readers in anything sealed, so on an encrypted Account only
+  the people named with the comment get the key. The thread of a second opinion on a passage has
+  another id: it reaches the readers its creator's device admits, and the owner can't pass it on.
 - **Artifacts and shared folders** share the `artifact` document. Besides items it lists
   folders: an item entry can name its folder, and a folder entry names its parent and the
   people its owner chose for it. `admitItemRecipientsV1` follows that chain. The Action

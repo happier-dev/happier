@@ -6909,7 +6909,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (actionId === 'doc.read') return await executeDocReadV1(parsed.data, ctx, deps,
         options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx)));
       if (actionId === 'doc.comment.reply' || actionId === 'doc.edit.propose') {
-        return await executeDocDiscussionWriteV1(actionId, admittedInput, ctx, deps.discussionAction,
+        const { discussionAction } = deps;
+        // Somebody named with a comment is the commenter's own choice, recorded like any other Discussion's.
+        return await executeDocDiscussionWriteV1(actionId, admittedInput, ctx, discussionAction && (child => executeItemShareActionV1({
+          actionId: child.actionId, input: child.input, openRecord: itemKind => openItemShareRecord(child.actionId, itemKind, ctx),
+          callHome: shares => discussionAction({ ...child, ...(shares ? { shares } : {}) }) })),
           options?.sameHome ?? ((left, right) => isSameHome(left, right, ctx)));
       }
       if (actionId === 'doc.edit.accept' || actionId === 'doc.edit.decline') {

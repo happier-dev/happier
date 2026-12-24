@@ -5394,12 +5394,13 @@ function readShareRecordKvKey(actionId: string): string | null {
     }
 }
 
-/** A share Action, also one that a second opinion asks for, keeps the sharer's own encrypted record, and only on their own computer. */
+/** A share Action, also one that a second opinion or a comment on a Document asks for, keeps the sharer's own encrypted record, and only on their own computer. */
 function isShareRecordHttpPurpose(verified: VerifiedSignedChildRequest, proof: ExternalActionExecutionRequestProof): boolean {
     const { binding, effectActionId } = verified;
     const key = readShareRecordKvKey(effectActionId);
     if (binding.accountId !== binding.custodianAccountId || key === null
-        || effectActionId !== binding.actionId && !verified.signedChildPurpose.sibling.secondOpinion) return false;
+        || effectActionId !== binding.actionId && !verified.signedChildPurpose.sibling.secondOpinion
+            && !verified.signedChildPurpose.sibling.docDiscussion) return false;
     if (isAccountEncryptionCurrentnessHttpRead(proof)) return proof.routeInput === undefined || sameManagedInput(proof.routeInput, {});
     if (proof.method.toUpperCase() === 'GET') return proof.body === undefined && proof.path === `/v1/kv/${encodeURIComponent(key)}`
         && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, { key }));

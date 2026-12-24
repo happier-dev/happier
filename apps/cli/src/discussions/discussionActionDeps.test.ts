@@ -61,6 +61,8 @@ import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecove
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
+import { sealArtifactHeaderForV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { deriveKey } from '@/utils/deriveKey';
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
@@ -159,6 +161,20 @@ async function discussionCreateFixture(mode: 'plain' | 'e2ee',
 
 /** What the sharing person's own record names for this Discussion. */
 const sharedWith = (...accountIds: string[]) => setItemShareAudiencesV1(emptyItemSharesV1('discussion'), [{ id: discussionId, audience: { accountIds, teamIds: [], groupIds: [] } }]);
+
+/** The Home serves a Document whose encrypted header names its owner; the header's seal and reader stay real. */
+async function serveCommentedDocument(artifactId: string, ownerAccountId: string) {
+  const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
+  if (resource.mode !== 'e2ee') throw new Error('Expected encrypted resource');
+  const header = encodeBase64(encryptWithDataKey(sealArtifactHeaderForV1({ kind: 'markdown', title: 'Notes' }, { artifactId, ownerAccountId }), resource.dataKey), 'base64');
+  const postBefore = axiosPost.getMockImplementation();
+  onTestFinished(() => { if (postBefore) axiosPost.mockImplementation(postBefore); else axiosPost.mockReset(); });
+  axiosPost.mockImplementation(async (url: string, body: unknown) => {
+    if (new URL(url).pathname !== '/v1/artifacts/read') throw new Error(`Unexpected request: ${url}`);
+    return artifactReadResponse(body, id => id === artifactId ? { id, header, headerVersion: 1, bodyVersion: 1, dataEncryptionKey: resource.dataEncryptionKey,
+      seq: 1, createdAt: 1, updatedAt: 1, ownerAccountId, access: 'view', encryptionMode: 'e2ee', publicAudience: 'none', kind: null, kindHint: null } : null);
+  });
+}
 
 /** The Home keeps the opaque record; its seal, version and reader stay real. */
 async function keepShareRecord(...accountIds: string[]) {
@@ -1302,6 +1318,7 @@ describe('Home Discussion resource transport', () => {
 
   it.each(['plain', 'e2ee'] as const)('composes Doc comments and proposals through the real %s codec and rejoins an uncertain root', async mode => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture(mode);
+    if (mode === 'e2ee') await serveCommentedDocument('doc-1', 'doc-owner');
     const passage = { ref: { kind: 'doc' as const, serverId: 'server-1', artifactId: 'doc-1' },
       revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'Secret' };
     const comment = { kind: 'doc_passage_comment', passage, content };
@@ -1785,6 +1802,7 @@ describe('Home Discussion resource transport', () => {
     const { caller, homeId, currentnessResponse } = await discussionCreateFixture('e2ee');
     const recipientCredentials = { ...credentials, encryption: { ...credentials.encryption, secret: new Uint8Array(32).fill(18) } };
     const recipient = await enrolledDiscussionReader(homeId, 'invited', deriveAccountContentRootV2(recipientCredentials.encryption.secret));
+    if ('firstMessage' in shared) await serveCommentedDocument('doc-1', 'invited');
     let resourceKey: Uint8Array | null = null;
     let ownerEnvelope = '';
     const steps: string[] = [];
@@ -1807,16 +1825,17 @@ describe('Home Discussion resource transport', () => {
       if (url.pathname.endsWith('/data-key/recipients')) {
         steps.push('census');
         return { status: 200, data: { discussionId, ownerAccountId: 'account-1', encryptionMode: 'e2ee', access: 'owner',
-          dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: [{
-            ...recipient.row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
-          }] } };
+          dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope, recipients: ['invited', 'added-by-home'].map(recipientAccountId => ({
+            ...recipient.row, recipientAccountId, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
+          })) } };
       }
       if (url.pathname.endsWith('/data-key/envelopes')) {
         steps.push('commit');
-        const body = JSON.parse(request.data!);
+        const body = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(request.data!));
+        expect(body.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['invited']);
         expect(body.expectedDataEncryptionKey).toBe(ownerEnvelope);
         expect(await openResourceDataKeyEnvelope({ credentials: recipientCredentials, purpose: 'discussion',
-          dataEncryptionKey: body.recipientKeyEnvelopes[0].encryptedDataKey })).toEqual(resourceKey);
+          dataEncryptionKey: body.recipientKeyEnvelopes[0]!.encryptedDataKey })).toEqual(resourceKey);
         return { status: 200, data: { appliedRecipientAccountIds: ['invited'], skippedRecipientAccountIds: [] } };
       }
       throw new Error('Unexpected request');

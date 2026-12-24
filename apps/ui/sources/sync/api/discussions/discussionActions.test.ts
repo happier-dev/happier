@@ -156,11 +156,13 @@ function http(mode: 'plain' | 'e2ee', loseCreate = false, losePost = false, home
         replaceStored: (value: DiscussionCreateResponseV1) => { stored = value; } };
 }
 
-async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome) {
+async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http>, serverId = scope.serverId, serverIdentityId = recipientHome,
+    ...documentReaders: readonly string[]) {
     const secret = ownerSecret;
     const encryption = mode === 'e2ee' ? await Encryption.create(secret) : null;
     return createDiscussionActionAdapter({ scope: { ...scope, serverId }, serverIdentityId, request: transport.request,
         readSourceArtifactRecipients: artifactAccess(transport.request).readRecipients,
+        readArtifactReaders: async () => accountId => documentReaders.includes(accountId),
         accountMode: mode, encryption, availability: 'available' });
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
@@ -913,6 +915,8 @@ describe('Discussion UI Action adapter', () => {
         };
         const author = { ...await enrollDocReader(authorAccountId, authorSecret), recipientContentPublicKeyFingerprint: null };
         const caller = await enrollDocReader(scope.accountId, ownerSecret);
+        // The Home lists somebody whom the Document itself doesn't name.
+        const added = { ...await enrollDocReader('added-by-home', new Uint8Array(32).fill(45)), recipientContentPublicKeyFingerprint: null };
         const controller = new AbortController();
         let discussionDelivery: string | null = null;
         const request = async (path: string, init?: RequestInit) => {
@@ -921,16 +925,17 @@ describe('Discussion UI Action adapter', () => {
                 return json({ artifactId: 'doc-a', ownerAccountId: authorAccountId, access: 'view', encryptionMode: 'e2ee',
                     dataEncryptionKey: author.encryptedDataKey, callerDataEncryptionKey: caller.encryptedDataKey,
                     // A non-owner of a bot template receives only their own row.
-                    recipients: hiddenSourceAudience ? [caller] : [author, caller] });
+                    recipients: hiddenSourceAudience ? [caller] : [author, added, caller] });
             }
             if (hiddenSourceAudience && path === `/v1/discussions/${transport.readStored()?.discussion.id}/data-key/recipients`) {
                 const stored = transport.readStored()!;
                 return json({ discussionId: stored.discussion.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
                     dataEncryptionKey: stored.discussion.dataEncryptionKey, callerDataEncryptionKey: stored.discussion.dataEncryptionKey,
-                    recipients: [{ ...author, encryptedDataKey: null }] });
+                    recipients: [{ ...author, encryptedDataKey: null }, { ...added, encryptedDataKey: null }] });
             }
             if (hiddenSourceAudience && path === `/v1/discussions/${transport.readStored()?.discussion.id}/data-key/envelopes`) {
                 const sent = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(sent.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual([authorAccountId]);
                 discussionDelivery = sent.recipientKeyEnvelopes.find(row => row.recipientAccountId === authorAccountId)?.encryptedDataKey ?? null;
                 return json({ appliedRecipientAccountIds: discussionDelivery ? [authorAccountId] : [], skippedRecipientAccountIds: [] });
             }
@@ -938,7 +943,7 @@ describe('Discussion UI Action adapter', () => {
             if (composer === 'closes at commit' && path === '/v1/discussions' && init?.method === 'POST' && response.ok) controller.abort();
             return response;
         };
-        const commenter = await adapter('e2ee', { ...transport, request });
+        const commenter = await adapter('e2ee', { ...transport, request }, scope.serverId, recipientHome, authorAccountId);
         const callContext = { ...context, signal: controller.signal };
         const designTarget = { v: 1 as const, ref: { serverId: scope.serverId, artifactId: 'doc-a' },
             baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing', frameRevision: 1, nodeId: 'heading' };
@@ -950,7 +955,7 @@ describe('Discussion UI Action adapter', () => {
         if (composer !== 'closes at commit') expect(result).toMatchObject(source === 'Doc' ? { ok: true } : { firstMessage: { localId: 'signed-comment' } });
         const committed = transport.readStored()!;
         const delivery = transport.creates[0]?.recipientKeyEnvelopes?.find(row => row.recipientAccountId === authorAccountId);
-        if (hiddenSourceAudience) expect(transport.creates[0]?.recipientKeyEnvelopes).toEqual([]);
+        expect(transport.creates[0]?.recipientKeyEnvelopes?.map(row => row.recipientAccountId)).toEqual(hiddenSourceAudience ? [] : [authorAccountId]);
         const coldAuthor = createDiscussionActionAdapter({ scope: { ...scope, accountId: authorAccountId },
             serverIdentityId: recipientHome, encryption: await Encryption.create(authorSecret), availability: 'available',
             request: async () => {
@@ -1162,6 +1167,42 @@ describe('Discussion UI Action adapter', () => {
             };
             return { transport, execute, sent, titles, open, retitle };
         }
+
+        it('hands the comments of a loaded Document to its readers, whom it reads once, and passes on no thread that belongs elsewhere', async () => {
+            const reader = await enrolledDiscussionReader(recipientHome, 'account-b', new Uint8Array(32).fill(22));
+            const threads = await Promise.all(['first', 'second', 'moved'].map(async localId => {
+                const transport = http('e2ee');
+                expect(await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId, content }, context, await adapter('e2ee', transport)))
+                    .toMatchObject({ ok: true });
+                const { discussion, firstMessage } = transport.readStored()!;
+                const { content: _content, ...latestMessage } = discussion.latestMessage;
+                return { ...discussion, latestMessage, recipientKeyPreparationRequired: true, firstMessage };
+            }));
+            const [first, second, moved] = threads;
+            const target = moved!.firstMessage.replyTarget;
+            if (target?.kind !== 'doc_passage') throw new Error('Expected a comment on a Document');
+            moved!.firstMessage = { ...moved!.firstMessage, replyTarget: { ...target, doc: { ...target.doc, ref: { ...target.doc.ref, artifactId: 'doc-b' } } } };
+            const sent: string[] = [];
+            const reads: string[] = [];
+            const execute = createDiscussionActionAdapter({ scope, serverIdentityId: recipientHome, encryption: await Encryption.create(ownerSecret), accountMode: 'e2ee', availability: 'available',
+                readArtifactReaders: async artifactId => { reads.push(artifactId); return accountId => accountId === 'account-b'; },
+                request: async (path, init) => {
+                    if (path.startsWith('/v1/discussions?')) return json({ discussions: threads, nextCursor: null });
+                    const thread = threads.find(row => path.startsWith(`/v1/discussions/${row.id}/`));
+                    if (thread && path.endsWith('/data-key/recipients')) return json({ discussionId: thread.id, ownerAccountId: scope.accountId, access: 'owner', encryptionMode: 'e2ee',
+                        dataEncryptionKey: thread.dataEncryptionKey, callerDataEncryptionKey: thread.dataEncryptionKey,
+                        recipients: [reader, { ...reader, recipientAccountId: 'added-by-home' }].map(row => ({ ...row, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null })) });
+                    if (thread && path.endsWith('/data-key/envelopes')) {
+                        const { recipientKeyEnvelopes } = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
+                        sent.push(...recipientKeyEnvelopes.map(row => `${thread.id} ${row.recipientAccountId}`));
+                        return json({ appliedRecipientAccountIds: ['account-b'], skippedRecipientAccountIds: [] });
+                    }
+                    return http('e2ee').request(path, init);
+                } });
+            expect(await execute({ actionId: 'discussion.list', input: { state: 'active', anchorDocArtifactId: 'doc-a' }, context })).toMatchObject({ discussions: [{}, {}, {}] });
+            await vi.waitFor(() => expect(sent).toEqual([`${first!.id} account-b`, `${second!.id} account-b`]));
+            expect(reads).toEqual(['doc-a']);
+        });
 
         it('refuses a new Discussion that the Home gave another id and shares nothing', async () => {
             const { execute, sent } = await waitingReader(async (path, init, transport) => {
