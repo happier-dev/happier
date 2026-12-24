@@ -23,6 +23,7 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { type ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { SessionListDragIntent } from './_types';
 import { resolveWorkspaceRootTreeRowId, treeRowId } from '../drop-resolution/treeRowId';
+import { readSessionListDestinationIntent } from '../useSessionListEntityDragDrop';
 import { buildSessionListTreeRows } from '../drop-resolution/buildSessionListTreeRows';
 import { buildSessionListDragSource } from '../drop-resolution/buildSessionListDragSource';
 import { resolveSessionListInstruction } from '../drop-resolution/resolveSessionListInstruction';
@@ -506,6 +507,26 @@ describe('what a drop says and what it does', () => {
                 targetRowId: treeRowId.session('server-a', 'root-a'), containerId: root, parentRowId: null, depth: 0,
                 edge: 'top', sourceSnapshotSignature: '' } })).toEqual({ ok: false, reason: 'no-change' });
         }
+    });
+
+    it('offers a folder inside a collapsed folder to a moved folder, but never inside itself', () => {
+        const section = (sectionId: string, parentId: string | null) => ({ address: { serverId: 'server-a', sectionId }, parentId, project: workspaceA,
+            display: { status: 'available' as const, value: { name: sectionId, icon: null } }, sortKey: null });
+        const { context } = makeContext({ scope, isFolderOrganizationEnabled: () => true,
+            latestItems: [projectHeader(), folderHeader('folder-a', folderAGroupKey, 0), folderHeader('folder-b', folderBGroupKey, 0)],
+            sessionSections: [section('folder-a', null), section('folder-b', null), section('hidden', 'folder-a'), section('deeper', 'hidden')] });
+        const preview = () => ({ verb: 'Move', target: 'folder' });
+        const moveInto = (folderId: string, parentId: string) => {
+            const item = { kind: 'session-folder', scope, folderId } as const;
+            const place = listSessionListEntityDropDestinations({ item, context, preview, folderPreview: preview })
+                .find(entry => readString(entry.destination, 'instructionKind') === 'nest-into'
+                    && readString(entry.destination, 'targetRowId') === treeRowId.folder('server-a', parentId));
+            const intent = place && readSessionListDestinationIntent(place.destination, scope);
+            return intent ? resolveSessionListEntityDrop({ item, context, intent, preview, reason: code => ({ code, message: code }) }) : null;
+        };
+        for (const parentId of ['hidden', 'deeper']) expect(moveInto('folder-b', parentId)).toMatchObject({ status: 'allowed',
+            effect: { actionId: 'session.folders.update', input: { folderId: 'folder-b', parentId } } });
+        expect(moveInto('folder-a', 'deeper')).toMatchObject({ status: 'refused' });
     });
 
     it('labels a chooser place by the same effect', () => {

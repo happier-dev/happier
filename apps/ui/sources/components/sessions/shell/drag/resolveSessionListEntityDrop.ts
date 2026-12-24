@@ -3,7 +3,7 @@ import { entityDragScopesEqualV1, type EntityDragItemV1, type EntityDropAdmissio
 import { SetSessionFolderAssignmentRequestSchema } from '@happier-dev/protocol/sessions/organization/mutations';
 import { resolveSessionListItemOrganizationEligibility, type SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
-import { projectSessionFolderPickerRows, resolveSessionSectionDisplayTitle } from '@/sync/domains/session/organization/sections';
+import { buildSessionSectionGroupKey, projectSessionFolderPickerRows, resolveSessionSectionDisplayTitle, type SessionSection } from '@/sync/domains/session/organization/sections';
 import { SessionOrganizationMoveInputSchema } from '@happier-dev/protocol/actions/sessionOrganizationMoveAction';
 import { SessionSpaceMembershipSetInputV1Schema, type SessionSpaceMembershipSetInputV1 } from '@happier-dev/protocol/actions';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -11,6 +11,7 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionListDragIntent, resolveSessionListDragTree, type CommitSessionListDragIntentContext,
     type SessionListDragAdmission } from './commitSessionListDragIntent';
 import type { SessionListDragIntent } from './_types';
+import { buildSessionListTreeRows } from '../drop-resolution/buildSessionListTreeRows';
 import { treeRowId } from '../drop-resolution/treeRowId';
 import type { SessionListTreeContainerMetadata, SessionListTreeModel, SessionListTreeRowMetadata } from '../drop-resolution/sessionListTreeTypes';
 import type { EntityDropSemanticDestination, TreeDropResult } from '@/components/ui/treeDragDrop';
@@ -177,6 +178,38 @@ function describePlacement(params: Readonly<{
         sibling: siblingId ? tree.rowMetadataById.get(siblingId) ?? null : null };
 }
 
+const treesWithCollapsedFolders = new WeakMap<SessionListTreeModel, Readonly<{
+    sections: CommitSessionListDragIntentContext['sessionSections']; tree: SessionListTreeModel }>>();
+
+/** A folder can move into a folder the list has folded away, so its places include those rows too. */
+function resolveEntityDropTree(item: EntityDragItemV1, context: CommitSessionListDragIntentContext): SessionListTreeModel {
+    const visible = resolveSessionListDragTree(context);
+    const sections = context.sessionSections;
+    if (item.kind !== 'session-folder' || !sections?.length) return visible;
+    const cached = treesWithCollapsedFolders.get(visible);
+    if (cached?.sections === sections) return cached.tree;
+    const shown = new Set([...visible.rowMetadataById.values()].flatMap(row => row.kind === 'folder' ? [row.rowId] : []));
+    const foldedByParent = new Map<string, SessionSection[]>();
+    for (const section of sections) {
+        const { serverId, sectionId } = section.address;
+        if (!section.parentId || shown.has(treeRowId.folder(serverId, sectionId))) continue;
+        const parent = treeRowId.folder(serverId, section.parentId);
+        foldedByParent.set(parent, [...foldedByParent.get(parent) ?? [], section]);
+    }
+    const withFolded = (header: SessionListIndexItem): SessionListIndexItem[] => {
+        if (header.type !== 'header' || header.headerKind !== 'folder' || !header.serverId || !header.folderId) return [header];
+        const { serverId, folderDepth } = header;
+        return [header, ...(foldedByParent.get(treeRowId.folder(serverId, header.folderId)) ?? []).flatMap(section => withFolded({
+            ...header, folderId: section.address.sectionId, title: resolveSessionSectionDisplayTitle(section.display),
+            groupKey: buildSessionSectionGroupKey(section.address), folderDepth: (folderDepth ?? 0) + 1, folderWorkspace: section.project ?? null,
+        }))];
+    };
+    const tree = foldedByParent.size
+        ? { ...buildSessionListTreeRows({ items: visible.items.flatMap(withFolded) }), items: visible.items } : visible;
+    treesWithCollapsedFolders.set(visible, { sections, tree });
+    return tree;
+}
+
 /** Current semantic places, including denied applicable rows. The resolver alone admits them. */
 export function listSessionListEntityDropDestinations(params: Readonly<{
     item: EntityDragItemV1;
@@ -206,7 +239,7 @@ export function listSessionListEntityDropDestinations(params: Readonly<{
             }
         }
     }
-    const tree = resolveSessionListDragTree(context);
+    const tree = resolveEntityDropTree(item, context);
     const sourceRowId = sourceRowIdForItem(item);
     const source = (sourceRowId ? tree.rowMetadataById.get(sourceRowId) : null)
         ?? (item.kind === 'session' ? [...tree.rowMetadataById.values()].find(row => row.kind === 'session'
@@ -274,7 +307,7 @@ export function resolveSessionListEntityDrop(params: Readonly<{
         return { status: 'refused', reason, ...(preview ? { preview } : {}) };
     };
     if (!context.scope || !entityDragScopesEqualV1(item.scope, context.scope)) return refuse('scope-mismatch');
-    const tree = resolveSessionListDragTree(context);
+    const tree = resolveEntityDropTree(item, context);
     const sourceRowId = sourceRowIdForItem(item);
     const source = tree.rowMetadataById.get(params.intent.sourceRowId);
     if (!sourceRowId || (params.intent.sourceRowId !== sourceRowId && !(item.kind === 'session'
