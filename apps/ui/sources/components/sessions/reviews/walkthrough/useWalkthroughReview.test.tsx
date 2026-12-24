@@ -35,6 +35,8 @@ const sessionRequests = installSessionActionRpcBoundary((request) => {
 const { storage } = await import('@/sync/domains/state/storageStore');
 // The mounted app publishes its sync runtime before any presentation subscribes to it.
 await import('@/sync/syncEngine');
+// The question's body loads with its first prompt card.
+await import('@/components/tools/shell/views/ToolInlineBody');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { useWalkthroughReview } = await import('./useWalkthroughReview');
 const { useSessionWalkthroughReviewPresentation } = await import('./SessionWalkthroughReview');

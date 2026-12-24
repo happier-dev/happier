@@ -299,8 +299,8 @@ describe('review walkthrough transport', () => {
         const refused = await requestFinishedReviewWalkthrough({ sessionId: 's1', serverId: fixture.home.id,
             cwd: '/repo', runId: 'review-1', reviewRunIds: ['review-1'],
             comparisonId: comparison.id, fallbackComparison: { kind: 'workingTree' } });
-        // Terminal Action projection binds its public reference to this invocation, rather than the nested RPC's id.
-        expect(refused).toMatchObject({ ...failure, requestId: expect.any(String) });
+        // The owner's own reference survives, so the person's report leads to the computer's log entry.
+        expect(refused).toMatchObject(failure);
         const { createTestSessionTranscriptSource, wrapWithSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
         const { ReviewWalkMeThroughButton } = await import('./ReviewWalkthroughEntry');
         const { Modal } = await import('@/modal');
@@ -318,7 +318,7 @@ describe('review walkthrough transport', () => {
             technicalDetails?.onPress?.();
             const message = vi.mocked(Modal.alert).mock.calls.at(-1)?.[1];
             expect(message).toContain(failure.errorCode);
-            expect(message).toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
+            expect(message).toContain(failure.requestId);
             expect(message).toContain(failure.failureCause.phase);
         } finally { await screen.unmount(); }
     });

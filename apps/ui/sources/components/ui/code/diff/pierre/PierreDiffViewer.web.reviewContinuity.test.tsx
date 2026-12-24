@@ -39,12 +39,7 @@ it.each(['comment', 'range'] as const)('opens the existing Review composer from 
     vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
     const replaceSync = Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, 'replaceSync');
     Object.defineProperty(CSSStyleSheet.prototype, 'replaceSync', { configurable: true, value() {} });
-    storage.setState({ settings: { ...initialSettings, filesDiffRendererMode: 'pierre', filesDiffPresentationStyle: 'split',
-        // Real 2k source coordinates, without relying on absent JSDOM scroll layout. The live
-        // replay owns offscreen virtualization; the renderer, gestures and comment state stay real.
-        filesDiffInlineVirtualizationLineThreshold: 50_000, filesDiffReviewCommentsInlineVirtualizationLineThreshold: 50_000,
-        filesDiffInlineVirtualizationByteThreshold: 1_000_000,
-    } });
+    storage.setState({ settings: { ...initialSettings, filesDiffRendererMode: 'pierre', filesDiffPresentationStyle: 'split' } });
     const container = document.createElement('div');
     document.body.append(container);
     const root = createRoot(container);
@@ -57,7 +52,9 @@ it.each(['comment', 'range'] as const)('opens the existing Review composer from 
         target.dispatchEvent(event);
     };
     try {
-        await act(async () => root.render(<DiffReviewCommentsViewer filePath="review-2000.txt" unifiedDiff={patch}
+        // Real 2k source coordinates, without relying on absent JSDOM scroll layout. The live
+        // replay owns offscreen virtualization; the renderer, gestures and comment state stay real.
+        await act(async () => root.render(<DiffReviewCommentsViewer filePath="review-2000.txt" unifiedDiff={patch} virtualized={false}
             reviewCommentsEnabled reviewCommentDrafts={[]} />));
         await vi.waitFor(() => expect(container.querySelector('diffs-container')?.shadowRoot?.querySelector('[data-column-number="1991"]')).toBeTruthy());
         const host = container.querySelector('diffs-container')!;
