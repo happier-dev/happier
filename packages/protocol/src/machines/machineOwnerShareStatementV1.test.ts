@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
 import { computeContentPublicKeyFingerprint } from './identity/contentPublicKeyFingerprint.js';
-import { prepareMachineDataKeyEnvelopesV1 } from './prepareMachineDataKeyEnvelopesV1.js';
+import { MachineDataKeyPreparationErrorV1, prepareMachineDataKeyEnvelopesV1 } from './prepareMachineDataKeyEnvelopesV1.js';
 import type { MachineAccessRecipientCensusResponseV1 } from './machineAccessV1.js';
 import { expect, it } from 'vitest';
 import { openAccountRecoveryHistoryV1, sealAccountRecoveryHistoryV1 } from '../auth/recoveryHistoryV1.js';
@@ -107,7 +107,8 @@ it('preserves both edits when owner devices contend on the same record', async (
   expect(record?.use?.accountIds).toEqual(['alice', 'bob']);
 });
 
-it('delivers the computer key to the named Team member on the owner’s next pass', async () => {
+/** One owner's pass over a Team member they named and one they did not. */
+async function ownerKeyPass() {
   const identity = { homeId: 'srv_home', accountId: 'owner', machineId: 'computer', installationId: 'installation' };
   const contentRoot = randomBytes(32);
   const dataKey = randomBytes(32);
@@ -155,6 +156,30 @@ it('delivers the computer key to the named Team member on the owner’s next pas
     },
     resolveTransferableDataKey: async () => dataKey, decodeStoredContent: async () => metadata, randomBytes,
   };
+  return { pass, page, committed };
+}
+
+it('delivers the computer key to the named Team member on the owner’s next pass', async () => {
+  const { pass, committed } = await ownerKeyPass();
   expect(await prepareMachineDataKeyEnvelopesV1(pass)).toEqual({ kind: 'prepared' });
   expect(committed).toEqual(['member-engineering']);
+});
+
+it.each([
+  { change: 'the computer reports its state', keyChanges: false, delivered: ['member-engineering'], result: { kind: 'prepared' } },
+  { change: 'the computer gets another key', keyChanges: true, delivered: [], result: { kind: 'unavailable', code: 'machine_key_changed' } },
+])('when $change while keys are prepared, delivers only the key it began with', async ({ keyChanges, delivered, result }) => {
+  const { pass, page, committed } = await ownerKeyPass();
+  let current = page;
+  const outcome = await prepareMachineDataKeyEnvelopesV1({ ...pass, transport: {
+    fetchPage: async () => ({ ...current, recipients: (await pass.transport.fetchPage()).recipients }),
+    // Home commits only against the record the pass read.
+    patchPage: async request => {
+      if (current === page) current = { ...page, content: { ...page.content, daemonStateVersion: page.content.daemonStateVersion + 1 },
+        ...(keyChanges ? { machineOwnerEnvelopeFingerprint: 'b'.repeat(64), callerDataEncryptionKey: 'another-envelope' } : {}) };
+      if (request.expectedDaemonStateVersion !== current.content.daemonStateVersion) throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
+      return await pass.transport.patchPage(request);
+    },
+  } });
+  expect({ outcome, committed }).toEqual({ outcome: result, committed: delivered });
 });

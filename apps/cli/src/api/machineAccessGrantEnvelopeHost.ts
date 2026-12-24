@@ -118,7 +118,6 @@ export async function prepareMachineAccessKeyEnvelopes(
       if (custodianKey?.encryptionMode === 'e2ee' && custodianKey.encryptionVariant === 'dataKey') {
         const basis = custodianKey.keyBasis;
         if (!basis?.dataEncryptionKey || basis.dataEncryptionKey !== custodianKey.dataEncryptionKey
-          || basis.metadataVersion !== page.content.metadataVersion || basis.daemonStateVersion !== page.content.daemonStateVersion
           || page.callerDataEncryptionKey !== basis.dataEncryptionKey
           || computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(basis.dataEncryptionKey)) !== page.machineOwnerEnvelopeFingerprint) {
           throw new MachineDataKeyPreparationErrorV1('machine_key_changed');

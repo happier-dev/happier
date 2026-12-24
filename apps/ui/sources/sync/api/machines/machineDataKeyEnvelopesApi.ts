@@ -141,7 +141,6 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
                         if (params.resolveTransferableMachineDataKey) return params.resolveTransferableMachineDataKey(page);
                         if (!preparedOwner || preparedOwner.encryptionMode !== 'e2ee' || !preparedOwner.encryptionKey
                             || !page.callerDataEncryptionKey || preparedOwner.row.dataEncryptionKey !== page.callerDataEncryptionKey
-                            || preparedOwner.row.metadataVersion !== page.content.metadataVersion || preparedOwner.row.daemonStateVersion !== page.content.daemonStateVersion
                             || computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(page.callerDataEncryptionKey)) !== page.machineOwnerEnvelopeFingerprint) {
                             throw new MachineDataKeyPreparationErrorV1('machine_key_changed');
                         }

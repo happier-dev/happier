@@ -10,6 +10,10 @@ import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/acc
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
 import type { MachineAccessRecipientCensusResponseV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { createAccountPqCurrentBindingSigningInput } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
 import { createMachineContentCodec } from './machine/machineStoredContent';
 import { prepareMachineAccessKeyEnvelopes } from './machineAccessGrantEnvelopeHost';
 import { ApiClient } from './api';
@@ -269,6 +273,58 @@ describe('trusted Machine key envelope continuation', () => {
       expect(axios.patch).not.toHaveBeenCalled();
     }
     expect(converted).toBe(true);
+  });
+
+  it('delivers the key when the computer reported its state after the owner opened it', async () => {
+    const homeId = 'srv_home';
+    const recoverySecret = nacl.randomBytes(32);
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'offline-custodian' })).toString('base64url')}.signature`;
+    const enroll = async (accountId: string, secret: Uint8Array) => {
+      const proof = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ accountId, homeId, recoverySecret: secret, randomBytes: nacl.randomBytes });
+      return { signedXWingRecipient: proof, recipientEd25519Pk: proof.binding.ed25519Pk };
+    };
+    let published: Record<string, unknown> = { host: 'host', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' };
+    expect(await updateMachineOwnerShareStatementV1({ contentRoot: deriveAccountContentRootV2(recoverySecret), randomBytes: nacl.randomBytes,
+      identity: { homeId, accountId: 'offline-custodian', machineId: 'machine', installationId: 'installation' },
+      change: { principal: { kind: 'account', accountId: 'guest' }, role: 'use' }, port: {
+        read: async () => ({ status: 'ready', metadata: published, metadataVersion: 0 }),
+        compareAndSwap: async write => { published = write.metadata; return { status: 'applied', metadata: published, metadataVersion: 1 }; },
+      } })).toBe('applied');
+    const owner = await enroll('offline-custodian', recoverySecret);
+    const guest = await enroll('guest', nacl.randomBytes(32));
+    let row = { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: recoverySecret, encryptionVariant: 'legacy' }).encodeStored(published),
+      metadataVersion: 1, daemonState: null, daemonStateVersion: 1, dataEncryptionKey: null as string | null };
+    const machine = () => ({ id: 'machine', managedMachineRef: null, ...row,
+      keyBasis: { dataEncryptionKey: row.dataEncryptionKey, metadataVersion: row.metadataVersion, daemonStateVersion: row.daemonStateVersion },
+      access: { custodian: { accountId: 'offline-custodian', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } });
+    let delivered = false;
+    vi.mocked(axios.get).mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (path === '/v1/machines/machine') return { status: 200, data: { machine: machine() } };
+      if (path.endsWith('/content-key/transition')) return { status: 200, data: { machine: machine(), accountRecipient: owner } };
+      return { status: 200, data: { ...page, installationId: 'installation', callerDataEncryptionKey: row.dataEncryptionKey,
+        machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(row.dataEncryptionKey!)),
+        content: { metadata: row.metadata, metadataVersion: row.metadataVersion, daemonState: null, daemonStateVersion: row.daemonStateVersion },
+        recipients: delivered ? [] : [{ recipientAccountId: 'guest', ...guest, contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(guest.signedXWingRecipient.binding)),
+          encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] } };
+    });
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      const { next } = body as { next: { dataEncryptionKey: string; metadata: string } };
+      row = { ...row, dataEncryptionKey: next.dataEncryptionKey, metadata: next.metadata, metadataVersion: 2, daemonStateVersion: 2 };
+      const committed = machine();
+      row = { ...row, daemonStateVersion: 3 };
+      return { status: 200, data: { kind: 'committed', machine: committed } };
+    });
+    vi.mocked(axios.patch).mockImplementation(async (_url, body) => {
+      expect(body).toMatchObject({ expectedDaemonStateVersion: 3, recipientKeyEnvelopes: [{ recipientAccountId: 'guest' }] });
+      delivered = true;
+      return { status: 200, data: { appliedRecipientAccountIds: ['guest'], skippedRecipientAccountIds: [] } };
+    });
+    expect(await prepareMachineAccessKeyEnvelopes({ ...params, serverIdentityId: homeId,
+      credentials: { token, encryption: { type: 'legacy', secret: recoverySecret } } })).toEqual({ kind: 'prepared' });
+    expect(delivered).toBe(true);
   });
 
   it('the UI holder uses the same current worklist and real recipient crypto', async () => {
