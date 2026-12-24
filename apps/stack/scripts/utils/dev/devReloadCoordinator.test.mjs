@@ -202,6 +202,11 @@ test('source daemon preparation observes corrections to its UI compiler inputs',
   await fs.mkdir(join(repoDir, 'apps/cli'), { recursive: true });
   await fs.mkdir(join(repoDir, 'packages'));
   await fs.writeFile(join(repoDir, 'apps/cli/package.json'), JSON.stringify({ name: '@happier-dev/cli' }));
+  // An installed checkout has these; the reload watches them too.
+  await fs.mkdir(join(repoDir, 'node_modules'));
+  for (const path of ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'node_modules/.happier-stack-dependencies-ready']) {
+    await fs.writeFile(join(repoDir, path), '');
+  }
   await fs.writeFile(compiler, 'export const ready = ;');
   await fs.writeFile(uiPackage, JSON.stringify({ name: '@happier-dev/ui', version: 'broken' }));
   const abort = new AbortController();
@@ -222,7 +227,8 @@ test('source daemon preparation observes corrections to its UI compiler inputs',
     },
   });
   completion = preparing.then(result => ({ result }), error => ({ error }));
-  await failed;
+  // A preparation that ends early shows its own error here instead of a timeout.
+  await Promise.race([failed, preparing]);
   assert.ok(activeWatchers.size > 0, 'pending daemon preparation owns native observations');
   t.diagnostic('Observed compiler-process failure; correcting only its UI script input');
   failed = failure();
