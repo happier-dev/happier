@@ -1,5 +1,6 @@
 import { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
-import type { AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
+import type { AgentStartCallerLimitsV1, AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
+export type { AgentStartCallerLimitsV1 } from './agentStartSessionCallerV1.js';
 export { AgentStartSessionCallerV1Schema, type AgentStartSessionCallerV1 } from './agentStartSessionCallerV1.js';
 export { AGENT_START_REFUSAL_CODES_V1 } from './agentStartRefusalCodesV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -127,13 +128,6 @@ export function readAgentStartCallerWorkDepthV1(caller: AgentStartCallerV1): num
     : caller.kind === 'originless' ? caller.runDepth : 0;
 }
 
-/** What a calling Run may not do. Starts from its Agent are held to the same. */
-export type AgentStartCallerLimitsV1 = Readonly<{
-  workspaceWrites?: 'deny';
-  /** The Run may use these tools and no others. */
-  onlyTools?: readonly string[];
-}>;
-
 export type AgentStartContextV1 = Readonly<{
   /** Host-only present-user start; role binding still runs, agent restrictions do not. */
   initiator?: 'user';
@@ -170,6 +164,8 @@ export type StampedStartV1 = Readonly<{
   workspaceWrites?: 'allow' | 'deny';
   machineDriveReach?: MachineReachV1;
   machineDriveReachCallerMachineId?: string;
+  /** The caller's own limits, for a Workflow Run to keep. */
+  callerLimits?: AgentStartCallerLimitsV1;
 }>;
 export type AgentStartRefusalV1 = Readonly<{
   code: (typeof AGENT_START_REFUSAL_CODES_V1)[number];
@@ -254,6 +250,8 @@ export function admitAgentStartV1(
 ): AgentStartAdmissionV1 {
   const allowLists = context.allowLists ?? DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1;
   const workDepth = context.initiator === 'user' ? 0 : readAgentStartCallerWorkDepthV1(context.caller) + 1;
+  const limits = context.callerLimits;
+  const stampedLimits = limits?.workspaceWrites || limits?.onlyTools ? { callerLimits: limits } : {};
   const stampedReach = context.initiator !== 'user' && context.machineDriveReach && context.machineDriveReach.kind !== 'any'
     ? {
         machineDriveReach: context.machineDriveReach,
@@ -374,7 +372,7 @@ export function admitAgentStartV1(
       : context.initiator !== 'user' && !assertNonEscalatingPermissionMode({ requestedMode: permissionMode, callerMode: context.callerPermissionCeiling }).ok) {
       return refuse({ code: 'permission_exceeds_ceiling' });
     }
-    if (deferredSelection || !requiresAgentSelection) return { ok: true, stamped: { workDepth, ...stampedReach } };
+    if (deferredSelection || !requiresAgentSelection) return { ok: true, stamped: { workDepth, ...stampedReach, ...stampedLimits } };
     if (!effectiveTarget || isUnresolved(effectiveTarget)) return refuse({ code: 'target_unavailable', reason: 'selection_unavailable' });
     const agentTargetKey = buildBackendTargetKeyV2(effectiveTarget);
     const parentModel = modelRef(baseline.configuration?.modelSelection);
@@ -393,7 +391,7 @@ export function admitAgentStartV1(
       : effectiveFacts.profileId;
     const workspaceWrites = context.callerLimits?.workspaceWrites ?? materialized?.workspaceWrites ?? role?.workspaceWrites;
     return { ok: true, stamped: {
-      workDepth, ...stampedReach, engine: stampedEngine,
+      workDepth, ...stampedReach, ...stampedLimits, engine: stampedEngine,
       ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
       ...(intent ? { intent } : {}),
       ...(typeof profileId === 'string' ? { profileId } : {}),

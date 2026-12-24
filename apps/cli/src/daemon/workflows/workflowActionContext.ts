@@ -17,6 +17,14 @@ import type { WorkflowActionAdmission } from './workflowActionAdmission';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 
+/** Says which of the starting Run's limits a step works under, so a missing tool is no riddle. */
+export function describeWorkflowCallerLimits({ callerLimits }: Pick<WorkflowAcceptedAuthorizationV1, 'callerLimits'>): string | undefined {
+  const { workspaceWrites, onlyTools } = callerLimits ?? {};
+  const limits = [...(workspaceWrites ? ['may not change files'] : []),
+    ...(onlyTools ? [onlyTools.length ? `may use only these tools: ${onlyTools.join(', ')}` : 'may not use tools'] : [])];
+  return limits.length ? `The Run that started this Workflow ${limits.join(' and ')}. This step has the same limits.` : undefined;
+}
+
 /** Host-private context from an accepted Workflow execution, never Action input. */
 export function buildWorkflowActionContext(execution: Readonly<{
   runId: string;
@@ -340,19 +348,21 @@ export function createWorkflowActionContextResolver(
     ]);
     const current = materialization.agentStartPolicySnapshot;
     const context = buildWorkflowActionContext(execution, requesterWorkAttributionV1);
+    const { callerLimits } = execution.authorization;
     return { ...context, ...requester,
       ...(requester?.machineAdmission && !context.runtimeAccountId
         ? { runtimeAccountId: requester.machineAdmission.actorAccountId } : {}),
       ...(requester?.machineAdmission && execution.authorization.principal.kind === 'host'
         ? { admittedHostWorkflowRequester: requester.machineAdmission } : {}),
       defaultSessionId: execution.originSessionId ?? null,
-      workspaceWrites: execution.role?.workspaceWrites ?? 'allow',
+      workspaceWrites: callerLimits?.workspaceWrites ?? execution.role?.workspaceWrites ?? 'allow',
       externalActionTarget: context.externalActionTarget ?? { kind: 'machine' as const, machineId: execution.workspace.machineId,
         project: { machineId: execution.workspace.machineId, directory: execution.workspace.directory,
           ...(execution.workspace.workspaceRefId ? { workspaceRefId: execution.workspace.workspaceRefId } : {}) } },
       sessionAgentSpawnPolicyV1: current.policy,
       agentStartContext: { caller: { kind: 'originless' as const, runId: execution.runId, runDepth: execution.workDepth,
           ...(execution.originSessionId ? { runOriginSessionId: execution.originSessionId } : {}) },
+        ...(callerLimits ? { callerLimits } : {}),
         baseline: { machineId: execution.workspace.machineId, directory: execution.workspace.directory },
         ...(execution.authorization.machineDriveReach ? { machineDriveReach: execution.authorization.machineDriveReach } : {}),
         ...(execution.authorization.machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId: execution.authorization.machineDriveReachCallerMachineId } : {}),

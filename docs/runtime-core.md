@@ -4815,8 +4815,11 @@ continues.
 
 The start is also held to the calling Run's limits: denied workspace writes stay
 denied, and a Run confined to its listed tools passes on at most those. A request
-for more is narrowed, not refused. A Workflow started by a Run's Agent does not
-carry these two limits yet.
+for more is narrowed, not refused. A Workflow started by a Run's Agent keeps
+these limits as `callerLimits` in its accepted authorization. The Workflow action
+context hands them to the same start owner for Session, Run and Action steps, and
+a new conversation's first input names them. A Session that already exists keeps
+its own rules.
 A message that continues a finished Run is not a start: the Run keeps the write
 access it was started with, held to the permission ceiling of whoever asks for
 the turn.

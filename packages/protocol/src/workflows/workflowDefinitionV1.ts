@@ -34,6 +34,7 @@ import { StrictJsonValueSchema, sameStrictJsonValue } from '../json/strictJsonVa
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { AgentPermissionIntentV1Schema, type AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { MachineReachV1Schema } from '../account/settings/sessionAgentSpawnPolicyV1.js';
+import { AgentStartCallerLimitsV1Schema } from '../account/settings/agentStartSessionCallerV1.js';
 import { resolvePermissionPrivilegeOrdinal } from '../actions/permissionPrivilege.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { AutomationIdV1Schema } from '../automations/automationIdV1.js';
@@ -383,6 +384,8 @@ export const WorkflowAcceptedAuthorizationBaseV1Schema = lazyZodSchema(() => z.s
   admittedPermissionCeiling: asProtocolZod(AgentPermissionIntentV1Schema),
   machineDriveReach: zMini.optional(MachineReachV1Schema),
   machineDriveReachCallerMachineId: zMini.optional(preservedBoundedNfcString(191, 'Machine ids')),
+  /** What the Run whose Agent started this one may not do. Every step is held to it. */
+  callerLimits: zMini.optional(AgentStartCallerLimitsV1Schema),
   principal: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('host') }),
     z.strictObject({ kind: z.literal('session'), sessionId: preservedBoundedNfcString(191, 'Session ids') }),

@@ -4604,6 +4604,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ctx = { ...ctx, ...acceptedStep, agentStartContext };
       }
     }
+    // A Workflow step's start was admitted with its Run; the limits that Run was started under still hold.
+    const stepLimits = admittedStart && ctx.actionCaller?.kind === 'workflowRun' ? ctx.agentStartContext?.callerLimits : undefined;
+    if (stepLimits) {
+      if (stepLimits.workspaceWrites) ctx = { ...ctx, agentStartWorkspaceWrites: stepLimits.workspaceWrites };
+      if (actionId === 'session.spawn_new') admittedInput = limitAgentStartToCallerV1(readRecord(admittedInput), 'spawn_new', ctx.agentStartContext);
+    }
     const admittedWorkflowLeafDepth = admittedStart?.workDepth;
     const admittedWorkflowLeafStart = admittedWorkflowLeafDepth !== undefined;
     // Selector groups spend reach at each exact leaf; the declaration owns
@@ -4731,6 +4737,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             : { workDepth: admittedWorkflowLeafDepth,
                 ...(frozenRole ? { roleId: frozenRole.roleId, workspaceWrites: frozenRole.workspaceWrites,
                   ...(frozenRole.runsAs.kind === 'background_run' ? { intent: frozenRole.runsAs.intent } : {}) } : {}),
+                ...(stepLimits?.workspaceWrites ? { workspaceWrites: stepLimits.workspaceWrites } : {}),
               };
           const admission = frozenStamp ? { ok: true as const, stamped: frozenStamp }
             : admitActionAgentStartV1(ctx, start, startContext);

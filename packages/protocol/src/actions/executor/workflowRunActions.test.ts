@@ -5966,6 +5966,33 @@ definition:
     await expect(owner.execute({ ...args, input: { ...args.input, roleOverrides: [] } })).rejects.toMatchObject({ code: 'currentness_conflict' });
   });
 
+  it('keeps the calling Run write and tool limits on the Workflow it starts', async () => {
+    let envelope: unknown;
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } };
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async (operation) => {
+        if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        envelope = operation.acceptedEnvelope;
+        return { kind: 'created', run: runSnapshot().run };
+      } }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      resolveAgentStartContext: async () => ({ caller: { kind: 'originless', runId: 'calling-run', runDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
+        callerLimits: { workspaceWrites: 'deny', onlyTools: ['Read'] }, ledSubtreeSessionIds: [], workDepthLimit: 4 }),
+    });
+    await owner.execute({ actionId: 'workflow.run.start', input: { runId, source: { kind: 'inline', definition: {
+      version: 1, defaults: { agentTarget }, blocks: [
+        { kind: 'step', id: 'plain', document: { text: 'Work', references: [], attachments: [] } },
+      ],
+    } } }, context: { surface: 'agent', callerPermissionMode: 'default',
+      sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+      externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain', envelope: parseWorkflowStoredContentEnvelopeV1(envelope),
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
+    if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    expect(opened.content.authorization).toMatchObject({ callerLimits: { workspaceWrites: 'deny', onlyTools: ['Read'] } });
+  });
   it.each(['availability', 'depth', 'model_policy'] as const)('refuses %s before writing a direct Run', async (scenario) => {
     let writes = 0;
     const owner = createWorkflowAccountRunActionOwner({

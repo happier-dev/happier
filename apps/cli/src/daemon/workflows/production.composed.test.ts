@@ -3355,7 +3355,7 @@ describe('production workflow coordinator', () => {
     await store.commitFact({ key: inherited.key, lifecycle: 'completed' });
     expect(progress()).toMatchObject({ kind: 'available', content: { stepProgress: { completed: 0, total: 1, currentLoop: { completed: 2, total: 2 } } } });
   });
-  it('renders each nested Session leaf with its frozen source-qualified role, not a same-id root role', async () => {
+  it.each(['session', 'detached_run'] as const)('renders each nested leaf with its frozen source-qualified role, and only a new conversation with the limits of its Workflow (%s)', async (childTarget) => {
     const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } };
     const retained = { kind: 'existing_session' as const, sessionId: 'session-1', machineId };
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget: target, conversation: retained },
@@ -3370,14 +3370,15 @@ describe('production workflow coordinator', () => {
         startedBy: 'user', definition, authoredDefinition: definition, inputs: {}, workDepth: 0, metadata: null, machineId,
         executionTarget: { kind: 'session' }, source: { kind: 'inline' }, origin: { kind: 'direct' },
         workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
-        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default', callerLimits: { onlyTools: ['Read'] } },
         frozenChildren: { 'builtin:child': child }, materializedLeaves: [
           { authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'work', kind: 'step', selection: definition.defaults,
             executionTarget: { kind: 'session' }, role: role('Root role only') },
           { authoredWorkspace: { kind: 'inherit' as const }, sourceKey: '$root', blockId: 'nested', kind: 'workflow', selection: definition.defaults,
             executionTarget: { kind: 'session' }, childRef: 'builtin:child' },
-          { authoredWorkspace: { kind: 'inherit' as const }, sourceKey: 'builtin:child', blockId: 'work', kind: 'step', selection: child.defaults,
-            executionTarget: { kind: 'session' }, role: role('Child role only') },
+          { authoredWorkspace: { kind: 'inherit' as const }, sourceKey: 'builtin:child', blockId: 'work', kind: 'step',
+            selection: childTarget === 'session' ? child.defaults : { agentTarget: target, permissionMode: 'default', conversation: { kind: 'fresh' } },
+            executionTarget: { kind: childTarget }, role: role('Child role only') },
         ],
       },
     }));
@@ -3387,6 +3388,11 @@ describe('production workflow coordinator', () => {
       enqueue: async request => { sent.push(request.text); return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }; },
       observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }),
     });
+    // The native start is replaced: it records what the new Run is told, then refuses.
+    vi.mocked(execution.detachedRun.actionExecutor.execute).mockImplementation(async (_actionId, input) => {
+      sent.push(String((input as { instructions?: unknown }).instructions));
+      return { ok: false as const, errorCode: 'unused', error: 'unused' };
+    });
     const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
       resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
       resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
@@ -3395,8 +3401,10 @@ describe('production workflow coordinator', () => {
         inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
     });
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
-      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } })).resolves.toMatchObject({ state: 'succeeded' });
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }))
+      .resolves.toMatchObject({ state: childTarget === 'session' ? 'succeeded' : 'outcome_uncertain' });
     expect(sent).toHaveLength(2);
+    expect(sent.map(text => text.includes('only these tools: Read'))).toEqual([false, childTarget === 'detached_run']);
     expect(sent[0]).toContain('Root role only');
     expect(sent[1]).toContain('Child role only');
     expect(sent[1]).not.toContain('Root role only');

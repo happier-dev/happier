@@ -135,7 +135,7 @@ import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
 import { createWorkflowDiscussionResultPublisher, WorkflowDiscussionPublicationUnavailable } from './workflowDiscussionPublication';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createDiscussionReplyReturnPublisher } from '@/discussions/discussionReplyReturnPublisher';
-import { buildWorkflowActionContext } from './workflowActionContext';
+import { buildWorkflowActionContext, describeWorkflowCallerLimits } from './workflowActionContext';
 import { createWorkflowStepAdmissionWitness, readWorkflowRunConsent, workflowActionUsesStepAdmissionWitness } from './workflowActionAdmission';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -3447,7 +3447,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     });
     const resolveRoleInstructions = (executionParams: Parameters<WorkflowStepExecutor>[0]) => {
       const role = resolveFrozenRole(executionParams);
-      return role ? renderSessionRoleBlockV1({ role, source: 'workflow_step', originKind: 'run_step' }) : undefined;
+      const conversation = executionParams.conversationBinding?.kind ?? executionParams.execution.conversation?.kind;
+      // A Session that already exists keeps its own rules.
+      const limits = conversation === 'origin_session' || conversation === 'existing_session' ? undefined
+        : describeWorkflowCallerLimits(accepted.authorization);
+      return [role && renderSessionRoleBlockV1({ role, source: 'workflow_step', originKind: 'run_step' }), limits]
+        .filter(Boolean).join('\n\n') || undefined;
     };
     const detachedRunDeps: WorkflowDetachedExecutionRunStepExecutorDeps = {
       ...params.execution.detachedRun,

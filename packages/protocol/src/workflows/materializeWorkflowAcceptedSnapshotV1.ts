@@ -1640,11 +1640,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
   let machineDriveReach = input.context.authorization.machineDriveReach;
   let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
+  let callerLimits = input.context.authorization.callerLimits;
   if (input.admission.kind === 'agent' && agentStartLeaves.length === 0) {
     const admitted = await input.admission.admitRun?.({ permissionCeiling });
     if (!admitted) return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } };
     if (!admitted.ok) return { ok: false, error: admitted.refusal };
     workDepth = admitted.stamped.workDepth;
+    callerLimits = admitted.stamped.callerLimits;
     if (admitted.stamped.machineDriveReach) {
       machineDriveReach = admitted.stamped.machineDriveReach;
       machineDriveReachCallerMachineId = admitted.stamped.machineDriveReachCallerMachineId;
@@ -1666,6 +1668,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         : { ...admitted.refusal, blockId: admitted.refusal.blockId ?? leaf.blockId } };
       if (input.admission.kind === 'agent') {
         workDepth = admitted.stamped.workDepth;
+        callerLimits = admitted.stamped.callerLimits;
         if (admitted.stamped.machineDriveReach) {
           machineDriveReach = admitted.stamped.machineDriveReach;
           machineDriveReachCallerMachineId = admitted.stamped.machineDriveReachCallerMachineId;
@@ -1749,7 +1752,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     roleOverrides: overrides.data,
     authorization: { ...input.context.authorization, admittedPermissionCeiling: permissionCeiling,
       ...(machineDriveReach ? { machineDriveReach } : {}),
-      ...(machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId } : {}) },
+      ...(machineDriveReachCallerMachineId ? { machineDriveReachCallerMachineId } : {}),
+      ...(callerLimits ? { callerLimits } : {}) },
   });
   if (!snapshot.success) return invalidInput();
   return { ok: true, snapshot: snapshot.data, agentStartLeaves };
