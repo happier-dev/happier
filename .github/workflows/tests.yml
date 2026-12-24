@@ -2270,6 +2270,9 @@ jobs:
         with:
           args: --frozen-lockfile
 
+      - name: Generate the Protocol source the tests import
+        run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+
       - name: Run unit tests
         # One process for all unit files lost its hosted machine after an hour.
         run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.config.ts --shard=${{ matrix.part }}/4

@@ -39,6 +39,9 @@ jobs:
       with:
         args: --frozen-lockfile
 
+    - name: Generate the Protocol source the build imports
+      run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+
     - name: CLI smoke (pipeline)
       run: node scripts/pipeline/run.mjs smoke-cli
 
@@ -63,6 +66,9 @@ jobs:
       uses: ./.github/actions/install-pnpm-dependencies
       with:
         args: --frozen-lockfile
+
+    - name: Generate the Protocol source the build imports
+      run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
 
     - name: CLI smoke (pipeline)
       run: node scripts/pipeline/run.mjs smoke-cli
