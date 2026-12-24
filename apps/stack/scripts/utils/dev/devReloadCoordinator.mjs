@@ -895,9 +895,9 @@ export function startDevReloadCoordinator(
     if (executorsByTarget.has(event?.forcedTarget)) forcedTargets.add(event.forcedTarget);
     recordSignatureInitializationEvent(event);
     if (inFlight) {
-      if (event?.observationHandled !== true) {
-        if (recordNamedChangeObservation(event)) pending = true;
-      }
+      // A due retry or an explicit request carries no file event; it still needs the trailing cycle.
+      if (event?.eventType === 'retry' || executorsByTarget.has(event?.forcedTarget)) pending = true;
+      else if (event?.observationHandled !== true && recordNamedChangeObservation(event)) pending = true;
       return;
     }
 

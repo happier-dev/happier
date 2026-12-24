@@ -2773,6 +2773,56 @@ test('shared source edits restart services without re-checking installed depende
   await onChange.watcher.close();
 });
 
+test('a reload retry that comes due while a cycle is still running is not dropped', async () => {
+  // Observed 2026-12-23 on main-live (gen 35): the Home restart failed with a transient listener
+  // timeout, its 250 ms retry fired during the rest of the cycle and was lost until another edit.
+  const calls = [];
+  const server = descriptor({ id: 'server:app', target: 'server' });
+  const expo = descriptor({ id: 'expo:metro-config', target: 'expo' });
+  let retryCallback;
+  let expoRestarting;
+  const expoRestartStarted = new Promise((resolve) => { expoRestarting = resolve; });
+  let finishExpo;
+  const expoRestart = new Promise((resolve) => { finishExpo = resolve; });
+  let serverRestarts = 0;
+  const onChange = startCoordinator({
+    descriptors: [server, expo],
+    executors: [
+      executor('server', calls, {
+        restart: () => {
+          serverRestarts += 1;
+          if (serverRestarts > 1) return undefined;
+          const error = new Error('listener ownership could not be proven');
+          error.code = 'ELISTENERDISCOVERYINCONCLUSIVE';
+          error.reloadRetryAfterMs = 250;
+          throw error;
+        },
+      }),
+      executor('expo', calls, { restart: () => { expoRestarting(); return expoRestart; } }),
+    ],
+    calls,
+    coordinatorBoundary: {
+      setTimeoutImpl: (callback) => { retryCallback = callback; return { unref() {} }; },
+      clearTimeoutImpl: () => {},
+    },
+  });
+
+  server.set('1');
+  expo.set('1');
+  const cycle = onChange({ eventType: 'change', filename: 'index.ts' });
+  await expoRestartStarted;
+  assert.equal(typeof retryCallback, 'function');
+  retryCallback();
+  finishExpo();
+  await cycle;
+  assert.deepEqual(calls.slice(1), [
+    'server:build:1', 'server:restart:1',
+    'expo:build:1', 'expo:restart:1',
+    'server:build:2', 'server:restart:2',
+  ]);
+  await onChange.watcher.close();
+});
+
 test('shared source edits preserve Expo while explicit Expo inputs still restart it', async () => {
   const calls = [];
   const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
