@@ -323,8 +323,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const runsOn = deploymentEnvironment
         ? props.set?.project ?? null
         : props.draft.context?.project ?? props.set?.project ?? props.whereTarget;
-    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null && props.whereTarget !== null
-        && !isSameWorkflowTriggerPlace(runsOn, props.whereTarget));
+    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || (runsOn !== null
+        && (props.whereTarget === null || !isSameWorkflowTriggerPlace(runsOn, props.whereTarget)));
     const serverId = props.accountLifetime?.scope.serverId ?? null;
     const placement = { machineId: runsOn?.machineId ?? null, serverId };
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
@@ -970,8 +970,8 @@ function WorkflowTriggerCustodyField(props: WorkflowTriggerCustodyProps) {
 }
 
 /**
- * The trigger set's Machine and folder, shown only while it differs from the How card's Where (lab Q1):
- * one row on the card's label track, with "Use the same". Otherwise the How card's Where is the one place.
+ * The trigger set's Machine and folder, shown while the How card's Where doesn't already say it (lab Q1): it
+ * differs, or the Workflow has none. One row on the card's label track; "Use the same" needs a Where to follow.
  */
 function WorkflowTriggerRunsOnRow(props: Readonly<{
     testIDPrefix: string;

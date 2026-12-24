@@ -3455,13 +3455,23 @@ describe('WorkflowEditorHostScreen composition', () => {
         it.each(['card', 'sentence'] as const)('shows in the %s which preset the triggers run on when it is not the Workflow\'s', async (presentation) => {
             const editor = await open(preset('preset-a'), preset('preset-c'));
             const { set, draft } = editor.section();
-            const row = async (whereTarget: ReturnType<typeof preset>) => {
+            const row = async (whereTarget: ReturnType<typeof preset> | null) => {
                 const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="place" presentation={presentation} set={set} draft={draft}
                     onChangeDraft={() => {}} status="ready" onRetry={() => {}} whereTarget={whereTarget} whereSummary={null} inputs={[]} />);
                 return screen.findAllByTestId('place-trigger-runs-on').length > 0;
             };
             expect(await row(preset('preset-a'))).toBe(true);
             expect(await row(preset('preset-c'))).toBe(false);
+            // A Workflow without a place of its own never hides where its triggers start a computer.
+            expect(await row(null)).toBe(true);
+        });
+
+        it('opens on the cloud computer its schedule starts when the Workflow has no place of its own', async () => {
+            const cloud = { directory: '~' as const, sessionPlacement: { kind: 'preset' as const, homeId, presetId: 'preset-a' } };
+            await serveMountedDraftActionHome(undefined, true, homeId);
+            await addDirectTrigger({ workflow: SAVED_TRIGGER_WORKFLOW_ID, project: cloud, trigger: everyMs(86400000) });
+            await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+            await vi.waitFor(() => expect(readBodyProps()?.projectTarget).toEqual(cloud));
         });
     });
 
