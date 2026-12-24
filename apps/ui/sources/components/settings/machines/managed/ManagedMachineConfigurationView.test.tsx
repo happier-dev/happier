@@ -492,17 +492,26 @@ describe('mounted managed configurator', () => {
     } });
     const preset = createPlainManagedMachinePresetFixture({ id: 'workshop', homeId: 'srv_start_saved_preset', revision: 2, name: 'Workshop',
       owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
-      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Workshop', choices: {} } });
+      launch: { provider: sandbox.contribution, schemaVersion: 1, name: 'Virtual machine', choices: { cpu: 2 } } });
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
+    const onUse = vi.fn();
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const headings: string[] = [];
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} presetId="workshop" initialController={defaultController}
-      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={heading => { headings.push(heading); }} />);
+      onUse={onUse} startsSession sheetFooter={vi.fn()} flowHeading={heading => { headings.push(heading); }} />);
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.more')).not.toBeNull());
       expect(headings.at(-1)).toBe('Workshop');
       expect(screen.findByTestId('managed-config.flow.save-preset')).toBeNull();
+      // The machine is called what its preset is called, not what the preset's provider is.
+      const { ManagedMachineConfigurator } = await import('./ManagedMachineConfigurator');
+      const receipt = () => screen.tree.findByType(ManagedMachineConfigurator).props.receipt;
+      await waitForHomeGovernance(() => expect(receipt().primary?.disabled, screen.getTextContent()).toBe(false));
+      await act(async () => receipt().primary?.onPress());
+      await waitForHomeGovernance(() => expect(onUse).toHaveBeenCalledOnce());
+      const { presetContentOverride } = onUse.mock.lastCall?.[0] as { presetContentOverride?: { content: { v: unknown } } };
+      expect(ManagedMachinePresetContentV1Schema.parse(presetContentOverride?.content.v).launch?.name).toBe('Workshop');
     } finally { await screen.unmount(); }
   });
   it('as the one-off flow\'s second step, "Also save as a preset" can be ticked before the form is complete and rides on Start (lab o-2, owner 2026-12-07)', async () => {
@@ -1074,6 +1083,7 @@ describe('mounted managed configurator', () => {
 
   it.each([
     { surface: 'use', allowed: true }, { surface: 'create', allowed: true }, { surface: 'use', allowed: false },
+    { surface: 'flow', allowed: true }, { surface: 'flow', allowed: false },
   ] as const)('starts a preset the Home can make from a device that cannot reach its provider ($surface, already allowed: $allowed)', async ({ surface, allowed }) => {
     runtimeHost.current = 'browser';
     const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
@@ -1082,13 +1092,22 @@ describe('mounted managed configurator', () => {
     const homeId = `srv_home_makes_${surface}_${allowed}`;
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://home-makes-${surface}-${allowed}.example.test`,
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    if (surface === 'flow') {
+      // A Home that serves its own guest build: only a computer could install it, and the person has none.
+      const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+      const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId },
+        guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } } });
+      harness.answer(serverId, '/v1/features', { body: features });
+      harness.answer(serverId, '/v1/features/authenticated', { body: features });
+    }
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
     await publishPresetEditorDeclaration(serverId, manifest);
     const provider = { pluginId: manifest.id, localId: 'agent37' };
     const account = { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accountId: 'work' };
     const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
     const saved = { id: 'home-makes', homeId, revision: 3, name: 'Cloud box', owner: { kind: 'account' as const, accountId: 'owner' },
-      launch: { provider, schemaVersion: 1, name: 'Cloud box', choices: { kind: 'default', size: '2-4', region: 'us' },
+      // Saved under another name: a machine from a preset takes the preset's own.
+      launch: { provider, schemaVersion: 1, name: 'Agent37', choices: { kind: 'default', size: '2-4', region: 'us' },
         credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } };
     const { QualifiedConnectedAccountListResponseV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
     harness.answer(serverId, '/v4/connect/qualified/accounts', { body: QualifiedConnectedAccountListResponseV4Schema.parse({ service: account.service, accounts: [{
@@ -1116,16 +1135,34 @@ describe('mounted managed configurator', () => {
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
     const onUse = vi.fn();
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(provider)} presetId={saved.id} {...(surface === 'use' ? { onUse } : {})} />);
-    const primary = `managed-config.${surface}`;
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { ModalChromeHost } = await import('@/dev/testkit/harness/modalChromeHost');
+    const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+    const preset = createPlainManagedMachinePresetFixture({ ...saved, ...(allowed ? { hostedProviderSecretRef: pin } : {}) }).opened;
+    const { hasOpenedManagedMachinePresetCreationV1 } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('Expected a preset that creates a machine');
+    let heading: unknown;
+    const screen = await renderScreen(surface === 'flow'
+      ? <ModalChromeHost onChrome={chrome => { if (chrome?.kind === 'card') heading = chrome.title; }}>
+        {setChrome => <ManagedOneOffMachineFlow serverId={serverId} accountId="owner" preset={preset} onUse={onUse}
+          startsSession={false} setChrome={setChrome} onClose={() => {}} />}
+      </ModalChromeHost>
+      : <ManagedMachineConfigurationView serverId={serverId}
+        provisioner={buildQualifiedPluginContributionKey(provider)} presetId={saved.id} {...(surface === 'use' ? { onUse } : {})} />);
+    const primary = `managed-config.${surface === 'create' ? 'create' : 'use'}`;
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId(primary)?.props.disabled, screen.getTextContent()).toBe(false));
       expect(screen.getTextContent()).toContain('Cloud box');
+      expect(screen.findByTestId('managed-config.flow.needs-machine')).toBeNull();
+      if (surface === 'flow') {
+        // The sheet's own head names the preset; the step doesn't repeat a page header under it.
+        expect(heading).toBe('Cloud box');
+        expect(screen.tree.findAllByType(PageHeader)).toHaveLength(0);
+      }
       // The same button gives the missing permission and goes on, so nothing else has to be found or pressed.
       expect(screen.getTextContent().includes(t('machinePresets.cloudRuns'))).toBe(!allowed);
       await screen.pressByTestIdAsync(primary);
-      if (surface === 'use') {
+      if (surface !== 'create') {
         await waitForHomeGovernance(() => expect(onUse, screen.getTextContent()).toHaveBeenCalledOnce());
         expect(onUse.mock.lastCall?.[0]).toMatchObject({ selection: { kind: 'preset', id: saved.id, revision: allowed ? 3 : 4 },
           presetOrigin: { homeCreates: true } });
@@ -3902,8 +3939,8 @@ describe('mounted managed configurator', () => {
     await act(async () => chrome.footer.props.primary.onPress());
     await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
     expect(acquiredIdentity()).toMatchObject({ selection: { kind: 'preset', homeId: 'srv_add_server', id: 'hardened', revision: 3 } });
-    // The Machine gets the provider's default name, as a one-off Create does, never the preset's.
-    expect(acquiredIdentity()).toMatchObject({ presetContentOverride: { content: { t: 'plain', v: { launch: { name: 'Virtual machine' } } } } });
+    // The Machine is called what its preset is called; only a one-off takes the provider's name.
+    expect(acquiredIdentity()).toMatchObject({ presetContentOverride: { content: { t: 'plain', v: { launch: { name: 'Hardened server' } } } } });
     expect(acquiredIdentity()).not.toHaveProperty('selection.name');
     expect(review.getTextContent()).not.toContain('web-2');
     // The script the person approves is shown by its lines.

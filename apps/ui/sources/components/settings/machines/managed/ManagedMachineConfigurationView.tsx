@@ -364,13 +364,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const accountHostPending = needsAccountHost && accountHost === null;
     const accountHostUnreadable = needsAccountHost && accountHost === 'unavailable';
     const requiresControllerSelection = hostAvailability?.requiresController === true;
-    const needsApp = hostAvailability?.available === false && !hostAvailability.requiresController;
-    // The Home creates from the person's own preset, so a device that can't reach the provider sends what the preset
-    // saved. The Home may still miss its permission to use that account: the start asks for it here.
+    // Nothing here can create it: this device can't, and no computer is chosen that could.
+    const cannotCreateHere = hostAvailability?.available === false;
+    const needsApp = cannotCreateHere && !hostAvailability.requiresController;
+    // The Home creates from the person's own preset, so a device that can't create it sends what the preset saved.
+    // The Home may still miss its permission to use that account: the start asks for it here.
     const homeCreates = !!creationPreset && managedMachinePresetOrigin(creationPreset).homeCreates === true;
-    const cloudRunsStartAccount = needsApp && !props.presetOnly && creationPreset && !homeCreates && isHomeManagedPreset(creationPreset)
+    const cloudRunsStartAccount = cannotCreateHere && !props.presetOnly && creationPreset && !homeCreates && isHomeManagedPreset(creationPreset)
         ? readHomeRunnableProviderAccount(creationPreset.launch.provider, creationPreset.launch.credentials, creationPreset.contentEncryptionMode) : null;
-    const reviewsSavedPreset = delegatedPreset || needsApp && !props.presetOnly && (homeCreates || cloudRunsStartAccount !== null);
+    const reviewsSavedPreset = delegatedPreset || cannotCreateHere && !props.presetOnly && (homeCreates || cloudRunsStartAccount !== null);
     const pageChip = accountAcquire || pooledDraft || props.presetOnly ? null : scope.chip;
     // A retained catalog remains readable while the selected controller answers, but cannot admit credential-bearing work.
     const catalogCurrent = catalog.current;
@@ -612,7 +614,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const seed = handOff?.draft.creation ?? preset;
         const initial = createManagedConfiguratorDraft({ provisioner, controller: seed.controllerPoolId ? undefined : catalogController ?? seed.controller,
             controllerPoolId: seed.controllerPoolId,
-            name: handOff ? handOff.draft.name : props.presetOnly ? preset.name : title,
+            name: handOff ? handOff.draft.name : preset.name,
             enrollmentIdentity: props.initialEnrollmentIdentity,
             credentials: delegatedPreset && !props.presetOnly ? undefined : seed.launch.credentials, setup: handOff ? continuationSeed : preset.setup,
             preparation: handOff?.draft.preparation ?? preset.preparation,
@@ -1151,6 +1153,11 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // A preset describes every machine made from it, not one about to exist.
     const receiptCaption = props.presetOnly ? t('machinePresets.receiptCaption') : undefined;
     const draftCost = resolveManagedConfigurationCost({ billing: billing ?? presentation.billing, provider: title });
+    // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
+    const flowPrimaryLabel = !managedFlowIsForSession(props)
+        // From Settings there is no Session to start in: Start names the machine (REREVIEW-E-1208 #5).
+        ? t('managedOneOff.startPrimaryMachine', { kind: presentation.kindTitle ?? '' })
+        : presentation.kindTitle ? t('managedOneOff.startPrimary', { provider: title, kind: presentation.kindTitle }) : t('managedOneOff.startPrimaryOn', { provider: title });
     const receipt: ManagedReceiptModel = {
         ...(receiptFacts ? buildManagedConfigurationReceipt({ caption: receiptCaption, launch: receiptFacts.launch, reviewedFacts: receiptFacts, providerTitle: title, controllerName: delegatedPreset || pooledDraft ? controllerName : knownControllerName, homeName, mark: receiptMark, localized,
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
@@ -1208,14 +1215,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             // A refused read sent nothing; only a refused Start leaves a message unsent.
             ...(props.startsSession && flowFailure.during !== 'read' ? { footnote: t('managedOneOff.messageNotSent') } : {}) }
         : { label: reviewsSetup ? t('managedMachines.receipt.reviewAndCreate')
-            // A flow step's one primary names the result (lab o-2 "Start in Vercel sandbox").
-            : props.flowHeading && !props.presetOnly ? !managedFlowIsForSession(props)
-                // From Settings there is no Session to start in: Start names the machine (REREVIEW-E-1208 #5).
-                ? t('managedOneOff.startPrimaryMachine', { kind: provisioner?.descriptor.kindTitle
-                    ? localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) : '' })
-                : provisioner?.descriptor.kindTitle
-                ? t('managedOneOff.startPrimary', { provider: title, kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) })
-                : t('managedOneOff.startPrimaryOn', { provider: title })
+            : props.flowHeading && !props.presetOnly ? flowPrimaryLabel
             : props.presetOnly ? t('common.save') : props.onUse && !props.createOnUse ? props.startsSession && !(canPrewarm && prewarm) ? t('managedMachines.receipt.createAndStart') : t('common.use') : provisioner?.descriptor.kindTitle
             ? t('managedMachines.receipt.createKind', { kind: localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) }) : t('managedMachines.add.create'),
             onPress: () => { if (props.presetOnly) void save(); else if (reviewsSetup) openCreationReview()
@@ -1320,7 +1320,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 value={prewarm} onValueChange={setPrewarm} disabled={!ready} />} />
     </ItemGroup> : null;
     if (reviewsSavedPreset && creationPreset && presetQuery.sameScope) {
-        const name = delegatedName ?? creationPreset.launch.name;
+        const name = delegatedName ?? creationPreset.name;
         const maySubmit = !busy && !!activeBinding?.isCurrent() && creationPreset.archivedAt === undefined && !presetQuery.state.error && !poolUnavailableAtReview;
         const submit = async (cloudRunsPin?: HostedWorkerSecretPinV1) => {
             if (!maySubmit || !activeBinding || !presetClient || !catalog.homeId) return;
@@ -1390,7 +1390,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 loading: busy || start.loading === true, testID: props.onUse && !props.createOnUse ? 'managed-config.use' : 'managed-config.create' },
         };
         return <ManagedMachineConfigurator title={title} mark={receiptMark} compact={compact} testID="managed-config" receiptIsBody
-            receipt={delegatedReceipt} summary={{ value: '', unit: '', spec: creationPreset.name }}>
+            sheetFooter={props.sheetFooter} flowStep={!!props.flowHeading} receipt={delegatedReceipt} summary={{ value: '', unit: '', spec: creationPreset.name }}>
             {prewarmControl(maySubmit)}
             {start.failure}
             {errorNotice}
@@ -1400,7 +1400,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             accountName={title} onAllowed={pin => { void submit(pin); }}>
             {step => savedReview({ label: step.label, footnote: step.help, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
         </MachinePresetCloudRunsStart>;
-        return savedReview({ label: props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
+        return savedReview({ label: props.flowHeading ? flowPrimaryLabel : props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
             // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
             footnote: poolUnavailableAtReview ? t('machinePresets.poolNoMachine') : t('machineSignIn.consequence') });
     }

@@ -107,8 +107,10 @@ export const ManagedMachineConfigurator = React.memo(
     ) : props.children;
     if (sheetReceipt && props.flowStep) {
       // A flow sheet's step: the sheet's question head is the title and its footer the primary, so the body is the
-      // step's own fields on the sheet, in the flow's rhythm, with no page header, scope row or receipt card.
-      return <View testID={props.testID} style={styles.flowBody}>{form}</View>;
+      // step's own fields on the sheet, in the flow's rhythm, with no page header, scope row or receipt card. A saved
+      // review has no fields: its facts are the body, on the sheet itself.
+      return <View testID={props.testID} style={styles.flowBody}>{form}{props.receiptIsBody
+        ? <MachineConfigurationReceipt model={sheetReceipt} surface="flat" testID={`${props.testID}.receipt`} /> : null}</View>;
     }
     if (sheetReceipt) {
       return (
