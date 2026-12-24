@@ -42,7 +42,7 @@ it('records all overrun usage and releases the hold without charging beyond the 
     const end = new Date(start.getTime() + 7200_000);
     await expect(inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
         endedAt: end, status: 'settled' }))).resolves.toMatchObject({ status: 'settled', settledCredits: 2000 });
-    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, none, end))).toMatchObject({ availableIncluded: 1500 });
+    expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, end))).toMatchObject({ availableIncluded: 1500 });
 });
 
 it('reserves an hour, settles measured awake time, and releases unused credit', async () => {
@@ -99,7 +99,7 @@ it('keeps an older active reservation from consuming a newer purchased lot', asy
         resourceTier: 'large_4vcpu_8gb', now: new Date('2027-01-02T00:00:00Z'), });
     await db.sandboxCreditEntry.create({ data: { key: randomUUID(), accountId: account.id,
         kind: 'purchased', bucket: 'purchased', credits: 1000, createdAt: new Date('2028-01-02T00:00:00Z') } });
-    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, none, new Date('2028-01-02T00:00:00Z'))))
+    expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, new Date('2028-01-02T00:00:00Z'))))
         .toMatchObject({ availablePurchased: 1000 });
     await db.hostedSandboxLease.updateMany({ where: { accountId: account.id }, data: { status: 'hibernated' } });
 });
@@ -141,7 +141,7 @@ it.each([true, false])('records failed-start gross spend only with an allocated 
     expect(failed).toMatchObject({ status: 'failed', startedAt: null, endedAt, settledCredits: 0 });
     const entries = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { createdAt: 'asc' } });
     expect(entries.filter(entry => entry.kind === 'adjustment')).toEqual([]);
-    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, none, endedAt)))
+    expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, endedAt)))
         .toEqual({ availableIncluded: 500, availablePurchased: 500 });
     expect(entries.filter(entry => entry.kind === 'provider_spend').map(({ key, bucket, credits, createdAt }) =>
         ({ key, bucket, credits, createdAt }))).toEqual(allocated ? [
@@ -174,7 +174,7 @@ it('preserves hibernation and writes no provider spend for a failed wake', async
         settledCredits: 500, providerResourceId: 'hibernated', startedAt: null });
     expect(await db.sandboxCreditEntry.findMany({ where: { accountId: account.id }, orderBy: { key: 'asc' } }))
         .toEqual(priorEntries);
-    expect(await inTx(tx => readSandboxWalletInTx(tx, account.id, none, endedAt)))
+    expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, none, endedAt)))
         .toEqual({ availableIncluded: 1500, availablePurchased: 0 });
 });
 

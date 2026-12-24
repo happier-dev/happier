@@ -81,7 +81,7 @@ async function assertOneMoreForPersonInTx(tx: Tx, accountId: string, env: NodeJS
 
 /** The person's own side of the same admission: their hours, and how many they may have on at once. */
 export async function reserveHomeComputerInTx(tx: Tx, input: Readonly<{
-    accountId: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date;
+    accountId: string; teamId?: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date;
 }>) {
     const env = await readHomeEffectiveEnv({ tx });
     await assertOneMoreForPersonInTx(tx, input.accountId, env);

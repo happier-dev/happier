@@ -43,3 +43,19 @@ export const HomeComputeAccessV1Schema = lazyDefinition(() => z.strictObject({
   standardHoursPerPersonPerMonth: z.optional(count()),
 }));
 export type HomeComputeAccessV1 = Readonly<z.infer<typeof HomeComputeAccessV1Schema>>;
+
+export const CLOUD_COMPUTER_OFFER_PATH_V1 = '/v1/machines/managed/cloud-computers';
+const millicredits = () => z.nullable(z.int().check(z.nonnegative()));
+/** The cloud computers this Home provides, and what a person has to pay for one; no sources when there are none. The start decides, also whether their Account can have one. */
+export const CloudComputerOfferV1Schema = lazyDefinition(() => z.strictObject({
+  sizes: z.array(HomeComputeSizeV1Schema),
+  /** What can pay for one. Each has its own hours; those of one never stand in for another's. */
+  sources: z.array(z.strictObject({
+    /** Without a Team, the person's own hours. */
+    team: z.optional(z.strictObject({ id: z.string(), name: z.string() })),
+    /** This month's standard hours in thousandths; null where they are not counted. */
+    includedMillicredits: millicredits(),
+    availableMillicredits: millicredits(),
+  })),
+}));
+export type CloudComputerOfferV1 = Readonly<z.infer<typeof CloudComputerOfferV1Schema>>;

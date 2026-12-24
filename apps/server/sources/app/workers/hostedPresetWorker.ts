@@ -570,6 +570,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 ? (async () => {
                     const leases = new Map<string, {
                         managedMachineId: string;
+                        teamId: string | null;
                         status: string;
                         expiresAt: Date;
                         hibernatedAt: Date | null;
@@ -578,7 +579,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     for (const chunk of portableQueryChunks({ values: leaseLookupIds, bindingsPerValue: 1 })) {
                         const rows = await db.hostedSandboxLease.findMany({
                             where: { managedMachineId: { in: [...chunk] } },
-                            select: { managedMachineId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
+                            select: { managedMachineId: true, teamId: true, status: true, expiresAt: true, hibernatedAt: true, endedAt: true },
                         });
                         for (const lease of rows) leases.set(lease.managedMachineId, lease);
                     }
@@ -629,7 +630,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 // Until its first start is recorded, the Run that makes it owns its start; afterwards this sweep does.
                 const runMakesIt = hostedLifecycle === undefined && input.activeRunIds?.has(row.admittedActionRequestId) === true;
                 const lease = leaseByManagedId?.get(row.id);
-                const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
+                // The person's own plan says nothing about a computer that a Team pays for: that one ends when its next hour is refused.
+                const lapseState = isFunded && !lease?.teamId ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
                 const machine = row.enrolledMachine;
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
@@ -1617,7 +1619,6 @@ export function startHostedPresetWorker(options: Readonly<{
                         requesterAccountId: candidate.requesterAccountId,
                         presetId: candidate.presetId,
                         runId: candidate.runId,
-                        now: clockNow(),
                     });
                 // Once claimed, the computer belongs to this Run: admission below replays onto it.
                 const claim = reusable && reusable.fundingSource !== 'home_provider'
@@ -1647,7 +1648,6 @@ export function startHostedPresetWorker(options: Readonly<{
                         runId: candidate.runId,
                         managedId: reusableCandidate.managedId,
                         fundedLease: { leaseId: lease.id, fenceToken: lease.fenceToken },
-                        now: clockNow(),
                     }));
                     if (!reused) {
                         await inTx(tx => settleHostedSandboxLeaseInTx(tx, {

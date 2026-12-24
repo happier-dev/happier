@@ -1544,6 +1544,8 @@ model SandboxCreditEntry {
     key       String   @id
     accountId String
     account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// The Team whose included hours this used; none for the person's own plan.
+    teamId    String?
     kind      String
     bucket    String
     credits   Int
@@ -1557,6 +1559,8 @@ model HostedSandboxLease {
     id                      String   @id @default(cuid())
     accountId               String
     account                 Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    /// The Team whose included hours pay for it; none for the person's own plan.
+    teamId                  String?
     managedMachineId        String   @unique
     provider                String
     resourceTier            String

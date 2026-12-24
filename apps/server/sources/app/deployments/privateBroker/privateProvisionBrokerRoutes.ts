@@ -103,7 +103,8 @@ async function openFundedEscrow(input: Readonly<{
         || material.scope.automationId !== arm.automationId || material.scope.templateVersion !== arm.templateVersion
         || material.scope.armingGrantId !== arm.armId || material.scope.presetId !== arm.presetId
         || preset.homeId !== arm.homeId || preset.id !== arm.presetId
-        || preset.content.funding?.kind !== 'home' || fundingGrant.providerId !== 'e2b'
+        // A grant pays with the person's own hours, so it never stands in for a Team.
+        || preset.content.funding?.kind !== 'home' || preset.content.funding.teamId !== undefined || fundingGrant.providerId !== 'e2b'
         || preset.content.launch?.provider.pluginId !== arm.provider.pluginId
         || preset.content.launch?.provider.localId !== arm.provider.localId
         || !preset.content.launch || digestPrivateProvisionBrokerLaunchV1(preset.content.launch) !== arm.launchDigest

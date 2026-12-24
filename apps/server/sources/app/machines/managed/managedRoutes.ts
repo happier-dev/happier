@@ -56,6 +56,7 @@ import { ManagedRestrictedEnrollmentActionV1Schema, ManagedPairingApprovalAction
 import { MachineInstallationPairingCandidateV1Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { auth } from '@/app/auth/auth';
 import { SandboxCreditError } from '@/app/sandboxes/sandboxLedger';
+import { registerCloudComputerOfferRoute } from '@/app/sandboxes/cloudComputerOffer';
 import { hasFullControllerInTx } from '@/app/automations/automationArmingGrant';
 import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure } from '@/app/api/routes/auth/completeTerminalAuthRequest';
 import { resolveTerminalAuthRequestPolicyFromEnv, terminalAuthRequestExpiresAt } from '@/app/api/routes/auth/terminalAuthRequestPolicy';
@@ -340,6 +341,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         reply.type('application/x-ndjson');
         return streamHostedManagedSsh(reply, admitted, body.correlation, channel);
     }));
+    registerCloudComputerOfferRoute(app);
     app.get(MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, { preHandler: app.authenticate,
         schema: { response: { 200: ManagedMachineSignInOccurrencesV1Schema } } },
         async (request, reply) => reply.send(await listPendingManagedMachineSignInOccurrences(request.userId)));

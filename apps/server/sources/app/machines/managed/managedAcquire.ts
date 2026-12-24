@@ -458,7 +458,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     retention, wakeOnAcceptedMessage,
                 } });
                 if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
-                    provider: homeProvider.id, size: homeProvided!.size, now: new Date() });
+                    provider: homeProvider.id, size: homeProvided!.size, now: new Date(),
+                    ...(homeProvided!.teamId ? { teamId: homeProvided!.teamId } : {}) });
                 if (escrowCopy) {
                     const copyDataKey = decodeBase64(escrowCopy.copyDataKey);
                     try {

@@ -4,6 +4,8 @@ import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '../sessions/organizati
 const GB = 1_000_000_000;
 const MB = 1_000_000;
 const CLOUD_PRO_PLAN_ID = 'pro';
+/** Standard hours of cloud computers. A preview: the number may change, and says so wherever a person sees it. */
+const CLOUD_COMPUTER_HOURS_PER_MONTH = 30;
 const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
 export const HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT = 5;
 
@@ -39,6 +41,7 @@ export const HAPPIER_CLOUD_FREE_LIMITS_V1: Readonly<AccountLimitsV1> = Object.fr
   automationConcurrentRuns: 3,
   includedManagedServers: 0,
   includedServerMonitors: 0,
+  cloudComputerHoursPerMonth: 0,
   voiceMinutesPerMonth: 0,
   voiceConcurrentSessions: 0,
   hostedAnalyticsEventsPerMonth: 0,
@@ -72,6 +75,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         automationConcurrentRuns: 10,
         includedManagedServers: 0,
         includedServerMonitors: 5,
+        cloudComputerHoursPerMonth: 0,
         voiceMinutesPerMonth: 20,
         voiceConcurrentSessions: 1,
         hostedAnalyticsEventsPerMonth: 0,
@@ -97,6 +101,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         automationConcurrentRuns: 25,
         includedManagedServers: 3,
         includedServerMonitors: 25,
+        cloudComputerHoursPerMonth: CLOUD_COMPUTER_HOURS_PER_MONTH,
         voiceMinutesPerMonth: 60,
         voiceConcurrentSessions: 1,
         hostedAnalyticsEventsPerMonth: 250_000,
@@ -152,6 +157,8 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     hostedIngressEventsPerSeatPerMonth: 10_000,
     includedManagedServers: 3,
     voiceMinutesPerMemberPerMonth: 60,
+    /** Beside the hours of a member's own plan, for each Team they have a seat in. */
+    cloudComputerHoursPerMemberPerMonth: CLOUD_COMPUTER_HOURS_PER_MONTH,
     hostedAnalyticsEventsPerMonthPooled: CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH,
     hostedAnalyticsRetentionDays: 90,
   }),
@@ -209,4 +216,5 @@ export const CLOUD_TEAM_MEMBER_LIMITS = Object.freeze({
   hostedIngressEventsPerMonth: cloudTeam.hostedIngressEventsPerSeatPerMonth,
   includedManagedServers: cloudTeam.includedManagedServers,
   voiceMinutesPerMonth: cloudTeam.voiceMinutesPerMemberPerMonth,
+  cloudComputerHoursPerMonth: cloudTeam.cloudComputerHoursPerMemberPerMonth,
 } satisfies Partial<AccountLimitsV1>);

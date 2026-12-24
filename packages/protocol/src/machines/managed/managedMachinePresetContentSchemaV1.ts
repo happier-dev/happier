@@ -126,8 +126,8 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     /** Hosted funding is explicit; a provider capability never chooses who pays. */
     funding: z.optional(z.discriminatedUnion('kind', [
       z.strictObject({ kind: z.literal('customerProviderAccount') }),
-      /** The Home provides it: its own providers, in the order its operator set. */
-      z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema }),
+      /** The Home provides it: its own providers, in the order its operator set. A Team's hours pay for it, or without one the person's own. */
+      z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema, teamId: z.optional(id()) }),
     ])),
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */

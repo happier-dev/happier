@@ -237,7 +237,6 @@ describe("W79 Server session create & cloud sandbox birth/reuse SQL cost contrac
                 presetId,
                 runId: `run-${randomUUID()}`,
                 fundedLease: { leaseId: lease.id, fenceToken: lease.fenceToken },
-                now,
             }));
             expect(claimed).not.toBeNull();
             expect(claimed?.managedId).toBe(targetManagedId);

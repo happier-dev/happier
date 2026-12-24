@@ -884,7 +884,7 @@ it('gives a Run started by hand the preset\'s own free computer, and shares the 
         await finish(running.id);
         await worker.stop();
 
-        // Paid by credits: its own archived computer can't be woken by hand, and an ended plan says so.
+        // Paid by credits: its own archived computer can't be woken by hand.
         const { launch } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: preset.presetId } });
         const paid = JSON.parse(JSON.stringify(launch));
         delete paid.content.v.hostedProviderSecretRef;
@@ -892,8 +892,6 @@ it('gives a Run started by hand the preset\'s own free computer, and shares the 
         await db.managedMachinePreset.update({ where: { id: preset.presetId }, data: { launch: paid, simultaneousMaximum: 2 } });
         await db.managedMachine.updateMany({ where: { presetId: preset.presetId }, data: { desired: 'stop', desiredWhen: 'now', bootstrapCredentialRef: Prisma.DbNull } });
         expect(await byHand()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
-        await db.account.update({ where: { id: preset.account.id }, data: { plan: 'pro', planSource: 'polar', planEndsAt: new Date(Date.now() - 60_000), planRenews: false } });
-        expect(await byHand()).toMatchObject({ status: 409, body: { code: 'plan_lapsed' } });
         expect(await computers()).toHaveLength(2);
     } finally { vi.unstubAllEnvs(); await worker.stop(); await ssh.close(); }
 }, 120_000);

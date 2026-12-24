@@ -40,8 +40,7 @@ import {
 } from '@/app/machines/machineMutations';
 import { ManagedMachinePresetStoredContentV1Schema, openManagedMachinePresetRecipientProjectionWithDataKeyV1, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
-import { readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
-import { sandboxCredentialSource, SandboxCreditError, type SandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
+import { sandboxCredentialSource, type SandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
@@ -1035,18 +1034,13 @@ export type HostedReusableMachineCandidate = Readonly<{
     launch?: ManagedMachinePresetContentV1['launch'];
 }>;
 
-/**
- * Single canonical candidate selector shared by pure read lookup and atomic
- * claim. Evaluates plan lapse once (when `checkPlanLapse` is true).
- */
+/** Single canonical candidate selector shared by pure read lookup and atomic claim. Whether hours are left is decided when they are reserved. */
 async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<{
     homeId: string;
     requesterAccountId: string;
     presetId: string;
     runId: string;
     managedId?: string;
-    checkPlanLapse: boolean;
-    now?: Date;
 }>) {
     if (await readCurrentServerIdentityId(process.env, tx) !== input.homeId) return null;
     const existingForRun = await tx.managedMachine.findUnique({
@@ -1068,10 +1062,6 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         ? ManagedMachinePresetStoredContentV1Schema.parse(selected.presetContent.content) : undefined;
     const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
     const fundingSource = sandboxCredentialSource(hostedPresetFacts?.funding);
-    if (fundingSource === 'home_provider' && input.checkPlanLapse) {
-        const lapse = await readAccountPlanLapseStateInTx(tx, input.requesterAccountId, process.env, input.now ?? new Date());
-        if (lapse.lapsed) throw new SandboxCreditError('plan_lapsed');
-    }
     const account = await tx.account.findUnique({ where: { id: input.requesterAccountId }, select: { status: true } });
     if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
 
@@ -1149,20 +1139,15 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
 /**
  * Pure read lookup for a stopped or idle hosted `ManagedMachine` eligible
  * for reuse on the same `(homeId, requesterAccountId, presetId)` and current
- * preset revision. For Home-provided presets, enforces active non-lapsed
- * entitlement once before returning a candidate for billed lease re-wake.
+ * preset revision.
  */
 export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input: Readonly<{
     homeId: string;
     requesterAccountId: string;
     presetId: string;
     runId: string;
-    now?: Date;
 }>): Promise<HostedReusableMachineCandidate | null> {
-    const selection = await selectReusableHostedPresetCandidatesInTx(tx, {
-        ...input,
-        checkPlanLapse: true,
-    });
+    const selection = await selectReusableHostedPresetCandidatesInTx(tx, input);
     const candidate = selection?.eligible[0];
     if (!selection || !candidate || !candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) {
         return null;
@@ -1197,18 +1182,13 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     selection?: HostedReusableMachineCandidate['selection'];
     /** A person asks for it instead of a scheduled Run: their request, which the Home keeps like that of a computer it makes for them. */
     press?: Prisma.JsonObject;
-    now?: Date;
 }>): Promise<Readonly<{
     managedId: string;
     enrolledMachineId: string;
     installationId: string;
     previousAdmittedActionRequestId: string;
 }> | null> {
-    const selection = input.selection ?? await selectReusableHostedPresetCandidatesInTx(tx, {
-        ...input,
-        // When `fundedLease` is supplied, `reserveHostedSandboxLease` already enforced active non-lapsed entitlement.
-        checkPlanLapse: !input.fundedLease,
-    });
+    const selection = input.selection ?? await selectReusableHostedPresetCandidatesInTx(tx, input);
     if (!selection || selection.eligible.length === 0) return null;
     let verifiedLeaseManagedMachineId: string | null = null;
     if (selection.fundingSource === 'home_provider') {

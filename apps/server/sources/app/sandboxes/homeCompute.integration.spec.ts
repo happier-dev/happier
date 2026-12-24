@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1, type HomeComputeProviderV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
@@ -29,7 +29,7 @@ const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
 const entry = (id: string, more: Partial<HomeComputeProviderV1> = {}): HomeComputeProviderV1 => ({ id, provider, state: 'active', ...more });
 
 /** What the operator set, and a person with no provider account who presses for a computer. Only the provider's web address is a stand-in. */
-async function openHome(entries: readonly HomeComputeProviderV1[], access?: object, content: object = {}) {
+async function openHome(entries: readonly HomeComputeProviderV1[], access?: object, content: object = {}, fundedBy?: { teamId: string }) {
     const configure = (next: readonly HomeComputeProviderV1[]) => { process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(next); };
     configure(entries);
     process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(entries.map(({ id }) => [id, `key-of-${id}`])));
@@ -48,7 +48,7 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
     const presetId = randomUUID();
     const saved = await post('/v1/machines/presets/create', { homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
         contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60 * 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true,
-        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small' }, ...content } }, recipients: [] });
+        content: { t: 'plain', v: { v: 1, name: 'Cloud computer', funding: { kind: 'home', size: 'small', ...fundedBy }, ...content } }, recipients: [] });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const web = createE2bWeb(homeId);
@@ -76,7 +76,14 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
         emitHostedPresetWake({ kind: 'machine', machineId: (await row(managedId)).enrolledMachineId! });
         await worker.settled();
     };
-    return { account, configure, web, clock, press, post, row, lease, signedIn, power, control, look, errors };
+    const offer = async () => {
+        let answer: unknown;
+        await withAuthenticatedTestApp(machinesRoutes, async app => {
+            answer = (await app.inject({ method: 'GET', url: CLOUD_COMPUTER_OFFER_PATH_V1, headers: { authorization: `Bearer ${token}` } })).json();
+        }, { authentication: 'real' });
+        return answer;
+    };
+    return { offer, account, configure, web, clock, press, post, row, lease, signedIn, power, control, look, errors };
 }
 
 it('makes a computer with the first provider in the operator\'s order for a person without a provider account', async () => {
@@ -263,4 +270,75 @@ it('says no to an encrypted Account, for which nobody would finish the computer'
     expect(await press()).toMatchObject({ status: 409, body: { code: 'acquisition_disabled' } });
     expect(await db.managedMachine.count()).toBe(0);
     expect(web.calls).toEqual([]);
+}, 60_000);
+
+it('keeps the hours of a person\'s own plan and of each of their Teams apart', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const [paying, other] = await Promise.all(['Paying', 'Other'].map(name => db.team.create({ data: { name, paidSeats: 2 } })));
+    const { account, press, signedIn, lease, offer, clock, look, row, web } = await openHome([entry('first')], undefined, {}, { teamId: paying!.id });
+    await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin' } });
+    for (const team of [paying!, other!]) await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+    const full = { includedMillicredits: 30_000, availableMillicredits: 30_000 };
+    const named = ({ id, name }: { id: string; name: string }) => ({ team: { id, name } });
+    const byTeam = (sources: { team?: { id: string } }[]) => sources.toSorted((left, right) => (left.team?.id ?? '').localeCompare(right.team?.id ?? ''));
+    expect(await offer()).toEqual({ sizes: expect.arrayContaining(['small']), sources: byTeam([full, { ...full, ...named(paying!) }, { ...full, ...named(other!) }]) });
+
+    const { body: { machine: { id } } } = await press();
+    await signedIn(id);
+    expect(await lease(id)).toMatchObject({ teamId: paying!.id, reservedCredits: 500 });
+    expect(await offer()).toMatchObject({ sources: byTeam([full, { ...named(paying!), availableMillicredits: 29_500 }, { ...full, ...named(other!) }]) });
+
+    // Whoever leaves the Team keeps what is paid for already; then the computer stops, and their other hours stay untouched.
+    await db.teamMembership.deleteMany({ where: { teamId: paying!.id, accountId: account.id } });
+    await db.machine.update({ where: { id: (await row(id)).enrolledMachineId! }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy' } });
+    clock.ahead = 65 * 60_000;
+    await look(id);
+    await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+    expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+    expect(await offer()).toMatchObject({ sources: byTeam([full, { ...full, ...named(other!) }]) });
+    expect(await db.sandboxCreditEntry.count({ where: { accountId: account.id, teamId: null, kind: 'adjustment' } })).toBe(0);
+    expect(await press()).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+}, 90_000);
+
+it('keeps a computer that a Team pays for whatever becomes of the person\'s own plan', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const team = await db.team.create({ data: { name: 'Paying', paidSeats: 2 } });
+    const { account, press, signedIn, lease, offer, clock, look, row, web, errors } = await openHome([entry('first')], undefined, {}, { teamId: team.id });
+    await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin', planVoiceBillingBlocked: true } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+    expect(await offer()).toMatchObject({ sources: [{ team: { id: team.id }, availableMillicredits: 30_000 }] });
+
+    const pressed = await press();
+    expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
+    const { id } = pressed.body.machine;
+    await signedIn(id);
+    await look(id);
+    expect(await lease(id), errors()).toMatchObject({ status: 'running', teamId: team.id });
+
+    // Without a plan of their own any more they leave the Team: the hour it paid for still counts, then the computer stops.
+    await db.account.update({ where: { id: account.id }, data: { planVoiceBillingBlocked: false, planEndsAt: new Date(Date.now() - 1000) } });
+    await db.teamMembership.deleteMany({ where: { accountId: account.id } });
+    await look(id);
+    expect(await lease(id), errors()).toMatchObject({ status: 'running' });
+    await db.machine.update({ where: { id: (await row(id)).enrolledMachineId! }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy' } });
+    clock.ahead = 65 * 60_000;
+    await look(id);
+    await vi.waitFor(async () => { expect(await lease(id), errors()).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+    expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['paused']);
+}, 90_000);
+
+it('gives no hours of a Team whose payment failed, although its paid month still runs', async () => {
+    process.env.HAPPIER_PLANS__CONFIG = 'cloud';
+    const team = await db.team.create({ data: { name: 'Unpaid', paidSeats: 2, planVoiceBillingBlocked: true, planEndsAt: new Date(Date.now() + 10 * 24 * 60 * 60_000) } });
+    const { account, press, offer, web } = await openHome([entry('first')], undefined, {}, { teamId: team.id });
+    await db.account.update({ where: { id: account.id }, data: { plan: 'pro', planSource: 'admin' } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'member' } });
+    expect(await offer()).toMatchObject({ sources: [{ availableMillicredits: 30_000 }] });
+    expect(await press()).toMatchObject({ status: 409, body: { code: 'insufficient_credits' } });
+    expect(web.state.created).toBe(0);
+}, 60_000);
+
+it('offers no computer while no provider can make one', async () => {
+    const { offer } = await openHome([entry('first', { state: 'paused' })]);
+    expect(await offer()).toEqual({ sizes: [], sources: [] });
 }, 60_000);

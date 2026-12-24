@@ -31,7 +31,7 @@ import { readPendingAlwaysOnAddOnChangesInTx } from './alwaysOnAddOnChange';
 import { formatUtcUsagePeriod, formatUtcUsageWindow, MAX_HOSTED_USAGE_BUCKET_UNITS, readHostedUsageEffectiveLimitInTx,
     readHostedUsageGrantAmountsInTx, reserveHostedUsageBucketInTx, type HostedUsageBucketMetric } from './hostedUsageBucket';
 import { readAlwaysOnMonthlyOffer } from './plansConfig';
-import { SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, SEATED_TEAM_ROLE_WHERE } from '@/app/teams/memberships/effectiveMembership';
 import { countTeamRegisteredMachinesInTx, paidTeamGraceCutoff, readAccountEntitlementSqlRowsInTx,
     winningTeamAccountIdsSql } from './accountEntitlementSql';
 import { acquireTeamMutationLockInTx } from '@/app/teams/actorContext';
@@ -618,6 +618,30 @@ export async function readHostedAccountLimitsInTx(
     const capacity = options.includeAlwaysOn && table.config?.alwaysOn
         ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null;
     return resolveHostedAccountLimits(table, entitlement, capacity);
+}
+
+export type CloudComputerSource = Readonly<{ team: Readonly<{ id: string; name: string }> | null; allowance: ResolvedAllowance }>;
+
+/**
+ * Where a person's hours of cloud computers come from, on a Home with plans: their own plan, and each Team they have a paid seat in.
+ * Nobody wins here as for other limits, so the hours of one never stand in for another's.
+ */
+export async function readCloudComputerSourcesInTx(tx: Tx, accountId: string, table: ResolvedLimitTable, now: Date): Promise<CloudComputerSource[]> {
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: { plan: true, planSource: true, planEndsAt: true, planVoiceBillingBlocked: true } });
+    if (!account) return [];
+    const hours = (limits: AccountLimitsV1) => resolveAccountAllowances(limits, { selfHosted: false }).cloudComputerHoursPerMonth;
+    // A failed payment ends the hours at once, not only with the month that was paid.
+    const own = account.planVoiceBillingBlocked || account.plan !== null && !table.plans.has(account.plan) ? { kind: 'disabled' as const }
+        : hours(resolveAccountPlan({ account, table, now }).limits);
+    const seats = await tx.teamMembership.findMany({
+        where: { accountId, ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, ...SEATED_TEAM_ROLE_WHERE, team: { ...paidTeamWhere(now), planVoiceBillingBlocked: false } },
+        select: { team: { select: { id: true, name: true, planEndsAt: true } } }, orderBy: { teamId: 'asc' },
+    });
+    return [{ team: null, allowance: own }, ...seats.flatMap(({ team: { planEndsAt, ...team } }) => {
+        const resolved = resolveTeamPlanLimits(table, planEndsAt, now);
+        const allowance = resolved && hours(resolved.limits);
+        return allowance && allowance.kind !== 'disabled' ? [{ team, allowance }] : [];
+    })];
 }
 
 export type ResolvedTeamLimits = Readonly<{

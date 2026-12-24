@@ -128,7 +128,7 @@ describe('W75 Server session & cloud sandbox birth SQL cost contracts (SQLite)',
         }
         // Single batched createMany for measured spend + included debit + purchased debit.
         expect(entryInserts).toHaveLength(1);
-        const wallet = await inTx((tx) => readSandboxWalletInTx(tx, account.id, { kind: 'disabled' }, end));
+        const wallet = await inTx((tx) => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, { kind: 'disabled' }, end));
         expect(wallet).toEqual({ availableIncluded: 0, availablePurchased: 1400 });
     });
 
