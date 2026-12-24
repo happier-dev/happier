@@ -627,6 +627,8 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
         let recoverySignal: AbortSignal | undefined;
         let deleted = false;
         let sandboxState: 'running' | 'paused' = 'running';
+        let createdForSeconds: number | undefined;
+        const renewedForSeconds: number[] = [];
         let refuseResume = false;
         let refusePower: 401 | 404 | undefined;
         let loseResumeAnswer = false;
@@ -658,7 +660,9 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 && init?.method === 'POST') {
                 acquireRequests++;
                 expect(new Headers(init.headers).get('x-api-key')).toBe(secret);
-                expect(JSON.parse(new TextDecoder().decode(init.body as Uint8Array)).templateID).toBe('base');
+                const create = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                expect(create.templateID).toBe('base');
+                createdForSeconds = create.timeout;
                 if (scenario === 'provider-refused') return new Response(null, { status: 403 });
                 return Response.json({ sandboxID: 'sandbox-1' });
             }
@@ -677,6 +681,10 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             if (location.pathname === '/sandboxes/sandbox-1/pause') {
                 await duringPause?.();
                 sandboxState = 'paused';
+                return new Response(null, { status: 204 });
+            }
+            if (location.pathname === '/sandboxes/sandbox-1/timeout') {
+                renewedForSeconds.push(JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)).timeout);
                 return new Response(null, { status: 204 });
             }
             if (location.pathname === '/v2/sandboxes/sandbox-1/connect') {
@@ -979,6 +987,14 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
             if (!recoverSubmitted)
                 expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
             if (scenario === 'quiet-stop') {
+                // E2B pauses at its own end, also in the middle of work: setup gets an hour, and a computer at work gets more each time.
+                expect(createdForSeconds).toBe(3600);
+                await db.machine.update({ where: { id: enrolled.id }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'busy' } });
+                renewedForSeconds.length = 0;
+                const working = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
+                try { await working.settled(); } finally { await working.stop(); }
+                expect(renewedForSeconds).toEqual([3600]);
+                expect(sandboxState).toBe('running');
                 let errorsBeforeStop = onError.mock.calls.length;
                 await db.automationRun.update({ where: { id: run.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
                 await db.managedMachine.update({ where: { id: row.id }, data: { createdAt: new Date(Date.now() - 10 * 60_000) } });
@@ -989,8 +1005,6 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                         action: 'machines.managed.power.set', requestId: randomUUID(),
                         input: { homeId, managedId: row.id, intent, when: 'now', expectedRevision: current.intentRevision } } });
                     expect(isManagedHomeOwnedControlV1(admitted.machine, 'machines.managed.power.set', { intent, when: 'now' })).toBe(true);
-                    // Deleting it stays with the person's own provider account.
-                    expect(isManagedHomeOwnedControlV1(admitted.machine, 'machines.managed.delete', {})).toBe(false);
                     await worker.settled();
                     return await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
                 };
@@ -1156,8 +1170,20 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 await send();
                 expect(sandboxState).toBe('paused');
                 const restarted = startHostedPresetWorker({ redisEnabled: false, fetch: fakeE2bFetch, onError });
-                try { await restarted.settled(); } finally { await restarted.stop(); }
-                expect(sandboxState).toBe('running');
+                try {
+                    await restarted.settled();
+                    expect(sandboxState).toBe('running');
+
+                    // The person deletes it from the App; the Home removes it, with every device off.
+                    const current = await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } });
+                    const admitted = await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                        action: 'machines.managed.delete', requestId: randomUUID(), input: { homeId, managedId: row.id,
+                            intent: 'delete', when: 'now', expectedRevision: current.intentRevision, reviewedDependencies: true } } });
+                    expect.soft(isManagedHomeOwnedControlV1(admitted.machine, 'machines.managed.delete', {})).toBe(true);
+                    await restarted.settled();
+                    expect(deleted).toBe(true);
+                    expect(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({ allocation: 'confirmed-absent' });
+                } finally { await restarted.stop(); }
             }
         } finally {
             releaseRecovery.resolve();

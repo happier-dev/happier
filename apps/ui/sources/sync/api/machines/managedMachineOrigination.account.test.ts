@@ -146,9 +146,10 @@ describe('Account managed creation through the app Action executor', () => {
         expect(requests).toEqual([{ action: actionId, input, requestId }]);
     });
 
-    it.each(['delete', 'cancel'] as const)('leaves %s of a failed funded creation to Home cleanup without provider access', async control => {
-        const serverUrl = `https://account-managed-funded-${control}.test`;
-        const homeId = `srv_account_managed_funded_${control}`;
+    // Funded (`homeStop`), or made by the Home with the person's own provider key (`homePower`).
+    it.each([['delete', 'homeStop'], ['cancel', 'homeStop'], ['delete', 'homePower'], ['cancel', 'homePower']] as const)('leaves %s of a computer the Home made (%s) to Home cleanup without provider access', async (control, homeFact) => {
+        const serverUrl = `https://account-managed-${homeFact.toLowerCase()}-${control}.test`;
+        const homeId = `srv_account_managed_${homeFact}_${control}`;
         const profile = await upsertAndActivateServer({ serverUrl });
         await setServerProfileIdentityForUrl(serverUrl, homeId);
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, {
@@ -156,7 +157,7 @@ describe('Account managed creation through the app Action executor', () => {
         });
         // A Broker-funded row whose bootstrap failed: no enrollment, possible allocation, no receipt.
         const machine = { id: 'funded', homeId, custodianAccountId: 'owner', allocation: 'may-exist', creationState: 'active',
-            homeStop: true, desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            [homeFact]: true, desired: 'start', desiredWhen: 'now', intentRevision: 4,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             preset: { id: 'private-preset', revision: 1, contentEncryptionMode: 'e2ee' } };
         const presetContent = { content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64)) }, recipientEnvelope: null };

@@ -158,7 +158,7 @@ function managedHomeControlFieldsV1() {
   return {
     /** Home owns this Broker-funded row's Start, Stop, Delete and Cancel; the Account adds no native effect. */
     homeStop: z.optional(z.literal(true)),
-    /** Home starts and stops this row with the provider key its owner lets it use; the Account still deletes it. */
+    /** Home owns the Start, Stop, Delete and Cancel of this row too, with the provider key its owner lets it use. */
     homePower: z.optional(z.literal(true)),
   };
 }
@@ -326,7 +326,7 @@ export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMac
 
 /** A structural Home fact: Home performs this control itself, so the Account prepares no native effect. */
 export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
-  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true;
+  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true || machine.homePower === true;
   return (machine.homeStop === true || machine.homePower === true) && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start' || input.intent === 'suspend' || input.intent === 'resume')
     && 'when' in input && input.when === 'now';
 }
