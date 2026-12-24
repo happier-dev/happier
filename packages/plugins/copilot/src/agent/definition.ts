@@ -23,7 +23,7 @@ export const AGENT_DEFINITION = Object.freeze({
     handoff: { vendorStateTransfer: 'unsupported' },
     tools: { delivery: 'native_mcp', support: 'experimental' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' } as const,
+  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', planModeId: 'https://agentclientprotocol.com/protocol/session-modes#plan' } as const,
   sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,

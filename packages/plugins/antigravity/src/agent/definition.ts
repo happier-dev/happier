@@ -66,6 +66,6 @@ export const AGENT_DEFINITION = Object.freeze({
   // disabled Agent. These ids name settings keys only; no runtime is restored.
   enablementCompatibilityBackendIds: ['antigravity-localharness', 'antigravity-terminal'],
   // Its default/accept-edits/auto modes are approval levels owned by permissions; Plan is the one agent mode.
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', agentModeIds: ['plan'] },
+  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', agentModeIds: ['plan'], planModeId: 'plan' },
   sessionModesKind: 'acpAgentModes',
 } as const);

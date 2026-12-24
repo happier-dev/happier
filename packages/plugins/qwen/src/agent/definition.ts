@@ -22,7 +22,7 @@ export const AGENT_DEFINITION = Object.freeze({
     handoff: { vendorStateTransfer: 'unsupported' },
     tools: { delivery: 'native_mcp', support: 'experimental' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode',
+  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', planModeId: 'plan',
     // Qwen's `auto` lets a model decide which actions run without asking.
     agentModeIds: ['plan', 'auto'], modePermissionModes: { auto: 'safe-yolo' },
   } as const,

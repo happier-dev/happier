@@ -97,14 +97,17 @@ export function resolveSessionModeKind(
 ): 'plan' | null {
   if (!metadata) return null;
   const intent = readAcpSessionModeIntentFromMetadata(metadata);
-  const observed = intent === null ? readSessionModesMetadataLocal(metadata) : null;
-  const modeId = intent === null ? observed?.currentModeId : intent.modeId;
-  if (!modeId) return null;
-
+  const observed = readSessionModesMetadataLocal(metadata);
   const agentId = resolveAgentIdFromSessionMetadata(metadata);
-  if (!agentId || (observed && !areSameAgentRoutingIdentity(observed.agentId, agentId))) return null;
+  if (!agentId) return null;
   const routingId = normalizeBundledAgentRoutingId(agentId);
   const retained = readDescriptor?.(routingId);
   const descriptor = retained === undefined ? getAgentSessionModeDescriptor(routingId) : retained;
-  return descriptor?.planModeId === modeId ? 'plan' : null;
+  const planModeId = descriptor?.planModeId;
+  if (!planModeId) return null;
+  if (intent?.modeId === planModeId) return 'plan';
+  // The Agent can enter Plan by itself after a mode was chosen here. Only its later report counts, and a
+  // report that it left Plan never ends a chosen Plan.
+  return observed?.currentModeId === planModeId && areSameAgentRoutingIdentity(observed.agentId, agentId)
+    && (intent === null || observed.updatedAt > intent.updatedAt) ? 'plan' : null;
 }

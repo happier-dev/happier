@@ -36,6 +36,7 @@ describe('Devin agent definition', () => {
         semantics: 'agent-modes',
         runtimeSwitch: 'acp-setSessionMode',
         modePermissionModes: { smart: 'safe-yolo', bypass: 'yolo' },
+        planModeId: 'plan',
       },
       sessionModesKind: 'acpAgentModes',
       modelConfig: {

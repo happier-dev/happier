@@ -58,7 +58,7 @@ describe('CodeBuddy plugin', () => {
         tools: { delivery: 'native_mcp', support: 'experimental' },
         media: { acceptsImageInput: 'experimental', emitsSessionMedia: 'supported', nativeImageGeneration: 'unsupported' },
       },
-      sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' },
+      sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode', planModeId: 'plan' },
       modelConfig: { supportsSelection: true, supportsFreeform: true, acpModelConfigOptionId: 'model', acpModelSetMethod: 'config_option' },
     });
   });

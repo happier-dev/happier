@@ -30,6 +30,38 @@ describe('sessionModes', () => {
     expect(resolveSessionModeKind(unknownMode)).toBeNull();
   });
 
+  // The Plan id each Agent announces itself. Droid and Kiro only announce their modes after a sign-in, so theirs
+  // isn't known yet; the others without an id announce no Plan.
+  it('knows the Plan mode of every Agent, chosen in Happier or entered in the Agent', () => {
+    const planIds: Partial<Record<AgentId, string>> = {
+      antigravity: 'plan', claude: 'plan', codebuddy: 'plan', codex: 'plan', cursor: 'plan', devin: 'plan', gemini: 'plan',
+      grok: 'plan', kilo: 'plan', kimi: 'plan', ohMyPi: 'plan', opencode: 'plan', qwen: 'plan',
+      copilot: 'https://agentclientprotocol.com/protocol/session-modes#plan',
+    };
+    expect(Object.fromEntries(AGENT_IDS.flatMap((id) => {
+      const planModeId = getAgentSessionModeDescriptor(id).planModeId;
+      return planModeId ? [[id, planModeId]] : [];
+    }))).toEqual(planIds);
+
+    for (const [agentId, planId] of Object.entries(planIds)) {
+      const session = (choice: string | null, chosenAt: number, report: string, reportedAt: number) => resolveSessionModeKind(
+        writeAcpSessionModeIntentToMetadata({ flavor: agentId, sessionModesV2: { v: 2, agentId, updatedAt: reportedAt,
+          currentModeId: report, availableModes: [{ id: planId, name: 'Plan' }, { id: 'build', name: 'Build' }] } },
+        { modeId: choice, updatedAt: chosenAt }));
+      expect({
+        agentId,
+        chosen: session(planId, 2, 'build', 1),
+        enteredInAgentAfterBuild: session('build', 1, planId, 2),
+        enteredInAgentAfterAcceptedPlan: session(null, 1, planId, 2),
+        chosenAndLeftOnlyInAgent: session(planId, 1, 'build', 2),
+        buildChosenAfterPlan: session('build', 2, planId, 1),
+      }).toEqual({
+        agentId, chosen: 'plan', enteredInAgentAfterBuild: 'plan', enteredInAgentAfterAcceptedPlan: 'plan',
+        chosenAndLeftOnlyInAgent: 'plan', buildChosenAfterPlan: null,
+      });
+    }
+  });
+
   it('separates Antigravity agent modes from its native approval levels', () => {
     const descriptor = getAgentSessionModeDescriptor('antigravity');
     expect(descriptor).toMatchObject({ agentModeIds: ['plan'] });
@@ -38,7 +70,7 @@ describe('sessionModes', () => {
       expect(resolveSessionAgentModeId(descriptor, approvalOrClear, 'default')).toBeNull();
     }
     // Agents without the declaration keep raw native mode ids.
-    expect(resolveSessionAgentModeId(getAgentSessionModeDescriptor('codebuddy'), 'acceptEdits', 'default')).toBe('acceptEdits');
+    expect(resolveSessionAgentModeId(getAgentSessionModeDescriptor('cursor'), 'acceptEdits', 'default')).toBe('acceptEdits');
   });
 
   it('lets a mode that approves actions count only while the permission mode is at least as permissive', () => {
@@ -77,7 +109,7 @@ describe('sessionModes', () => {
       planModeId: 'plan',
     });
 
-    expect(getAgentSessionModeDescriptor('gemini')).toEqual({
+    expect(getAgentSessionModeDescriptor('auggie')).toEqual({
       source: 'none',
       semantics: 'none',
       runtimeSwitch: 'none',
@@ -96,14 +128,14 @@ describe('sessionModes', () => {
     expect(getAgentSessionModesKind('claude')).toBe('staticAgentModes');
     expect(getAgentSessionModesKind('opencode')).toBe('acpAgentModes');
     expect(getAgentSessionModesKind('codex')).toBe('acpPolicyPresets');
-    expect(getAgentSessionModesKind('gemini')).toBe('none');
+    expect(getAgentSessionModesKind('auggie')).toBe('none');
   });
 
   it('drives advanced mode runtime-switch capabilities from the shared descriptor', () => {
     expect(getAgentAdvancedModeCapabilities('claude').supportsRuntimeModeSwitch).toBe('provider-native');
     expect(getAgentAdvancedModeCapabilities('opencode').supportsRuntimeModeSwitch).toBe('acp-setSessionMode');
     expect(getAgentAdvancedModeCapabilities('codex').supportsRuntimeModeSwitch).toBe('metadata-gating');
-    expect(getAgentAdvancedModeCapabilities('gemini').supportsRuntimeModeSwitch).toBe('none');
+    expect(getAgentAdvancedModeCapabilities('auggie').supportsRuntimeModeSwitch).toBe('none');
   });
 
   it('keeps the shared session-mode artifacts canonical-only while serving compat lookups explicitly', () => {
