@@ -12,8 +12,6 @@ import type { StoredCredentials } from '@/persistence';
 import { encodeBase64 } from '@/api/encryption';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
-import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
-import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
 import { resolveCurrentExternalSessionAgentIdentity } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 import { resolveVendorResumeIdForExistingSession } from '@/daemon/spawn/resolveVendorResumeIdForExistingSession';
 import {
@@ -21,16 +19,13 @@ import {
   openSessionEncryptionContextFromCredentials,
   readSessionRowsPredecessorHistory,
   resolveSessionStoredContentEncryptionMode,
-  resolveSessionTransportContextFromMaterial,
   type SessionEncryptionContext,
   tryDecryptSessionOwnerMetadata,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionMetadataLayoutVersion, tryReadSessionMetadataRecordForLayout } from '@/session/metadata/sessionMetadataLayout';
-import { fetchRestrictedSessionAttachDetail, fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
-import { AccountEncryptionCurrentnessUnavailableError, fetchAccountEncryptionCurrentnessFromServer } from '@/api/client/accountEncryptionCurrentness';
-import { readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readPendingExecutionRunIds } from '@/api/session/pendingQueueState';
@@ -63,7 +58,6 @@ export type ExistingSessionAttachContextFailureReason =
   | 'fetchFailed'
   | 'sessionNotFound'
   | 'missingCredentials'
-  | 'credential_scope_denied'
   | 'restricted_machine_session_requires_trusted_fork'
   | 'invalidEncryptionKey'
   | 'invalidOwnerMetadata'
@@ -439,60 +433,16 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
   if (!sessionId) return { ok: false, reason: 'missingSessionId' };
   if (!token) return { ok: false, reason: 'missingToken' };
 
+  // A Restricted Machine resumes only through `scopedSessionReopen`, which checks the Session key against its first start.
+  if (readRestrictedMachineCredentialScope(token) !== undefined) {
+    return { ok: false, reason: 'restricted_machine_session_requires_trusted_fork' };
+  }
+
   // Spawn's session_commit phase is mostly this read; separate the shared slot wait from server time.
   const startedAt = performance.now();
   const marks: { slotAcquired?: number; detailRead?: number; currentness?: number } = {};
   const elapsed = (at: number | undefined) => at === undefined ? null : Math.round(at - startedAt);
-  const restrictedScope = readRestrictedMachineCredentialScope(token);
   try {
-    if (restrictedScope !== undefined) {
-      const credentials = _params.credentials;
-      if (!restrictedScope || credentials?.token !== token || credentials.encryption !== null
-        || credentials.requesterSessionCredentialScope) {
-        return { ok: false, reason: 'missingCredentials' };
-      }
-
-      const [detail, currentnessRefused, recipientResult] = await Promise.all([
-        withExistingSessionAttachDetailReadSlot(async () => {
-          marks.slotAcquired = performance.now();
-          try {
-            return await fetchRestrictedSessionAttachDetail({ token, sessionId, reason: 'manual-recovery' });
-          } finally {
-            marks.detailRead = performance.now();
-          }
-        }),
-        fetchAccountEncryptionCurrentnessFromServer({ token, credentials, allowCredentialRecovery: false })
-          .then(() => false, (error: unknown) => {
-            if (error instanceof AccountEncryptionCurrentnessUnavailableError && error.presentUserApprovalRequired) return true;
-            throw error;
-          }).finally(() => { marks.currentness = performance.now(); }),
-        readConfirmedRestrictedMachineInstallation({ scope: restrictedScope, token }).then(
-          value => ({ ok: true as const, value }),
-          error => ({ ok: false as const, error }),
-        ),
-      ]);
-      if (!currentnessRefused) return { ok: false, reason: 'missingCredentials' };
-      if (!detail) return { ok: false, reason: 'sessionNotFound' };
-      if (!recipientResult.ok) throw recipientResult.error;
-      const recipient = recipientResult.value;
-      if (!recipient) return { ok: false, reason: 'missingCredentials' };
-      if (detail.machineEnvelope === null) return { ok: false, reason: 'restricted_machine_session_requires_trusted_fork' };
-
-      const dataEncryptionKey = await openInstallationSealedDataKey({
-        envelope: detail.machineEnvelope,
-        scope: { purpose: 'session', sessionId },
-        homeServerIdentityId: restrictedScope.homeId,
-        machineId: restrictedScope.machineId,
-        ...recipient,
-      });
-      const material = dataEncryptionKey && resolveSessionTransportContextFromMaterial({
-        rawSession: detail.session,
-        material: { mode: 'e2ee', dataEncryptionKey },
-      });
-      if (!material || !material.ok || material.mode !== 'e2ee') return { ok: false, reason: 'invalidEncryptionKey' };
-      return await buildExistingSessionAttachContext({ rawSession: detail.session, credentials, sessionCrypto: material.ctx });
-    }
-
     const readDetail = (): Promise<Parameters<typeof buildExistingSessionAttachContext>[0]['rawSession'] | null> => {
       if (_params.rawSession) {
         marks.slotAcquired = performance.now();
@@ -548,10 +498,6 @@ export async function resolveExistingSessionAttachContext(_params: Readonly<{
       ...(_params.history ? { history: _params.history } : {}),
     });
   } catch (error) {
-    if (restrictedScope && readAuthenticationStatus(error) === 403
-      && error && typeof error === 'object' && 'code' in error && error.code === 'credential_scope_denied') {
-      return { ok: false, reason: 'credential_scope_denied' };
-    }
     const diagnostic = {
       ...readUnexpectedActionErrorDiagnosticV1(error),
       ...(error instanceof SessionDetailInvalidResponseError

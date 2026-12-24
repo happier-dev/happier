@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
 
 import { readAuthTokenProvenance, RestrictedMachineCredentialScopeV1Schema } from '@happier-dev/protocol/auth/authToken';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
@@ -19,7 +20,9 @@ import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { encodeBase64, encrypt } from '@/api/encryption';
+import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
 import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken } from '@/cloud/decodeJwtPayload';
+import { configuration } from '@/configuration';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { buildInstallationProofForMachine } from '@/daemon/identity/proof';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
@@ -142,6 +145,7 @@ export async function registerAndPersistRestrictedBootstrapEnrollment(input: Rea
         contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(accountRecipient), installationXWingPublicKey: installationXWingPk });
       const metadata = MachinePublishedMetadataV1Schema.parse({ ...initialMachineMetadata, ...input.initialMachineMetadata,
         ...(input.machineDisplayName ? { displayName: input.machineDisplayName } : {}) });
+      await recordInstalledMachineKey({ activeServerDir: join(configuration.serversDir, serverId), accountId, machineId, key: dataKey });
       await axios.post(url, {
         id: machineId, metadata: encodeBase64(encrypt(dataKey, 'dataKey', metadata)),
         dataEncryptionKey: encodeBase64(dataEncryptionKey), installationDataEncryptionKey: encodeBase64(installationKey),

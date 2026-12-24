@@ -1,6 +1,7 @@
 import { CURRENT_HOME_CAPABILITIES } from '@/testkit/backends/currentHomeCapabilities';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import axios, { AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -139,8 +140,14 @@ describe('managed remote terminal enrollment', () => {
           installationPublicKey: Buffer.from(local.publicKey, 'base64url').toString('base64'), metadata: 'encrypted', metadataVersion: 0,
           daemonState: null, daemonStateVersion: 0, storageMode: 'e2ee' } });
       });
+      const { configuration } = await import('@/configuration');
+      const readRecordedKeys = async (): Promise<string | null> =>
+        await readFile(join(configuration.activeServerDir, 'installed-machine-keys.json'), 'utf8').catch(() => null);
+      let sent: Readonly<{ recordedKeys: string | null; machineKeyEnvelope?: string }> | undefined;
       const post = vi.spyOn(transport, 'post').mockImplementation(async (url, body: unknown, options) => {
         if (!String(url).endsWith('/v1/machines')) throw new Error('Ordinary pairing opened');
+        sent = { recordedKeys: await readRecordedKeys(),
+          machineKeyEnvelope: (body as { installationDataEncryptionKey?: string }).installationDataEncryptionKey };
         expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
         if (hosted) expect(body).toEqual({ id: payload.machineId, installationId: local.installationId, managedEnrollment,
           installationBinding, installationProof: expect.anything() });
@@ -181,6 +188,22 @@ describe('managed remote terminal enrollment', () => {
           installationId: local.installationId, managedEnrollment: { managedId: correlation.managedId, requestId: correlation.requestId } };
         await expect(readConfirmedRestrictedMachineInstallation({ scope: confirmedScope, token, serverId: result.remoteProfileId }))
           .resolves.toMatchObject({ accountId: payload.accountId, installation: { installationId: local.installationId } });
+        if (hosted) {
+          expect(await readRecordedKeys()).toBeNull();
+        } else {
+          // The key this computer made is on record before the Home sees it.
+          expect(sent?.recordedKeys).not.toBeNull();
+          const { openInstallationSealedDataKey } = await import('@/api/machine/openMachineInstallationDataKey');
+          const encryptionKey = await openInstallationSealedDataKey({ envelope: sent?.machineKeyEnvelope, scope: { purpose: 'machine' },
+            homeServerIdentityId: payload.homeId, accountId: payload.accountId, machineId: payload.machineId, installation: local });
+          if (!encryptionKey) throw new Error('Expected the enrolled Machine key');
+          const { createInstalledMachineKeyAdmission } = await import('@/api/machine/installedMachineKey');
+          const row = { id: payload.machineId, encryptionMode: 'e2ee' as const, encryptionVariant: 'dataKey' as const, encryptionKey,
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+          await expect(createInstalledMachineKeyAdmission({ activeServerDir: configuration.activeServerDir,
+            accountId: payload.accountId, machineId: payload.machineId, isOwnAccountKey: () => false,
+            replaceKey: async () => { throw new Error('No replacement expected'); } }).admit(row)).resolves.toBe(row);
+        }
       }
     });
   });

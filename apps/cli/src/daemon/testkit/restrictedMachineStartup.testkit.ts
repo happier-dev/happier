@@ -5,12 +5,14 @@ import { ApiClient } from '@/api/api';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { ensureMachineRegistered } from '@/api/machine/ensureMachineRegistered';
+import { recordInstalledMachineKey } from '@/api/machine/installedMachineKey';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
+import { configuration } from '@/configuration';
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
-import { resolveExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { fetchRestrictedSessionAttachDetail } from '@/session/transport/http/sessionsHttp';
 
 import { withConfiguredDaemonTestHome } from './fakeDaemonLifecycle.testkit';
 import { activateSessionsRoleForMachineClient } from './sessionsRole.testkit';
@@ -25,20 +27,22 @@ async function createRestrictedMachineStartupClient() {
     installationId: installation.installationId,
     installationEd25519Pk: installation.publicKey,
     installationXWingPk: await readInstallationXWingPublicKey(installation),
-    async install(input: Readonly<{ binding: MachineInstallationBindingV1; token: string; accountMlDsa65PublicKey: Uint8Array }>) {
+    async install(input: Readonly<{ binding: MachineInstallationBindingV1; token: string; accountMlDsa65PublicKey: Uint8Array;
+      /** The Machine key this computer made and recorded while enrolling. */
+      machineKey?: Uint8Array }>) {
       const { homeId, machineId, accountId } = input.binding;
       if (!await recordPairedInstallationBinding({ ...input, homeServerIdentityId: homeId })) {
         throw new Error('Expected the installed CLI to pin the pairing binding');
       }
+      if (input.machineKey) await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir, accountId, machineId, key: input.machineKey });
       await updateMachineRegistration(current => ({ ...current, accountId, machineId, confirmedByServer: true }));
     },
     /** A Full Machine registered at its Home without an Account signature over its keys. */
     async installUnsigned(input: Readonly<{ accountId: string; machineId: string }>) {
       await updateMachineRegistration(current => ({ ...current, ...input, confirmedByServer: true }));
     },
-    attachSession(origin: string, token: string, sessionId: string) {
-      return runWithServerHttpBaseUrl(origin, () =>
-        resolveExistingSessionAttachContext({ token, sessionId, credentials: { token, encryption: null } }));
+    readSession(origin: string, token: string, sessionId: string) {
+      return runWithServerHttpBaseUrl(origin, () => fetchRestrictedSessionAttachDetail({ token, sessionId, reason: 'manual-recovery' }));
     },
     async connect(origin: string, token: string) {
       const api = await runWithServerHttpBaseUrl(origin, () => ApiClient.create({ token, encryption: null }));

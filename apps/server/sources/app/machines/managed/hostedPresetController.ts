@@ -14,7 +14,6 @@ import { deriveAccountEncryptionCurrentnessFromRow, projectResourceBirthRecipien
     type AccountResourceRecipientAdmission } from '@/app/encryption/accountContentKeyAdmission';
 import { deriveAccountRecipientEnvelopeReadinessFromRow } from '@/app/encryption/accountRecipientEnvelopeReadiness';
 import { accountSealRecipientFingerprint, sealDataKeyForAccountRecipient } from '@/app/encryption/sealToAccountRecipient';
-import { isLegacyEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { PrivateProvisionBrokerArmV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { readAutomationRunPresetPlacement } from '@/app/automations/automationRunPresetPlacement';
@@ -406,8 +405,6 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     nativeResource: Prisma.InputJsonValue;
     installationPublicKey: Uint8Array;
     metadata?: Readonly<Record<string, unknown>>;
-    encryptedMetadata?: string;
-    dataEncryptionKey?: Uint8Array | null;
     /** Exact public facts returned by the Home worker over the pinned native connection. */
     hostedInstallation?: MachineInstallationPublicFactsV1;
     privateProvision?: z.infer<typeof StoredPrivateProvisionBrokerSchema>;
@@ -472,7 +469,6 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         managedId: row.id, admittedInput: privateAdmission,
     }) : undefined;
     if (privateReceipt && (privateReceipt.kind !== 'verified' || retained.data?.t !== 'encrypted' || restricted || input.hostedInstallation
-        || input.encryptedMetadata !== undefined || input.dataEncryptionKey != null
         || privateReceipt.receipt.installation.installationEd25519Pk !== encodeBase64(input.installationPublicKey, 'base64url')
         || privateReceipt.receipt.nativeResult.kind !== 'bound'
         || !sameManagedInput(privateReceipt.receipt.nativeResult.resource.value, input.nativeResource))) {
@@ -519,8 +515,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         verifiedRestricted = { expected, accountMlDsa65Pk, delegated, binding };
     } else if (hostedPlacement || restricted) {
         const installation = MachineInstallationPublicFactsV1Schema.safeParse(input.hostedInstallation ?? restricted?.installation);
-        if (input.encryptedMetadata !== undefined || input.dataEncryptionKey != null
-            || !installation.success
+        if (!installation.success
             || Buffer.from(input.installationPublicKey).toString('base64url') !== installation.data.installationEd25519Pk) {
             throw new ManagedMachineError('admission_unavailable');
         }
@@ -626,10 +621,6 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
     let installationDataEncryptionKey: Uint8Array<ArrayBuffer> | null = null;
     let contentPublicKeyFingerprint = currentness.currentness.contentPublicKeyFingerprint;
     if (mode === 'plain') {
-        if (input.encryptedMetadata !== undefined || (input.dataEncryptionKey != null
-            && !machineStoredContentMatchesAccountMode({ mode: 'plain', metadata: encodePlainMachineStoredContent(initialMetadata), dataEncryptionKey: input.dataEncryptionKey }))) {
-            throw new ManagedMachineError('admission_unavailable');
-        }
         metadata = encodePlainMachineStoredContent(initialMetadata);
         dataEncryptionKey = new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
     } else {
@@ -645,32 +636,22 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         if (!recipient) {
             throw new ManagedMachineError('admission_unavailable');
         }
-        if (input.encryptedMetadata !== undefined) {
-            metadata = input.encryptedMetadata;
-            dataEncryptionKey = input.dataEncryptionKey == null ? null : new Uint8Array(input.dataEncryptionKey);
-            // The supplied predecessor arm has no signed pin for an OTHER recipient.
-            if (recipient.kind !== 'legacy' || (dataEncryptionKey && !isLegacyEncryptedDataKeyEnvelopeV1(dataEncryptionKey))) {
-                throw new ManagedMachineError('admission_unavailable');
+        const dataKey = randomBytes(32);
+        try {
+            const nonce = randomBytes(12);
+            const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
+            const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
+            metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
+            dataEncryptionKey = await sealDataKeyForAccountRecipient({ recipient, purpose: 'machine', dataKey });
+            if (verifiedRestricted) {
+                installationDataEncryptionKey = await sealMachineInstallationDataKeyEnvelopeV1({
+                    ...verifiedRestricted, dataKey, scope: { purpose: 'machine' }, randomBytes,
+                });
+                if (!installationDataEncryptionKey) throw new ManagedMachineError('admission_unavailable');
             }
-        } else {
-            if (input.dataEncryptionKey != null) throw new ManagedMachineError('admission_unavailable');
-            const dataKey = randomBytes(32);
-            try {
-                const nonce = randomBytes(12);
-                const cipher = createCipheriv('aes-256-gcm', dataKey, nonce);
-                const ciphertext = Buffer.concat([cipher.update(serializeSessionDataKeyValue(initialMetadata), 'utf8'), cipher.final()]);
-                metadata = encodeBase64(packSessionDataKeyBundle({ nonce, ciphertext, authTag: cipher.getAuthTag(), version: 0 }));
-                dataEncryptionKey = await sealDataKeyForAccountRecipient({ recipient, purpose: 'machine', dataKey });
-                if (verifiedRestricted) {
-                    installationDataEncryptionKey = await sealMachineInstallationDataKeyEnvelopeV1({
-                        ...verifiedRestricted, dataKey, scope: { purpose: 'machine' }, randomBytes,
-                    });
-                    if (!installationDataEncryptionKey) throw new ManagedMachineError('admission_unavailable');
-                }
-                contentPublicKeyFingerprint = accountSealRecipientFingerprint(recipient);
-            } finally {
-                dataKey.fill(0);
-            }
+            contentPublicKeyFingerprint = accountSealRecipientFingerprint(recipient);
+        } finally {
+            dataKey.fill(0);
         }
     }
     if (!machineStoredContentMatchesAccountMode({ mode, metadata, dataEncryptionKey })) {

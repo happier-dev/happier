@@ -192,7 +192,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(await db.managedMachine.count({ where: { custodianAccountId: account.id } })).toBe(0);
     });
 
-    it('seals hosted Machine content for E2EE and refuses inconsistent or plaintext input', async () => {
+    it('seals hosted Machine content for E2EE', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const presetId = randomUUID();
         await createRealLaunchablePreset(account.id, presetId);
@@ -202,10 +202,10 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             homeId, presetId, requesterAccountId: account.id, requestId: randomUUID(),
         }));
         const { machine: managed } = await admitHostedPresetSandbox({ job });
-        const enroll = (extra: { encryptedMetadata?: string; dataEncryptionKey?: Uint8Array | null } = {}) =>
+        const enroll = () =>
             inTx(tx => enrollHostedPresetSandboxInTx(tx, {
                 job, managedId: managed.id, installationPublicKey: signing.publicKey,
-                nativeResource: { vmId: 'e2ee' }, ...extra,
+                nativeResource: { vmId: 'e2ee' },
             }));
         await db.account.update({ where: { id: account.id }, data: { encryptionMode: 'e2ee' } });
         await expect(enroll()).rejects.toMatchObject({ code: 'admission_unavailable' });
@@ -215,10 +215,6 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             contentPublicKey: content.publicKey,
             contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey }),
         } });
-        const marker = new Uint8Array(Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
-        await expect(enroll({ encryptedMetadata: 'opaque', dataEncryptionKey: marker })).rejects.toMatchObject({ code: 'admission_unavailable' });
-        await expect(enroll({ encryptedMetadata: encodePlainMachineStoredContent({ host: 'leak' }) })).rejects.toMatchObject({ code: 'admission_unavailable' });
-        expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
         const { enrolledMachineId } = await enroll();
         const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
         expect(stored.active).toBe(false);
@@ -270,14 +266,9 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
             select: { accountScopedWriteV2At: true } })).toEqual({ accountScopedWriteV2At: null });
 
         const signing = tweetnacl.sign.keyPair();
-        const enroll = (content?: { encryptedMetadata: string; dataEncryptionKey: Uint8Array }) =>
+        const enroll = () =>
             inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: managed.id, installationPublicKey: signing.publicKey,
-                nativeResource: { vmId: 'enrolled-unrotated' }, ...content }));
-        const oldWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: randomBytes(32),
-            recipientPublicKey: classical.publicKey, randomBytes });
-        await expect(enroll({ encryptedMetadata: Buffer.from('opaque').toString('base64'), dataEncryptionKey: oldWrap }))
-            .rejects.toMatchObject({ code: 'admission_unavailable' });
-        expect(await db.machine.count({ where: { accountId } })).toBe(1);
+                nativeResource: { vmId: 'enrolled-unrotated' } }));
 
         const { enrolledMachineId } = await enroll();
         const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });
@@ -289,7 +280,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         expect(decryptWithDataKey(Buffer.from(stored.metadata, 'base64'), dataKey!)).toMatchObject({ host: 'hosted-sandbox' });
     });
 
-    it('seals the hosted Machine key to the current Account key after rotation and refuses a supplied retired-key wrap', async () => {
+    it('seals the hosted Machine key to the current Account key after rotation', async () => {
         pqc.enabled = true;
         try {
             const plainAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -301,16 +292,11 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
                 homeId, presetId, requesterAccountId: rotated.accountId, requestId: randomUUID(),
             }));
             const { machine: managed } = await admitHostedPresetSandbox({ job });
-            const enroll = (extra: { encryptedMetadata?: string; dataEncryptionKey?: Uint8Array | null } = {}) =>
+            const enroll = () =>
                 inTx(tx => enrollHostedPresetSandboxInTx(tx, {
                     job, managedId: managed.id, installationPublicKey: signing.publicKey,
-                    nativeResource: { vmId: 'rotated' }, ...extra,
+                    nativeResource: { vmId: 'rotated' },
                 }));
-            const retiredWrap = sealEncryptedDataKeyEnvelopeV1({ suite: 'legacy', purpose: 'machine', dataKey: randomBytes(32),
-                recipientPublicKey: rotated.retiredContent.publicKey, randomBytes: length => new Uint8Array(randomBytes(length)) });
-            await expect(enroll({ encryptedMetadata: Buffer.from('opaque').toString('base64'), dataEncryptionKey: retiredWrap }))
-                .rejects.toMatchObject({ code: 'admission_unavailable' });
-            expect(await db.machine.count({ where: { accountId: rotated.accountId } })).toBe(0);
 
             const { enrolledMachineId } = await enroll();
             const stored = await db.machine.findUniqueOrThrow({ where: { id: enrolledMachineId } });

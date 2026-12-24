@@ -234,7 +234,7 @@ import { createSessionContentRootUpgradePendingError, resolveSessionBirthEncrypt
 import { readCliAccountPredecessorHistory, resolveCliAccountContentStorageContext, resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/machineIdentity/machineReplacementCandidates';
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
-import { forgetStalePairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { forgetStalePairedInstallationBinding, readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { openSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
   buildSessionMetadataEnvelopeFields,
@@ -2248,8 +2248,12 @@ export class ApiClient {
     }) : null;
     const loadMachine = lifecycleDependencies?.loadMachine
       ?? ((options?: Readonly<{ signal?: AbortSignal }>) => this.getOwnMachine(machine.id, options, serverId));
-    // A Restricted computer's key comes with its enrollment, not from this Account's custody.
-    const keyAdmission = accountId && readRestrictedMachineCredentialScope(this.credential.token) === undefined
+    // The Home makes a hosted computer's key and can know it, so that computer has no key of its own to compare.
+    // The Account accepted this when it armed the enrollment (`delegate.kind: 'home'`).
+    const restrictedScope = readRestrictedMachineCredentialScope(this.credential.token);
+    const homeMadeKey = Boolean(restrictedScope && (await readConfirmedRestrictedMachineInstallation({
+      scope: restrictedScope, token: this.credential.token, serverId }))?.hostedDelegation?.delegate.kind === 'home');
+    const keyAdmission = accountId && !homeMadeKey
       ? createInstalledMachineKeyAdmission({ activeServerDir, accountId, machineId: machine.id,
         isOwnAccountKey: row => {
           const material = resolveCliAccountScopedCryptoMaterial(this.credential, 'exclude');

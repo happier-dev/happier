@@ -38,7 +38,7 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
         metadata: encodeRestrictedMachineStartupFixtureContent(dataKey, metadata),
         daemonState: encodeRestrictedMachineStartupFixtureContent(dataKey, daemonState),
       });
-      await cli.install({ binding, token, accountMlDsa65PublicKey });
+      await cli.install({ binding, token, accountMlDsa65PublicKey, machineKey: dataKey });
       const startup = await cli.connect(home.origin, token);
       const opened = await startup.register(machineId, metadata);
       expect(opened).toMatchObject({
@@ -69,9 +69,7 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
       await home.publishPlacedSession({ ...published, sessionId, envelope: sessionEnvelope });
       const unregisteredSessionId = randomUUID();
       await home.publishPlacedSession({ ...published, sessionId: unregisteredSessionId, envelope: null, publisherGeneration: 0n });
-      await expect(cli.attachSession(home.origin, token, unregisteredSessionId)).resolves.toEqual({
-        ok: false, reason: 'credential_scope_denied',
-      });
+      await expect(cli.readSession(home.origin, token, unregisteredSessionId)).rejects.toMatchObject({ code: 'credential_scope_denied' });
       const keylessSessionId = randomUUID();
       await home.publishPlacedSession({ ...published, sessionId: keylessSessionId, envelope: null });
       const foreignSessionId = randomUUID();
@@ -79,21 +77,12 @@ it('opens its own Restricted Machine during CLI startup, refuses a sibling and r
         ...published, sessionId: foreignSessionId, envelope: sessionEnvelope, placementMachineId: siblingId,
       });
 
-      await expect(cli.attachSession(home.origin, token, sessionId)).resolves.toMatchObject({
-        ok: true,
-        vendorResumeId: sessionMetadata.codexSessionId,
-        attachPayload: {
-          encryptionVariant: 'dataKey', encryptionKeyBase64: encodeBase64(sessionKey),
-          lastObservedMessageSeq: 42,
-          snapshot: { metadata: sessionMetadata, metadataVersion: 7, agentState, agentStateVersion: 3 },
-        },
+      await expect(cli.readSession(home.origin, token, sessionId)).resolves.toMatchObject({
+        session: { id: sessionId, seq: 42, metadataVersion: 7, agentStateVersion: 3 },
+        machineEnvelope: encodeBase64(sessionEnvelope),
       });
-      await expect(cli.attachSession(home.origin, token, keylessSessionId)).resolves.toEqual({
-        ok: false, reason: 'restricted_machine_session_requires_trusted_fork',
-      });
-      await expect(cli.attachSession(home.origin, token, foreignSessionId)).resolves.toEqual({
-        ok: false, reason: 'credential_scope_denied',
-      });
+      await expect(cli.readSession(home.origin, token, keylessSessionId)).resolves.toMatchObject({ machineEnvelope: null });
+      await expect(cli.readSession(home.origin, token, foreignSessionId)).rejects.toMatchObject({ code: 'credential_scope_denied' });
     });
   });
 });

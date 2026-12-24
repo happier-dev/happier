@@ -14,10 +14,9 @@ import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { resolveExistingSessionAttachContext } from './resolveExistingSessionAttachContext';
 
-it('attaches on an enrolled Restricted Machine using its exact Session envelope after Home refuses Account currentness', async () => {
+it('refuses to resume on an enrolled Restricted Machine with a Session key only its Home vouches for', async () => {
   await withRestrictedMachineStartupClient(async (installation) => {
     const sessionId = 'installed-session';
-    const foreignSessionId = 'foreign-session';
     const scope = {
       v: 1 as const, homeId: 'srv_cliFixture', machineId: 'installed-machine', installationId: installation.installationId,
     };
@@ -53,11 +52,8 @@ it('attaches on an enrolled Restricted Machine using its exact Session envelope 
       agentState: encodeBase64(encrypt(dataKey, 'dataKey', agentState)), agentStateVersion: 3,
     });
     const detailPath = `/v2/sessions/${sessionId}`;
-    const foreignDetailPath = `/v2/sessions/${foreignSessionId}`;
     const currentnessPath = '/v1/account/encryption/currentness';
     const paths: string[] = [];
-    let accessKey: { machineEnvelope: string | null } | undefined = { machineEnvelope: encodeBase64(envelope) };
-    let currentnessError = 'present_user_required';
     const app = fastify();
     try {
       app.addHook('onRequest', async (request, reply) => {
@@ -66,43 +62,14 @@ it('attaches on an enrolled Restricted Machine using its exact Session envelope 
           return reply.code(401).send({ error: 'not_authenticated' });
         }
       });
-      app.get(detailPath, async () => ({ session, accessKey }));
-      app.get(currentnessPath, async (_request, reply) => reply.code(403).send({ error: currentnessError }));
-      app.get(foreignDetailPath, async (_request, reply) => reply.code(403).send({ error: 'credential_scope_denied' }));
+      app.get(detailPath, async () => ({ session, accessKey: { machineEnvelope: encodeBase64(envelope) } }));
+      app.get(currentnessPath, async (_request, reply) => reply.code(403).send({ error: 'present_user_required' }));
       const origin = await app.listen({ host: '127.0.0.1', port: 0 });
       await runWithServerHttpBaseUrl(origin, async () => {
-        await expect(resolveExistingSessionAttachContext({ token, sessionId, credentials })).resolves.toMatchObject({
-          ok: true,
-          metadata,
-          vendorResumeId: metadata.codexSessionId,
-          attachPayload: {
-            encryptionKeyBase64: encodeBase64(dataKey, 'base64'), encryptionVariant: 'dataKey',
-            lastObservedMessageSeq: 42, snapshot: { metadata, metadataVersion: 7, agentState, agentStateVersion: 3 },
-          },
-        });
-        expect(paths.splice(0).sort()).toEqual([`GET ${currentnessPath}`, `GET ${detailPath}`].sort());
-
-        accessKey = { machineEnvelope: null };
-        await expect(resolveExistingSessionAttachContext({ token, sessionId, credentials })).resolves.toMatchObject({
+        await expect(resolveExistingSessionAttachContext({ token, sessionId, credentials })).resolves.toEqual({
           ok: false, reason: 'restricted_machine_session_requires_trusted_fork',
         });
-        expect(paths.splice(0).sort()).toEqual([`GET ${currentnessPath}`, `GET ${detailPath}`].sort());
-
-        accessKey = { machineEnvelope: encodeBase64(envelope) };
-        currentnessError = 'forbidden';
-        await expect(resolveExistingSessionAttachContext({ token, sessionId, credentials })).resolves.toMatchObject({
-          ok: false, reason: 'fetchFailed',
-        });
-
-        currentnessError = 'present_user_required';
-        await expect(resolveExistingSessionAttachContext({ token, sessionId: foreignSessionId, credentials })).resolves.toMatchObject({
-          ok: false, reason: 'credential_scope_denied',
-        });
-
-        accessKey = undefined;
-        await expect(resolveExistingSessionAttachContext({ token, sessionId, credentials })).resolves.toMatchObject({
-          ok: false, reason: 'fetchFailed', diagnostic: { errorCode: 'session_detail_invalid_response' },
-        });
+        expect(paths).toEqual([]);
       });
     } finally {
       await app.close();

@@ -1286,19 +1286,22 @@ Home checks the same tagged placement and the existing Session-bound publisher
 tuple before admitting Session rooms and runtime packets. The installed
 credential's sign-in stays the revocation authority for the live connection.
 
-An enrolled Restricted installation can read an existing Session at
+An enrolled Restricted installation can read a Session it runs for a person at
 `GET /v2/sessions/:sessionId` after publisher registration when the committed
 placement matches the same Home, Machine and installation. This read uses the
 installed bearer and the persisted placement. It returns Session runtime detail with
 `session.dataEncryptionKey` set to null and a top-level
 `accessKey.machineEnvelope` containing the Session key sealed to the installation,
 or null when no installation envelope exists. Another placement receives
-`403 credential_scope_denied`. The Account currentness read continues to return
-`403 present_user_required`. The CLI uses that typed refusal together with
-successful Session detail to open this installation's envelope. It shows
-“Continue on a trusted device” when the Session lacks an installation envelope.
-Cold attach also requires the stored continuation metadata. The installation
-envelope does not open layout-1 owner-private metadata.
+`403 credential_scope_denied`. The installation envelope proves the recipient, not
+who made the key. The daemon therefore keeps a digest of the Session key from the
+person's signed start in its Session registry, and `resolveRestrictedDaemonSessionAttach`
+compares it at the first start and at every reopening. The person's next message
+reopens an ended Session through `scopedSessionReopen`, also after a daemon restart or
+a crash. No other path opens an existing Session on a Restricted Machine:
+`resolveExistingSessionAttachContext` refuses it with
+`restricted_machine_session_requires_trusted_fork` before it reads from the Home, and
+the CLI shows “Continue on a trusted device”.
 
 For a Run pinned by an armed Always-On Automation enrollment, the installation
 can sign a Workflow claim, resolve the accepted snapshot, and initialize that
@@ -1402,7 +1405,14 @@ it when the row confirms it. If the reply is lost, the next start can recognise 
 proposal. Remote calls stay closed while the key is unconfirmed or when the row names a
 different Account. The RPC refusal gives the existing recovery action for missing Account
 material or incomplete setup. Restarting Happier on the computer allows one more
-replacement. Restricted Machines take their key from enrollment.
+replacement.
+
+A Restricted Machine enrolled by a trusted Machine makes its own key and records it
+before it registers. The daemon compares the row with that record at every start and
+reload. It holds no Account key, so it can't replace a different key: remote calls stay
+closed until the computer is enrolled again. The Home makes the key of a hosted Machine
+(`delegate.kind: 'home'`) and can know it. Arming the enrollment accepts this, so the
+daemon has nothing of its own to compare and skips the check.
 
 With the protected writer profile active, the Home refuses classical recipient
 key writes after Account recovery rotation. Machine grants, signed-in Artifact
@@ -1511,10 +1521,10 @@ without an installation key requires re-pairing.
 - An unbound Account app sign-in can read or save `cloudMachineDefaultAccess`
   using `GET` or `PUT /v1/account/cloud-machine-default-access`. The stored
   preference starts at Full and applies to eligible newly enrolled cloud
-  Machines. With the PQC writer active, users can choose Restricted in Machine
-  defaults and eligible first-person daemon acquisitions read the preference
-  during enrollment. A Restricted Machine never holds the Account key. Its runs
-  use scoped grants. For Restricted enrollment, the Full controller signs the
+  Machines. The Restricted choice in Machine defaults is not available yet
+  (`machines.restrictedChoice` is off). Once it is, and with the PQC writer active,
+  eligible first-person daemon acquisitions read the preference during enrollment. A
+  Restricted Machine never holds the Account key. Its runs use scoped grants. For Restricted enrollment, the Full controller signs the
   new guest's Ed25519 and X-Wing keys from the pinned bootstrap. Home issues an exact
   installation credential, and the guest registers one Machine data key sealed
   for the Account and for the installation. Missing current signing custody
