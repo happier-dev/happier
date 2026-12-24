@@ -4,7 +4,7 @@ import { renderHook } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import 'fake-indexeddb/auto';
 
 vi.mock('socket.io-client', async importOriginal => (
@@ -13,6 +13,7 @@ vi.mock('socket.io-client', async importOriginal => (
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { Modal } = await import('@/modal');
 const { storage } = await import('@/sync/domains/state/storage');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { useApplyVoiceSettingsEdit } = await import('./settingsWriters');
@@ -24,7 +25,7 @@ let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | null 
 afterEach(async () => { await account?.dispose(); account = null; });
 
 describe('mounted Voice settings writer through Account CAS', () => {
-    it('retains the private compound intent through Inbox approval without serializing editor snapshots', async () => {
+    it('asks in place, keeps the editor values out of the question and any stored request, and writes once after the answer', async () => {
         const home = await createSecretSettingsTestHarness({ voiceEnabled: true, serverIdentityId: 'srv_voice_edit', settings: settingsParse({
             voice: { providerId: 'local_direct', providers: {
                 'fixture.voice/retained': { schemaVersion: 99, config: { token: 'PRIVATE-VOICE-EDITOR-CREDENTIAL' } },
@@ -38,18 +39,16 @@ describe('mounted Voice settings writer through Account CAS', () => {
             const before = storage.getState().settings.voice;
             const next = { ...before, privacy: { ...before.privacy, recentMessagesCount: 8 },
                 welcome: { ...before.welcome, enabled: true } };
+            const question = holdNativeConfirmation();
             await act(async () => { pending = hook.getCurrent()(before, next); });
-            await vi.waitFor(() => expect(home.artifacts.list()).toHaveLength(1));
-            const approvalId = home.artifacts.list()[0]!.id;
-            const body = home.artifacts.readPlainBody(approvalId);
-            expect(body).not.toBeNull();
-            expect(body).not.toContain('PRIVATE-VOICE-EDITOR-CREDENTIAL');
-            expect(JSON.parse(body!)).toMatchObject({ actionId: 'settings.set', actionArgs: { anchor: 'voiceConversations.edit', value: null } });
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1));
+            const shown = JSON.stringify([...vi.mocked(Modal.confirm).mock.calls, ...vi.mocked(Modal.show).mock.calls]);
+            expect(shown).not.toContain('PRIVATE-VOICE-EDITOR-CREDENTIAL');
+            expect(home.artifacts.list()).toHaveLength(0);
             expect(home.settingsWrites).toHaveLength(0);
             expect(home.persistedSettings.voice).toEqual(before);
             await act(async () => { home.replaceSettings(settingsParse({ ...home.persistedSettings, analyticsOptOut: true })); });
-            await decideApprovalAsInbox(home.scope.serverId, approvalId, 'approve');
-            await act(async () => { await pending; });
+            await act(async () => { question.settle(true); await pending; });
             expect(home.persistedSettings).toMatchObject({ analyticsOptOut: true,
                 voice: { welcome: { enabled: true }, privacy: { recentMessagesCount: 8 } } });
             expect(home.settingsWrites).toHaveLength(1);

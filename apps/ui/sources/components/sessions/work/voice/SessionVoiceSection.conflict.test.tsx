@@ -106,7 +106,8 @@ describe('Work voice › a choice that met a newer Session', () => {
       await screen.pressByTestIdAsync(`session-work-voice.conflict.${decision}`);
       await vi.waitFor(() => expect(screen.findByTestId('session-work-voice.conflict')).toBeNull());
       if (decision === 'apply') {
-        await vi.waitFor(() => expect(sessionHttp.writes).toEqual([current.id]));
+        // This Session still has the older record layout: its record is moved once, then the choice is written once.
+        await vi.waitFor(() => expect(sessionHttp.writes).toEqual([current.id, current.id]));
         expect(readSessionOwnerMetadataView(storage.getState().sessions[current.id]!)?.work ?? {}).not.toHaveProperty('voicePreference');
       } else {
         expect(sessionHttp.writes).toEqual([]);

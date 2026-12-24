@@ -28,6 +28,9 @@ import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresenta
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+// jsdom has no element scrolling; a menu search moves its results to the top.
+HTMLElement.prototype.scrollTo = () => {};
+HTMLElement.prototype.scrollBy = () => {};
 
 // The defect is in the composed browser path. Use the actual RNW pressable so
 // this test observes its keyboard/ref behavior instead of a hand-written DOM
