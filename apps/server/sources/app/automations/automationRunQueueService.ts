@@ -21,7 +21,7 @@ import {
 } from "./automationRunAdmissionService";
 import { readActiveAutomationRunsByTriggerId } from "./automationActiveRuns";
 import { publishSpentScheduleAssignmentChangesInTx } from "./automationAssignmentService";
-import { computeNextDueAtForAutomation } from "./automationSchedulingService";
+import { computeNextDueAtForAutomation, isCanonicalScheduleKind } from "./automationSchedulingService";
 import type { AutomationListItem, AutomationRunItem, AutomationScheduleKind } from "./automationTypes";
 import { AUTOMATION_RUN_TERMINAL_STATES, isTerminalAutomationRunState } from "./automationTypes";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
@@ -31,10 +31,6 @@ import {
     markSharedWorkflowTriggerSummariesChangedInTx,
     markSharedWorkflowTriggerSummaryChangedInTx,
 } from "./automationSharedWorkflowSummaries";
-
-function isCanonicalScheduleKind(value: string | null): value is AutomationScheduleKind {
-    return value === "cron" || value === "interval" || value === "once";
-}
 
 function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
     return scopeSessionId === null;

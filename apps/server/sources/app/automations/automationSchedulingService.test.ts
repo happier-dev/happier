@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { computeNextDueAtForAutomation } from "./automationSchedulingService";
+import { computeNextDueAtForAutomation, readAutomationScheduleKind } from "./automationSchedulingService";
 
 describe("automationSchedulingService", () => {
     it("computes next due time for interval schedules", () => {
@@ -53,4 +53,9 @@ describe("automationSchedulingService", () => {
         expect(due?.toISOString()).toBe("2026-02-12T10:05:00.000Z");
     });
 
+});
+
+it("reads the schedule kinds a trigger row can hold and refuses the retired one", () => {
+    expect(["cron", "interval", "once", null].map(readAutomationScheduleKind)).toEqual(["cron", "interval", "once", null]);
+    expect(() => readAutomationScheduleKind("manual")).toThrow("retired schedule kind manual");
 });

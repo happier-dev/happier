@@ -5,6 +5,19 @@ import { CronExpressionParser } from "cron-parser";
 const recurringScheduleKinds = ["cron", "interval"] as const satisfies readonly AutomationScheduleKind[];
 const pendingOneTimeSchedule = { scheduleKind: "once", remainingOccurrences: 1 } as const;
 
+export function isCanonicalScheduleKind(value: string | null): value is AutomationScheduleKind {
+    return value === "cron" || value === "interval" || value === "once";
+}
+
+/**
+ * The stored column's type still names the retired `manual` kind. No writer stores it and the trigger's arm
+ * check refuses it, so a row that carries it is broken.
+ */
+export function readAutomationScheduleKind(stored: string | null): AutomationScheduleKind | null {
+    if (stored === null || isCanonicalScheduleKind(stored)) return stored;
+    throw new Error(`Automation trigger row has the retired schedule kind ${stored}`);
+}
+
 export const runnableAutomationScheduleWhere = {
     kind: "schedule",
     enabled: true,

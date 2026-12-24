@@ -23,6 +23,7 @@ import { readAutomationActorConsentReferencesInTx, readWorkflowSummaryArtifactAc
     redactSharedWorkflowTriggerSubject, type WorkflowSummaryArtifactAccess } from './automationSharedWorkflowSummaries';
 import { loadAutomationEventStatusProjections } from './automationEventStatusProjection';
 import { loadAutomationSessionLifecycleStatusProjections } from './automationSessionLifecycleStatusProjection';
+import { readAutomationScheduleKind } from './automationSchedulingService';
 import type { AutomationTriggerSummarySource } from './automationTypes';
 import { canProjectSharedAutomationTriggerSummary } from './automationActionIndex';
 import { resolveAutomationActionSubjectAccessInTx } from './automationActionReachAdmission';
@@ -369,7 +370,8 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                 triggers: { where: { deletedAt: null, id: { in: ids } },
                     select: { ...summaryTriggerSelect, ...automationActionTriggerConfigurationSelect } },
                 account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
-        const sources: AutomationTriggerSummarySource[] = rows;
+        const sources: AutomationTriggerSummarySource[] = rows.map(row => ({ ...row, triggers: row.triggers.map(trigger => ({
+            ...trigger, scheduleKind: readAutomationScheduleKind(trigger.scheduleKind) })) }));
         const events = await loadAutomationEventStatusProjections({ automations: sources, tx });
         const lifecycle = await loadAutomationSessionLifecycleStatusProjections({ automations: sources, tx });
         const sourcesById = new Map(sources.map(source => [source.id, source]));
