@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TrackedSession } from '../types';
 import { requestPlannedRunnerRestart } from './requestPlannedRunnerRestart';
 import { requestConnectedServiceSessionRestartSignal } from '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
+import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
+import { endRunnerForItsPerson } from './endRunnerForItsPerson';
 import { restartStaleRunnersAfterDaemonStart } from './restartStaleRunnersAfterDaemonStart';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -32,6 +34,7 @@ describe('startup stale-runner refresh', () => {
             delayMs: 0, shouldSignal: signal.shouldSignal, onSignalFailure: signal.onSignalFailure }),
         }),
       }), logDebug: () => {}, logWarn,
+      liveWork: createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => ({ session: 'unknown', input: 'unknown' }) }),
     };
     return { input, runners, kill, logWarn };
   }
@@ -45,6 +48,70 @@ describe('startup stale-runner refresh', () => {
       ['reattached-active', 'busy', 'turn_in_progress'], ['current', 'already_current', undefined],
     ]);
     expect(kill.mock.calls).toEqual([[401, 'SIGTERM']]);
+  });
+  describe.each(['the owner', 'a guest'] as const)('a runner of %s that was working when it was asked', person => {
+    const idle = { session: 'settled', input: 'settled', agents: 'settled', attention: 'settled', nativeRuntimeActivity: 'settled', settledAt: 1 } as const;
+    const working = { ...idle, input: 'active', settledAt: undefined } as const;
+    async function workingRunner() {
+      const { input, runners } = fixture();
+      const runner: TrackedSession = { ...runners[0]!, ...(person === 'a guest' ? { scopedSessionRequester: { homeServerIdentityId: 'home',
+        attribution: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } } } : {}) };
+      const tracked = [runner];
+      // What the runner itself says at this moment, and what it has pushed to the daemon.
+      const state: { work: typeof idle | typeof working } = { work: working };
+      const asks: string[] = [];
+      const stops: number[] = [];
+      let revision = 0;
+      const liveWork = createSessionLiveWorkProducer({ readSessions: () => tracked, readActivity: async () => state.work });
+      const report = async (work: typeof idle | typeof working) => {
+        state.work = work;
+        liveWork.notifySessionChanged('idle', { runnerPid: runner.pid, revision: ++revision, activity: work });
+        await new Promise(resolve => setTimeout(resolve, 5));
+      };
+      await restartStaleRunnersAfterDaemonStart({ ...input, liveWork,
+        readSettings: async () => ({ restartSessionRunnersOnUpdate: person === 'the owner' }),
+        restart: () => ({ ...input.restart(), trackedSessions: [...tracked], requestRestart: async request => {
+          asks.push(request.sessionId);
+          return await endRunnerForItsPerson({ ...request, readLiveWork: async () => state.work,
+            stopSession: async (_sessionId, options) => {
+              if (await options.beforeSignalExactTrackedRunner?.() === false) return { status: 'incomplete', reason: 'runner_signal_incomplete' };
+              stops.push(runner.pid);
+              tracked.length = 0;
+              return { status: 'stopped' };
+            } });
+        } }) });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      return { asks, stops, report, state, liveWork };
+    }
+    it('moves once it reports that it is idle', async () => {
+      const { asks, stops, report } = await workingRunner();
+      expect([asks.length, stops]).toEqual([1, []]);
+      await report(idle);
+      expect([asks.length, stops]).toEqual([2, [401]]);
+      await report(idle);
+      expect(asks).toHaveLength(2);
+    });
+    it('stays while a message has just arrived, and moves after its answer', async () => {
+      const { asks, stops, report, state, liveWork } = await workingRunner();
+      // The report says idle; the message reaches the runner before the daemon looks once more.
+      state.work = working;
+      liveWork.notifySessionChanged('idle', { runnerPid: 401, revision: 50, activity: idle });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect([asks.length, stops]).toEqual([2, []]);
+      state.work = idle;
+      liveWork.notifySessionChanged('idle', { runnerPid: 401, revision: 51, activity: working });
+      liveWork.notifySessionChanged('idle', { runnerPid: 401, revision: 52, activity: idle });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      expect([asks.length, stops]).toEqual([3, [401]]);
+      await report(idle);
+      expect(asks).toHaveLength(3);
+    });
+    it('is not asked while it only reports more work', async () => {
+      const { asks, report } = await workingRunner();
+      await report(working);
+      await report({ ...working });
+      expect(asks).toHaveLength(1);
+    });
   });
   it.each([undefined, false])('is disabled unless the setting is explicitly true (%s)', async enabled => {
     const { input, kill } = fixture();

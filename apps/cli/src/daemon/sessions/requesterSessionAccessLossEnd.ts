@@ -18,6 +18,16 @@ const readCauseCode = (error: unknown): string => {
   return typeof code === 'string' ? code : error instanceof Error ? error.name : 'unknown';
 };
 
+/** Whether a runner's reported work leaves nothing that its end would cut off. */
+export function hasFinishedItsWork(items: readonly LiveWorkItemV1[], tracked: TrackedSession): boolean {
+  const state = (category: LiveWorkItemV1['category']) =>
+    items.find(item => item.ownerRef === tracked && item.category === category)?.state;
+  const [agentWork, input] = [state('session'), state('input')];
+  // An Agent that can't tell whether it works in the background doesn't hold the end; a report that knows nothing does.
+  return agentWork !== 'active' && input !== 'active' && state('agents') !== 'active'
+    && (agentWork === 'settled' || input === 'settled');
+}
+
 /**
  * Ends a withdrawn person's Sessions on this Machine at their natural boundary.
  * The Home's access-loss dispatch is the decision; this owner only waits for an
@@ -54,14 +64,6 @@ export function createRequesterSessionAccessLossEnd(
   const readTracked = (sessionId: string, accountId: string) => [...ports.readSessions()].find(candidate =>
     candidate.happySessionId === sessionId
     && readTrackedRequester(candidate, ports.serverId)?.accountId === accountId);
-  const reachedBoundary = (items: readonly LiveWorkItemV1[], tracked: TrackedSession) => {
-    const state = (category: LiveWorkItemV1['category']) =>
-      items.find(item => item.ownerRef === tracked && item.category === category)?.state;
-    const [agentWork, input] = [state('session'), state('input')];
-    // An Agent that can't tell whether it works in the background doesn't hold the withdrawal; a report that knows nothing does.
-    return agentWork !== 'active' && input !== 'active' && state('agents') !== 'active'
-      && (agentWork === 'settled' || input === 'settled');
-  };
   const incomplete = (sessionId: string, phase: string, reason?: string): SessionEndOutcome => {
     logger.warn('[DAEMON RUN] Access-loss Session end incomplete', { sessionId, phase, ...(reason ? { reason } : {}) });
     return 'incomplete';
@@ -85,7 +87,7 @@ export function createRequesterSessionAccessLossEnd(
         const items = await ports.readLiveWorkItems().catch((): readonly LiveWorkItemV1[] => []);
         const tracked = readTracked(sessionId, accountId);
         if (!tracked) return 'ended';
-        if (reachedBoundary(items, tracked)) break;
+        if (hasFinishedItsWork(items, tracked)) break;
         if (!waited) {
           // Closed live-work states only: which fact holds the end (absent = no report for this runner).
           const state = (category: LiveWorkItemV1['category']) =>

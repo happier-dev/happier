@@ -18050,6 +18050,7 @@ export async function startDaemonSessionControlRuntime(
         resolveAgentRuntimeCurrentness: resolveTrackedRunnerRuntimeCurrentness,
         refreshTrackedSessionRuntimeSnapshot: refreshTrackedSessionRuntimeSnapshotForPlannedRestart,
       }),
+      liveWork: sessionLiveWorkProducer,
       logDebug: (message, payload) => logger.debug(message, payload),
       logWarn: (message, payload) => logger.warn(message, payload),
     }),

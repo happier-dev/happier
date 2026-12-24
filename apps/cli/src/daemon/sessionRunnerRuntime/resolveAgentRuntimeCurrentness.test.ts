@@ -21,6 +21,7 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 
 import { resolveAuthoritativeTrackedRunnerAgentRuntimeCurrentness,
   resolveTrackedRunnerAgentRuntimeCurrentness } from './resolveAgentRuntimeCurrentness';
+import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { restartStaleRunnersAfterDaemonStart } from '../plannedRunnerRestart/restartStaleRunnersAfterDaemonStart';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -372,6 +373,7 @@ describe('the selected Provider of a Session on this computer', () => {
       scopedSessionRequester: { homeServerIdentityId: 'home-identity', attribution: guest } };
     const outcome = await restartStaleRunnersAfterDaemonStart({
       readSettings: async () => ({ restartSessionRunnersOnUpdate: false }), isShuttingDown: () => false, logDebug: () => {}, logWarn: () => {},
+      liveWork: createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => ({ session: 'unknown', input: 'unknown' }) }),
       restart: () => ({ trackedSessions: [session], resolveAgentRuntimeCurrentness: tracked => readCurrentness(tracked),
         currentIdentity: { status: 'known', source: 'launch_spec', comparableId: 'version:0.2.11', entrypointVersion: '0.2.11' },
         requestRestart: async ({ sessionId }) => {

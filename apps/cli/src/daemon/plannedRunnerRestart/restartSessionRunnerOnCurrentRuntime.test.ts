@@ -27,6 +27,7 @@ import {
 import { applyTrackedSessionTurnLifecycle } from '../sessions/applyTrackedSessionTurnLifecycle';
 import { requestPlannedRunnerRestart } from './requestPlannedRunnerRestart';
 import { requestConnectedServiceSessionRestartSignal } from '../connectedServices/sessionAuthSwitch/requestConnectedServiceSessionRestartSignal';
+import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { restartStaleRunnersAfterDaemonStart } from './restartStaleRunnersAfterDaemonStart';
 import { prepareSessionRunnerRestartAdmission } from '@/agent/runtime/session/input/sessionProviderInputAdmissionRpc';
 import { resolveSessionRunnerRuntimeState } from '../sessionRunnerRuntime/resolveRuntimeState';
@@ -184,7 +185,9 @@ describe('restartSessionRunnerOnCurrentRuntime', () => {
       const result = mode === 'bulk'
         ? await restartAllSessionRunnersOnCurrentRuntime({ ...input, mode: 'if_stale', reason: 'daemon_restart_session_runners_command' })
         : await restartStaleRunnersAfterDaemonStart({ readSettings: async () => ({ restartSessionRunnersOnUpdate: true }),
-          isShuttingDown: () => false, restart: () => input, logDebug: () => {}, logWarn: () => {} });
+          isShuttingDown: () => false, restart: () => input,
+            liveWork: createSessionLiveWorkProducer({ readSessions: () => [], readActivity: async () => ({ session: 'unknown', input: 'unknown' }) }),
+            logDebug: () => {}, logWarn: () => {} });
       const bulk = 'status' in result ? result.status === 'completed' ? result.result : null : result;
       expect(bulk).not.toBeNull();
       return bulk!.results[0]!;
