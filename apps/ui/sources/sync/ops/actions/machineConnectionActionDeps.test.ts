@@ -16,6 +16,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createDataKeyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { REMOTE_HOST_ROWS_ROUTE_V1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -79,12 +80,12 @@ describe('UI machine connection Actions', () => {
             ...(mode === 'e2ee' ? { credentials: { token: requesterToken,
                 encryption: { publicKey: encodeBase64(requesterPublicKey), machineKey: encodeBase64(machineKey) } } } : {}) });
         await activateSshAccount(serverId, 'member');
-        if (mode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', { body: {
-            mode, version: 1, signingKeyFingerprint: null,
-            contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(requesterPublicKey), updatedAt: 0 } });
+        if (mode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', { body: createDataKeyAccountEncryptionCurrentnessFixture({
+            machineKey, publicKey: requesterPublicKey }) });
         const features = createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true } },
             e2ee: { keylessAccounts: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: homeId } } });
         harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
         const machine = { id: 'member-managed', homeId, custodianAccountId: 'company', enrollmentAccountId: 'member',
             controller: { machineId: 'company-controller', installationId: 'company-installation' },
             launch: { provider: { pluginId: 'test.machine', localId: 'guest' }, schemaVersion: 1, name: 'Guest', choices: {} },

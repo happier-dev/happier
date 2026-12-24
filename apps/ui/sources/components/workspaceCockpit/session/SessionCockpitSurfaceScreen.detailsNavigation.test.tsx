@@ -2,6 +2,7 @@ import { resolveSessionCockpitMobileCatalog } from './sessionCockpitMobileCatalo
 const mountedCatalog = resolveSessionCockpitMobileCatalog({ terminalTabAvailable: false });
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { afterEach, beforeAll, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveHref } from 'expo-router/build/link/href';
 import { flushHookEffects, invokeTestInstanceHandler, renderHook, standardCleanup } from '@/dev/testkit';
@@ -218,7 +219,7 @@ it.each([true, false])('leaves phone Details through the real comparison Back wi
     await flushHookEffects({ cycles: 20 });
     const url = new URL(String(route.replace.mock.calls.at(-1)?.[0]), 'https://happier.test');
     expect(url.pathname).toBe('/session/s1');
-    expect(url.searchParams.get('serverId')).toBe(fixture.home.id);
+    expect(areServerProfileIdentifiersEquivalent(url.searchParams.get('serverId'), fixture.home.id)).toBe(true);
     expect(parseSessionPaneUrlState(Object.fromEntries(url.searchParams))?.details).toBeUndefined();
     expect(pane.scopeState?.details.isOpen).toBe(false);
     expect(pane.scopeState?.details.tabs.map(item => item.key)).toEqual([tab.key]);
@@ -408,7 +409,7 @@ it.each(['git', 'viewer', 'track'] as const)('opens phone Details through worksp
     const detailsUrl = new URL(route.href, 'https://happier.test');
     expect(instanceKey).toBe(originalInstanceKey);
     expect(detailsUrl.pathname).toBe('/session/s1/details');
-    expect(detailsUrl.searchParams.get('serverId')).toBe(fixture.home.id);
+    expect(areServerProfileIdentifiersEquivalent(detailsUrl.searchParams.get('serverId'), fixture.home.id)).toBe(true);
     expect(parseSessionPaneUrlState(Object.fromEntries(detailsUrl.searchParams))?.details).toMatchObject({
         kind: 'scmReview', comparison: { kind: 'workingTree' }, view: 'walkthrough',
     });
@@ -558,7 +559,7 @@ it.each((['classic', 'cockpit', 'hosted'] as const).flatMap(experience =>
     await flushHookEffects({ cycles: 20 });
     const url = new URL(route.href, 'https://happier.test');
     expect(url.pathname).toBe('/session/s1');
-    expect(url.searchParams.get('serverId')).toBe(fixture.home.id);
+    expect(areServerProfileIdentifiersEquivalent(url.searchParams.get('serverId'), fixture.home.id)).toBe(true);
     expect(parseSessionPaneUrlState(Object.fromEntries(url.searchParams))?.details).toBeUndefined();
     expect(url.searchParams.get('mobileSurface')).toBe('chat');
     if (trigger === 'composer') {

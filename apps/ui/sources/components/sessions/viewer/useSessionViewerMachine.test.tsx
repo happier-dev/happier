@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { act, createMachineFixture, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { clearMachineRequestReachabilityForTest, withdrawMachinePresenceForScope, captureMachinePresenceObservation } from '@/sync/domains/machines/reachability/machineReachability';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
@@ -24,9 +25,9 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); clearMachineRequestReachabilityForTest(); getStorage().setState(initialStorage, true); await home.reset(); });
 
-function seed(machineSeed: Parameters<typeof createMachineFixture>[0] | null) {
+function seed(machineSeed: Parameters<typeof createAnsweredMachineFixture>[0] | null) {
     const session = createSessionFixture({ id: 's1', serverId, active: true, metadata: { machineId: 'm1', path: '/repo', host: 'host-1' } });
-    const machine = machineSeed ? createMachineFixture({ id: 'm1', activeAt: Date.now(), ...machineSeed }) : null;
+    const machine = machineSeed ? createAnsweredMachineFixture({ id: 'm1', activeAt: Date.now(), ...machineSeed }) : null;
     getStorage().setState({
         sessions: { s1: session },
         machines: machine ? { m1: machine } : {},
@@ -78,7 +79,7 @@ describe('the Machine name the viewer says', () => {
     });
     it('offers the existing Computer viewer to shared Use guests, managers and the owner', async () => {
         const shared = (role: 'use' | 'manage') => ({ isShared: true, access: { custodian: { accountId: 'alice', displayName: 'Alice' },
-            role, resourceMode: 'plain', accessState: 'ready' } as NonNullable<Parameters<typeof createMachineFixture>[0]>['access'] });
+            role, resourceMode: 'plain', accessState: 'ready' } as NonNullable<Parameters<typeof createAnsweredMachineFixture>[0]>['access'] });
         function Wrapper(props: React.PropsWithChildren) {
             return React.createElement(SessionViewerControllerProvider, {
                 sessionId: 's1', serverId, phone: false, canPresentSource: () => true, openDocked: vi.fn(),

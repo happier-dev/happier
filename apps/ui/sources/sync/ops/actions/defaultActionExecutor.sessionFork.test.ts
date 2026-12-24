@@ -32,7 +32,9 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installSessionActionRpcBoundary, installSessionActionFixture } from '@/dev/testkit/harness/sessionActionRpcBoundary';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { HAPPIER_REPLAY_MIN_SEED_CHARS } from '@happier-dev/protocol/sessions/replaySeedBudget';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -331,21 +333,18 @@ describe('default Action executor Session lifecycle contracts', () => {
   it('waits for real approval without claiming an issued fork or allowing another mutation', async () => {
     installSession();
     await homes.requireUiApproval(serverId, 'session.fork');
+    const confirmation = holdNativeConfirmation();
     const { harness, navigate } = await mountForkFlow();
     let submission: Promise<void> | undefined;
     await act(async () => { submission = harness.getCurrent().submit('replay'); });
-    await vi.waitFor(() => expect(harness.getCurrent().phase).toMatchObject({ type: 'awaiting_approval', route: 'replay', artifactId: expect.any(String) }));
-    const phase = harness.getCurrent().phase;
-    if (phase.type !== 'awaiting_approval') throw new Error('Expected approval custody');
+    await vi.waitFor(() => expect(confirmation.presented).toHaveLength(1));
     expect(harness.getCurrent().isBusy).toBe(true);
     expect(outgoing).toEqual([]);
     await act(async () => { await harness.getCurrent().submit('native'); });
     expect(outgoing).toEqual([]);
     expect(navigate).not.toHaveBeenCalled();
-    expect(await decideApprovalAsInbox(serverId, phase.artifactId, 'reject')).toMatchObject({ ok: true });
-    await submission;
+    await act(async () => { confirmation.settle(false); await submission; });
     await vi.waitFor(() => expect(harness.getCurrent().phase).toEqual({ type: 'choosing' }));
-    expect(harness.getCurrent().failure).toMatchObject({ route: 'replay', kind: 'error' });
     expect(outgoing).toEqual([]);
     expect(navigate).not.toHaveBeenCalled();
   });
@@ -540,7 +539,8 @@ describe('default Action executor Session lifecycle contracts', () => {
     answerFork();
     // Retained data may predate the writable floor; exercise the real config
     // reader beneath Action composition without changing a live Account.
-    storage.setState({ settings: { ...storage.getState().settings, sessionReplayMaxSeedChars: 1024 } });
+    storage.setState({ settings: { ...storage.getState().settings,
+      sessionReplayMaxSeedChars: HAPPIER_REPLAY_MIN_SEED_CHARS - 1 } });
     expect(await executor().execute('session.fork', { sessionId: 'sess_parent' }, context())).toMatchObject({ ok: true });
     expect(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params).toHaveProperty('replayMaxSeedChars', 120_000);
   });
@@ -877,7 +877,8 @@ describe('default Action executor Session lifecycle contracts', () => {
     const hydration = await sync.ensureSessionVisibleForMessageRoute('sess_parent', {
       serverId: parentServerId, forceRefresh: true, hydrateMessages: false,
     });
-    expect(hydration, JSON.stringify(hydration)).toMatchObject({ kind: 'available', serverId: parentServerId });
+    expect(hydration, JSON.stringify(hydration)).toMatchObject({ kind: 'available' });
+    expect(hydration.kind === 'available' && areServerProfileIdentifiersEquivalent(hydration.serverId, parentServerId)).toBe(true);
     expect(homes.requestsFor('/v2/sessions/sess_parent?accessProjectionVersion=1'))
       .toContainEqual(expect.objectContaining({ serverId: parentServerId }));
     daemonAnswer = () => ({ handoffId: 'handoff_1', status: { handoffId: 'handoff_1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'none' } });

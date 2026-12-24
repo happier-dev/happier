@@ -4,7 +4,8 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createMachineFixture, createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
+import { createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { hitAreaOverlap, readHitArea } from '@/dev/testkit/harness/hitFrameReach';
@@ -381,7 +382,7 @@ afterEach(async () => {
 });
 
 function seedComposerSettings(): void {
-    const machine = createMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
+    const machine = createAnsweredMachineFixture({ id: 'speech-machine', storageMode: 'plain', active: true, activeAt: Date.now() });
     const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'composer-account' });
     home.answer(composerServerId, '/v1/machines', { body: [machineRow] });
     home.answer(composerServerId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
