@@ -1,7 +1,7 @@
 // Runs the real launcher with real Git, rsync and pnpm. `ssh` leads to a second home directory on this host.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -417,42 +417,4 @@ test('a folder whose files are gone here is gone in the next run too, whichever 
   rmSync(join(repo, 'packages/a/first'), { recursive: true });
   rmSync(join(repo, 'packages/a/second'), { recursive: true });
   assert.deepEqual(folders(), ['package.json', 'src']);
-});
-
-test('files of the package store that lost their content are fetched again before anything is installed', { skip }, t => {
-  const { run, write, repo, base, worker } = checkout(t);
-  for (const name of ['empty', 'zeroed']) {
-    const source = join(base, name, 'package');
-    mkdirSync(source, { recursive: true });
-    writeFileSync(join(source, 'package.json'), JSON.stringify({ name, version: '1.0.0', main: 'index.js' }));
-    writeFileSync(join(source, 'index.js'), `module.exports = "${name} is whole";\n`);
-    execFileSync('tar', ['-czf', join(repo, `${name}.tgz`), '-C', join(base, name), 'package']);
-  }
-  const install = extra => {
-    write('package.json', JSON.stringify({ name: 'root', private: true, ...extra,
-      dependencies: { empty: 'file:empty.tgz', zeroed: 'file:zeroed.tgz' } }));
-    execFileSync('pnpm', ['install', '--offline', '--no-frozen-lockfile'], { cwd: repo, stdio: 'ignore' });
-  };
-  const show = () => run('--target=w', '--', 'node', '-p', '[require("empty"), require("zeroed")].join()');
-  install({});
-  const first = show();
-  assert.equal(first.stdout, 'empty is whole,zeroed is whole\n', first.stderr);
-  // What a host leaves behind that stopped before the content of new files was on its disk.
-  const store = join(worker, '.local/share/pnpm/store');
-  const stored = text => execFileSync('grep', ['-rl', text, store], { encoding: 'utf8' }).trim();
-  const [one, two] = [stored('empty is whole'), stored('zeroed is whole')];
-  for (const [file, left] of [[one, ''], [two, Buffer.alloc(statSync(two).size)]]) {
-    const { atime, mtime } = statSync(file);
-    writeFileSync(file, left);
-    utimesSync(file, atime, mtime);
-  }
-  writeFileSync(join(worker, '.happier-stack/run/store-checked'), 'the start before');
-  install({ version: '2.0.0' });
-  const second = show();
-  assert.equal(second.stdout, 'empty is whole,zeroed is whole\n', second.stderr);
-  assert.match(second.stderr, /2 files of the package store/);
-  // The copy installed first shares the lost files.
-  install({});
-  const third = show();
-  assert.equal(third.stdout, 'empty is whole,zeroed is whole\n', third.stderr);
 });

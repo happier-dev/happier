@@ -269,26 +269,6 @@ remove_files() { # folder list
   (cd "$1" && tr '\n' '\0' <"$2" | xargs -0 rm -f; find . -mindepth 1 -type d -empty -delete)
 }
 
-# When a host stops hard, files of pnpm's store written just before are empty or full of zeros afterwards. pnpm does
-# not notice and links them into every installation. The store names each file after its checksum: those that differ
-# go, so that pnpm fetches them again, and installed copies made with them are not used any more. Reading the whole
-# store takes up to two minutes, so this happens once after each start of the host.
-check_store() { # folder of the checkout
-  checked=$HOME/.happier-stack/run/store-checked
-  boot=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || sysctl -n kern.boottime)
-  [ "$(cat "$checked" 2>/dev/null)" != "$boot" ] || return 0
-  store=$(cd "$1" && pnpm store path)/files; [ -d "$store" ] || return 0
-  if command -v sha512sum >/dev/null 2>&1; then sum=sha512sum; else sum='shasum -a 512'; fi
-  wrong=$(cd "$store" && find . -type f -path './??/*' -print0 | nice xargs -0 $sum \
-    | awk '{ name = $2; gsub(/^\.|\/|-exec$/, "", name); if (name != $1) print $2 }')
-  if [ -n "$wrong" ]; then
-    say "$(wc -l <<<"$wrong" | tr -d ' ') files of the package store had lost their content; fetching them again"
-    [ -z "$(cd "$store" && tr '\n' '\0' <<<"$wrong" | xargs -0 sh -c 'find "$@" -links +1' sh)" ] || rm -f "$HOME"/.happier-stack/run/mirrors/*/deps-*.ok
-    (cd "$store" && tr '\n' '\0' <<<"$wrong" | xargs -0 rm -f)
-  fi
-  echo "$boot" >"$checked"
-}
-
 # The programs that CLI tests expect to find: the Go process helper and the Rust Session holder.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
@@ -352,7 +332,6 @@ serve() { # checkout-id folder wait size places command...
   exec 7>"$installed.lock"
   if [ ! -f "$installed.ok" ] || [ ! -d "$installed" ]; then
     say 'installing dependencies on the worker'
-    check_store "$mirror/src"
     rm -rf "$installed" "$installed.ok"; mkdir "$installed"; cp -Rp "$mirror/src" "$installed/files"
     # Without the scopes named here every package would be built, from the caller's half-finished edits.
     (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
@@ -430,7 +409,7 @@ run_there() {
   # All checkouts of one repository share a mirror: they differ in a few files.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard link_modules remove_files check_store lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
+  functions=$(declare -f say discard link_modules remove_files lock free_disk_mb memory_gb default_places needed_memory probe_worker list_files list_mirror names run_scoped build_native serve)
   if [ -z "$target" ] && ! grep -q 'true$' "$own/workers"; then say "$config lists no worker for automatic runs"; exit 1; fi
   while :; do
     name=$target
