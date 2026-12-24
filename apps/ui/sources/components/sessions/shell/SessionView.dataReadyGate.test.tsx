@@ -10,7 +10,7 @@ import { DEFAULT_SESSION_CAPABILITIES } from '@happier-dev/protocol/features/pay
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { pressTestInstanceAsync, renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
-import { createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createReactNativeWebMock } from '@/dev/testkit/mocks/reactNative';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -77,10 +77,6 @@ vi.mock('@/components/plugins/actions/pluginContributedActionComposerChips', asy
         composerChipFactorySpy(input);
         return [];
     },
-}));
-vi.mock('@/sync/ops/machineContributionRegistryProjection', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/sync/ops/machineContributionRegistryProjection')>()),
-    machinePluginStructuredMessageActionExecute: machinePluginStructuredMessageActionExecuteMock,
 }));
 vi.mock('@/components/sessions/presentation/CurrentSessionPresentationSurface', () => ({
     CurrentSessionPresentationSurface: (props: Record<string, unknown>) => {
@@ -449,8 +445,10 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
     return screen;
 }
 
+let sendTargetSession: ReturnType<typeof createSessionFixture> | null = null;
 beforeEach(async () => {
     foregroundDraftRead = null;
+    sendTargetSession = null;
     foregroundDraftReadStarted = false;
     accountDraftListRead = createDeferred<void>();
     previousStorage = canonicalStorage.getState();
@@ -476,6 +474,11 @@ beforeEach(async () => {
         if (path === '/v2/sessions/s1/pending') {
             if (init?.method === 'POST') return Response.json(await outboundPendingAck(JSON.parse(String(init.body))));
             return Response.json({ pending: [] });
+        }
+        if (path === '/v2/sessions/read-batch' && sendTargetSession) {
+            // A Send first asks this Home where the Session runs.
+            return Response.json({ results: [{ sessionId: 's1',
+                detail: { status: 200, body: createPlainSessionByIdResponseFixture(sendTargetSession) } }] });
         }
         if (path === '/v1/sessions/s1/messages') return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
         return new Response('{}', { status: 404 });
@@ -521,6 +524,9 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 describe('SessionView (data ready gating)', () => {
     beforeEach(async () => {
         isSessionDraftsReadyState = true;
+        // The module and its dispatcher import each other, so replacing the whole module would leave the dispatcher the real call.
+        vi.spyOn(await import('@/sync/ops/machineContributionRegistryProjection'), 'machinePluginStructuredMessageActionExecute')
+            .mockImplementation(machinePluginStructuredMessageActionExecuteMock);
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();
     });
@@ -1152,6 +1158,7 @@ describe('SessionView (data ready gating)', () => {
             encryptionMode: 'plain',
             metadata: { ...sessionState.metadata, version: MINIMUM_CLI_PENDING_QUEUE_V2_VERSION },
         };
+        sendTargetSession = createSessionFixture({ ...sessionState, serverId: account.home.id });
         daemonMergedProjectionState.value = {
             phase: 'ready',
             inputs: {
