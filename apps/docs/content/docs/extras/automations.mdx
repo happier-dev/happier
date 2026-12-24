@@ -199,6 +199,11 @@ preset that a computer manages, choose the Home there first. You can switch back
 any time; the rest of the preset stays as it is. While **Allow cloud runs** is off,
 scheduled work, messages and checks can't start its machines.
 
+A run first looks for one of your machines from this preset that has nothing to do,
+and starts it again if it's stopped. It only makes a new one when all of them are
+busy. A machine where one of your Sessions is still working counts as busy. With
+**At most** set, a run waits until one is free.
+
 If the preset has setup steps, such as scripts or software to install, a new
 machine finishes them before its first run starts work. You can follow them on the
 machine's page. If a step fails, the run ends with that error, and the page offers

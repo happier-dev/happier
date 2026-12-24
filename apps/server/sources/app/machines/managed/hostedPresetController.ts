@@ -1062,7 +1062,10 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             creationState: 'active',
             archivedAt: null,
             allocation: 'bound',
-            desired: 'stop',
+            // A computer that is on is free when its daemon says nothing is going on there, the same word idle Stop goes by.
+            // One paid by Happier is only taken once it has stopped, because its hold ends there.
+            ...(fundingSource === 'happier_compute_pool' ? { desired: 'stop' } : { OR: [{ desired: 'stop' },
+                { desired: 'start', enrolledMachine: { is: { active: true, managedActivityKind: 'idle' } } }] }),
             enrolledMachineId: { not: null },
             enrolledMachine: {
                 is: {
@@ -1073,14 +1076,18 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
                 },
             },
         },
-        orderBy: [{ updatedAt: 'asc' }, { id: 'asc' }],
+        // 'start' before 'stop': one that is on answers sooner.
+        orderBy: [{ desired: 'asc' }, { updatedAt: 'asc' }, { id: 'asc' }],
         select: {
             id: true,
             admittedActionRequestId: true,
             admittedInput: true,
             intentRevision: true,
+            desired: true,
+            updatedAt: true,
+            observation: true,
             enrolledMachineId: true,
-            enrolledMachine: { select: { installationId: true } },
+            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true } },
         },
     });
     if (candidates.length === 0) return null;
@@ -1097,8 +1104,12 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         for (const run of previousRuns) runStateById.set(run.id, run.state);
     }
     const eligible = candidates.filter(candidate => {
-        if (readManagedAdmissionState(candidate.admittedInput).privateProvisionBroker !== undefined) return false;
+        const admitted = readManagedAdmissionState(candidate.admittedInput);
+        if (admitted.privateProvisionBroker !== undefined) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
+        // One that is already being stopped isn't free until it is recorded as stopped.
+        if (candidate.desired === 'start' && (admitted.submittedEffect?.intent === 'stop'
+            || !isMachineReachableV1({ machine: serializeMachinePresence(candidate.enrolledMachine) }))) return false;
         const previousState = runStateById.get(candidate.admittedActionRequestId);
         return previousState === undefined || isTerminalAutomationRunState(previousState);
     });
@@ -1106,7 +1117,7 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
 }
 
 /**
- * Pure read lookup for a stopped or archived hosted `ManagedMachine` eligible
+ * Pure read lookup for a stopped, archived or idle hosted `ManagedMachine` eligible
  * for reuse on the same `(homeId, requesterAccountId, presetId)` and current
  * preset revision. For `happierCredits` presets, enforces active non-lapsed
  * entitlement once before returning a candidate for billed lease re-wake.
@@ -1141,7 +1152,7 @@ export async function findReusableHostedPresetMachineCandidateInTx(tx: Tx, input
 }
 
 /**
- * Atomically claims an existing stopped or archived hosted `ManagedMachine`
+ * Atomically claims an existing stopped, archived or idle hosted `ManagedMachine`
  * for a new queued Automation Run on the same `(homeId, requesterAccountId, presetId)`
  * and current preset revision, reusing the enrolled sandbox without provisioning
  * a second machine. Funded `happierCredits` sandboxes require a verified reserved
@@ -1227,7 +1238,9 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
         const claimed = await tx.managedMachine.updateMany({
             where: {
                 id: candidate.id,
-                desired: 'stop',
+                desired: candidate.desired,
+                // Asking for a Stop doesn't raise the revision, so a computer that is on must be as it was read.
+                ...(candidate.desired === 'start' ? { updatedAt: candidate.updatedAt } : {}),
                 creationState: 'active',
                 archivedAt: null,
                 allocation: 'bound',
@@ -1238,6 +1251,9 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
                 desiredWhen: 'now',
                 admittedActionRequestId: input.runId,
                 admittedInput: nextAdmittedInput,
+                // Seen on just now: how long it had nothing to do before this Run says nothing about it any more.
+                ...(candidate.desired === 'start' ? { observation: { ...(candidate.observation as Prisma.JsonObject | null),
+                    observedAt: Date.now(), availability: 'present', power: 'running' } } : {}),
                 intentRevision: { increment: 1 },
             },
         });

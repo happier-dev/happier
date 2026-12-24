@@ -571,8 +571,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             fundedByRowId.set(row.id, isFunded);
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
             if (row.desired === 'start' || isFunded) leaseLookupIds.push(row.id);
-            if (!isFunded && row.desired === 'start' && isManagedMachineObservedAsleep(row)
-                && !isMachineReachableV1({ machine: serializeMachinePresence(row.enrolledMachine) })) claimedStoppedRunIds.push(row.admittedActionRequestId);
+            if (!isFunded && row.desired === 'start' && isManagedMachineObservedAsleep(row)) claimedStoppedRunIds.push(row.admittedActionRequestId);
         }
         const [leaseByManagedId, lapseByAccountId, startingRunIds] = await Promise.all([
             leaseLookupIds.length > 0
@@ -657,7 +656,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 const lapseState = isFunded ? lapseByAccountId?.get(row.custodianAccountId) : undefined;
                 const retention = RetentionV1Schema.parse(row.retention);
                 const machine = row.enrolledMachine;
-                // Nothing to stop yet: the Run that claimed this stopped computer is about to start it.
+                // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
+                // start is recorded, and how long it was idle before says nothing about this Run.
                 if (startingRunIds.has(row.admittedActionRequestId)) continue;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
@@ -885,7 +885,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 queuedRunErrorCode?: 'lease_unavailable' | 'provider_unavailable';
             }>,
         ): Promise<void> => {
-            await inTx(tx => submitHomeManagedStopInTx(tx, row.id));
+            if (!await inTx(tx => submitHomeManagedStopInTx(tx, row.id, isFundedHostedMachine(row) ? undefined : row.intentRevision))) return;
             try {
                 if (input.stopHostedMachine && row.enrolledMachineId) {
                     await input.stopHostedMachine({
@@ -929,7 +929,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 if (stopOptions.queuedRunErrorCode) {
                     await failAutomationRunWithoutContentInTx({
                         tx,
-                        runId: current.admittedActionRequestId,
+                        // The Run this stop was decided for; one that took the computer meanwhile starts it again.
+                        runId: row.admittedActionRequestId,
                         accountId: current.custodianAccountId,
                         previousState: 'queued',
                         errorCode: stopOptions.queuedRunErrorCode,
@@ -2046,6 +2047,10 @@ export function startHostedPresetWorker(options: Readonly<{
                     job,
                     signal,
                 }) === 'bound') {
+                    // It is on, but this Home stopped before it could record the start.
+                    if (await db.hostedSandboxLease.count({ where: { managedMachineId: admitted.machine.id } }) === 0) {
+                        await inTx(tx => commitRestoredHostedMachineInTx(tx, { managedId: admitted.machine.id, startedAt: clockNow() }));
+                    }
                     wake();
                     return;
                 }

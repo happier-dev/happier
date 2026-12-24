@@ -499,16 +499,21 @@ export async function admitManagedControl(params: Readonly<{
 }
 
 /** The Home is about to stop this computer: work accepted from here on waits for the start that follows. */
-export async function submitHomeManagedStopInTx(tx: Tx, managedId: string): Promise<void> {
+export async function submitHomeManagedStopInTx(tx: Tx, managedId: string, decidedIntentRevision?: number): Promise<boolean> {
     const row = await tx.managedMachine.findUnique({ where: { id: managedId } });
+    // A Run or a person took the computer after this stop was decided, so it no longer counts.
+    const decided = decidedIntentRevision === undefined ? {} : { intentRevision: decidedIntentRevision };
+    if (row && decidedIntentRevision !== undefined && row.intentRevision !== decidedIntentRevision) return false;
     if (!row || row.archivedAt !== null || row.desired === 'delete'
-        || (row.observation as { power?: unknown } | null)?.power !== 'running') return;
+        || (row.observation as { power?: unknown } | null)?.power !== 'running') return true;
     const admitted = readManagedAdmissionState(row.admittedInput);
-    if (admitted.submittedEffect) return;
-    const current = await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: {
+    if (admitted.submittedEffect) return true;
+    const submitted = await tx.managedMachine.updateMany({ where: { id: row.id, ...decided }, data: { admittedInput: {
         ...admitted, submittedEffect: { homeId: row.homeId, managedId: row.id,
             expectedIntentRevision: row.intentRevision, requestId: row.admittedActionRequestId, intent: 'stop' } } } });
-    await invalidateManagedMachineInTx(tx, current);
+    if (submitted.count !== 1) return false;
+    await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+    return true;
 }
 
 /** The stop did not happen, or no longer counts: the computer isn't stopping. */

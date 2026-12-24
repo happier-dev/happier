@@ -9,11 +9,11 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
+import { admitHostedPresetSandbox, findAndClaimStoppedHostedPresetMachineInTx, findReusableHostedPresetMachineCandidateInTx, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
-import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
+import { admitManagedControl, reportManagedAcquire, submitHomeManagedStopInTx, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { db } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -285,6 +285,182 @@ it.each(names)('makes a %s server for a Run, signs it in and uses it again for t
         expect((await computers())[0]!.launch).toMatchObject({ content: { v: { enrollmentIdentity: MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } } });
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
+
+/** A first Run made a server and ended; the server is still on. */
+async function openServerAfterItsRun(options: Parameters<typeof openServerJourney>[1] = {}) {
+    const journey = await openServerJourney('hetzner', options);
+    const worker = journey.startWorker();
+    const first = await journey.preset.admitRun();
+    worker.wake();
+    const machineId = await journey.placed(first.id);
+    const finish = async (runId: string) => {
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+        await worker.settled();
+    };
+    await finish(first.id);
+    /** What the server's daemon reports about work on it, Sessions a person started included. */
+    const report = async (kind: 'idle' | 'busy', since = Date.now()) => {
+        await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(),
+            managedActivityKind: kind, managedActivityIdleSince: kind === 'idle' ? new Date(since) : null } });
+        emitHostedPresetWake({ kind: 'machine', machineId });
+    };
+    return { ...journey, worker, machineId, report, finish,
+        row: () => db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: machineId } }) };
+}
+
+it('gives the next Run the server that is on and has nothing to do, and makes one only when it has', async () => {
+    const { web, ssh, preset, worker, machineId, report, finish, placed, runState } = await openServerAfterItsRun();
+    try {
+        await report('idle');
+        const second = await preset.admitRun();
+        worker.wake();
+        expect(await placed(second.id)).toBe(machineId);
+        expect(web.creates()).toBe(1);
+        await finish(second.id);
+
+        // At most one computer: a Run waits while a Session works there, and gets it afterwards.
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+        await report('busy');
+        const third = await preset.admitRun();
+        worker.wake();
+        await worker.settled();
+        expect(await runState(third.id)).toMatchObject({ state: 'queued', assignments: [] });
+        await report('idle');
+        worker.wake();
+        expect(await placed(third.id)).toBe(machineId);
+        expect(web.creates()).toBe(1);
+        await finish(third.id);
+
+        // No such limit: work on the server means another one.
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: null } });
+        await report('busy');
+        const fourth = await preset.admitRun();
+        worker.wake();
+        expect(await placed(fourth.id)).not.toBe(machineId);
+        expect(web.creates()).toBe(2);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it('never gives one idle server to two Runs that come together', async () => {
+    const { web, ssh, preset, worker, machineId, report, placed } = await openServerAfterItsRun();
+    try {
+        await report('idle');
+        const runs = await Promise.all([preset.admitRun(), preset.admitRun()]);
+        worker.wake();
+        const machines = await Promise.all(runs.map(run => placed(run.id)));
+        expect(machines).toContain(machineId);
+        expect(new Set(machines).size).toBe(2);
+        expect(web.creates()).toBe(2);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it.each(['before', 'after', 'after, with no limit'] as const)('gives a Run a server that stays on when it comes just before or after the idle Stop is asked for: %s', async moment => {
+    const { web, ssh, preset, worker, machineId, report, placed, row, onError } = await openServerAfterItsRun({
+        retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' } });
+    const { id } = await row();
+    const [serverId] = [...web.servers.keys()];
+    const shutdown = `POST /servers/${serverId}/actions/shutdown`;
+    const idleTooLong = async () => {
+        await db.managedMachine.update({ where: { id }, data: { createdAt: new Date(Date.now() - 3_600_000),
+            observation: { observedAt: Date.now() - 3_600_000, availability: 'present', power: 'running' } } });
+        await report('idle', Date.now() - 1_800_000);
+    };
+    try {
+        let runId: string;
+        if (moment === 'before') {
+            // The Stop is decided from what was read; another worker gives the server to a Run before it is asked for.
+            const findLeases = db.hostedSandboxLease.findMany.bind(db.hostedSandboxLease);
+            const claimed = Promise.withResolvers<string>();
+            const between = vi.spyOn(db.hostedSandboxLease, 'findMany').mockImplementationOnce((async (query: Parameters<typeof findLeases>[0]) => {
+                const run = await preset.admitRun();
+                await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId,
+                    requesterAccountId: preset.account.id, presetId: preset.presetId, runId: run.id }));
+                claimed.resolve(run.id);
+                return await findLeases(query);
+            }) as never);
+            onTestFinished(() => between.mockRestore());
+            await idleTooLong();
+            worker.wake();
+            runId = await claimed.promise;
+        } else {
+            web.ignoresShutdown.add(serverId!);
+            await idleTooLong();
+            worker.wake();
+            await vi.waitFor(() => { expect(web.calls).toContain(shutdown); }, { timeout: 10_000 });
+            if (moment === 'after') await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+            runId = (await preset.admitRun()).id;
+            worker.wake();
+            if (moment !== 'after') {
+                // It may never go off, so the Run gets another one.
+                expect(await placed(runId)).not.toBe(machineId);
+                expect(web.creates()).toBe(2);
+                web.ignoresShutdown.clear();
+                return;
+            }
+            // At most one: it waits until the server is off, and starts it again.
+            await vi.waitFor(() => { expect(onError.mock.calls.some(([error]) => error?.code === 'preset_limit_reached')).toBe(true); }, { timeout: 10_000 });
+            web.ignoresShutdown.clear();
+        }
+        expect(await placed(runId)).toBe(machineId);
+        await worker.settled();
+        expect(web.servers.get(serverId!)?.power).toBe('on');
+        expect(await row()).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+        expect(web.calls.filter(call => call === shutdown)).toHaveLength(moment === 'before' ? 0 : 1);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it('lets only one of a Run and an idle Stop have the server when both read it before either writes', async () => {
+    const { ssh, preset, worker, report, row } = await openServerAfterItsRun();
+    try {
+        await worker.stop();
+        await report('idle');
+        const before = await row();
+        const claim = async () => {
+            const run = await preset.admitRun();
+            return { homeId, requesterAccountId: preset.account.id, presetId: preset.presetId, runId: run.id };
+        };
+        // The Stop is asked for between the Run's read and its write.
+        const late = await claim();
+        const read = await inTx(tx => findReusableHostedPresetMachineCandidateInTx(tx, late));
+        expect(read?.managedId).toBe(before.id);
+        expect(await inTx(tx => submitHomeManagedStopInTx(tx, before.id, before.intentRevision))).toBe(true);
+        expect(await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, { ...late, selection: read!.selection }))).toBeNull();
+        expect(readManagedAdmissionState((await row()).admittedInput).submittedEffect?.intent).toBe('stop');
+
+        // The Run takes it between the Stop's read and its write.
+        await db.managedMachine.update({ where: { id: before.id }, data: { admittedInput: before.admittedInput! } });
+        const first = await claim();
+        expect(await inTx(async tx => {
+            const machines = new Proxy(tx.managedMachine, { get: (target, key) => key !== 'findUnique' ? Reflect.get(target, key)
+                : async (query: Parameters<typeof target.findUnique>[0]) => {
+                    const found = await target.findUnique(query);
+                    expect(await findAndClaimStoppedHostedPresetMachineInTx(tx, first)).not.toBeNull();
+                    return found;
+                } });
+            return await submitHomeManagedStopInTx(new Proxy(tx, { get: (target, key) => key === 'managedMachine' ? machines : Reflect.get(target, key) }),
+                before.id, before.intentRevision);
+        })).toBe(false);
+        const taken = await row();
+        expect(taken.admittedActionRequestId).toBe(first.runId);
+        expect(readManagedAdmissionState(taken.admittedInput).submittedEffect).toBeUndefined();
+    } finally { await worker.stop(); await ssh.close(); }
+}, 120_000);
+
+it('records a server as on when the Home restarted while starting it for a Run', async () => {
+    const { ssh, preset, worker, startWorker, machineId, report, placed, row } = await openServerAfterItsRun();
+    await worker.stop();
+    const { id } = await row();
+    await db.managedMachine.update({ where: { id }, data: { desired: 'stop', observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
+    const run = await preset.admitRun();
+    await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId, requesterAccountId: preset.account.id, presetId: preset.presetId, runId: run.id }));
+    await report('idle');
+    const restarted = startWorker();
+    try {
+        expect(await placed(run.id)).toBe(machineId);
+        await vi.waitFor(async () => { expect(await row()).toMatchObject({ desired: 'start', observation: { power: 'running' } }); }, { timeout: 5_000 });
+    } finally { await restarted.stop(); await ssh.close(); }
+}, 120_000);
 
 it.each(['useradd', 'enroll-remote'])('finishes the same server when the Home restarts at %s', async step => {
     const { web, ssh, preset, startWorker, computers, placed } = await openServerJourney('hetzner');
