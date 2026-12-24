@@ -127,6 +127,7 @@ describe('Claude JSONL projection', () => {
         { type: 'tools-used', tools: ['ToolSearch'], sessionId: 'qa-native-session' },
         { type: 'session-owner', accountUuid: 'qa-account', sessionId: 'qa-native-session' },
         { type: 'call-started', sessionId: 'qa-native-session', timestamp: '2026-12-24T02:00:00.000Z', toolUseId: 'toolu_1', name: 'Bash', input: { command: 'ls' }, promptUuid: 'p1', lastRowUuid: 'r1' },
+        { type: 'file-history-delta', messageId: 'm1', snapshotMessageId: 'm0', timestamp: '2026-12-24T14:45:17.342Z', trackingPath: 'plan.md', backup: {} },
     ])('recognizes observed native bookkeeping without losing transcript continuity: $type', lineValue => {
         expect(projectClaudeJsonlLineRecord({ fileRelPath: 'session.jsonl', lineStartOffsetBytes: 42, lineValue }))
             .toEqual({ disposition: 'known_non_transcript', items: [] });

@@ -49,6 +49,8 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     // Claude Code 2.1.353 marks when a tool call began running. The call itself is the
     // assistant's `tool_use` with the same id, which is already in the conversation.
     'call-started',
+    // What changed in a `file-history-snapshot`: a file's backup, no conversation.
+    'file-history-delta',
     // Claude 2.1.302 API input bookkeeping, observed in c11's native JSONL.
     // Blobs may repeat prior prompts; none of these records is new conversation.
     'api-request-shape',
