@@ -21,6 +21,8 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     receivingImageStagingDisk?: DeploymentMachineReviewV1['receivingImageStagingDisk'];
     target: DeploymentMachineReviewV1['target'];
     commitSubject?: string;
+    /** The reviewed Machine builds this app and can't run Railpack yet. */
+    railpackUnavailable?: NonNullable<DeploymentMachineReviewV1['buildStrategy']>['unavailable'];
     onFailure?: DeploymentMachineReviewV1['onFailure'];
 }>): DeploymentMachineReviewV1 {
     const { environment, inputBasis, servingReceipt } = input;
@@ -74,7 +76,8 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
             revision: projectDeploymentReviewRevisionV1(servingReceipt.content.sourceIntent, servingReceipt.content.commitSubject) } : null,
         secretBindingNames,
         ...(railpack === undefined ? {} : { buildStrategy: { kind: 'railpack', overrides: railpack,
-            bindingPhases: railpackBindings!.map(({ name, phase }) => ({ name, phase })) } }),
+            bindingPhases: railpackBindings!.map(({ name, phase }) => ({ name, phase })),
+            ...(input.railpackUnavailable ? { unavailable: input.railpackUnavailable } : {}) } }),
         ...(buildPlatforms.length ? { buildSupport: projectNativeComposeBuildSupport(buildPlatforms) } : {}),
         ...(referenceChanges.length ? { referenceChanges } : {}),
         ...(input.onFailure === undefined ? {} : { onFailure: input.onFailure }),

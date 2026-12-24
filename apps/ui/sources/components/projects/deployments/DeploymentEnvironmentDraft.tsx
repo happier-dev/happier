@@ -16,7 +16,8 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { DeploymentCreationReviewFacts, type DeploymentCreationReviewPlan } from '@/components/approvals/ApprovalReviewFacts';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
-import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval, readDeploymentReviewUnsetVariables } from '@/components/approvals/DeploymentReviewApprovalFacts';
+import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval, readDeploymentReviewRailpackSetupMachineId,
+  readDeploymentReviewUnsetVariables } from '@/components/approvals/DeploymentReviewApprovalFacts';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { DeploymentPartialProgress } from './DeploymentPartialProgress';
@@ -1668,9 +1669,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         machineName,
         machine: onPlatform ? null : runsOnTitle,
       }) : null;
-    const askUnsetVariable = React.useMemo(() => {
+    const { askUnsetVariable, askRailpackSetupMachineId } = React.useMemo(() => {
       const approval = reviewingDeploy && stepReview ? readDeploymentReviewApproval(stepReview) : null;
-      return approval ? readDeploymentReviewUnsetVariables(approval)[0] ?? null : null;
+      return { askUnsetVariable: approval ? readDeploymentReviewUnsetVariables(approval)[0] ?? null : null,
+        askRailpackSetupMachineId: approval ? readDeploymentReviewRailpackSetupMachineId(approval) : null };
     }, [reviewingDeploy, stepReview]);
     // The Environment is saved already, so its own Variables form takes the value; this review is declined, not kept waiting.
     const addAskedVariable = askUnsetVariable && deployAsk ? () => {
@@ -2911,6 +2913,9 @@ export const DeploymentEnvironmentDraft = React.memo(
               {/* The full record (Environment, Machine, every field) stays one quiet press away. */}
               <BareSectionContent>
                 <View style={styles.askDetails}>
+                  {askRailpackSetupMachineId && props.lifetime ? <TextLinkButton testID="project-deployments.draft.deployAsk.railpackSetup"
+                    label={t('projects.deployments.preparation.railpack.reviewSetup')} tone="strong" size="meta"
+                    onPress={() => openRailpackSetup(props.lifetime!.scope, askRailpackSetupMachineId)} /> : null}
                   {addAskedVariable ? <TextLinkButton testID="project-deployments.draft.deployAsk.variables"
                     label={t('projects.deployments.databaseConnectOpenVariables')} tone="strong" size="meta" onPress={addAskedVariable} /> : null}
                   <TextLinkButton testID="project-deployments.draft.deployAsk.details" label={t('approvals.technicalDetails')}

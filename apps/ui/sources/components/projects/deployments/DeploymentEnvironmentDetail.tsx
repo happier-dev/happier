@@ -146,7 +146,8 @@ import { privateServiceExportReachLabel } from './DeploymentPrivateServiceExport
 import { projectDeploymentConnections, type DeploymentConnection } from './deploymentConnections';
 import { DeploymentServingReceipt, type DeploymentCardRun } from './DeploymentServingReceipt';
 import { useDeploymentCancellation } from './useDeploymentCancellation';
-import { DeploymentRailpackFields, readDeploymentRailpackDraft, readDeploymentRailpackRecovery, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
+import { DeploymentRailpackFields, readDeploymentRailpackDraft, useOpenDeploymentRailpackSetup } from './DeploymentRailpackFields';
+import { readDeploymentRailpackRecovery } from './deploymentRailpackRecovery';
 import type { DeploymentRailpackOverridesV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import { DeploymentActivityTimeline } from './DeploymentActivityTimeline';
@@ -2132,7 +2133,7 @@ export type DeploymentReviewHandle = Readonly<{
 }>;
 
 function RailpackOverrideRecovery(props: Readonly<{
-  field: 'start' | 'port';
+  field: 'start';
   saved: DeploymentRailpackOverridesV1;
   machine: string | null;
   review: DeploymentReviewHandle;

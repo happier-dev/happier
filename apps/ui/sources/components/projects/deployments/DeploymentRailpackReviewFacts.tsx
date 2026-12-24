@@ -12,6 +12,8 @@ export function DeploymentRailpackReviewFacts(props: Readonly<{
   testID: string;
 }>) {
   const { overrides, bindingPhases } = props.strategy;
+  // Railpack decides everything itself: a heading over nothing would read as a missing answer.
+  if (Object.keys(overrides).length === 0 && bindingPhases.length === 0) return null;
   return <ItemGroup title="Railpack" testID={props.testID}>
     {overrides.root === undefined ? null : <Item mode="info" title={t(`${RAILPACK_COPY}.root`)} detail={overrides.root} />}
     {overrides.framework === undefined ? null : <Item mode="info" title={t('projects.deployments.preparation.framework')} detail={overrides.framework} />}

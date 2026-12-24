@@ -1,5 +1,11 @@
 import * as React from 'react';
 import { DeploymentRailpackReviewFacts } from '@/components/projects/deployments/DeploymentRailpackReviewFacts';
+import { readDeploymentRailpackRecovery } from '@/components/projects/deployments/deploymentRailpackRecovery';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { useIsInsideModalBoundary } from '@/modal/context/ModalBoundaryContext';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { RAILPACK_RECIPE_REF_V1 } from '@happier-dev/protocol/machines/setup/machineRecipeReferenceV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentPreviewProvenanceV1Schema } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { DeploymentEnvironmentUpdatePatchV1Schema, type DeploymentEnvironmentUpdateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -667,13 +673,24 @@ export function readDeploymentReviewUnsetVariables(approval: DeploymentReviewApp
     .filter(warning => warning.kind === 'unboundVariable').map(warning => warning.name));
 }
 
+const needsRailpackSetup = (review: DeploymentMachineReviewV1) =>
+  readDeploymentRailpackRecovery(review.buildStrategy?.unavailable)?.kind === 'setup';
+
+/** The builder a review waits on for its Railpack setup, for the ask's own way to it. */
+export function readDeploymentReviewRailpackSetupMachineId(approval: DeploymentReviewApproval): string | null {
+  return readMachines(approval.review).find(({ review }) => needsRailpackSetup(review))?.id ?? null;
+}
+
 /**
  * What one Machine's review flags before the person decides, the most serious first: access to the Machine, then data,
  * then variables and addresses. The review's callout and the in-place ask both draw this list, so neither can leave out
  * a point the other makes (SEC-BATCH-AK K4).
  */
 function describeMachineReviewWarnings(review: DeploymentMachineReviewV1): readonly MachineReviewWarning[] {
+  const railpackSetup = readDeploymentRailpackRecovery(review.buildStrategy?.unavailable);
   return [
+    // Nothing starts without a build, so what keeps the builder from building comes before everything else.
+    ...(railpackSetup ? [{ id: 'railpack', glyph: 'cube' as const, subject: null, fact: railpackSetup.text, names: null, detail: null }] : []),
     // The service leads, as the lab reads it: "worker · Can control Docker on the host". An incomplete read can arrive
     // without naming a service; it still has to be said.
     ...RISK_KINDS.flatMap((kind): MachineReviewWarning[] => {
@@ -709,7 +726,14 @@ function describeMachineReviewWarnings(review: DeploymentMachineReviewV1): reado
 }
 
 /** Changed references and settings worth checking share one amber callout after the facts. */
-function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | null; multiple: boolean; decided: boolean; testID: string }>) {
+function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | null; multiple: boolean; decided: boolean;
+  serverId: string | null; testID: string }>) {
+  const router = useRouter();
+  // A page can't open under a dialog; a deploy's own ask there carries the way to the setup itself.
+  const insideModal = useIsInsideModalBoundary();
+  const setupMachineId = !props.decided && !insideModal && needsRailpackSetup(props.machine.review) ? props.machine.id : null;
+  const { binding } = useServerCredentialAccountScopeBinding(setupMachineId ? props.serverId : null);
+  const serverIdentityId = binding ? getServerProfileById(binding.scope.serverId)?.serverIdentityId : undefined;
   const warnings = describeMachineReviewWarnings(props.machine.review);
   if (warnings.length === 0) return null;
   const on = props.multiple && props.name ? { machine: props.name } : null;
@@ -723,6 +747,9 @@ function MachineRisks(props: Readonly<{ machine: ReviewMachine; name: string | n
       points={warnings.map(({ subject, fact, names }) => [
         ...(subject ? [{ code: subject }, ' · '] : []), fact, ...(names ? [' · ', { code: names }] : []),
       ])}
+      {...(binding && setupMachineId && serverIdentityId ? { action: { label: t('projects.deployments.preparation.railpack.reviewSetup'),
+        onPress: () => router.push(buildStoreListingRoute({ type: 'software', value: RAILPACK_RECIPE_REF_V1,
+          target: { scope: binding.scope, machine: { machineId: setupMachineId, serverIdentityId } } }) as never) } } : {})}
     />
   );
 }
@@ -748,7 +775,8 @@ export function describeDeploymentMachineReviewItems(approval: DeploymentReviewA
       ...review.services.map((service): HappierDecisionBlockItem => ({
         id: `${key}.service.${service.name}`, glyph: reviewGlyph('cube'),
         title: joinHappierFacts(service.name, describeService(service) || null),
-        ...(service.healthcheck === 'absent' ? { detail: t('projects.deployments.overviewStatus.noHealthCheckDetail') } : {}),
+        // Happier writes a built app's Compose file; there is none for the person to add a check to.
+        ...(service.healthcheck === 'absent' && !review.buildStrategy ? { detail: t('projects.deployments.overviewStatus.noHealthCheckDetail') } : {}),
       })),
     ];
   });
@@ -846,7 +874,7 @@ const ReviewFields = React.memo(function ReviewFields(props: Readonly<{
       {isRemoval(props.approval.review) ? <DeploymentVolumeRemovalFact phase="review" volumeRemoval={props.approval.review.volumeRemoval}
         serverId={props.serverId} testID={`${props.testID}.volumeRemoval`} /> : null}
       {props.machines.map((machine, index) => (
-        <MachineRisks key={machine.id ?? 'host'} machine={machine} multiple={multiple} decided={props.decided}
+        <MachineRisks key={machine.id ?? 'host'} machine={machine} multiple={multiple} decided={props.decided} serverId={props.serverId}
           name={machine.id ? props.names[machine.id] ?? null : null}
           testID={multiple ? `${props.testID}.${index}.risks` : `${props.testID}.risks`} />
       ))}

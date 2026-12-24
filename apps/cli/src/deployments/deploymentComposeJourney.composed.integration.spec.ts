@@ -947,7 +947,6 @@ fs.appendFileSync(${JSON.stringify(plannerCalls)}, JSON.stringify(plan) + '\\n')
 fs.writeFileSync(value('--info-out'), JSON.stringify(info));
 fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
 `, { mode: 0o755 });
-                railpackOs.executable = executable;
                 cleanup.push(async () => { railpackOs.executable = undefined; });
             }
             const isRepository = sourceKind === 'repository' || isRailpack;
@@ -1107,6 +1106,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                 return approval;
             };
             const approval = await requestDeploymentReview();
+            // The first review was made before this builder had Railpack.
+            if (isRailpack) railpackOs.executable = join(directory, 'railpack');
             if (sourceKind === 'stored') {
                 // Let the installed candidate owner author and settle the serving receipt.
                 const settled = await settlePublicApproval(invokeRaw, { ok: true, result: approval });
@@ -1437,7 +1438,8 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             if (isRailpack) {
                 const readReview = (artifactId: string) => invoke('approval.request.get', { artifactId });
                 expect(await readReview(approval.artifactId)).toMatchObject({ request: { preview: { deploymentReview: {
-                    buildStrategy: { kind: 'railpack', overrides: { framework: 'staticfile', port: 8080 }, bindingPhases: [] },
+                    buildStrategy: { kind: 'railpack', overrides: { framework: 'staticfile', port: 8080 }, bindingPhases: [],
+                        unavailable: 'railpack_setup_required' },
                 } } } });
                 const publicValue = 'railpack-public-setting';
                 const start = 'caddy run --config Caddyfile --adapter caddyfile';
@@ -1457,6 +1459,7 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                         bindingPhases: [{ name: 'BUILD_PUBLIC', phase: 'build' }, { name: 'BUILD_PUBLIC', phase: 'runtime' }] },
                 } } } });
                 expect(JSON.stringify(read)).not.toContain(publicValue);
+                expect(JSON.stringify(read)).not.toContain('railpack_setup_required');
                 let approved = current;
                 let cancelledDeploymentId: string | undefined;
                 if (sourceKind === 'railpack' || sourceKind === 'railpack-offline') {

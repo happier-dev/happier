@@ -94,6 +94,8 @@ export const DeploymentRailpackReviewV1Schema = z.strictObject({
   overrides: DeploymentRailpackOverridesV1Schema,
   bindingPhases: z.array(z.strictObject({ name: EnvironmentVariableBindingV1Schema.shape.name,
     phase: EnvironmentVariableBindingV1Schema.shape.phase })),
+  /** Why the reviewed builder can't run Railpack yet; absent when it can, builds nothing or is another Machine. */
+  unavailable: z.optional(z.enum(['railpack_setup_required', 'railpack_install_conflict', 'railpack_unsupported_platform'])),
 });
 export type DeploymentRailpackReviewV1 = z.infer<typeof DeploymentRailpackReviewV1Schema>;
 

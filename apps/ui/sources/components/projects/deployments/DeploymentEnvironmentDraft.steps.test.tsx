@@ -1031,6 +1031,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
                 services: [{ name: 'web', replicas: 1, resources: { cpus: null, memory: null }, restartPolicy: 'unless-stopped',
                   healthcheck: 'configured', ports: [], mounts: [] }],
                 risks: [{ kind: 'privileged', service: 'web' }],
+                buildStrategy: { kind: 'railpack', overrides: {}, bindingPhases: [], unavailable: 'railpack_setup_required' },
                 target: { engine: 'native', requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' } }) }
               : { actionId: 'deployments.deploy', actionArgs: input, teamCredentialSources: [{ teamId: 'team' }],
                 hostReviewedChildren: { children: [{ action: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
@@ -1070,9 +1071,12 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         const ask = screen.findAllByType(HappierDecisionBlock).find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
         expect(ask.props.items.map((item: { title: string; detail?: string; tone?: string }) => [item.title, item.detail ?? null, item.tone ?? null]))
           .toEqual([
+            // A builder without Railpack can't build this at all, so that leads.
+            [translate('projects.deployments.preparation.railpack.setupNeeded'), null, 'warning'],
             [joinHappierFacts('web', translate('projects.deployments.review.risk.privileged')), translate('newApp.deploy.askRemedy.privileged'), 'warning'],
             ['web', null, null],
           ]);
+        expect(screen.findByTestId('project-deployments.draft.deployAsk.railpackSetup')).not.toBeNull();
         // The press answers the question it stands under, and the saved line names that same button (UI-FIDELITY-R5 D7).
         const press = translate('newApp.deploy.deployWithTheseAction');
         expect(frame().primary.title).toBe(press);

@@ -30,6 +30,8 @@ describe('own-server deployment review reference changes', () => {
         const railpackModel = createNativeRailpackComposeModel({ projectName: 'app', sourceRoot: '/release', overrides: { port: 3000 },
             runtimeVariableNames: [variable.name] });
         expect(reviewOf(basisFor({ port: 3000 }), railpackModel)).not.toHaveProperty('variableUseWarnings');
+        // Happier writes this Compose file, so the review never asks the person to repair it.
+        expect(reviewOf(basisFor({ port: 3000 }), railpackModel).risks).toEqual([]);
         // The same variable in a Compose file that never reads it is still worth saying.
         expect(reviewOf(basisFor(), { services: { app: {} } }))
             .toMatchObject({ variableUseWarnings: [{ kind: 'unusedBinding', name: 'API_URL' }] });

@@ -60,17 +60,6 @@ export function resolveDeploymentRailpackHints(
   };
 }
 
-export function readDeploymentRailpackRecovery(code: string | undefined) {
-  switch (code) {
-    case 'railpack_missing_start': return { kind: 'override', field: 'start', text: t(`${COPY}.railpack.startNeeded`) } as const;
-    case 'railpack_missing_port': return { kind: 'override', field: 'port', text: t(`${COPY}.railpack.portNeeded`) } as const;
-    case 'railpack_setup_required': return { kind: 'setup', text: t(`${COPY}.railpack.setupNeeded`) } as const;
-    case 'railpack_install_conflict': return { kind: 'setup', text: t(`${COPY}.railpack.installConflict`) } as const;
-    case 'railpack_unsupported_platform': return { kind: 'builder', text: t(`${COPY}.railpack.builderUnsupported`) } as const;
-    default: return null;
-  }
-}
-
 export function DeploymentRailpackFields(props: Readonly<{
   value: DeploymentRailpackFieldValues;
   onChange: React.Dispatch<React.SetStateAction<DeploymentRailpackFieldValues>>;
@@ -78,7 +67,7 @@ export function DeploymentRailpackFields(props: Readonly<{
   recognized?: RecognizedRepositoryRead | null;
   /** The repository the facts come from ("acme/invoices"), for the line that leads them. */
   repository?: string | null;
-  focus?: 'start' | 'port';
+  focus?: 'start';
   disabled?: boolean;
   invalidField?: DeploymentRailpackInvalidField;
   /** Optional subset of fields to render (defaults to all four). */

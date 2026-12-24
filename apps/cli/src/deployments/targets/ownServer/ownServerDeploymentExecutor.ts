@@ -1266,6 +1266,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             // later mutation CAS owns admission of an edited Environment.
             const commitSubject = readDeploymentSourceCommitSubjectForHost(prepared.source);
             const inputBasis = basis(request, snapshot, native);
+            // Read by the build's own owner. Only the builder itself can say it, and only while there is something to build.
+            const railpack = inputBasis.sourceIntent.kind === 'repository' && inputBasis.sourceIntent.railpack !== undefined
+                && inputBasis.buildServices?.length && content.buildMachineId === host.machineId
+                ? await (await import('@/packagedRuntime/installables/sourceAdapters/railpack')).resolveRailpackExecutable() : undefined;
             const receivingImageStagingDisk = content.buildMachineId === host.machineId ? undefined
                 : await reviewOwnServerReceivingImageStagingDisk({ source: prepared.runtime.source, basis: inputBasis,
                     archives: content.ownServer?.imageArchives });
@@ -1276,6 +1280,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 ...(native.referenceAddresses ? { referenceAddresses: native.referenceAddresses } : {}),
                 onFailure: content.onFailure,
                 ...(commitSubject === undefined ? {} : { commitSubject }),
+                ...(railpack?.ok === false ? { railpackUnavailable: railpack.errorCode } : {}),
                 nativeReview: native.review, ...(native.storage ? { storage: native.storage } : {}),
                 ...(receivingImageStagingDisk ? { receivingImageStagingDisk } : {}),
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },

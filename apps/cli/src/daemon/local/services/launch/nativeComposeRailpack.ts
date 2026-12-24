@@ -28,6 +28,7 @@ export function createNativeRailpackComposeModel(input: Readonly<{
         build: { context: resolve(input.sourceRoot, input.overrides.root ?? '.') },
         environment: { ...(port !== undefined ? { PORT: String(port) } : {}), ...environment },
         ...(port !== undefined ? { expose: [String(port)] } : {}),
+        restart: 'unless-stopped',
     } } };
 }
 

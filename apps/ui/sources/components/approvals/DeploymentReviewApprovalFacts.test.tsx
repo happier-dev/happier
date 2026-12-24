@@ -57,6 +57,7 @@ vi.mock('@/text', async () => {
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const { DeploymentReviewApprovalFacts, describeDeploymentMachineReviewItems, describeDeploymentReviewDecision, readDeploymentReviewApproval,
+  readDeploymentReviewRailpackSetupMachineId,
   readDeploymentEnvironmentUpdateApproval, describeDeploymentEnvironmentUpdateFields, describeDeploymentEnvironmentUpdateDecision,
   readDeploymentPreviewCreateApproval, describeDeploymentPreviewCreateFields, describeDeploymentPreviewCreateDecision,
   readDeploymentReviewedNames, describeDeploymentEnvironmentUpdateApprove } = await import('./DeploymentReviewApprovalFacts');
@@ -628,6 +629,27 @@ it('asks in place about every point the review flags, in the same words and orde
   const places = asked.map(point => text.indexOf(plain(point)));
   expect(places.every(place => place >= 0), text).toBe(true);
   expect(places).toEqual([...places].sort((left, right) => left - right));
+});
+
+it('says first that the builder has no Railpack yet, with its setup one press away', async () => {
+  const { en } = await import('@/text/translations/en');
+  expect(en.projects.deployments.preparation.railpack.setupNeeded).not.toContain('again');
+  const review = { ...machineReview, machineId: 'builder',
+    buildStrategy: { kind: 'railpack' as const, overrides: {}, bindingPhases: [], unavailable: 'railpack_setup_required' as const } };
+  const approval = readDeploymentReviewApproval({ preview: { deploymentReview: review } })!;
+  const [first, second] = describeDeploymentMachineReviewItems(approval);
+  expect(first).toMatchObject({ tone: 'warning', title: 'projects.deployments.preparation.railpack.setupNeeded' });
+  expect(second?.id).toContain('risk.privileged');
+  expect(readDeploymentReviewRailpackSetupMachineId(approval)).toBe('builder');
+  const screen = await renderScreen(<DeploymentReviewApprovalFacts approval={approval} serverId={getActiveServerSnapshot().serverId} testID="facts" />);
+  // Without a setting or variable of its own, the build has no section to show.
+  expect(screen.findHostByTestId('facts.railpack')).toBeNull();
+  expect(screen.getTextContent()).toContain('projects.deployments.preparation.railpack.setupNeeded');
+  // No other installation helps a builder Railpack can't run on.
+  const unsupported = readDeploymentReviewApproval({ preview: { deploymentReview: { ...review,
+    buildStrategy: { ...review.buildStrategy, unavailable: 'railpack_unsupported_platform' } } } })!;
+  expect(describeDeploymentMachineReviewItems(unsupported)[0]?.title).toBe('projects.deployments.preparation.railpack.builderUnsupported');
+  expect(readDeploymentReviewRailpackSetupMachineId(unsupported)).toBeNull();
 });
 
 it('carries receiving image staging space into the saved and immediate deploy reviews', async () => {
