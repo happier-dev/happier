@@ -10,6 +10,7 @@ import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActio
 import { isDelegatedActionRequesterV1 } from '../actions/delegatedRequesterV1.js';
 import { DatabaseTargetV1Schema } from '../databases/databaseTargetIdentityV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { databaseAccessRefusalMessageV1, type DatabaseAccessRefusalV1, type DatabaseAccessSummaryV1 } from '../databases/databaseAccessSummaryV1.js';
 import type { DatabaseAgentLevelV1 } from './deploymentEnvironmentDeployerV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
@@ -149,15 +150,19 @@ function readMachineLocalDatabaseTarget(input: unknown): DatabaseMachineLocalTar
   return target.success && (target.data.kind === 'worktree' || target.data.kind === 'connection') ? target.data : null;
 }
 
+/** The database plugin's own answer for the asking Agent: the level a person set, and what it allows. */
+export type DatabaseMachineLocalAgentAccessV1 = Readonly<{ agentAccess: DatabaseAgentLevelV1; access: DatabaseAccessSummaryV1 }>;
+
 /**
  * The executing Machine's approval scope (F10, D13). A Machine-local database keeps its agent level in that
  * Machine's database plugin, so the daemon reads it there and hands it to the applier as the same Action-time
- * target input an Environment supplies. A delegated write must have a readable level before approval routing.
+ * target input an Environment supplies. A delegated write must have a readable level before approval routing, and
+ * one the plugin already rules out is refused there: nobody is asked about a change that cannot run.
  * Person Actions and database reads do not use the agent write level. The database owner still admits the effect.
  */
 export function withMachineLocalDatabaseAgentLevelV1(
   resolveEnvironment: NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']>,
-  readLevel: (target: DatabaseMachineLocalTargetV1, context: ActionExecutorContext) => Promise<DatabaseAgentLevelV1 | ActionExecuteFailure | undefined>,
+  readLevel: (target: DatabaseMachineLocalTargetV1, context: ActionExecutorContext) => Promise<DatabaseMachineLocalAgentAccessV1 | ActionExecuteFailure | undefined>,
 ): NonNullable<ActionExecutorDeps['resolveEnvironmentApprovalScope']> {
   return async args => {
     if (!isDatabaseActionIdV1(args.actionId)) return await resolveEnvironment(args);
@@ -167,8 +172,10 @@ export function withMachineLocalDatabaseAgentLevelV1(
     if (databaseActionOperationClass(args.actionId, args.input) === 'read') return { scope: null };
     if (!isDelegatedActionRequesterV1(args.context)) return { scope: null };
     const level = await readLevel(target, args.context);
-    if (typeof level === 'string') return { scope: null, targetApproval: { databaseAgentLevel: level } };
-    return level ?? failure('database_target_unavailable');
+    if (!level) return failure('database_target_unavailable');
+    if ('ok' in level) return level;
+    if (!level.access.canWrite) return databaseAccessFailure(level.access.reason, 'database_target_unavailable');
+    return { scope: null, targetApproval: { databaseAgentLevel: level.agentAccess } };
   };
 }
 
@@ -210,7 +217,7 @@ async function resolveDatabaseTargetApprovalScope(read: NonNullable<ActionExecut
     // Review applies only to effects already admitted by the Home.
     if (!canRead || (signedScope.access === 'write' && !canWrite
       && readDeploymentDatabaseReadAccessSetupV1(signedScope)?.requiresDatabaseWriter !== false)) {
-      return failure(reason ?? 'deployment_target_role_unavailable');
+      return databaseAccessFailure(reason, 'deployment_target_role_unavailable');
     }
     const inherited = admitted.policyEnvironmentId !== environmentId;
     return resolveAdmittedDatabaseApprovalScope(actionId, input, { id: environmentId, purpose: inherited ? 'preview' : 'standard',
@@ -227,6 +234,10 @@ function resolveAdmittedDatabaseApprovalScope(actionId: DatabaseActionIdV1, inpu
   const admitted = readDeploymentEnvironmentApprovalScopeV1(environment);
   return 'ok' in admitted || databaseActionOperationClass(actionId, input) === 'read' ? admitted
     : { ...admitted, targetApproval: { databaseAgentLevel: environment.dataAgentAccess } };
+}
+
+function databaseAccessFailure(reason: DatabaseAccessRefusalV1 | undefined, fallback: string): ActionExecuteFailure {
+  return reason ? { ok: false, errorCode: reason, error: databaseAccessRefusalMessageV1(reason) } : failure(fallback);
 }
 
 function failure(errorCode: string, refusal?: DeploymentActionFailureV1): ActionExecuteFailure {

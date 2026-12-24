@@ -101,6 +101,7 @@ export { DATABASE_INSIGHT_SOURCES_POINT_ID_V1 } from './projections.js';
 export { DATABASE_INSIGHT_SOURCES_POINT_REF_V1 } from './projections.js';
 export { DATABASE_INSIGHT_SOURCE_PROTOCOL_ID_V1 } from './projections.js';
 export { DATABASE_OPERATION_NAMES_V1 } from './projections.js';
+export { databaseAccessRefusalMessageV1 } from './schemas/databaseAccess.js';
 export { DatabaseAccessSummaryV1Schema } from './projections.js';
 export { DatabaseAgentAccessV1Schema } from './projections.js';
 export { DatabaseBuiltinEngineIdV1Schema } from './projections.js';

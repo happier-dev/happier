@@ -5581,7 +5581,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 approvalContext: context, signal: context.signal ?? new AbortController().signal });
             if (result.status !== 'executed') return { ok: false, errorCode: result.code, error: result.message };
             const read = DatabaseAccessReadResultV1Schema.safeParse(result.value);
-            return read.success && read.data.setBy === 'machine' ? read.data.agentAccess : undefined;
+            return read.success && read.data.setBy === 'machine' ? read.data : undefined;
         };
     const daemonRuntimeActions: DaemonRuntimeActionExecutor | undefined = params?.runtimeActionExecute;
     const designRender = daemonRuntimeActions?.designRender;
@@ -7938,7 +7938,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 input: { ...input, ...(ownStart ? {
                     async admitWorktreeDatabaseAutomation(target) {
                         const access = await readMachineLocalDatabaseAgentLevel(target, { ...startContext, authority: 'account_automation' });
-                        return typeof access === 'string';
+                        return access !== undefined && !('ok' in access);
                     },
                 } : {}) },
             });

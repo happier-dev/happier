@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { DatabaseAccessRefusalV1Schema } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 
-export { DatabaseAccessRefusalV1Schema, DatabaseAccessSummaryV1Schema,
+export { databaseAccessRefusalMessageV1, DatabaseAccessRefusalV1Schema, DatabaseAccessSummaryV1Schema,
     type DatabaseAccessRefusalV1, type DatabaseAccessSummaryV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 
 /** Read or write class of a database operation, decided once by its Action declaration (PROGRAM R12). */

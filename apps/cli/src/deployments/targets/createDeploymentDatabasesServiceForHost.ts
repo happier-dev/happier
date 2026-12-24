@@ -20,6 +20,7 @@ import { DATABASE_PROVIDER_READ_RECOVERY_REASON_V1 } from '@happier-dev/database
 import { builtinDatabaseCapabilities } from '@happier-dev/databases/capabilities';
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, isTelemetryCollectorDestructiveActionV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseActionOperationClass } from '@happier-dev/protocol/actions/databaseActionMetadata';
+import { databaseAccessRefusalMessageV1, type DatabaseAccessRefusalV1 } from '@happier-dev/protocol/databases/databaseAccessSummaryV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveActionChildRequestIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -90,7 +91,9 @@ export type DeploymentDatabasesHostInput = Readonly<{
 }>;
 
 const setupUnavailable = (code: string, reason: string): DatabaseFailureV1 => ({ ok: false, status: 'unavailable', code, reason });
-const refuse = (code: string): never => { throw new PluginError({ code }); };
+const refuse = (code: string, message?: string): never => { throw new PluginError({ code, ...(message ? { message } : {}) }); };
+const refuseAccess = (reason: DatabaseAccessRefusalV1 | undefined): never => reason
+    ? refuse(reason, databaseAccessRefusalMessageV1(reason)) : refuse('deployment_target_role_unavailable');
 type EnvironmentScope = Readonly<{
     kind: 'environment';
     environment: Readonly<{ serverId: string; environmentId: string; projectSourceId?: string }>;
@@ -274,7 +277,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const admitted = binding.deploymentDatabaseAccess;
         if (!admitted) return refuse('deployment_target_role_unavailable');
         if (!admitted.summary.canRead || operation === 'write' && !admitted.summary.canWrite) {
-            return refuse(admitted.summary.reason ?? 'deployment_target_role_unavailable');
+            return refuseAccess(admitted.summary.reason);
         }
         return admitted;
     };
@@ -285,7 +288,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         if (!requester) return refuse('deployment_target_role_unavailable');
         const summary = summarizeDatabaseAccessV1({ requester, agentAccess: environment.dataAgentAccess,
             person: { mayWrite: environment.capabilities.editData, editingOff: environment.dataEditorMode === 'off' } });
-        if (!summary.canRead || operation === 'write' && !summary.canWrite) return refuse(summary.reason ?? 'deployment_target_role_unavailable');
+        if (!summary.canRead || operation === 'write' && !summary.canWrite) return refuseAccess(summary.reason);
         return summary;
     };
 
@@ -623,7 +626,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
             const operation = databaseActionOperationClass(DATABASE_CAPTURE_CLEAR_ACTION_ID_V1,
                 { source: { kind: 'environment', ...request } });
             const decision = decideDatabaseAccessV1({ requester, person: { mayWrite: true, editingOff: false }, agentAccess, operation });
-            if (!decision.ok) return refuse(decision.refusal);
+            if (!decision.ok) return refuseAccess(decision.refusal);
         },
         async admit(request, operation) {
             const { target } = request;

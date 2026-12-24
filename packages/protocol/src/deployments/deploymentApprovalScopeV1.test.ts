@@ -257,7 +257,7 @@ describe('Machine-local database agent level at the approval scope (F10, D13)', 
     let hostReads = 0;
     // The level read crosses into the Machine's database plugin; the composition stays real.
     const resolve = withMachineLocalDatabaseAgentLevelV1(async () => { hostReads++; throw new Error('No Environment read expected'); },
-      async target => { levels.push(target); return 'readWriteAsk'; });
+      async target => { levels.push(target); return { agentAccess: 'readWriteAsk', access: { canRead: true, canWrite: true } }; });
     const admitted = await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: worktreeTarget }, context: agent, phase: 'prepare' });
     expect(admitted).toEqual({ scope: null, targetApproval: { databaseAgentLevel: 'readWriteAsk' } });
     expect(levels).toEqual([worktreeTarget]);
@@ -272,7 +272,7 @@ describe('Machine-local database agent level at the approval scope (F10, D13)', 
 
   it('waives the Ask when the Machine explicitly allows a delegated write without approval', async () => {
     const resolve = withMachineLocalDatabaseAgentLevelV1(async () => { throw new Error('No Environment read expected'); },
-      async () => 'readWriteNoApproval');
+      async () => ({ agentAccess: 'readWriteNoApproval', access: { canRead: true, canWrite: true } }));
     const admitted = await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: worktreeTarget }, context: agent, phase: 'prepare' });
     if ('ok' in admitted) throw new Error('expected an admission');
     expect(admitted.targetApproval?.databaseAgentLevel).toBe('readWriteNoApproval');
@@ -289,6 +289,14 @@ describe('Machine-local database agent level at the approval scope (F10, D13)', 
     await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: deploymentTarget }, context: agent, phase: 'prepare' });
     await resolve({ actionId: 'deployments.deploy', input: { serverId: 'home', environmentId: 'staging' }, context: agent, phase: 'prepare' });
     expect(hostReads).toBe(2);
+  });
+
+  it('refuses a delegated write the Machine already ruled out, in words, before anyone is asked', async () => {
+    const resolve = withMachineLocalDatabaseAgentLevelV1(async () => { throw new Error('No Environment read expected'); },
+      async () => ({ agentAccess: 'read', access: { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } }));
+    const refused = await resolve({ actionId: editsApply, input: { operation: 'edits.apply', target: worktreeTarget }, context: agent, phase: 'prepare' });
+    expect(refused).toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
+    expect('error' in refused && refused.error).not.toBe('database_agent_access_read_only');
   });
 
   it('preserves the Machine denial for a delegated write at None', async () => {

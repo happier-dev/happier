@@ -252,14 +252,15 @@ describe('target action invocation registry', () => {
         const environmentResolver = createDeploymentApprovalScopeResolverV1(async () => {
             throw new Error('A worktree target has no Environment metadata');
         });
-        let level: 'readWriteNoApproval' | 'readWriteAsk' | undefined = 'readWriteNoApproval';
+        let level: 'readWriteNoApproval' | 'readWriteAsk' | 'read' | undefined = 'readWriteNoApproval';
         const handler = vi.fn(async () => ({ echoed: 'committed' }));
         const registry = createRegistry({
             actions: [{ ...action({ id: actionRef.localId, surfaces: ['agent'], approvalScope: 'environment', dangerLevel: 'writesRemote',
                 inputSchema: { type: 'object' } }),
                 pluginId: actionRef.pluginId, localId: actionRef.localId, handler }],
             resolveEnvironmentApprovalScope: environmentResolver,
-            readMachineLocalDatabaseAgentLevel: async () => level,
+            readMachineLocalDatabaseAgentLevel: async () => level && { agentAccess: level, access: level === 'read'
+                ? { canRead: true, canWrite: false, reason: 'database_agent_access_read_only' } : { canRead: true, canWrite: true } },
         });
         const invocation = {
             ...actionRef, surface: 'agent', input, approvalContext: context,
@@ -276,6 +277,9 @@ describe('target action invocation registry', () => {
             level = 'readWriteAsk';
             expect(await registry.invoke(invocation)).toMatchObject({ status: 'deferred', artifactId: 'person-review' });
             expect(handler).toHaveBeenCalledTimes(1);
+            level = 'read';
+            expect(await registry.invoke(invocation)).toMatchObject({ status: 'failed', code: 'database_agent_access_read_only',
+                message: expect.stringMatching(/only read this database/), actionHandlerInvocation: 'notStarted' });
             level = undefined;
             expect(await registry.invoke(invocation)).toMatchObject({ status: 'failed', code: 'database_target_unavailable',
                 actionHandlerInvocation: 'notStarted' });

@@ -4,7 +4,7 @@ import { createCanonicalJsonSigningInput, isPluginError, PluginError, type Datab
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import { SessionStatusActionResultV1Schema } from '@happier-dev/plugin-sdk/sessions';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
-import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
+import { databaseAccessRefusalMessageV1, DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
 import { builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type {
     DatabaseDescriptorV1,
@@ -132,7 +132,7 @@ export function createWorktreeDatabaseTargets(): Readonly<{
         if (source.kind === 'service' && !entry?.variables.includes(source.variable)) return unavailable();
         const agentAccess = readsAgentLevel || request.requester === 'agent' ? await readLevel(request, target) : DEFAULT_WORKTREE_AGENT_ACCESS;
         const decision = decideDatabaseAccessV1({ ...accessFacts(target, request.requester, agentAccess), operation: request.access });
-        if (!decision.ok) throw new PluginError({ code: decision.refusal });
+        if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
         if (source.kind === 'sqlite_file') {
             return { target, agentAccess, async readConnectionString() {
                 const file = await request.worktreeEnvironment?.resolveExistingFile?.({

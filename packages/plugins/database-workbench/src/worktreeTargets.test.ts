@@ -406,7 +406,7 @@ it('stores the worktree database agent level on this Machine: Read & write (asks
             expect(await set('none')).toEqual({ ok: true, agentAccess: 'none' });
             expect(await read(identity)).toMatchObject({ setBy: 'machine', agentAccess: 'none' });
             await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target }, agent))
-                .rejects.toMatchObject({ code: 'database_agent_access_none' });
+                .rejects.toMatchObject({ code: 'database_agent_access_none', message: expect.stringMatching(/Agents can’t use this database/) });
             // Another person's Account never reaches this Machine-local record.
             await expect(set('read', { ...identity, requesterAccount: { accountId: 'bob' } }))
                 .rejects.toMatchObject({ code: 'database_target_unavailable' });

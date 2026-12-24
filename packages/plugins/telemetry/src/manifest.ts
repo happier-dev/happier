@@ -1,7 +1,7 @@
 import { createLocalCaptureContribution, LOCAL_CAPTURE_DATABASE_ENVIRONMENT_NAMES, LOCAL_CAPTURE_ENVIRONMENT_NAMES } from './contribution.js';
 import { definePlugin, isDelegatedActionRequesterV1, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_CATALOG_V1, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import { DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
+import { databaseAccessRefusalMessageV1, DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1, DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
  isTelemetryCollectorDestructiveActionV1, DATABASE_CAPTURE_RESOURCE_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, TELEMETRY_KEY_FLOW_CHECK_ACTION_ID_V1, TELEMETRY_KEY_FLOW_HEALTH_KIND_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1, DATABASE_ACCESS_READ_ACTION_ID_V1, DatabaseAccessReadResultV1Schema } from '@happier-dev/database-protocol';
@@ -52,7 +52,9 @@ async function admitCaptureSource({ source, databaseTarget, evidence, kind }: Ca
     throw new PluginError({ code: 'capture_source_unavailable' });
    }
    const access = DatabaseAccessReadResultV1Schema.parse(await readWorkbenchAccess(projectNativeJsonValueForTransport({ target: databaseTarget })));
-   if (!access.access.canRead) throw new PluginError({ code: access.access.reason ?? 'capture_source_unavailable' });
+   const { canRead, reason } = access.access;
+   if (!canRead) throw new PluginError({ code: reason ?? 'capture_source_unavailable',
+    ...(reason ? { message: databaseAccessRefusalMessageV1(reason) } : {}) });
    return { source, partition, databaseMember: databaseTarget };
   }
   const readsDatabaseEvidence = actionId === DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1

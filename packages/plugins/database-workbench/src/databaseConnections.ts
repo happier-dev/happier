@@ -14,7 +14,7 @@ import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { defineAccountCollection, type PluginAccountCollectionForDefinition } from '@happier-dev/plugin-sdk/collections';
 import {
-    DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
+    databaseAccessRefusalMessageV1, DatabaseAgentAccessV1Schema, DatabaseConnectionRefV1Schema, DatabaseEngineIdV1Schema, DatabaseTargetsConnectScopeV1Schema,
     type DatabaseAgentAccessV1, type DatabaseDescriptorV1, type DatabaseManagedDeploymentTargetV1, type DatabaseOperationClassV1, type DatabaseRequesterKindV1,
     type DatabaseTargetV1, type DatabaseDescribeInputV1,
 } from '@happier-dev/plugin-sdk/database';
@@ -440,7 +440,7 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
         if (requester !== 'person' || target.ownerAccountId !== accountId) throw new PluginError({ code: 'database_target_unavailable' });
         const facts = { person: { mayWrite: true, editingOff: false }, agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' as const };
         const decision = decideDatabaseAccessV1({ ...facts, operation: access });
-        if (!decision.ok) throw new PluginError({ code: decision.refusal });
+        if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
         return { facts, agentAccess: facts.agentAccess, canSetAgentAccess: false } as const;
     }
     const collection = connectionCollection(context.accountStorage);
@@ -452,7 +452,7 @@ export async function admitConnection(target: DatabaseTargetV1, access: Database
     const mayWrite = level === 'owner' || level === 'edit' || level === 'admin';
     const facts = connectionAccess(row.value, requester, mayWrite);
     const decision = decideDatabaseAccessV1({ ...facts, operation: access });
-    if (!decision.ok) throw new PluginError({ code: decision.refusal });
+    if (!decision.ok) throw new PluginError({ code: decision.refusal, message: databaseAccessRefusalMessageV1(decision.refusal) });
     // Team members read through the shared read-only login whenever the owner shared one.
     const savedSecretRef = owned ? row.value.savedSecretRef : row.value.teamReadSecretRef ?? row.value.savedSecretRef;
     return { value: row.value, facts, agentAccess: row.value.agentAccess, savedSecretRef, canSetAgentAccess: owned };
