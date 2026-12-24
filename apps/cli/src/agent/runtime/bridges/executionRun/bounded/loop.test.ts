@@ -399,6 +399,28 @@ describe('executeBoundedBackendRun', () => {
       expect(JSON.parse(result?.kind === 'decision' ? result.value : 'null')).toEqual(answer);
     });
 
+    it.each([
+      { status: 'failed', summary: 'The account reached its limit.', error: { code: 'provider_usage_exhausted', message: 'The account reached its limit.' } },
+      { status: 'timeout', summary: 'The Run took too long.', error: { code: 'execution_run_timeout', message: 'The Run took too long.' } },
+      { status: 'cancelled', summary: 'Stopped by the person.', error: undefined },
+    ] as const)('keeps why a Run ended ($status) when its last row could not be stored', async ({ status, summary, error }) => {
+      const state: ExecutionRunState = {
+        runId: `run-${status}`, callId: 'call', sidechainId: 'side', sessionId: 'session', depth: 0,
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Check the links.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
+      };
+      const runs = new Map([[state.runId, state]]);
+      // The caller still learns that the conversation lacks the row.
+      await expect(finishExecutionRun({ runId: state.runId, next: { status, summary, finishedAtMs: 1, ...(error ? { error } : {}) },
+        toolResult: { output: { status, summary } }, runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'codex',
+        sendAcp: async () => { throw createExecutionRunTranscriptCustodyError(); }, terminalMarkerWritePromises: new Map(),
+        enqueueMarkerWrite: async () => {},
+      })).rejects.toMatchObject({ code: 'execution_run_transcript_custody_unavailable' });
+      expect(runs.get(state.runId)).toMatchObject({ status, summary,
+        error: error ?? { code: 'execution_run_transcript_custody_unavailable' } });
+    });
+
     it.each(['the answer to a message', 'the last line'] as const)('keeps a finished answer when storing %s is refused once', async refused => {
       const text = JSON.stringify({ summary: 'The links are fine.', deliverables: [] });
       const state: ExecutionRunState = {

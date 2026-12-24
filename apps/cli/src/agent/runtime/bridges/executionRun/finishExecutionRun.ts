@@ -259,7 +259,13 @@ export async function finishExecutionRun(args: Readonly<{
           runId: updated.runId, code: error.code,
         });
       } else {
-        updated = { ...updated, status: 'failed', summary: error.message, error };
+        // How and why the Run ended stands; that its last row was not stored never replaces it.
+        if (updated.error) {
+          logger.warn('[ExecutionRun] Kept why a Run ended when its last transcript row could not be stored', {
+            runId: updated.runId, code: error.code,
+          });
+        }
+        updated = { ...updated, error: updated.error ?? error };
       }
     } else {
       const message = terminalizationError instanceof Error ? terminalizationError.message : 'Execution failed';

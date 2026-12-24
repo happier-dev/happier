@@ -2334,7 +2334,8 @@ describe('ExecutionRunManager (review intent)', () => {
     });
     await expect(terminalWaiter).resolves.toBeUndefined();
     expect(manager.get(started.runId)).toMatchObject({
-      status: 'failed',
+      // Stopped stays stopped; the row that could not be stored is reported beside it.
+      status: 'cancelled',
       error: { code: 'execution_run_transcript_custody_unavailable' },
     });
     expect(dispose).toHaveBeenCalledTimes(1);
@@ -2858,7 +2859,8 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     });
     await expect(terminalWaiter).resolves.toBeUndefined();
     expect(manager.get(started.runId)).toMatchObject({
-      status: 'failed',
+      // Stopped stays stopped; the row that could not be stored is reported beside it.
+      status: 'cancelled',
       error: { code: 'execution_run_transcript_custody_unavailable' },
     });
     expect(dispose).toHaveBeenCalledTimes(1);
@@ -2866,7 +2868,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('settles detached completion recovery while retaining the typed custody failure', async () => {
+  it('settles detached completion recovery with the failure of the Agent when its last row cannot be stored', async () => {
     const dispose = vi.fn(async () => {});
     const runtime = createTestExecutionRunHostRuntime({
       onWaitForTurnCompletion: async () => {
@@ -2899,7 +2901,7 @@ describe('ExecutionRunManager (long-lived runs)', () => {
     await expect(terminalWaiter).resolves.toBeUndefined();
     expect(manager.get(started.runId)).toMatchObject({
       status: 'failed',
-      error: { code: 'execution_run_transcript_custody_unavailable' },
+      error: { code: 'execution_run_failed' },
     });
     expect(dispose).toHaveBeenCalledTimes(1);
     await manager.dispose();
