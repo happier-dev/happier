@@ -1128,7 +1128,8 @@ describe("planned Session Team credential selection (SQLite)", () => {
             expectedBrokerMachineId: current.broker.id,
             plannedSession,
             authentication: TEST_AUTHENTICATION,
-        }))).resolves.toEqual({ ok: false, reason: "resource_changed" });
+        }))).resolves.toEqual({ ok: false, reason: "resource_changed",
+            revisionComparison: { expectedRevision: 1, observedRevision: 0 } });
         await expect(inTx(tx => validatePlannedSessionTeamCredentialResourceInTx(tx, {
             accountId: current.creator.id,
             resourceId: current.resource.id,
@@ -1401,7 +1402,8 @@ describe("planned Session Team credential selection (SQLite)", () => {
             data: { revision: { increment: 1 } },
         });
         await expect(inTx(tx => resolvePlannedRunnerCredentialSelectionBindingInTx(tx, input)))
-            .resolves.toEqual({ ok: false, reason: "resource_changed" });
+            .resolves.toEqual({ ok: false, reason: "resource_changed",
+                revisionComparison: { expectedRevision: 0, observedRevision: 1 } });
     });
 
     // A Pool placement is a broker location, so the exact member the placement

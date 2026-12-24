@@ -247,8 +247,8 @@ describe("Team external-fact seam (SQLite integration)", () => {
             orderBy: { kind: "asc" },
             select: { kind: true, actorAccountId: true, subjectDisplayName: true },
         })).resolves.toEqual([
-            { kind: "audience_changed", actorAccountId: null, subjectDisplayName: resource.displayName },
-            { kind: "external_key_revoked", actorAccountId: null, subjectDisplayName: externalKey.label },
+            { kind: "audience_changed", actorAccountId: null, subjectDisplayName: storedPlainPrivateLabel(resource.displayName) },
+            { kind: "external_key_revoked", actorAccountId: null, subjectDisplayName: expect.stringContaining(externalKey.id) },
         ]);
     });
 
@@ -997,8 +997,8 @@ describe("Team external-fact seam (SQLite integration)", () => {
             orderBy: { kind: "asc" },
             select: { kind: true, actorAccountId: true, subjectDisplayName: true },
         })).resolves.toEqual([
-            { kind: "audience_changed", actorAccountId: null, subjectDisplayName: credentialResource.displayName },
-            { kind: "external_key_revoked", actorAccountId: null, subjectDisplayName: externalKey.label },
+            { kind: "audience_changed", actorAccountId: null, subjectDisplayName: storedPlainPrivateLabel(credentialResource.displayName) },
+            { kind: "external_key_revoked", actorAccountId: null, subjectDisplayName: expect.stringContaining(externalKey.id) },
         ]);
 
         // Okta's own lifetime ended and its Group row went with it; the shared

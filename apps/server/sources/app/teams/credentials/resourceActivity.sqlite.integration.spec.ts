@@ -258,7 +258,8 @@ describe("Team credential activity reads", () => {
         expect(second.page.items[0]?.id).not.toBe(first.page.items[0]?.id);
         expect(await inTx(tx => readTeamCredentialActivityInTx(tx, {
             actorAccountId: owner.id, resourceId, authentication: TEST_AUTHENTICATION,
-        }))).toMatchObject({ ok: true, page: { items: [{ kind: "resource_created", subjectDisplayName: "Team credential" }] } });
+        }))).toMatchObject({ ok: true, page: { items: [{ kind: "resource_created",
+            subjectDisplayName: { content: { t: "plain", v: "Team credential" }, legacyPlaintext: true, recipientEnvelope: null } }] } });
         await db.savedSecretResource.delete({ where: { id: resourceId } });
         expect(await inTx(tx => resourceActivity.readSavedSecretDisclosureActivityInTx(tx, {
             actorAccountId: owner.id, resourceId, authentication: TEST_AUTHENTICATION,

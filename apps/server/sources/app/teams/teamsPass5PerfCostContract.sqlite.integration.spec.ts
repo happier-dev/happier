@@ -1,7 +1,6 @@
+import { createEncryptionFixtureAccount } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import tweetnacl from 'tweetnacl';
-import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
 import { serializePrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams';
 
@@ -10,7 +9,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
     plainPrivateLabel,
-    prepareE2eePrivateLabelForAccount,
+    prepareCurrentE2eePrivateLabelForAccount,
     storedPlainPrivateLabel,
 } from '@/testkit/privateLabelFixture';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
@@ -38,22 +37,6 @@ function countTableVerb(
     return (summary.sqlFingerprints ?? [])
         .filter((fp) => fp.verb === verb && fp.table === table)
         .reduce((total, fp) => total + fp.count, 0);
-}
-
-async function createE2eeAccount() {
-    const signing = tweetnacl.sign.keyPair();
-    const content = tweetnacl.box.keyPair();
-    return db.account.create({
-        data: {
-            encryptionMode: 'e2ee',
-            publicKey: Buffer.from(signing.publicKey).toString('hex'),
-            contentPublicKey: new Uint8Array(content.publicKey),
-            contentPublicKeySig: signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey,
-                contentPublicKey: content.publicKey,
-            }),
-        },
-    });
 }
 
 describe('Teams Pass 5 SQL cost contracts (SQLite integration)', () => {
@@ -277,8 +260,8 @@ describe('Teams Pass 5 SQL cost contracts (SQLite integration)', () => {
     });
 
     it('reads Team publication audience once across N repaired MachinePool labels in repairTeamLabelEnvelopesInTx', async () => {
-        const owner = await createE2eeAccount();
-        const newcomer = await createE2eeAccount();
+        const owner = await createEncryptionFixtureAccount('e2ee');
+        const newcomer = await createEncryptionFixtureAccount('e2ee');
         const team = await db.team.create({ data: { name: 'Pool Label Repair Team' } });
         await db.teamMembership.createMany({
             data: [
@@ -290,11 +273,11 @@ describe('Teams Pass 5 SQL cost contracts (SQLite integration)', () => {
         const POOL_COUNT = 12;
         const labels: Array<{
             binding: { entity: 'machine_pool'; field: 'name'; id: string };
-            label: Awaited<ReturnType<typeof prepareE2eePrivateLabelForAccount>>;
+            label: Awaited<ReturnType<typeof prepareCurrentE2eePrivateLabelForAccount>>;
         }> = [];
         for (let i = 0; i < POOL_COUNT; i++) {
             const poolId = randomUUID();
-            const fullLabel = await prepareE2eePrivateLabelForAccount(
+            const fullLabel = await prepareCurrentE2eePrivateLabelForAccount(
                 owner.id,
                 { entity: 'machine_pool', field: 'name', id: poolId },
                 `Pool ${i}`,

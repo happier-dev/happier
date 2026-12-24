@@ -71,6 +71,7 @@ describe("Team lifecycle (SQLite integration)", () => {
             expect(result.team.policy).toEqual({
                 v: 1,
                 sessionCreationPolicy: "private_default",
+                reviewCreationPolicy: "private_default",
                 externalSharingPolicy: "allowed",
                 defaultSessionHistoryAccess: "from_membership",
                 admissionMode: "invite_only",
@@ -537,6 +538,7 @@ describe("Team lifecycle (SQLite integration)", () => {
             expect(updated.team.policy).toEqual({
                 v: 1,
                 sessionCreationPolicy: "team_required",
+                reviewCreationPolicy: "private_default",
                 externalSharingPolicy: "allowed",
                 defaultSessionHistoryAccess: "all_existing",
                 admissionMode: "invite_only",

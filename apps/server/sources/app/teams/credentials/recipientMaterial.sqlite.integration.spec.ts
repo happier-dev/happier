@@ -620,9 +620,9 @@ describe("Team credential recipient material", () => {
             },
         })).toMatchObject({ sourceVersion: rotatedSourceVersion, material: payload.material });
 
-        // Census readiness is bound to the recipient's current Account mode
-        // and content key, just like the fetch path. A mode transition makes
-        // the old Plain tuple stale until the source owner republishes it.
+        // A mode transition makes the old Plain tuple stale. An encrypted recipient
+        // without an enrolled key still reads an earlier copy, but nothing new is
+        // prepared for them, so the census says their key changed.
         const e2eeMaterial = createE2eeAccountMaterial();
         await db.account.update({
             where: { id: recipient.id },
@@ -641,7 +641,7 @@ describe("Team credential recipient material", () => {
             cursor: null,
         }))).resolves.toMatchObject({
             ok: true,
-            recipients: [{ recipientAccountId: recipient.id, readiness: "preparing" }],
+            recipients: [{ recipientAccountId: recipient.id, readiness: "recipient_binding_changed" }],
         });
 
         const encryptedStored = createTeamCredentialDirectMaterialStoredV1({
@@ -674,7 +674,7 @@ describe("Team credential recipient material", () => {
             cursor: null,
         }))).resolves.toMatchObject({
             ok: true,
-            recipients: [{ recipientAccountId: recipient.id, readiness: "ready" }],
+            recipients: [{ recipientAccountId: recipient.id, readiness: "recipient_binding_changed" }],
         });
 
         // Rotating only the content key under the same Account signing key
@@ -695,7 +695,7 @@ describe("Team credential recipient material", () => {
             cursor: null,
         }))).resolves.toMatchObject({
             ok: true,
-            recipients: [{ recipientAccountId: recipient.id, readiness: "preparing" }],
+            recipients: [{ recipientAccountId: recipient.id, readiness: "recipient_binding_changed" }],
         });
 
         await db.teamCredentialMemberGrant.delete({ where: {
@@ -721,22 +721,23 @@ describe("Team credential recipient material", () => {
         });
     });
 
-    it("retains upgraded Direct delivery before activation", async () => {
-        // Round-4 ruling 4: after the recipient rotates, no Direct material may target its retired key.
+    it("prepares Direct delivery only for an enrolled recipient and never for a retired key", async () => {
+        // After the recipient rotates, no Direct material may target its retired key. An Account
+        // that has not enrolled its signed key yet waits (674650ce925).
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const rotated = await createRotatedE2eeAccount({ seed: 61 });
-        const upgradedMaterial = createE2eeAccountMaterial();
-        const upgraded = await db.account.create({ data: {
+        const waitingMaterial = createE2eeAccountMaterial();
+        const waiting = await db.account.create({ data: {
             encryptionMode: "e2ee",
-            publicKey: Buffer.from(upgradedMaterial.signing.publicKey).toString("hex"),
-            contentPublicKey: Buffer.from(upgradedMaterial.contentPublicKey),
-            contentPublicKeySig: Buffer.from(upgradedMaterial.contentPublicKeySig),
+            publicKey: Buffer.from(waitingMaterial.signing.publicKey).toString("hex"),
+            contentPublicKey: Buffer.from(waitingMaterial.contentPublicKey),
+            contentPublicKeySig: Buffer.from(waitingMaterial.contentPublicKeySig),
             accountScopedWriteV2At: new Date(),
         } });
         const team = await db.team.create({ data: { name: "Rotated Direct recipient" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: rotated.accountId, role: "member" } });
-        const upgradedMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: upgraded.id, role: "member" } });
+        const waitingMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: waiting.id, role: "member" } });
         const service = { pluginId: "example.accounts", localId: "service" };
         const sourceAccount = { service, accountId: "source" };
         const sourceCredential = await db.serviceAccountToken.create({ data: {
@@ -756,7 +757,7 @@ describe("Team credential recipient material", () => {
             }, credentialIncarnation: sourceCredential.id }),
             memberGrants: { create: [
                 { teamMembershipId: membership.id, deliveryMode: "direct" },
-                { teamMembershipId: upgradedMembership.id, deliveryMode: "direct" },
+                { teamMembershipId: waitingMembership.id, deliveryMode: "direct" },
             ] },
         } });
         const sourceMember = { kind: "connected_account" as const, service, connectedAccountId: "source" };
@@ -775,13 +776,13 @@ describe("Team credential recipient material", () => {
         }));
         expect(census).toMatchObject({ ok: true });
         if (!census.ok) throw new Error("Expected Direct preparation");
-        expect(census.recipients.map(recipient => recipient.recipientAccountId)).toEqual([upgraded.id]);
+        expect(census.recipients.map(recipient => recipient.recipientAccountId)).toEqual([rotated.accountId]);
         await expect(inTx(tx => readTeamCredentialDirectMaterialCensusInTx(tx, {
             actorAccountId: custodian.id, teamId: team.id, resourceId: resource.id, cursor: null,
         }))).resolves.toMatchObject({ ok: true,
             recipients: expect.arrayContaining([
-                { recipientAccountId: rotated.accountId, readiness: "recipient_binding_changed" },
-                { recipientAccountId: upgraded.id, readiness: "preparing" },
+                { recipientAccountId: rotated.accountId, readiness: "preparing" },
+                { recipientAccountId: waiting.id, readiness: "recipient_binding_changed" },
             ]) });
 
         const retiredPublicKey = tweetnacl.box.keyPair.fromSecretKey(rotated.retiredContent.secretKey).publicKey;

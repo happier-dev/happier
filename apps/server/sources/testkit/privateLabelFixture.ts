@@ -63,7 +63,7 @@ export async function prepareE2eePrivateLabelForAccount(
     const { recipients } = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
         ownerAccountId: accountId,
         ...audience,
-    }), { readOnly: true });
+    }, "classical"), { readOnly: true });
     return sealE2eeFixtureLabel(binding, value, async dataKey => prepareSavedSecretResourceRecipientEnvelopesV1({
         recipients,
         resourceDataKey: dataKey,
@@ -79,7 +79,7 @@ export async function prepareCurrentE2eePrivateLabelForAccount(
     audience: Pick<Parameters<typeof readPrivateLabelRecipientEnvelopeCensusInTx>[1], "accountIds" | "teamIds" | "groupIds"> = {},
 ): Promise<PrivateLabelStoredV1> {
     const { recipients, homeId } = await inTx(async tx => ({
-        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, ...audience }),
+        recipients: await readPrivateLabelRecipientEnvelopeCensusInTx(tx, { ownerAccountId: accountId, ...audience, purpose: "seal" }),
         homeId: await readCurrentServerIdentityId(process.env, tx),
     }), { readOnly: true });
     return sealE2eeFixtureLabel(binding, value, dataKey => sealSavedSecretResourceRecipientEnvelopesV1({

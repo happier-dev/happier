@@ -126,7 +126,12 @@ export async function sealSessionGrantEnvelopeFixture(accountId: string, dataKey
 }
 
 /** A disposable E2EE Account whose signing key derives from its recovery secret, enrolled for current Home writes. */
-export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{ id: string; content: tweetnacl.BoxKeyPair }>> {
+export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{
+    id: string;
+    content: tweetnacl.BoxKeyPair;
+    /** Open an envelope as this Account's device does; null for an envelope sealed to someone else. */
+    openDataKey: (envelope: Uint8Array, purpose: NonNullable<Parameters<typeof openEncryptedDataKeyEnvelopeV1>[0]["purpose"]>) => Promise<Uint8Array | null>;
+}>> {
     const recoverySecret = tweetnacl.randomBytes(32);
     const content = tweetnacl.box.keyPair();
     const { id } = await db.account.create({
@@ -134,7 +139,16 @@ export async function createEnrolledE2eeFixtureAccount(): Promise<Readonly<{ id:
         select: { id: true },
     });
     await enrollE2eeFixtureAccount(id, recoverySecret);
-    return { id, content };
+    return {
+        id,
+        content,
+        openDataKey: async (envelope, purpose) => openEncryptedDataKeyEnvelopeV1({
+            envelope,
+            purpose,
+            recipient: await createXWingDraft11Recipient(deriveAccountXWingSeedV1(deriveAccountContentRootV2(recoverySecret))),
+            kem: await loadXWingDraft11(),
+        }),
+    };
 }
 
 export async function storeAccountPqEnrollmentFixture(accountId: string, enrollment: AccountPqEnrollmentV1): Promise<void> {
@@ -157,7 +171,7 @@ export async function createConversionRecipientFixture(accountId: string, recove
     return {
         enrollment,
         recipient: projectVerifiedOtherResourceRecipientV1(enrollment.binding),
-        openDataKey: (encryptedDataKey: string, purpose: "machine-preset") => openEncryptedDataKeyEnvelopeV1({
+        openDataKey: (encryptedDataKey: string, purpose: "machine-preset" | "saved-secret") => openEncryptedDataKeyEnvelopeV1({
             envelope: privacyKit.decodeBase64(encryptedDataKey), recipient: recipientKey, purpose, kem,
         }),
     };

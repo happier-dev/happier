@@ -1,5 +1,5 @@
-import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEncryptionFixtureAccount } from "@/app/deployments/deploymentAccountRecipient.testkit";
+import { plainPrivateLabel, prepareCurrentE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { observePrismaReads } from "@/testkit/observePrismaReads";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams";
@@ -45,9 +45,7 @@ describe("Team credential external API key owner", () => {
     afterAll(async () => { await harness?.close(); });
 
     it("stores an E2EE external-key label and its audit snapshot without server-readable text", async () => {
-        const manager = await db.account.create({ data: {
-            publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
-        } });
+        const manager = await createEncryptionFixtureAccount("e2ee");
         const team = await db.team.create({ data: { name: "Encrypted external key team" } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
         const resource = await db.teamCredentialResource.create({ data: {
@@ -57,7 +55,7 @@ describe("Team credential external API key owner", () => {
             memberGrants: { create: { teamMembershipId: membership.id, deliveryMode: "brokered" } },
         } });
         const keyId = crypto.randomUUID();
-        const label = await prepareE2eePrivateLabelForAccount(manager.id, {
+        const label = await prepareCurrentE2eePrivateLabelForAccount(manager.id, {
             entity: "team_credential_external_api_key", field: "label", id: keyId,
         }, "E2EE automation key");
 
@@ -496,9 +494,7 @@ describe("Team credential external API key owner", () => {
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true",
         });
         try {
-            const account = await db.account.create({ data: {
-                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
-            } });
+            const account = await createEncryptionFixtureAccount("e2ee");
             const team = await db.team.create({ data: {
                 name: "Qualified external key issuer",
                 authenticationPolicy: {
@@ -537,7 +533,7 @@ describe("Team credential external API key owner", () => {
                 operationContext: { kind: "present_user" },
             }))).resolves.toMatchObject({ status: "satisfied" });
             const keyId = crypto.randomUUID();
-            const label = await prepareE2eePrivateLabelForAccount(account.id, {
+            const label = await prepareCurrentE2eePrivateLabelForAccount(account.id, {
                 entity: "team_credential_external_api_key", field: "label", id: keyId,
             }, "Qualified unattended client");
             const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
@@ -591,12 +587,8 @@ describe("Team credential external API key owner", () => {
     it("requires the exact assigned member to authorize a manager-created key without redisclosing its bearer", async () => {
         harness.resetEnv({ AUTH_REQUIRED_LOGIN_PROVIDERS: "", HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "true" });
         try {
-            const manager = await db.account.create({ data: {
-                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
-            } });
-            const member = await db.account.create({ data: {
-                publicKey: crypto.randomUUID(), encryptionMode: "e2ee", ...createSignedAccountContentBinding(),
-            } });
+            const manager = await createEncryptionFixtureAccount("e2ee");
+            const member = await createEncryptionFixtureAccount("e2ee");
             const team = await db.team.create({ data: { name: "Assigned qualification", authenticationPolicy: {
                 v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }],
             } } });
@@ -612,7 +604,7 @@ describe("Team credential external API key owner", () => {
             const authentication = { ...TEST_AUTHENTICATION,
                 authenticationEvidence: [{ kind: "home_method" as const, methodId: "key_challenge" }] };
             const keyId = crypto.randomUUID();
-            const label = await prepareE2eePrivateLabelForAccount(manager.id, {
+            const label = await prepareCurrentE2eePrivateLabelForAccount(manager.id, {
                 entity: "team_credential_external_api_key", field: "label", id: keyId,
             }, "Member tool", { teamIds: [team.id] });
             const created = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {

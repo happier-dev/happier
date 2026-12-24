@@ -252,7 +252,7 @@ describe('Team credential owners authorize before disclosing stored-row state', 
     });
     await expect(f.setAudience(f.outsider.id)).resolves.toEqual({
       ok: false,
-      error: 'resource_forbidden',
+      error: 'resource_not_found',
     });
     await expect(f.setAudience(f.member.id)).resolves.toEqual({
       ok: false,
@@ -260,7 +260,7 @@ describe('Team credential owners authorize before disclosing stored-row state', 
     });
     await expect(f.patch(f.outsider.id)).resolves.toEqual({
       ok: false,
-      error: 'resource_forbidden',
+      error: 'resource_not_found',
     });
     await expect(f.patch(f.member.id)).resolves.toEqual({
       ok: false,
@@ -268,7 +268,7 @@ describe('Team credential owners authorize before disclosing stored-row state', 
     });
     await expect(f.replace(f.outsider.id)).resolves.toEqual({
       ok: false,
-      error: 'resource_forbidden',
+      error: 'resource_not_found',
     });
     await expect(f.replace(f.member.id)).resolves.toEqual({
       ok: false,
@@ -338,7 +338,7 @@ describe('Team credential owners authorize before disclosing stored-row state', 
 
     await expect(f.replace(f.outsider.id, stale)).resolves.toEqual({
       ok: false,
-      error: 'resource_forbidden',
+      error: 'resource_not_found',
     });
     await expect(f.replace(f.member.id, stale)).resolves.toEqual({
       ok: false,
