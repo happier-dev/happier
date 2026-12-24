@@ -56,7 +56,9 @@ async function seriesFixture({ mode = 'complete' }: {
         }
         calls.push({ action, input });
         expect(action).toEqual(statement);
-        if (mode === 'undeclared') throw new PluginError({ code: 'range_parameters_not_declared' });
+        if (mode === 'undeclared' && typeof input === 'object' && input !== null && 'range' in input) {
+            throw new PluginError({ code: 'range_parameters_not_declared' });
+        }
         if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
         return { ok: true, operation: 'statement.run', results: [source] };
     };
@@ -124,11 +126,16 @@ describe('declared analytics view series Action', () => {
         } finally { await fixture.kit.dispose(); }
     });
 
-    it('carries the Workbench range declaration refusal into the series result', async () => {
+    it('reads a query that declares no from and to as it is saved, and keeps the periods asked for', async () => {
         const fixture = await seriesFixture({ mode: 'undeclared' });
         try {
-            await expect(fixture.read()).resolves.toEqual({ unavailable: 'range_parameters_not_declared', provenance: { queryRef } });
-            expect(fixture.databaseCalls()).toHaveLength(1);
+            const output = await fixture.read();
+            expect(output).toMatchObject({
+                periods: Array.from({ length: 7 }, (_, index) => ({ value: index })),
+                provenance: { queryRef, completeness: { complete: true } },
+            });
+            const saved = { savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters };
+            expect(fixture.databaseCalls().map(({ input }) => input)).toEqual([{ ...saved, range }, saved]);
         } finally { await fixture.kit.dispose(); }
     });
 

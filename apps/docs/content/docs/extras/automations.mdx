@@ -610,7 +610,9 @@ reachable from that Action.
 
 To alert on a metric, add a **Read Data View series** step and choose a Data View
 that has a period and a number. If you change that View later, choose it again in
-the step. Then add a **Notify me** step. In the notification's **Step options → Only run when**, choose
+the step. If the View's saved query has parameters named `from` and `to`, the step fills in
+the days it needs; otherwise the query runs as saved, so let it return at least the last few
+weeks. Then add a **Notify me** step. In the notification's **Step options → Only run when**, choose
 **Outside its recent normal range**. Select the **Read Data View series** step's
 result and enter an anomaly score. You can also set minimum absolute and percentage changes,
 compare periods by weekday or hour, and set a cooldown. Deleting or expiring

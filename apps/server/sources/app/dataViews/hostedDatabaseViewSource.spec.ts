@@ -66,6 +66,17 @@ describe('hosted database Data View source boundary', () => {
         })).toMatchObject({ status: 409, body: { ok: false, code: 'period_measure_mapping_required' } });
     });
 
+    it('runs an alert query that declares no from and to as it is saved', async () => {
+        expect(await runHostedDatabaseViewEffect({
+            view, source: { ...source, series: { periodColumn: 'day', measureColumn: 'amount', granularity: 'day' } },
+            signal: new AbortController().signal,
+            queryRef: { ownerAccountId: owner, rowId: 'query-1', revision: 1 },
+            leaseExpiresAt: new Date(Date.now() + 30_000), secretValue: 'postgresql://reader:password@127.0.0.1:5432/example',
+            queryExpiresAt: new Date(Date.now() + 20_000),
+            alertSeries: { scheduledFor: Date.UTC(2026, 11, 12), seasonality: 'none' },
+        })).toMatchObject({ status: 403, body: { ok: false, code: 'outbound_address_forbidden' } });
+    });
+
     it('refuses private destinations, mismatched engines and caps outside the Data View limits before querying', async () => {
         const signal = new AbortController().signal;
         const base = { view, source, signal, leaseExpiresAt: new Date(Date.now() + 30_000),

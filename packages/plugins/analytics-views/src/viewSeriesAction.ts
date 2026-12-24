@@ -43,16 +43,23 @@ export async function readAnalyticsViewSeries(
     const provenance = { queryRef };
     if (!mapping) return pricing?.kind === 'estimate' ? { kind: 'source-estimate' }
         : { unavailable: 'period_measure_mapping_required', provenance };
-    const operand: DatabaseStatementReadSavedQueryInputV1 = {
+    let operand: DatabaseStatementReadSavedQueryInputV1 = {
         operation: 'statement.run', mode: 'read', savedQuery: queryRef, parameters: [...(parameters ?? [])], range,
         ...(pricing === undefined ? {} : { pricing }),
     };
+    const read = () => context.services.actions.execute(runStatement, operand, { signal: context.signal });
     let output: unknown;
     try {
-        output = await context.services.actions.execute(runStatement, operand, { signal: context.signal });
+        output = await read().catch((error: unknown) => {
+            if (!isPluginError(error) || error.code !== 'range_parameters_not_declared') throw error;
+            // The query has no `from` and `to` to fill in: it runs as saved, and the projection keeps the range's periods.
+            const { range: _range, ...saved } = operand;
+            operand = saved;
+            return read();
+        });
     } catch (error) {
         if (isPluginError(error) && pricing?.kind !== 'estimate') {
-            if (error.code === 'range_parameters_not_declared' || error.code === 'range_out_of_bounds') {
+            if (error.code === 'range_out_of_bounds') {
                 return { unavailable: error.code, provenance };
             }
             if (error.code === 'database_saved_query_parameter_missing') {

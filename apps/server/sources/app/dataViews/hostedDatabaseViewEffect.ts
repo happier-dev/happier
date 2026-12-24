@@ -47,7 +47,10 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
                 { connectionRef, sql: statement.sql, parameters: source.parameters });
             statement = rebound.statement;
         } catch (error) {
-            return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
+            // A query with no `from` and `to` to fill in runs as saved; the projection keeps the range's periods.
+            if (!isPluginError(error) || error.code !== 'range_parameters_not_declared') {
+                return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
+            }
         }
         projectionInput = { queryRef: input.queryRef, range, mapping: series };
     }
