@@ -1,9 +1,14 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { SessionTerminalActionId } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionScreenTestIdsProvider } from '../../shell/sessionScreenTestIds';
 import { renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
+import { appPaneReduce, createAppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
+import { registerSessionTerminalWorkspaceOwner } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
 import { publishTerminalSurfaceSummary, forgetTerminalSurfaceSummary } from '@/components/sessions/terminal/terminalSurfaceSummary';
 
 
@@ -24,6 +29,26 @@ vi.mock('@/components/sessions/terminal/SessionEmbeddedTerminalPane', () => ({
 
 vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     DropdownMenu: (props: any) => React.createElement('DropdownMenu', props),
+}));
+
+// The daemon's terminal list is reached over machine RPC.
+const machineRpc = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
+    machineRpcWithServerScope: machineRpc,
+}));
+// Account admission is not this pane's: the front door hands the verb to its real owner.
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
+    createFrontDoorActionExecute: () => async (actionId: SessionTerminalActionId, input: unknown, context: ActionExecutorContext) => {
+        const { invokeSessionTerminalAction } = await import('@/components/sessions/terminal/sessionTerminalActions');
+        const result = await invokeSessionTerminalAction({ actionId, input, context });
+        return result.ok ? { ok: true, result } : result;
+    },
+}));
+let machineTargetMock: { machineId: string; basePath: string } | null = null;
+vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/components/sessions/model/useSessionMachineTarget')>(),
+    useSessionMachineTarget: () => machineTargetMock,
 }));
 
 const closeBottomSpy = vi.fn();
@@ -47,8 +72,8 @@ vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
     }),
 }));
 vi.mock('@/components/appShell/panes/AppPaneProvider', () => ({
-    useAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState() } }, dispatch: vi.fn() }),
-    useOptionalAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState() } }, dispatch: vi.fn() }),
+    useAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState(), 'session:address:home-1:s1': scopeState() } }, dispatch: vi.fn() }),
+    useOptionalAppPaneContext: (select = (value: unknown) => value) => select({ state: { scopes: { 'session:s1': scopeState(), 'session:address:home-1:s1': scopeState() } }, dispatch: vi.fn() }),
 }));
 
 const shell = (id: string, title?: string) => ({ id, target: { kind: 'workspace_shell' }, ...(title ? { title } : {}) });
@@ -59,6 +84,39 @@ describe('SessionBottomPanel', () => {
         closeBottomSpy.mockClear();
         bottomActiveTabIdMock = 'terminal';
         terminalWorkspaceMock = undefined;
+        machineTargetMock = null;
+        machineRpc.mockReset();
+    });
+
+    it('offers a terminal the session’s Agent opened under its own name in +, and shows it as a tab', async () => {
+        machineTargetMock = { machineId: 'machine-1', basePath: '/repo/happier' };
+        const entry = { terminalId: 'pty-1', terminalKey: 'dev-server', cwd: '/repo/happier', sessionId: 's1', ended: false, exit: null };
+        machineRpc.mockImplementation(async ({ method }: { method: string }) => {
+            if (method !== RPC_METHODS.DAEMON_TERMINAL_LIST) throw new Error(`unexpected ${method}`);
+            return { ok: true, terminals: [entry, { ...entry, terminalId: 'pty-2', terminalKey: 'other', sessionId: 's2' }] };
+        });
+        const scopeId = 'session:address:home-1:s1';
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId });
+        const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: (action) => { state = appPaneReduce(state, action); } });
+        const { SessionBottomPanel } = await import('./SessionBottomPanel');
+        const screen = await renderScreen(<SessionBottomPanel sessionId="s1" scopeId={scopeId} />);
+        try {
+            const newMenu = () => screen.tree.findAll((node) => (node.type as unknown) === 'DropdownMenu' && node.props.maxWidthCap === 320)[0]!;
+            const listReads = () => machineRpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_TERMINAL_LIST).length;
+            expect(listReads()).toBe(0);
+            await act(async () => { newMenu().props.onOpenChange(true); });
+            await vi.waitFor(() => expect(newMenu().props.items.map((item: { id: string }) => item.id)).toContain('running:pty-1'));
+            expect(listReads()).toBe(1);
+            const rows = newMenu().props.items as readonly { id: string; title: string; category: string }[];
+            expect(rows.find((item) => item.id === 'running:pty-1')).toMatchObject({ title: 'dev-server', category: rows[0]!.category });
+            expect(rows.some((item) => item.id === 'running:pty-2')).toBe(false);
+
+            await act(async () => { newMenu().props.onSelect('running:pty-1'); });
+            await vi.waitFor(() => expect(state.scopes[scopeId]?.bottom.tabState.terminal).toMatchObject({ tabs: [{ id: 'embedded' }, { terminals: [{
+                title: 'dev-server',
+                target: { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'pty-1', terminalKey: 'dev-server', sessionId: 's1', interactive: true },
+            }] }] }));
+        } finally { retire(); }
     });
 
     it('draws one strip tab per terminal tab and mounts only the visible tab, without the frame’s own chrome (lab B1)', async () => {

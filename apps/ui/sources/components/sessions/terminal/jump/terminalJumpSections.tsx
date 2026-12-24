@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { DaemonTerminalListEntryV1} from '@happier-dev/protocol/daemon/terminal';
 import type { SessionTerminalActionId} from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import type { SessionTerminalTabV1 } from '@happier-dev/protocol/terminal/workspace';
 
@@ -7,7 +6,6 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon } from '@/components/ui/icons/Icon';
 import type { SelectionListSectionDescriptor, SelectionListStep } from '@/components/ui/selectionList';
 import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/launch';
-import { machineTerminalList } from '@/sync/ops/machineTerminal';
 import { t } from '@/text';
 import { formatKeybindingLabel } from '@/keyboard/bindings';
 import { resolveKeyboardPlatform } from '@/keyboard/runtime';
@@ -19,31 +17,15 @@ import {
     type SessionTerminalStatus,
     type SessionTerminalTabDescriptor,
 } from '../presentation/describeSessionTerminal';
+import {
+    buildListedTerminalTarget,
+    nameOwnUnshownTerminal,
+    selectOtherSessionTerminals,
+    selectOwnUnshownTerminals,
+    type ListedMachineTerminals,
+} from '../listedMachineTerminals';
 import type { TerminalSurfaceSummary } from '../terminalSurfaceSummary';
 import { TerminalJumpStatus } from './TerminalJumpStatus';
-
-/**
- * What the other sessions on this machine left running, read once per Jump from the daemon's PTY
- * registry. `unsupported` is an older daemon without the method: the group is simply absent (the
- * approved fallback). An error is not an empty result: the group stays and says it could not list.
- */
-export type OtherSessionTerminals =
-    | Readonly<{ status: 'idle' | 'loading' | 'unsupported' | 'error' }>
-    | Readonly<{ status: 'ready'; terminals: readonly DaemonTerminalListEntryV1[] }>;
-
-export async function readOtherSessionTerminals(
-    machineId: string,
-    serverId: string | null,
-    signal?: AbortSignal,
-): Promise<OtherSessionTerminals> {
-    try {
-        const response = await machineTerminalList(machineId, { serverId, ...(signal ? { signal } : {}) });
-        if (response === null) return { status: 'unsupported' };
-        return response.ok ? { status: 'ready', terminals: response.terminals } : { status: 'error' };
-    } catch {
-        return { status: 'error' };
-    }
-}
 
 /** The one Action a Jump row runs; every row goes through the canonical session terminal Actions. */
 export type TerminalJumpActivation = Readonly<{ actionId: SessionTerminalActionId; input: Readonly<Record<string, unknown>> }>;
@@ -59,12 +41,13 @@ export type TerminalJumpModelInput = Readonly<{
     workspaceTabs: readonly SessionTerminalTabV1[];
     activeTabId: string | null;
     sessionId: string;
-    /** This session's own terminal keys, so a listed PTY that is already a tab is not offered twice. */
-    ownTerminalKeys: ReadonlySet<string>;
+    /** What this session's tabs already show, so a listed PTY that is a tab is not offered twice. */
+    shownTerminals: ReadonlySet<string>;
     machineId: string | null;
     machineName: string | null;
     folderName: string | null;
-    others: OtherSessionTerminals;
+    /** What runs on this machine, read once per Jump. */
+    listed: ListedMachineTerminals;
     /** Last-known summaries of the listed PTYs, by terminal key. */
     readSummary: (terminalKey: string) => TerminalSurfaceSummary | null;
     readSessionName: (sessionId: string) => string;
@@ -100,17 +83,9 @@ function describeTabSubtitle(tab: SessionTerminalTabDescriptor): string | undefi
     return member.detail && !statusWords.has(member.detail) ? member.detail : undefined;
 }
 
-/** The listed PTYs another session of this machine owns: not this session's, newest-running first. */
-export function selectOtherSessionTerminals(input: Pick<TerminalJumpModelInput, 'others' | 'sessionId' | 'ownTerminalKeys'>): readonly DaemonTerminalListEntryV1[] {
-    if (input.others.status !== 'ready') return [];
-    return input.others.terminals
-        .filter((entry) => entry.sessionId !== undefined && entry.sessionId !== input.sessionId && !input.ownTerminalKeys.has(entry.terminalKey))
-        .slice()
-        .sort((a, b) => Number(a.ended) - Number(b.ended));
-}
-
 /**
  * The Terminals scope of the palette (terminal lab B4): This session in strip order with live status,
+ * then its running terminals that are no tab yet,
  * Other sessions on this machine (read-only views), New, and — once something is typed — package
  * scripts that run in a new terminal tab.
  */
@@ -118,12 +93,13 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
     const activations = new Map<string, TerminalJumpActivation>();
     const sections: SelectionListSectionDescriptor[] = [];
 
-    if (input.tabs.length > 0) {
+    const running = input.machineId ? selectOwnUnshownTerminals(input) : [];
+    if (input.tabs.length > 0 || running.length > 0) {
         sections.push({
             kind: 'static',
             id: 'terminal-jump:this-session',
             title: t('terminalWorkspace.jump.thisSession'),
-            options: input.tabs.map((tab) => {
+            options: [...input.tabs.map((tab) => {
                 const id = `this:${tab.tabId}`;
                 const focused = input.workspaceTabs.find((candidate) => candidate.id === tab.tabId)?.focusedTerminalId;
                 if (focused) activations.set(id, { actionId: 'session.terminals.focus', input: { terminalId: focused } });
@@ -139,17 +115,33 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
                     rightAccessory: tab.status || showing ? <TerminalJumpStatus status={tab.status} showing={showing}
                         {...(tab.status === 'connection-lost' ? { title: tab.title } : {})} /> : undefined,
                 };
-            }),
+            }), ...running.map((entry) => {
+                const id = `running:${entry.terminalId}`;
+                const summary = input.readSummary(entry.terminalKey);
+                const title = nameOwnUnshownTerminal(entry, summary?.title ?? basename(entry.cwd));
+                activations.set(id, {
+                    actionId: 'session.terminals.open',
+                    input: { target: buildListedTerminalTarget(entry, input.machineId!, input.sessionId), title },
+                });
+                return {
+                    id,
+                    testID: `terminal-jump:${id}`,
+                    label: title,
+                    subtitle: summary?.url ? describeTerminalAddress(summary.url) : entry.cwd,
+                    icon: <Icon name="terminal" size={16} />,
+                    rightAccessory: summary?.url ? <TerminalJumpStatus status="running" showing={false} /> : undefined,
+                };
+            })],
         });
     }
 
     const foreign = selectOtherSessionTerminals(input);
-    if ((foreign.length > 0 && input.machineId) || input.others.status === 'error') {
+    if ((foreign.length > 0 && input.machineId) || input.listed.status === 'error') {
         sections.push({
             kind: 'static',
             id: 'terminal-jump:other-sessions',
             title: t('terminalWorkspace.jump.otherSessions', { machine: input.machineName ?? '' }),
-            ...(input.others.status === 'error' ? { resultHint: t('terminalWorkspace.jump.otherSessionsUnavailable') } : {}),
+            ...(input.listed.status === 'error' ? { resultHint: t('terminalWorkspace.jump.otherSessionsUnavailable') } : {}),
             options: input.machineId ? foreign.map((entry) => {
                 const id = `other:${entry.terminalId}`;
                 const summary = input.readSummary(entry.terminalKey);
@@ -157,13 +149,7 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
                 const session = input.readSessionName(entry.sessionId!);
                 activations.set(id, {
                     actionId: 'session.terminals.open',
-                    input: {
-                        target: {
-                            kind: 'terminal_view', machineId: input.machineId, terminalId: entry.terminalId,
-                            terminalKey: entry.terminalKey, cwd: entry.cwd, sessionId: entry.sessionId,
-                        },
-                        title,
-                    },
+                    input: { target: buildListedTerminalTarget(entry, input.machineId!, input.sessionId), title },
                 });
                 const status: SessionTerminalStatus | null = entry.ended ? 'exited' : summary?.url ? 'running' : null;
                 const subtitle = entry.ended

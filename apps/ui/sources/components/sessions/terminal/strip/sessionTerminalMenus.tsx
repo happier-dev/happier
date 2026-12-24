@@ -35,6 +35,8 @@ export type SessionTerminalNewMenuInput = Readonly<{
     machineName: string | null;
     shellShortcut?: string;
     agent: Readonly<{ agentId: string; name: string; available: boolean; unavailableReason: string | null }> | null;
+    /** This session's running terminals that are no tab yet; choosing one shows it. */
+    running: readonly Readonly<{ id: string; title: string; subtitle: string }>[];
     scripts: readonly Readonly<{ id: string; title: string; command: string | null }>[];
     machines: readonly Readonly<{ id: string; name: string; online: boolean; cwd: string | null; lastSeen: string | null }>[];
 }>;
@@ -58,6 +60,16 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
             subtitle: input.agent.available ? t('terminalWorkspace.agentTerminalHint', { agent: input.agent.name }) : input.agent.unavailableReason ?? undefined,
             icon: agentMark(input.agent.agentId),
             disabled: !input.agent.available,
+        });
+    }
+    for (const terminal of input.running) {
+        items.push({
+            id: `running:${terminal.id}`,
+            testID: `terminal-new-menu-running-${terminal.id}`,
+            category: t('terminalWorkspace.jump.thisSession'),
+            title: terminal.title,
+            subtitle: terminal.subtitle,
+            icon: glyph('terminal'),
         });
     }
     for (const script of input.scripts) {

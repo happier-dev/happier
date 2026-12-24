@@ -11,9 +11,11 @@ import type { LocalServiceLaunchTarget } from '@/sync/domains/local/services/lau
 
 import type { SessionTerminalDescriptor, SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
 import { invokeSessionTerminalAction } from '../sessionTerminalActions';
+import { readSessionTerminalWorkspace } from '../sessionTerminalWorkspace';
 import { registerSessionTerminalWorkspaceOwner } from '../sessionTerminalWorkspaceRuntime';
 import { openSessionTerminalInDetails } from '../embeddedTerminalDocking';
-import { buildTerminalJumpModel, readOtherSessionTerminals, type TerminalJumpModelInput } from './terminalJumpSections';
+import { readListedMachineTerminals, readShownTerminals } from '../listedMachineTerminals';
+import { buildTerminalJumpModel, type TerminalJumpModelInput } from './terminalJumpSections';
 
 // Recipient-envelope HTTP is outside this terminal journey and must remain unused.
 vi.mock('@/sync/api/session/sessionDataKeyEnvelopesApi', () => {
@@ -61,11 +63,11 @@ function baseInput(overrides: Partial<TerminalJumpModelInput> = {}): TerminalJum
         workspaceTabs: [layout('claude', ['claude']), layout('zsh', ['zsh']), layout('servers', ['vite', 'storybook'])],
         activeTabId: 'zsh',
         sessionId: 'session-jump',
-        ownTerminalKeys: new Set(['key-own']),
+        shownTerminals: new Set(['key-own']),
         machineId: 'machine-mbp',
         machineName: 'MacBook Pro',
         folderName: 'happier',
-        others: { status: 'idle' },
+        listed: { status: 'idle' },
         readSummary: () => null,
         readSessionName: (id) => ({ 'session-craft': 'Craft pass lab', 'session-review': 'Review #2481' })[id] ?? id,
         scripts: [],
@@ -108,7 +110,7 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
 
     it('offers other sessions’ terminals on this machine read-only, running first, never this session’s own', () => {
         const model = buildTerminalJumpModel(baseInput({
-            others: { status: 'ready', terminals: [
+            listed: { status: 'ready', terminals: [
                 listed('test', { sessionId: 'session-review', ended: true, exit: { exitCode: 1, signal: null } }),
                 listed('mine', { sessionId: 'session-jump' }),
                 listed('own-key', { sessionId: 'session-other', terminalKey: 'key-own' }),
@@ -130,10 +132,58 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
         });
     });
 
+    it('offers a running terminal this session’s Agent opened under its own name, and typing works in it', () => {
+        const model = buildTerminalJumpModel(baseInput({
+            listed: { status: 'ready', terminals: [
+                listed('agent-server', { sessionId: 'session-jump', terminalKey: 'dev-server' }),
+                listed('agent-old', { sessionId: 'session-jump', terminalKey: 'old-build', ended: true, exit: { exitCode: 0, signal: null } }),
+                listed('own-key', { sessionId: 'session-jump', terminalKey: 'key-own' }),
+                listed('phone', { sessionId: 'session-jump', terminalKey: `${SCOPE}:terminal:phone` }),
+            ] },
+        }), '');
+        const rows = section(model.step.sections, 'terminal-jump:this-session')!.options;
+        expect(rows.map((row) => row.id)).toEqual(['this:claude', 'this:zsh', 'this:servers', 'running:agent-server', 'running:phone']);
+        expect(rows[3]).toMatchObject({ label: 'dev-server', subtitle: '/repo/happier' });
+        // A shell another device opened has only the pane's made-up key; its folder says more.
+        expect(rows[4]).toMatchObject({ label: 'happier' });
+        expect(section(model.step.sections, 'terminal-jump:other-sessions')).toBeNull();
+        expect(model.activations.get('running:agent-server')).toEqual({
+            actionId: 'session.terminals.open',
+            input: {
+                target: { kind: 'terminal_view', machineId: 'machine-mbp', terminalId: 'agent-server', terminalKey: 'dev-server',
+                    cwd: '/repo/happier', sessionId: 'session-jump', interactive: true },
+                title: 'dev-server',
+            },
+        });
+    });
+
+    it('keeps two sessions’ terminals apart when their Agents chose the same name', async () => {
+        let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId: SCOPE });
+        const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: (action) => { state = appPaneReduce(state, action); } });
+        const workspaceTabs = () => readSessionTerminalWorkspace(state.scopes[SCOPE]?.bottom.tabState.terminal).tabs;
+        const model = () => buildTerminalJumpModel(baseInput({
+            workspaceTabs: workspaceTabs(), shownTerminals: readShownTerminals('session-jump', SCOPE, workspaceTabs()),
+            listed: { status: 'ready', terminals: [
+                listed('theirs', { sessionId: 'session-craft', terminalKey: 'dev' }),
+                listed('mine', { sessionId: 'session-jump', terminalKey: 'dev' }),
+            ] },
+        }), '');
+        const open = async (id: string) => {
+            const activation = model().activations.get(id)!;
+            expect(await invokeSessionTerminalAction({ actionId: activation.actionId, input: { ...activation.input, scopeId: SCOPE } })).toMatchObject({ ok: true });
+        };
+        try {
+            await open('other:theirs');
+            await open('running:mine');
+            expect(workspaceTabs().flatMap((item) => item.terminals).flatMap(({ target }) => target.kind === 'terminal_view' ? [target.terminalId] : [])).toEqual(['theirs', 'mine']);
+            expect([...model().activations.keys()].filter((id) => /^(other|running):/.test(id))).toEqual([]);
+        } finally { retire(); }
+    });
+
     it('omits the other-sessions group for an older daemon, but says so when listing failed', () => {
-        const unsupported = buildTerminalJumpModel(baseInput({ others: { status: 'unsupported' } }), '');
+        const unsupported = buildTerminalJumpModel(baseInput({ listed: { status: 'unsupported' } }), '');
         expect(section(unsupported.step.sections, 'terminal-jump:other-sessions')).toBeNull();
-        const failed = buildTerminalJumpModel(baseInput({ others: { status: 'error' } }), '');
+        const failed = buildTerminalJumpModel(baseInput({ listed: { status: 'error' } }), '');
         const group = section(failed.step.sections, 'terminal-jump:other-sessions');
         expect(group?.options).toEqual([]);
         expect(group?.resultHint).toBeTruthy();
@@ -156,11 +206,11 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
 
     it('reads other sessions’ terminals from the daemon registry; an older daemon is not an error', async () => {
         machineRpc.mockResolvedValueOnce({ ok: true, terminals: [listed('vite', { sessionId: 'session-craft' })] });
-        expect(await readOtherSessionTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'ready', terminals: [listed('vite', { sessionId: 'session-craft' })] });
+        expect(await readListedMachineTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'ready', terminals: [listed('vite', { sessionId: 'session-craft' })] });
         machineRpc.mockRejectedValueOnce({ rpcErrorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, message: 'method not available' });
-        expect(await readOtherSessionTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'unsupported' });
+        expect(await readListedMachineTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'unsupported' });
         machineRpc.mockRejectedValueOnce(new Error('socket closed'));
-        expect(await readOtherSessionTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'error' });
+        expect(await readListedMachineTerminals('machine-mbp', 'home-jump')).toEqual({ status: 'error' });
     });
 
     it('showing another session’s terminal opens it as a read-only view in this session’s pane', async () => {
@@ -168,7 +218,7 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
         let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId: SCOPE });
         const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: (action) => { state = appPaneReduce(state, action); } });
         try {
-            const model = buildTerminalJumpModel(baseInput({ others: { status: 'ready', terminals: [listed('vite', { sessionId: 'session-craft' })] } }), '');
+            const model = buildTerminalJumpModel(baseInput({ listed: { status: 'ready', terminals: [listed('vite', { sessionId: 'session-craft' })] } }), '');
             const activation = model.activations.get('other:vite')!;
             const result = await invokeSessionTerminalAction({ actionId: activation.actionId, input: { ...activation.input, scopeId: SCOPE } });
             expect(result).toMatchObject({ ok: true });

@@ -11,6 +11,7 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { SessionEmbeddedTerminalPane } from '@/components/sessions/terminal/SessionEmbeddedTerminalPane';
+import { buildListedTerminalTarget, nameOwnUnshownTerminal, readShownTerminals, selectOwnUnshownTerminals, useListedMachineTerminals } from '@/components/sessions/terminal/listedMachineTerminals';
 import { useOpenTerminalJump } from '@/components/sessions/terminal/jump/useOpenTerminalJump';
 import { resolveAttachedTerminalUnavailableMessage, useOpenAttachedSessionTerminal } from '@/components/sessions/terminal/openAttachedSessionTerminal';
 import type { SessionTerminalDescriptor } from '@/components/sessions/terminal/presentation/describeSessionTerminal';
@@ -32,6 +33,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { t } from '@/text';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveOptionalSessionScreenTestId, useSessionScreenTestIdsEnabled } from '../../shell/sessionScreenTestIds';
 
@@ -81,7 +83,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const glyph = React.useCallback((name: IconName) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
     const agentMark = React.useCallback((agentId: string) => <AgentIcon agentId={agentId} size={TERMINAL_MENU_GLYPH_PX} />, []);
 
-    // The + menu reads package scripts and machines only while it is open (lab M).
+    // The + menu reads package scripts, running terminals and machines only while it is open (lab M).
     const launcherState = useLocalServiceLauncherState({
         machineId: machineTarget?.machineId ?? null,
         serverId,
@@ -92,6 +94,11 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     });
     const scripts = React.useMemo(() => (newMenuOpen ? selectLocalServiceLaunchTargets(launcherState)
         .filter((target) => target.source === 'package_script' && target.sourceClass?.kind === 'package_script') : []), [launcherState, newMenuOpen]);
+    const terminalMachineId = machineTarget?.machineId ?? null;
+    const listed = useListedMachineTerminals({ active: newMenuOpen, machineId: terminalMachineId, serverId });
+    const running = React.useMemo(() => selectOwnUnshownTerminals({
+        listed, sessionId: props.sessionId, shownTerminals: readShownTerminals(props.sessionId, props.scopeId, workspace.tabs),
+    }).map((entry) => ({ entry, title: nameOwnUnshownTerminal(entry, basename(entry.cwd) ?? entry.cwd) })), [listed, props.scopeId, props.sessionId, workspace.tabs]);
     const otherMachines = React.useMemo(() => {
         if (!newMenuOpen) return [];
         const machines = (serverId ? getStorage().getState().machineListByServerId?.[serverId] : null) ?? [];
@@ -114,13 +121,18 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
             available: attach.available,
             unavailableReason: resolveAttachedTerminalUnavailableMessage(attach.unavailableReason, { includeNotAttachable: true }),
         } : null,
+        running: running.map(({ entry, title }) => ({
+            id: entry.terminalId,
+            title,
+            subtitle: context.sessionMachineName ? t('terminalWorkspace.placeOnMachine', { cwd: entry.cwd, machine: context.sessionMachineName }) : entry.cwd,
+        })),
         scripts: scripts.map((target) => ({
             id: target.id,
             title: target.sourceClass?.kind === 'package_script' ? target.sourceClass.scriptName : target.title,
             command: target.commandPreview ?? null,
         })),
         machines: otherMachines,
-    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, machineTarget?.basePath, newMenuOpen, otherMachines, scripts, shortcutLabels]);
+    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
 
     const openShell = React.useCallback(() => { void run('session.terminals.open', { target: { kind: 'workspace_shell' } }); }, [run]);
     const splitShell = React.useCallback((tabId?: string) => {
@@ -140,6 +152,11 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
             if (existing) return focusTerminal(existing.id);
             return attach.open();
         }
+        if (itemId.startsWith('running:')) {
+            const chosen = running.find(({ entry }) => `running:${entry.terminalId}` === itemId);
+            if (chosen && terminalMachineId) void run('session.terminals.open', { target: buildListedTerminalTarget(chosen.entry, terminalMachineId, props.sessionId), title: chosen.title });
+            return;
+        }
         if (itemId.startsWith('script:')) {
             const target = scripts.find((candidate) => `script:${candidate.id}` === itemId);
             if (target?.sourceClass?.kind !== 'package_script') return;
@@ -153,7 +170,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
             if (!machine?.cwd) return;
             void run('session.terminals.open', { target: { kind: 'machine_shell', machineId: machine.id, cwd: machine.cwd } });
         }
-    }, [attach, focusTerminal, openShell, otherMachines, pane, run, scripts, workspace.tabs]);
+    }, [attach, focusTerminal, openShell, otherMachines, pane, props.sessionId, run, running, scripts, terminalMachineId, workspace.tabs]);
 
     const tabMenu = useSessionTerminalTabMenu({ scopeId: props.scopeId, workspace, tabs, run });
 

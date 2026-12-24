@@ -56,7 +56,9 @@ The bottom panel has one strip:
   address or runs a script, amber when it needs you, grey once its process has exited.
 - **+** opens a shell in the session's folder. The **▾** next to it opens the agent's own
   terminal, runs a package script **in a new terminal tab**, or opens a shell on another online
-  machine.
+  machine. In the 0.3 development build it also lists this session's running terminals that have no
+  tab yet, such as one its agent opened after you approved it. You can type in them; closing such a
+  tab leaves the terminal running.
 - **Split** puts a second shell beside the focused one in the same tab. A split is refused when
   either side would be too narrow to read.
 - **⋯** offers **Jump to a terminal**, **Show list** and **Hide the bottom pane**. **Show list**
@@ -112,7 +114,8 @@ terminal selection.
 ### Jump to a terminal
 
 **⌘J** (⌥J on the web) opens the command palette in its **Terminals** scope: this session's
-terminals first, then terminals other sessions left running on the same machine (read-only), then
+terminals first, including running ones that have no tab yet, then terminals other sessions left running
+on the same machine (read-only), then
 **New**. Typing filters them and offers matching package scripts.
 
 In the development phone Terminal page, long-press a terminal chip to open this

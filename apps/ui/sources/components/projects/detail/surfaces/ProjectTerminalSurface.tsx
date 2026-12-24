@@ -145,7 +145,7 @@ export const ProjectTerminalSurface = React.memo((props: Readonly<{
     const [newMenuOpen, setNewMenuOpen] = React.useState(false);
     const glyph = React.useCallback((name: IconName) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />, [theme.colors.text.secondary]);
     const newMenuItems = React.useMemo(() => buildSessionTerminalNewMenuItems({ folder: authority?.workspace.rootPath ?? '',
-        machineName: context.sessionMachineName, agent: null, scripts: [], machines: [] }, glyph, () => null)
+        machineName: context.sessionMachineName, agent: null, running: [], scripts: [], machines: [] }, glyph, () => null)
         .filter(item => item.id === 'shell').map(item => ({ ...item, category: authority?.workspace.rootPath ?? '' })), [context.sessionMachineName, glyph, authority]);
     // A side pane hides toward the window's edge; the strip's Hide and the menu's Hide terminals say the same.
     const hideToward = props.presentation === 'right' ? 'end' as const : 'bottom' as const;

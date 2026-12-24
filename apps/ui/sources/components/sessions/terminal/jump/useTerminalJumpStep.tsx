@@ -11,10 +11,10 @@ import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 import { useSessionTerminalDescribeContext, useSessionTerminalTabDescriptors } from '../presentation/useSessionTerminalPresentation';
-import { resolveSessionTerminalIdentity } from '../sessionTerminalMode';
+import { readShownTerminals, selectOtherSessionTerminals, selectOwnUnshownTerminals, useListedMachineTerminals } from '../listedMachineTerminals';
 import { readSessionTerminalWorkspaceForScope, subscribeSessionTerminalWorkspace } from '../sessionTerminalWorkspaceRuntime';
 import { useTerminalSurfaceSummaries } from '../terminalSurfaceSummary';
-import { buildTerminalJumpModel, readOtherSessionTerminals, selectOtherSessionTerminals, type OtherSessionTerminals } from './terminalJumpSections';
+import { buildTerminalJumpModel } from './terminalJumpSections';
 import type { TerminalJumpTarget } from './terminalJumpTarget';
 
 export type TerminalJumpStep = Readonly<{
@@ -25,7 +25,6 @@ export type TerminalJumpStep = Readonly<{
 }>;
 
 const EMPTY_WORKSPACE = { v: 1 as const, tabs: [], activeTabId: null, showList: false };
-const EMPTY_SET: ReadonlySet<string> = new Set();
 
 function basename(path: string): string {
     const trimmed = path.replace(/[\\/]+$/, '');
@@ -35,7 +34,7 @@ function basename(path: string): string {
 
 /**
  * The live data behind the palette's Terminals scope (terminal lab B4): the mounted pane's layout,
- * each terminal's last-known summary, the daemon's list of other sessions' PTYs (read once per
+ * each terminal's last-known summary, the daemon's list of running PTYs (read once per
  * Jump) and, once something is typed, the session's package scripts. Inactive (`target: null`) it
  * subscribes to nothing session-specific and issues no machine RPC.
  */
@@ -53,26 +52,12 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const machineTarget = useSessionMachineTarget(sessionId || null, serverId);
     const machineId = machineTarget?.machineId ?? null;
 
-    const [others, setOthers] = React.useState<OtherSessionTerminals>({ status: 'idle' });
-    React.useEffect(() => {
-        if (!active || !machineId) {
-            setOthers({ status: 'idle' });
-            return;
-        }
-        const controller = new AbortController();
-        setOthers({ status: 'loading' });
-        void readOtherSessionTerminals(machineId, serverId, controller.signal).then((next) => {
-            if (!controller.signal.aborted) setOthers(next);
-        });
-        return () => controller.abort();
-    }, [active, machineId, serverId]);
-
-    const ownTerminalKeys = React.useMemo(() => (workspace.tabs.length === 0 ? EMPTY_SET : new Set(workspace.tabs.flatMap((tab) => tab.terminals.map((terminal) => (
-        resolveSessionTerminalIdentity({ sessionId, scopeId, terminal }).terminalKey
-    ))))), [scopeId, sessionId, workspace.tabs]);
-    const foreign = React.useMemo(() => selectOtherSessionTerminals({ others, sessionId, ownTerminalKeys }), [others, ownTerminalKeys, sessionId]);
-    const foreignKeys = React.useMemo(() => foreign.map((entry) => entry.terminalKey), [foreign]);
-    const foreignSummaries = useTerminalSurfaceSummaries(foreignKeys);
+    const listed = useListedMachineTerminals({ active, machineId, serverId });
+    const shownTerminals = React.useMemo(() => readShownTerminals(sessionId, scopeId, workspace.tabs), [scopeId, sessionId, workspace.tabs]);
+    const foreign = React.useMemo(() => selectOtherSessionTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
+    const ownUnshown = React.useMemo(() => selectOwnUnshownTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
+    const listedKeys = React.useMemo(() => [...foreign, ...ownUnshown].map((entry) => entry.terminalKey), [foreign, ownUnshown]);
+    const listedSummaries = useTerminalSurfaceSummaries(listedKeys);
     const foreignSessionIds = React.useMemo(() => [...new Set(foreign.map((entry) => entry.sessionId!))], [foreign]);
     const sessionNamesScope = React.useMemo(() => ({ sessions: foreignSessionIds }), [foreignSessionIds]);
     const sessionNames: Record<string, string> = useStorage(useShallow((state): Record<string, string> => Object.fromEntries(foreignSessionIds.map((id) => {
@@ -89,22 +74,22 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const scripts = React.useMemo(() => (wantsScripts ? selectLocalServiceLaunchTargets(launcherState) : []), [launcherState, wantsScripts]);
 
     const model = React.useMemo(() => {
-        const summaryByKey = new Map(foreignKeys.map((key, index) => [key, foreignSummaries[index] ?? null]));
+        const summaryByKey = new Map(listedKeys.map((key, index) => [key, listedSummaries[index] ?? null]));
         return buildTerminalJumpModel({
             tabs,
             workspaceTabs: workspace.tabs,
             activeTabId: workspace.activeTabId,
             sessionId,
-            ownTerminalKeys,
+            shownTerminals,
             machineId,
             machineName: context.sessionMachineName,
             folderName: machineTarget?.basePath ? basename(machineTarget.basePath) : null,
-            others,
+            listed,
             readSummary: (key) => summaryByKey.get(key) ?? null,
             readSessionName: (id) => sessionNames[id] ?? t('sessionsList.sessionFallbackLabel'),
             scripts,
         }, input.query);
-    }, [context.sessionMachineName, foreignKeys, foreignSummaries, input.query, machineId, machineTarget?.basePath, others, ownTerminalKeys, scripts, sessionId, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
+    }, [context.sessionMachineName, input.query, listed, listedKeys, listedSummaries, machineId, machineTarget?.basePath, scripts, sessionId, shownTerminals, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
 
     const actionExecute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const activate = React.useCallback(async (optionId: string, placement: 'bottom' | 'details' = 'bottom') => {

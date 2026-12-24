@@ -10,7 +10,7 @@ const shellLaunch = {
 export const SessionTerminalViewTargetV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('terminal_view'), machineId: id, terminalId: id, terminalKey: id, cwd: id,
   workspace: z.optional(WorkspaceAddressV1Schema), sessionId: z.optional(id),
-  /** Only the service supervisor grants input to its existing process. */
+  /** Input to the running process: a service's own terminal, or a terminal of the Session showing it. */
   interactive: z.optional(z.literal(true)),
 }).check(z.refine(target => !target.workspace || target.workspace.machineId === target.machineId, {
   message: 'Borrowed output and its checkout must address the same Machine',

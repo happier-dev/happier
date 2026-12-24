@@ -232,5 +232,5 @@ export function reduceSessionTerminalWorkspace(state: SessionTerminalWorkspaceV1
 export function findSessionTerminalViewMember(state: SessionTerminalWorkspaceV1, target: SessionTerminalMemberV1['target']) {
     return target.kind === 'terminal_view' ? state.tabs.flatMap(tab => tab.terminals).find(member =>
         member.target.kind === 'terminal_view' && member.target.machineId === target.machineId
-        && member.target.terminalKey === target.terminalKey) : undefined;
+        && member.target.sessionId === target.sessionId && member.target.terminalKey === target.terminalKey) : undefined;
 }
