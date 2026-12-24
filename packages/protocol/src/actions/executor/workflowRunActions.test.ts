@@ -956,6 +956,40 @@ describe('shared Account workflow run owner', () => {
     expect(guestReads).toBe(1);
   });
 
+  it.each([undefined, { kind: 'git_clone' as const }])('finds its own Run when a start without a folder is repeated (files: $kind)', async projectFiles => {
+    const target = { serverId: 'home', machineId: 'machine-a' };
+    const sessionPlacement = projectFiles ? { kind: 'machine' as const, target, projectFiles } : undefined;
+    const acceptedPlacement = projectFiles ? { kind: 'machine' as const, target, projectFiles: { kind: 'none' as const } } : undefined;
+    let admitted: ReturnType<typeof runSnapshot> | undefined;
+    const owner = createWorkflowAccountRunActionOwner({
+      ...ownerDeps({ execute: async operation => {
+        if (operation.operation === 'get') {
+          if (admitted) return admitted;
+          throw Object.assign(new Error('missing'), { code: 'run_not_found' });
+        }
+        if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+        admitted = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+        return { run: admitted.run, kind: 'created' };
+      } }),
+      normalizeAbsolutePath: path => path === '~' ? '/home/daemon' : path,
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      // The computer gave this Run the work folder of the requester's own user.
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId: 'machine-a', directory: '/srv/requester', checkoutRootPath: '/srv/requester' },
+        ...(acceptedPlacement ? { sessionPlacement: acceptedPlacement, projectFiles: acceptedPlacement.projectFiles } : {}),
+      } }) }),
+    });
+    const start = (directory: string) => owner.execute({ actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1, blocks: [
+        { kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] } } }),
+      context: { surface: 'cli', authority: 'present_user', callerPermissionMode: 'default', serverId: 'home',
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory,
+          ...(sessionPlacement ? { sessionPlacement } : {}) } } } });
+    await expect(start('~')).resolves.toMatchObject({ admission: 'created' });
+    await expect(start('~')).resolves.toMatchObject({ admission: 'existing' });
+    await expect(start('/home/daemon/other')).rejects.toMatchObject({ code: 'currentness_conflict' });
+  });
+
   it('keeps the carried review valid for a saved Wait with no host consequences', async () => {
     const saved = { definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 },
       metadata: { title: 'Saved Wait' }, definition: validateWorkflowDefinition({ version: 1,

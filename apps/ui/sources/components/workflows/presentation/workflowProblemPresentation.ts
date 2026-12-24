@@ -415,6 +415,9 @@ function resolveWorkflowProblemCopy(
                 ...workflowProblemShape('target_unavailable'),
                 messageKey: 'workflows.problem.workspaceConflict', repair: 'none',
             });
+            if (failure.details.errorCode === 'agent_isolation_unavailable') return present(code, {
+                ...workflowProblemShape('target_unavailable'), messageKey: 'errors.agentIsolationUnavailable', repair: 'none',
+            });
             if (failure.details.errorCode === 'committed_revision_unavailable') return present(code, {
                 ...workflowProblemShape('target_unavailable'),
                 messageKey: 'workflows.problem.committedRevisionUnavailable', repair: 'none',

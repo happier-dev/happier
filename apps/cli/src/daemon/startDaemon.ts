@@ -2119,6 +2119,10 @@ export async function startDaemon(
       awaitReadable: agentIsolationReadiness.awaitReadable,
       read: readAgentIsolationSnapshot,
     };
+    /** Where a Run without a folder works for this requester, started by hand, by a schedule or by an Agent. */
+    const readRequesterWorkFolder = (requester: Parameters<typeof resolveRequesterWorkFolder>[1], work: 'agent' | 'command', signal?: AbortSignal) =>
+      resolveRequesterWorkFolder({ machineId, custodianAccountId: externalActionAccountId, agentIsolation,
+        resolveCurrentMachineExecutionOriginContext }, requester, work, homeTransportCancellation.signal, signal);
     const deploymentAccountHomeServerId = configuration.activeServerId;
     const acquireServiceExportForward: NonNullable<ApiMachineClientLifecycleDependencies['acquireServiceExportForward']> = async input => {
         const runtime = machineIrohRuntime;
@@ -3026,6 +3030,7 @@ export async function startDaemon(
         const { ensureAcceptedManagedWorkspaceTarget } = await import('./sessions/sessionTargetWorkspaces');
         return await ensureAcceptedManagedWorkspaceTarget({ ...input, openTarget: openManagedProjectWorkspace });
       },
+      resolveRequesterWorkFolder: readRequesterWorkFolder,
       ...(getWorkflowRuntime
         ? {
             workflowAcceptedAuthorizationCurrentness:
@@ -5089,11 +5094,10 @@ export async function startDaemon(
                 return runtime.createCoordinatorForMachine({ ...input, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace,
                   resolveRequesterFolder: async (work, signal) => {
                     const attribution = input.requesterWorkAttributionV1;
-                    return attribution && workflowServerIdentityId ? await resolveRequesterWorkFolder({ machineId: input.machineId,
-                      custodianAccountId: externalActionAccountId, agentIsolation, resolveCurrentMachineExecutionOriginContext }, {
+                    return attribution && workflowServerIdentityId ? await readRequesterWorkFolder({
                       bootstrap: { attribution, homeServerIdentityId: workflowServerIdentityId,
                         savedSecretOperationContext: input.savedSecretOperationContext ?? {} },
-                    }, work, homeTransportCancellation.signal, signal) : undefined;
+                    }, work, signal) : undefined;
                   },
                   postWorkflowMessage,
                   sessionStartup: input.sessionStartup ?? (async request => {

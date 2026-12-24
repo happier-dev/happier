@@ -11,7 +11,7 @@ import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/re
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareManagedMachineSetupApplyInput } from '@happier-dev/cli-common/machines/managed';
 import { createRequesterBoundDeploymentActionDeps, needsDaemonDeploymentActionDeps } from './deploymentActionDeps';
-import { carriesNonLocalRequesterAuthority, isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { carriesNonLocalRequesterAuthority, isCustodianMachineAdmission, projectRpcRequesterWorkAttribution } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { executeScmSourceReadForRequester } from '@/scm/hostingProviders/resolveRefForHost';
 import type { MachineVitalsSampleV1 } from "@happier-dev/protocol/machines/vitals/machineVitalsSampleV1";
 import { createOwnServerDeploymentRuntimeForHost } from "@/deployments/targets/ownServer/ownServerDeploymentHostRuntime";
@@ -195,6 +195,8 @@ restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionExecuto
 workflowAcceptedAuthorizationCurrentness?: Parameters<
       typeof createCliActionExecutorFromCredentials
     >[0]['workflowAcceptedAuthorizationCurrentness'];
+resolveRequesterWorkFolder?: (requester: Parameters<typeof import('@/daemon/agentIsolation/sessionPreparation').resolveRequesterWorkFolder>[1],
+      ...input: Parameters<import('@/daemon/workflows/resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder>) => Promise<string | undefined>;
 resolveCurrentMachineExecutionOriginContext?: (
       signal?: AbortSignal,
     ) => Promise<CurrentMachineExecutionOriginContext | null>;
@@ -1737,6 +1739,15 @@ resolveServerFeaturesSnapshot?: () =>
             : { ok: false, errorCode: 'scope-retired', error: 'scope-retired' };
         },
         ...(params.restoreManagedWorkflowWorkspaceSource ? { restoreManagedWorkflowWorkspaceSource: params.restoreManagedWorkflowWorkspaceSource } : {}),
+        resolveWorkflowRequesterFolder: async (context, work, signal) => {
+          const authorization = context.externalActionExecutionAuthorization;
+          const ingress = resolveRequesterIngress(context);
+          const attribution = projectRpcRequesterWorkAttribution(ingress ?? { callerInputAuthorization: authorization }, params.serverId)
+            ?? requesterSpawnCustody?.attribution;
+          const homeServerIdentityId = authorization?.binding.serverIdentityId ?? requesterSpawnCustody?.homeServerIdentityId;
+          return attribution && homeServerIdentityId ? await params.resolveRequesterWorkFolder?.({ bootstrap: { attribution,
+            homeServerIdentityId, savedSecretOperationContext: { machineAdmission: ingress?.machineAdmission } } }, work, signal) : undefined;
+        },
         ...(params.workflowAcceptedAuthorizationCurrentness
           ? {
               workflowAcceptedAuthorizationCurrentness:

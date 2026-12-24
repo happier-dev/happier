@@ -390,6 +390,8 @@ describe('resolveWorkflowWorkspace', () => {
     { name: 'an Agent where nobody has their own user', block: 'agent', shared: true, expected: '/home/daemon' },
     { name: 'an Agent in a folder of the computer', block: 'agent', directory: '~/web', expected: '/home/daemon/web' },
     { name: 'an Agent in the home, chosen by path', block: 'agent', directory: '/home/daemon', expected: '/home/daemon' },
+    { name: 'an Agent in the empty directory made for it', block: 'agent', directory: '/made', withoutFolder: true, expected: '/srv/requester' },
+    { name: 'the same where nobody has their own user', block: 'agent', directory: '/made', withoutFolder: true, shared: true, expected: '/made' },
     { name: 'a command without a folder', block: 'command', expected: '/srv/requester' },
     { name: 'a message, which needs no user', block: 'message', expected: '/home/daemon' },
   ] as const)('works where the requester can work: $name', async row => {
@@ -398,11 +400,21 @@ describe('resolveWorkflowWorkspace', () => {
       message: [{ kind: 'action', id: 'work', actionId: 'session.message.send', input: {} }] }[row.block] as unknown as WorkflowBlock[];
     await expect(prepareWorkflowAcceptedWorkspaceTarget({
       projectTarget: { machineId: 'machine-1', directory: 'directory' in row ? row.directory : '~' },
+      withoutFolder: 'withoutFolder' in row,
       definition: { version: 1, inputs: [], defaults: {}, blocks },
       env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory: async () => true, inspectLocation: async () => null,
       resolveRequesterFolder: async work => { asked.push(work); return 'shared' in row ? undefined : '/srv/requester'; },
     })).resolves.toMatchObject({ ok: true, workspaceTarget: { project: { directory: row.expected, checkoutRootPath: row.expected } } });
-    expect(asked).toEqual('directory' in row || row.block === 'message' ? [] : [row.block]);
+    expect(asked).toEqual('directory' in row && !('withoutFolder' in row) || row.block === 'message' ? [] : [row.block]);
+  });
+
+  it('says why when the requester\'s user is not ready', async () => {
+    await expect(prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: { machineId: 'machine-1', directory: '~' },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'work' }] as unknown as WorkflowBlock[] },
+      env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory: async () => true, inspectLocation: async () => null,
+      resolveRequesterFolder: async () => { throw Object.assign(new Error('not ready'), { code: 'agent_isolation_unavailable' }); },
+    })).resolves.toEqual({ ok: false, code: 'agent_isolation_unavailable' });
   });
 
   it('brings no repository to the requester\'s folder when nobody chose one', async () => {

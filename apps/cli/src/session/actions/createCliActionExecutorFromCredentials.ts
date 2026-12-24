@@ -579,6 +579,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   languageIntelligenceApply?: ActionExecutorDeps['languageIntelligenceApply'];
   skillMachineActionExecute?: ActionExecutorDeps['skillMachineActionExecute'];
   restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionDeps>[0]['restoreManagedWorkflowWorkspaceSource'];
+  resolveWorkflowRequesterFolder?: Parameters<typeof createCliActionDeps>[0]['resolveWorkflowRequesterFolder'];
   workflowAcceptedAuthorizationCurrentness?: Parameters<typeof CreateCliActionExecutor>[0]['workflowAcceptedAuthorizationCurrentness'];
   sessionActionConfirmation?: ActionExecutorDeps['sessionActionConfirmation'];
   /** Current committed contributed Action declarations for catalog discovery. */
@@ -1113,6 +1114,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.acquireWorkflowPlacement ? { acquireWorkflowPlacement: params.acquireWorkflowPlacement } : {}),
       ...(params.registerWorkflowTriggerList ? { registerWorkflowTriggerList: params.registerWorkflowTriggerList } : {}),
       ...(params.restoreManagedWorkflowWorkspaceSource ? { restoreManagedWorkflowWorkspaceSource: params.restoreManagedWorkflowWorkspaceSource } : {}),
+      ...(params.resolveWorkflowRequesterFolder ? { resolveWorkflowRequesterFolder: params.resolveWorkflowRequesterFolder } : {}),
       ...(params.workflowAcceptedAuthorizationCurrentness
         ? { workflowAcceptedAuthorizationCurrentness: params.workflowAcceptedAuthorizationCurrentness }
         : {}),

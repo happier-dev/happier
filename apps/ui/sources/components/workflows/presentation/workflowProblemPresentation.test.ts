@@ -262,6 +262,7 @@ describe('workflowProblemPresentation', () => {
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
         ['workspace_conflict', 'workflows.problem.workspaceConflict'],
         ['committed_revision_unavailable', 'workflows.problem.committedRevisionUnavailable'],
+        ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
     ])('explains the precise workspace preparation refusal %s without retry', (errorCode, message) => {
         const failure = WorkflowActionFailureV1Schema.parse({ ok: false, errorCode: 'target_unavailable',
             error: 'target_unavailable', details: { code: 'target_unavailable', reason: 'workspace_unavailable', errorCode } });

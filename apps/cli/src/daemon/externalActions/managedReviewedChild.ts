@@ -101,7 +101,7 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
           preparationFailure = prepared;
           throw createActionExecuteFailureError(prepared);
         }
-        return prepared.project;
+        return prepared;
       } });
       // The Workflow failure vocabulary is closed. Return the Project Open owner's exact refusal.
       return preparationFailure ?? result;
@@ -203,7 +203,7 @@ async function prepareManagedWorkflowProject({ input, issued, binding, authored,
     if (child.source.kind === 'repo') return { ok: false as const, errorCode: 'source_unavailable', error: 'source_unavailable' };
     await directories.materializeForFreshSpawn(allocation);
   }
-  return { ok: true as const, project: { machineId: binding.machineId, directory: files.directory,
+  return { ok: true as const, withoutFolder: !files.workspace, project: { machineId: binding.machineId, directory: files.directory,
     ...(files.workspace && child.source.kind === 'repo' ? { workspaceRefId: files.workspace.workspaceId } : {}),
     sessionPlacement: { kind: 'machine' as const, target: executionTarget } } };
 }

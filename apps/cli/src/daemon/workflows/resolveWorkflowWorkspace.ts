@@ -9,6 +9,7 @@ import type {
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -228,6 +229,9 @@ export type RestoreManagedWorkflowWorkspaceSource = (
   workspace: ManagedWorkflowWorkspace, signal?: AbortSignal,
 ) => Promise<WorkspaceSource | null>;
 
+/** The work folder of the user a Run's work runs as here, when that is not this computer's own user. */
+export type ResolveWorkflowRequesterFolder = (work: 'agent' | 'command', signal?: AbortSignal) => Promise<string | undefined>;
+
 type WorkflowWorkspacePreparation = WorkflowAcceptedWorkspaceTargetPreparation & Readonly<{ workspaceSource?: WorkspaceSource }>;
 type WorkflowProjectWorkspaceAdmission = Readonly<{
   ok: true;
@@ -270,6 +274,9 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   restoreManagedWorkspaceSource?: RestoreManagedWorkflowWorkspaceSource;
   signal?: AbortSignal;
   resolveWorkspaceRef?: (workspaceRefId: string) => WorkspaceRefV1 | null | Promise<WorkspaceRefV1 | null>;
+  resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
+  /** This computer made the directory because the start named no folder. */
+  withoutFolder?: boolean;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   inspectLocation?: (input: Readonly<{ candidatePath: string }>) => Promise<Readonly<{
@@ -347,7 +354,27 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
     };
   };
   return { ok: true, ...(workspaceSource ? { workspaceSource } : {}), ...(workspaceRef ? { workspaceRef } : {}),
-    prepare: definition => workspaceSource ? runWithWorkspaceSourceDemand(workspaceSource, () => prepare(definition)) : prepare(definition) };
+    prepare: async definition => {
+      if (workspaceSource) return await runWithWorkspaceSourceDemand(workspaceSource, () => prepare(definition));
+      // "No folder" means the home of whoever works there. Another user can't enter this computer owner's home,
+      // so every step shares the folder that user already has. A folder somebody named stays that folder.
+      const work = (input.withoutFolder || input.projectTarget.directory === WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1) && !refId
+        ? readWorkflowRequesterWork(definition) : null;
+      if (!work || !input.resolveRequesterFolder) return await prepare(definition);
+      let folder: string | undefined;
+      try {
+        folder = await input.resolveRequesterFolder(work, input.signal);
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        if (!(error instanceof Error && 'code' in error && error.code === 'agent_isolation_unavailable')) throw error;
+        return { ok: false, code: 'agent_isolation_unavailable' };
+      }
+      if (!folder) return await prepare(definition);
+      const { resolveRequesterFolder: _answered, ...rest } = input;
+      const admitted = await admitWorkflowProjectWorkspace({ ...rest,
+        projectTarget: withoutUnchosenWorkflowCloneV1({ ...input.projectTarget, directory: folder }) });
+      return admitted.ok ? await admitted.prepare(definition) : admitted;
+    } };
 }
 
 /**
@@ -361,28 +388,10 @@ function readWorkflowRequesterWork(definition: WorkflowDefinitionV1): 'agent' | 
   return blocks.some(block => block.kind === 'action' && block.actionId === 'machines.command.run') ? 'command' : null;
 }
 
-/** Nobody chose a folder, so a clone that would take the chosen folder's repository has none to take. */
-function withoutUnchosenClone(target: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
-  const placement = target.sessionPlacement;
-  if (!placement || placement.kind === 'in_place' || placement.projectFilesSource
-    || placement.projectFiles?.kind !== 'git_clone' || placement.projectFiles.source) return target;
-  return { ...target, sessionPlacement: { ...placement, projectFiles: { kind: 'none' } } };
-}
-
 /** Freeze the admitted Project path, SCM root, and optional original Git revision. */
 export async function prepareWorkflowAcceptedWorkspaceTarget(input: Parameters<typeof admitWorkflowProjectWorkspace>[0]
-  & Readonly<{
-    definition: WorkflowDefinitionV1;
-    /** The work folder of the user this work runs as here, when that is not this computer's own user. */
-    resolveRequesterFolder?: (work: 'agent' | 'command', signal?: AbortSignal) => Promise<string | undefined>;
-  }>): Promise<WorkflowWorkspacePreparation> {
-  // "No folder" means the home of whoever works there. Another user can't enter this computer owner's home,
-  // so every step shares the folder that user already has. A folder somebody named stays that folder.
-  const work = input.projectTarget.directory === '~' && !input.projectTarget.workspaceRefId
-    ? readWorkflowRequesterWork(input.definition) : null;
-  const folder = work ? await input.resolveRequesterFolder?.(work, input.signal) : undefined;
-  const admitted = await admitWorkflowProjectWorkspace(folder
-    ? { ...input, projectTarget: withoutUnchosenClone({ ...input.projectTarget, directory: folder }) } : input);
+  & Readonly<{ definition: WorkflowDefinitionV1 }>): Promise<WorkflowWorkspacePreparation> {
+  const admitted = await admitWorkflowProjectWorkspace(input);
   return admitted.ok ? await admitted.prepare(input.definition) : admitted;
 }
 

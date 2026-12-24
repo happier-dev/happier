@@ -1251,6 +1251,7 @@ export async function startDaemonSessionControlRuntime(
     restoreManagedWorkflowWorkspaceSource?: Parameters<
       typeof createCliActionExecutorFromCredentials
     >[0]['restoreManagedWorkflowWorkspaceSource'];
+    resolveRequesterWorkFolder?: Parameters<typeof createDaemonExternalActionExecution>[0]['params']['resolveRequesterWorkFolder'];
     /** Process-lifetime Workflow admission authority reused at every work-releasing control. */
     workflowAcceptedAuthorizationCurrentness?: Parameters<
       typeof createCliActionExecutorFromCredentials

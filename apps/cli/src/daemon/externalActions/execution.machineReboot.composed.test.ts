@@ -32,23 +32,19 @@ function unmounted<T>(name: string): T {
   return new Proxy(unavailable, { get: unavailable }) as T;
 }
 
-it('gives the credentialed receiver the receiving daemon Reboot owner, never a Machine RPC re-entry', async () => {
+/** Runs one Reboot through the receiving daemon and returns what it gave the credentialed factory. */
+async function receive(
+  machine: Record<string, unknown>,
+  daemon: Partial<Parameters<typeof createDaemonExternalActionExecution>[0]['params']> = {},
+) {
   const credentials = {
     token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
     encryption: null,
   };
-  // The receiving daemon's API machine is the native lifecycle boundary.
-  const executeMachineRebootAction = vi.fn(async () => ({
-    kind: 'unavailable',
-    reason: 'admission_unavailable',
-  }));
-  const apiMachine = new Proxy(
-    { executeMachineRebootAction },
-    {
-      get: (target, key) =>
-        key in target ? Reflect.get(target, key) : vi.fn(),
-    },
-  ) as never;
+  const apiMachine = new Proxy(machine, {
+    get: (target, key) =>
+      key in target ? Reflect.get(target, key) : vi.fn(),
+  }) as never;
   const isCallerCurrent = async () => true;
   const createExternal = createDaemonExternalActionExecution({
     params: {
@@ -58,6 +54,7 @@ it('gives the credentialed receiver the receiving daemon Reboot owner, never a M
       credentials,
       getApiMachineForSessions: () => apiMachine,
       resolveServerFeaturesSnapshot: () => ({ status: 'unavailable' }) as never,
+      ...daemon,
     },
     requiresPortableSessionSpawnServerIdentity: () => false,
     requesterAccountOperationContext: unmounted(
@@ -97,11 +94,19 @@ it('gives the credentialed receiver the receiving daemon Reboot owner, never a M
   // The factory builds its Action deps per invocation; any refusal after that is irrelevant here.
   await Promise.resolve(external.execute('machines.reboot', { serverId: 'srv_home', machineId: 'machine',
     expectedInstallationId: 'installation' }, { surface: 'ui', authority: 'present_user', actionRequestId: 'reboot' })).catch(() => null);
-  const transport = (
-    captured.params.at(-1) as Parameters<
-      typeof createCliActionExecutorFromCredentials
-    >[0]
-  ).machineActionDirectTargetTransport;
+  return captured.params.at(-1) as Parameters<
+    typeof createCliActionExecutorFromCredentials
+  >[0];
+}
+
+it('gives the credentialed receiver the receiving daemon Reboot owner, never a Machine RPC re-entry', async () => {
+  // The receiving daemon's API machine is the native lifecycle boundary.
+  const executeMachineRebootAction = vi.fn(async () => ({
+    kind: 'unavailable',
+    reason: 'admission_unavailable',
+  }));
+  const transport = (await receive({ executeMachineRebootAction }))
+    .machineActionDirectTargetTransport;
   expect(transport?.machineReboot).toBeTypeOf('function');
   const machineAdmission = {
     actorAccountId: 'owner',
@@ -134,5 +139,33 @@ it('gives the credentialed receiver the receiving daemon Reboot owner, never a M
         verifyMachineAdmissionCurrent,
       }),
     }),
+  );
+});
+
+it.each(['owner', 'guest'])('asks for the work folder of the person who started the Run: %s', async (accountId) => {
+  // Preparing that person's user is native work of the daemon.
+  const resolveRequesterWorkFolder = vi.fn(async () => '/srv/requester');
+  const { resolveWorkflowRequesterFolder } = await receive({}, { resolveRequesterWorkFolder });
+  await expect(
+    resolveWorkflowRequesterFolder!(
+      {
+        surface: 'ui',
+        authority: 'present_user',
+        externalActionExecutionAuthorization: {
+          binding: { accountId, custodianAccountId: 'owner', serverIdentityId: 'srv_home', machineId: 'machine', installationId: 'installation' },
+        },
+      } as never,
+      'agent',
+    ),
+  ).resolves.toBe('/srv/requester');
+  expect(resolveRequesterWorkFolder).toHaveBeenCalledExactlyOnceWith(
+    {
+      bootstrap: expect.objectContaining({
+        attribution: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' },
+        homeServerIdentityId: 'srv_home',
+      }),
+    },
+    'agent',
+    undefined,
   );
 });

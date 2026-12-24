@@ -1656,6 +1656,8 @@ describe('createCliActionDeps workflow boundary', () => {
     await lease.release();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const requesterFolder = await mkdtemp(join(tmpdir(), 'requester-folder-'));
+    onTestFinished(() => rm(requesterFolder, { recursive: true, force: true }));
     const managedRef = caller === 'managed_project' ? {
       v: 2 as const, kind: 'managed' as const, id: 'coder-checkout', serverId: 'srv_fresh_home', managedId: 'coder-guest',
       controller: { machineId: 'machine-1', installationId: 'installation' }, rootPath: '/home/coder/qa-rws-repo', createdAtMs: 1,
@@ -1747,6 +1749,11 @@ describe('createCliActionDeps workflow boundary', () => {
       ...(managedRef ? { restoreManagedWorkflowWorkspaceSource: async () => ({
         ...localWorkspaceSource, id: 'managed-workflow-guest', kind: 'target' as const, stat: guestStat,
       }) } : {}),
+      // On a computer with separate users, the installed daemon knows the requester's own folder.
+      ...(caller === 'host_command' ? { resolveWorkflowRequesterFolder: async (asker: ActionExecutorContext, work: string) => {
+        expect(asker).toMatchObject({ authority: 'present_user' });
+        return work === 'command' ? requesterFolder : undefined;
+      } } : {}),
       ...(caller === 'host_command' || caller === 'host_explicit_participant' ? { machineActionDirectTargetTransport: {
         machineId: 'machine-1', invoke: async (method: string) => {
           if (method !== RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
@@ -1760,7 +1767,7 @@ describe('createCliActionDeps workflow boundary', () => {
       actionCaller: { kind: 'host' }, ...(caller === 'host_without_mode' || caller === 'host_command' ? {} : { callerPermissionMode: 'default' }),
       ...(caller === 'host_explicit_participant' ? { defaultSessionId: 'c123456789012345678901234' } : {}),
       externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: {
-        machineId: 'machine-1', directory: managedRef?.rootPath ?? tmpdir(), ...(managedRef ? { workspaceRefId: managedRef.id } : {}),
+        machineId: 'machine-1', directory: managedRef?.rootPath ?? (caller === 'host_command' ? '~' : tmpdir()), ...(managedRef ? { workspaceRefId: managedRef.id } : {}),
       } },
       ...(caller === 'invalid_agent_causal' ? { surface: 'agent', authority: 'account_automation',
         actionCaller: { kind: 'session', sessionId: 'c123456789012345678901234', starterDepth: 0, turnDepth: 0 },
@@ -1841,6 +1848,7 @@ describe('createCliActionDeps workflow boundary', () => {
       });
     }
     if (caller === 'host_command') {
+      expect(accepted.content.workspaceTarget.project.directory).toBe(requesterFolder);
       expect(accepted.content.materializedLeaves).toMatchObject([{ blockId: 'command', kind: 'action',
         actionInput: { command: 'printf QA_RUNS_A_COMMAND_ADMISSION' },
         actionContract: { inputSchema: expect.any(Object), outputSchema: expect.any(Object) } }]);

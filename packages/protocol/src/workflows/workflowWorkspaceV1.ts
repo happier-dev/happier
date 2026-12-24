@@ -74,6 +74,14 @@ export type WorkflowProjectTargetV1 = z.infer<typeof WorkflowProjectTargetV1Sche
 /** A Workflow check with invocation placement starts from the invoking Machine's home. */
 export const WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 = '~';
 
+/** Nobody chose a folder, so a clone that would take the chosen folder's repository has none to take. */
+export function withoutUnchosenWorkflowCloneV1(target: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
+  const placement = target.sessionPlacement;
+  if (!placement || placement.kind === 'in_place' || placement.projectFilesSource
+    || placement.projectFiles?.kind !== 'git_clone' || placement.projectFiles.source) return target;
+  return { ...target, sessionPlacement: { ...placement, projectFiles: { kind: 'none' } } };
+}
+
 /**
  * Where a trigger set or a Run started by hand runs: a Machine's Project, or only a saved cloud computer. That computer is made for the Run and
  * works in its own home folder, so a person without any computer of their own has no Machine to name here.
@@ -140,7 +148,7 @@ export const WorkflowAcceptedWorkspaceTargetV1Schema = lazyZodSchema(() => z.str
 export type WorkflowAcceptedWorkspaceTargetV1 = z.infer<typeof WorkflowAcceptedWorkspaceTargetV1Schema>;
 export type WorkflowAcceptedWorkspaceTargetPreparation =
   | Readonly<{ ok: true; workspaceTarget: WorkflowAcceptedWorkspaceTargetV1 }>
-  | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' | 'workflow_in_place_not_available' }>;
+  | Readonly<{ ok: false; code: 'workspace_unavailable' | 'workspace_conflict' | 'committed_revision_unavailable' | 'workflow_in_place_not_available' | 'agent_isolation_unavailable' }>;
 
 export const WorkflowWorkspaceCreationIntentV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('git_worktree'),

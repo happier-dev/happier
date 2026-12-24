@@ -54,6 +54,7 @@ import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpP
 import { projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
 import { workflowInputToFieldHint, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import type { WorkflowAcceptedWorkspaceTargetPreparation, WorkflowWorkspaceProgressV1, WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
+import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, withoutUnchosenWorkflowCloneV1 } from '../../workflows/workflowWorkspaceV1.js';
 import type { MachineSetupApplyInputV1, MachineSetupUpdatesRolloutInputV1 } from '../../machines/managed/actionsV1.js';
 import { BACKUP_RECEIVER_SETUP_CHILDREN_V1 } from '../../machines/managed/actionIdsV1.js';
 import { formatWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -678,6 +679,8 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   /** Resolve the exact requester checkout once, before repository source reads. */
   admitProjectWorkspace?: (input: Readonly<{
     projectTarget: WorkflowProjectTargetV1;
+    /** The host made this directory for a start that named no folder. */
+    withoutFolder?: boolean;
     executionTargetKind: WorkflowAcceptedSnapshotV1['executionTarget']['kind'];
     accountId: string;
     signal?: AbortSignal;
@@ -1684,11 +1687,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         sessionPlacement: { kind: 'machine' as const,
           target: { serverId: managedWorkspace.homeId, machineId: admittedTarget.machineId } },
       } : admittedTarget;
+      // A start without a folder works where admission put it, which only the accepted Run knows.
+      const unchosenTarget = !managedWorkspace && admittedTarget?.directory === WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 && !admittedTarget.workspaceRefId
+        ? { ...withoutUnchosenWorkflowCloneV1(admittedTarget), directory: existing.accepted.workspaceTarget.project.directory } : undefined;
       const normalizedExpectedTarget = expectedTarget
-        ? normalizeProjectTargetForComparison(expectedTarget, deps.normalizeAbsolutePath)
+        ? normalizeProjectTargetForComparison(unchosenTarget ?? expectedTarget, deps.normalizeAbsolutePath)
         : null;
       const acceptedPlacement = existing.accepted.workspaceTarget.sessionPlacement;
       const matchesPlacement = sameStrictJsonValue(acceptedPlacement, expectedTarget?.sessionPlacement)
+        || (unchosenTarget !== undefined && sameStrictJsonValue(acceptedPlacement, unchosenTarget.sessionPlacement))
         || (expectedTarget?.sessionPlacement === undefined && acceptedPlacement?.kind === 'in_place'
           && expectedTarget?.workspaceRefId === acceptedPlacement.workspace.workspaceId);
       const acceptedProjectTarget = {
@@ -1941,12 +1948,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     let missingAgents: WorkflowMissingAgentsV1 | undefined;
     const materialize = async () => {
-      const projectTarget = managedWorkspace && !replaySource ? await managedWorkspace.prepare() : admittedTarget;
+      const prepared = managedWorkspace && !replaySource ? await managedWorkspace.prepare() : { project: admittedTarget, withoutFolder: false };
+      const projectTarget = prepared.project;
       const needsWorkspaceAdmission = !replaySource && Boolean(deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place');
       const workspaceAdmissionPromise = needsWorkspaceAdmission
         ? measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
           deps.assertCurrent?.();
           const admitted = await deps.admitProjectWorkspace?.({ projectTarget, executionTargetKind: executionTarget.kind, accountId,
+            ...(prepared.withoutFolder ? { withoutFolder: true } : {}),
             ...(args.context.signal ? { signal: args.context.signal } : {}) });
           deps.assertCurrent?.();
           args.context.signal?.throwIfAborted();
