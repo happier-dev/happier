@@ -6825,14 +6825,14 @@ export class ApiSessionClient extends EventEmitter {
         outcome: Exclude<SessionProviderInputOutcome, { kind: 'accepted' | 'custody_observed' }>,
         executionRun?: ExecutionRunPendingInputBinding,
         signal: AbortSignal = this.socketAckAbortController.signal,
-    ): Promise<boolean> {
+    ): Promise<void> {
         const localId = outcome.localId;
         const reason = resolveSessionProviderInputBlockReason(outcome);
         const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
         const finalRefusal = isFinalProviderInputRefusal(outcome);
         const didRequeueConditionalSteer = await this.blockPendingProviderInputDeliveryByReason(localId, reason, executionRun, signal,
             runtimeIssueV1, finalRefusal);
-        if (executionRun && !this.ownsExecutionRunPendingSettlement(executionRun, localId, finalRefusal)) return false;
+        if (executionRun && !this.ownsExecutionRunPendingSettlement(executionRun, localId, finalRefusal)) return;
         if (didRequeueConditionalSteer) {
             this.deletePendingProviderInputLocalState(localId);
             if (executionRun) this.executionRunPendingCustody.delete(localId);
@@ -6846,10 +6846,7 @@ export class ApiSessionClient extends EventEmitter {
             this.deletePendingProviderInputLocalState(localId);
             if (executionRun) this.executionRunPendingCustody.delete(localId);
             this.terminalPendingSettlementLocalIds.delete(localId);
-            return outcome.reason === 'provider_unavailable_before_acceptance'
-                && outcome.retireLocalCustodyAfterDurableBlock === true;
         }
-        return false;
     }
 
     observeProviderInputSettlement(outcome: SessionProviderInputOutcome): Promise<boolean> {
@@ -6864,7 +6861,6 @@ export class ApiSessionClient extends EventEmitter {
             return Promise.resolve(false);
         }
 
-        let didRetireExactPreProviderCustody = false;
         const settlement = (async () => {
             const authority: PendingProviderInputSettlementOperationAuthority = {
                 sessionConnectionEpoch: this.sessionConnectionEpoch,
@@ -6902,14 +6898,15 @@ export class ApiSessionClient extends EventEmitter {
                 await this.trackPendingProviderInputSettlement(localId, authority);
                 return;
             }
-            didRetireExactPreProviderCustody = await this.blockPendingProviderInputDelivery(outcome, executionRun);
+            await this.blockPendingProviderInputDelivery(outcome, executionRun);
         })();
         if (outcome.kind !== 'accepted') {
             this.pendingProviderInputSettlementWrites.add(settlement);
         }
         const observed = settlement
             .then(
-                () => didRetireExactPreProviderCustody,
+                // Home may hand a refused message over again; the caller then takes it as new.
+                () => outcome.kind === 'rejected_before_effect' && !this.hasPendingProviderInput(localId),
                 (error: unknown) => {
                     logger.debug('[pendingQueue] provider-input settlement failed', {
                         sessionId: this.sessionId,

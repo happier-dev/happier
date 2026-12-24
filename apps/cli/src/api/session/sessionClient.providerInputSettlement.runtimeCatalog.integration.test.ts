@@ -39,6 +39,8 @@ import { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follo
 import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import type { UserMessage } from '@/api/types';
 import { runPermissionModePromptLoop, type PermissionModePromptLoopTurnOperations } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -1892,7 +1894,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       reason: 'conditional_steer_unavailable',
       diagnostic: { code: 'steering_unavailable', severity: 'warning' },
       retryable: true,
-    })).resolves.toBe(false);
+    })).resolves.toBe(true);
 
     expect(blockDeliveryMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       localId,
@@ -1923,7 +1925,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       reason: 'conditional_steer_unavailable',
       diagnostic: { code: 'steering_unavailable', severity: 'warning' },
       retryable: true,
-    })).resolves.toBe(false);
+    })).resolves.toBe(true);
 
     expect(client.hasPendingProviderInput(localId)).toBe(false);
     expect((client as any).materializationRuntime.hasAgentQueueEchoSuppressedLocalId(localId)).toBe(true);
@@ -1986,6 +1988,56 @@ describe('ApiSessionClient provider-input settlement', () => {
     expect(client.getMetadataSnapshot()?.sessionAppliedModelV1).toBeUndefined();
     expect(client.getMetadataSnapshot()?.sessionModelsV1?.currentModelId).toBe('actual-model');
     expect(client.getMetadataSnapshot()?.modelSelectionIntentV1?.selection?.modelId).toBe('gpt-5.6-sol');
+  });
+
+  it.each(['refused again', 'accepted'] as const)('hands a refused message over once more after Send now and records its new outcome (%s)', async second => {
+    blockDeliveryMock.mockResolvedValue({
+      pendingQueueState: { known: true, pendingCount: 1, pendingBlockedCount: 1, pendingVersion: 2 },
+    });
+    resolveAcceptedMock.mockResolvedValue({
+      didResolve: true, pendingQueueState: { known: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 3 },
+    });
+    sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
+    const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
+    const localId = 'refused-then-sent-now';
+    const message = { role: 'user' as const, content: { type: 'text' as const, text: 'try this' }, localId, meta: {} } as UserMessage;
+    let deliver: ((message: UserMessage) => unknown) | undefined;
+    const queueSession = {
+      sessionId: 's1', updateMetadata: () => undefined, getCommittedUserMessageSeq: () => 7,
+      onUserMessage: (handler: (message: UserMessage) => unknown) => { deliver = handler; },
+    };
+    const queued: string[] = [];
+    const push = (prompt: PermissionModeQueuedPrompt) => { queued.push(prompt.localId ?? ''); };
+    const binding = registerPermissionModeMessageQueueBinding({
+      session: queueSession, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      queue: { getContextOnlyMessages: () => [], push, pushIsolate: push, pushIsolateAndClear: push },
+    });
+    const { observeProviderInputOutcome } = createSessionProviderInputOutcomeBinding({
+      getTarget: () => client,
+      releaseRejectedBeforeProviderPromptIdentity: (_target, identity) =>
+        binding.releaseRejectedBeforeProviderPromptIdentity(queueSession, { text: '', ...identity }),
+    });
+    const refuse = () => observeProviderInputOutcome({ type: 'input-rejected', localId, userMessageSeq: 7,
+      diagnostic: { code: 'cloud_permission_policy_unsupported', severity: 'error' }, retryable: false });
+
+    markMaterializedProviderInput(client, localId);
+    deliver?.(message);
+    refuse();
+    await vi.waitFor(() => expect(client.hasPendingProviderInput(localId)).toBe(false));
+
+    // Send now: Home hands the same message over again.
+    await vi.waitFor(() => {
+      markMaterializedProviderInput(client, localId);
+      deliver?.(message);
+      expect(queued).toEqual([localId, localId]);
+    });
+    if (second === 'accepted') observeProviderInputOutcome({ type: 'input-accepted', localId, userMessageSeq: 7,
+      delivery: { kind: 'newTurn', turnId: 'turn-after-send-now' } });
+    else refuse();
+    await vi.waitFor(() => expect(second === 'accepted' ? resolveAcceptedMock : blockDeliveryMock)
+      .toHaveBeenCalledTimes(second === 'accepted' ? 1 : 2));
+    await vi.waitFor(() => expect(client.hasPendingProviderInput(localId)).toBe(false));
   });
 
   it('releases a failed pre-dispatch claim so Send now can materialize the retained input again', async () => {

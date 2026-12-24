@@ -494,8 +494,10 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         if (outcome.kind === 'rejected_before_effect' && settlement) {
             void settlement.then((retired) => {
                 // Pending alone decides whether the durable block retired local custody.
-                // Release the queue's remembered identity so an explicit Send now can return it.
-                if (retired === true) params.releaseRejectedBeforeProviderPromptIdentity?.(target, outcome);
+                // Release the remembered identity and outcome so an explicit Send now can return it and settle again.
+                if (retired !== true) return;
+                decisiveOutcomeBySessionAndLocalId.delete(key);
+                params.releaseRejectedBeforeProviderPromptIdentity?.(target, outcome);
             }, () => undefined);
         }
         return undefined;
