@@ -18,4 +18,8 @@ it('keeps incomplete and exact values intact while joining structural column fac
     expect(page.rows[0]?.cells).toBe(result.rows[0]?.cells);
     expect(page.completeness).toBe(result.completeness);
     expect(projectRelationPage(result, structure).rows[0]?.rowKey).toBe(page.rows[0]?.rowKey);
+    // A view declares no key, so its id column is recognised by its label and never reads as a quantity.
+    const view = projectRelationPage(result, { ...structure, kind: 'view', primaryKey: [], foreignKeys: [] });
+    expect(view.columns.map(column => column.identifierLabel)).toEqual([true, false]);
+    expect(page.columns[0]?.identifierLabel).toBe(false);
 });

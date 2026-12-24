@@ -206,6 +206,14 @@ it('merges navigation intent into the local location and clears the previous pag
         expect(instance.local.get('location')).toMatchObject({ targetKey, relation: { schema: 'public', name: 'other' },
             page: { rows: 40, offset: 0 }, fkTrail: [{ relation: location.relation! }] });
         expect(navigations.at(-1)).toBe(instance.local.get('location'));
+        // Another table has other columns: the order, filter and projection of the one before can't be asked of it.
+        const filter = { kind: 'null', column: 'name', isNull: true } as const;
+        await instance.navigate({ sort: [{ column: 'name', direction: 'asc' }], columns: ['name'], conditions: filter });
+        await instance.navigate({ mode: 'structure' });
+        expect(instance.local.get('location')).toMatchObject({ sort: [{ column: 'name' }], conditions: filter });
+        await instance.navigate({ relation: { schema: 'public', name: 'third' }, mode: 'data' });
+        expect(instance.local.get('location')).toEqual({ targetKey, relation: { schema: 'public', name: 'third' }, mode: 'data',
+            sort: [], columns: [], page: { rows: 40, offset: 0 }, fkTrail: [] });
     } finally { instance.close(); }
 });
 

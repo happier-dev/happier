@@ -19,7 +19,10 @@ export function sameWorkbenchRowQuery(left: WorkbenchLocation, right: WorkbenchL
 }
 
 export function mergeWorkbenchLocation(previous: WorkbenchLocation, intent: Partial<WorkbenchLocation>): WorkbenchLocation {
-    const next = { ...previous, ...intent };
+    // The order, filter, projection and way back belong to one table; another table starts with its own.
+    const { conditions, ...held } = previous;
+    const next: WorkbenchLocation = intent.relation === undefined || sameRelation(intent.relation, previous.relation)
+        ? { ...previous, ...intent } : { ...held, sort: [], columns: [], fkTrail: [], ...intent };
     return !intent.page && !sameWorkbenchRowQuery(next, previous)
         ? { ...next, page: { rows: previous.page.rows, offset: 0 } } : next;
 }
