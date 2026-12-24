@@ -356,7 +356,7 @@ export type BundledRealtimeProviderRuntimeHost = Readonly<{
       results: readonly VoiceRealtimeToolDelivery[],
       signal: AbortSignal,
     ): Promise<void>;
-    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number): Promise<void>;
+    continueResponse(responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string): Promise<void>;
   }>): ReturnType<typeof createDefaultRealtimeToolBarrier>;
   voiceHooks: Readonly<{
     /**

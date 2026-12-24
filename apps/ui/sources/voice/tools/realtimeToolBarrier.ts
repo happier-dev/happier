@@ -76,7 +76,8 @@ type RealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
+  /** `hostText` is what the person has to hear now, in these words, instead of a reply the model writes. */
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
 }>;
 
 type ResponseRecord = {
@@ -95,6 +96,7 @@ type EffectOutcomeRecord = {
   result: RetainedToolResult | null;
 };
 
+const ANSWER_MISSING_CODES: ReadonlySet<string | undefined> = new Set(['spoken_decision_required', 'present_user_required']);
 const SAFE_ERROR_CODE_PATTERN = /^[a-z][a-z0-9_]{0,127}$/;
 
 function isJsonArray(value: VoiceRealtimeJsonValue): value is readonly VoiceRealtimeJsonValue[] {
@@ -109,6 +111,12 @@ function stableJson(value: VoiceRealtimeJsonValue): string {
 
 function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeToolCallV1[] {
   return [...calls].sort((left, right) => left.order - right.order || left.callId.localeCompare(right.callId));
+}
+
+/** While the person's own answer is missing, nothing has happened: the model may not say otherwise, so the host asks. */
+function readHostText(results: readonly RetainedToolResult[]): string | undefined {
+  return results.find(({ result, awaitingApproval }) => result.summary && (awaitingApproval
+    || result.status !== 'success' && ANSWER_MISSING_CODES.has(result.errorCode)))?.result.summary;
 }
 
 function effectFingerprint(call: VoiceRealtimeToolCallV1): string {
@@ -226,7 +234,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       });
     }
     try {
-      return projectSuccess(call, result.output);
+      return { ...projectSuccess(call, result.output), awaitingApproval: retained.awaitingApproval };
     } catch {
       return terminalResult(call, 'error', 'redaction_failed');
     }
@@ -253,7 +261,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
       if (!record.stopSignal?.aborted) {
         await raceWithAbort(
-          () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq),
+          () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq, readHostText(redactedResults)),
           signal,
         );
       }

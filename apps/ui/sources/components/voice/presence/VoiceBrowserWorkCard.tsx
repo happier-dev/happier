@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
-import type { BrowserReviewedFormV1 } from '@happier-dev/protocol/browser/automation/v1';
 
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
@@ -13,13 +12,13 @@ import { resolveTranscriptBrowserActionReference } from '@/components/sessions/t
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
 import { useStorage } from '@/sync/domains/state/storage';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import type { VoiceBrowserStep, VoiceBrowserWork, VoiceBrowserWorkState } from '@/voice/visual/voiceBrowserWork';
+import { describeReviewedForm } from '@/voice/visual/voiceReviewedForm';
 
 import { VoiceBrowserStepApproval } from './VoiceWaitingApproval';
 import { useVoiceBrowserWork } from './useVoiceBrowserWork';
@@ -66,7 +65,7 @@ export function resolveVoiceBrowserWorkAnnouncement(state: VoiceBrowserWorkState
     const { review } = state;
     const asked = findAskedBrowserStep(state);
     const lines = asked ? [describeVoiceBrowserStep(asked)] : review ? [...(review.changed ? [t('voicePresence.browserWork.changed')] : []),
-        ...reviewFacts(review.form).map(({ label, value }) => `${label}: ${value}`)] : state.messages;
+        ...describeReviewedForm(review.form).map(({ label, value }) => `${label}: ${value}`)] : state.messages;
     return [resolveVoiceBrowserWorkTitle(state), ...lines].join('. ');
 }
 
@@ -75,16 +74,6 @@ function resolveMark(state: VoiceBrowserWorkState): IconName {
     if (state.hold === 'paused') return 'pause';
     if (state.phase === 'accepted') return 'check';
     return state.phase === 'refused' || state.phase === 'unconfirmed' ? 'warning' : 'globe';
-}
-
-/** What the page says it would send: where it goes, the button that sends it and every value. */
-function reviewFacts(form: BrowserReviewedFormV1) {
-    return [
-        { label: t('voicePresence.browserWork.destination'), value: formatBrowserDisplayUrl(form.destination) },
-        { label: t('voicePresence.browserWork.button'), value: form.control },
-        ...form.fields.map(({ label, value }) => ({ label, value: value === null ? t('voicePresence.browserWork.hidden')
-            : typeof value === 'boolean' ? t(value ? 'common.yes' : 'common.no') : value || t('voicePresence.browserWork.empty') })),
-    ];
 }
 
 /**
@@ -138,7 +127,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop }
             </View> : null}
         </View> : null}
         {review ? <CorePluginUiPresentationScope inherit>
-            <HappierMetadata entries={reviewFacts(review.form)} theme={pluginTheme} testID={`${TESTID}-facts`} />
+            <HappierMetadata entries={describeReviewedForm(review.form)} theme={pluginTheme} testID={`${TESTID}-facts`} />
         </CorePluginUiPresentationScope> : null}
         {phase === 'review' && review ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}

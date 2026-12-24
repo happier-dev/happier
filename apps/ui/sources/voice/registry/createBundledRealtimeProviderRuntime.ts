@@ -1645,11 +1645,13 @@ export function createBundledRealtimeProviderRuntime(
           if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
         }
       },
-      async continueResponse(responseId, signal, turnOrigin, personTurnSeq) {
+      async continueResponse(responseId, signal, turnOrigin, personTurnSeq, hostText) {
         abortIfRequested(signal);
         await config.beforeToolContinuation?.(responseId, signal);
         abortIfRequested(signal);
         if (runtime!.isResponseStopped(responseId)) return;
+        // A provider that can't speak exact words lets the model put them.
+        if (hostText && config.playHostText && (await config.playHostText({ text: hostText, signal })).status !== 'unavailable') return;
         const sent = await runtime!.sendClientControl(config.encodeToolContinuation(responseId), { turnOrigin, continuation: true, personTurnSeq });
         if (sent.status !== 'sent') throw new Error('voice_connection_not_open');
       },

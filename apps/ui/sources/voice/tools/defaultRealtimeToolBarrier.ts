@@ -43,7 +43,7 @@ type VoiceHandlerBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
 }>;
 
 type DefaultRealtimeToolBarrierDeps = Readonly<{
@@ -66,7 +66,7 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
     results: readonly VoiceRealtimeToolDelivery[],
     signal: AbortSignal,
   ) => Promise<void>;
-  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number) => Promise<void>;
+  continueResponse: (responseId: string, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin, personTurnSeq?: number, hostText?: string) => Promise<void>;
 }>;
 
 function parseHandlerResult(serialized: string): unknown {

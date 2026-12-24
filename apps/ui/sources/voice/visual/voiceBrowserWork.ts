@@ -56,6 +56,8 @@ export type VoiceBrowserWork = Readonly<{
     handBack(): Promise<void>;
     /** Settle one review with an admitted decision. `by` says who is told the outcome or asked again. */
     decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
+    /** The question of the form under review, for an answer that came before it was asked. */
+    askAgain(): VoiceBrowserActionResult | null;
 }>;
 
 const REVIEW_ID_PREFIX = 'browser_review:';
@@ -180,6 +182,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             ok: true,
             result: { kind: 'approval_request_created', artifactId: id, actionId: 'browser.automation.click', browserForm: form },
             voiceApprovalGuidance: host.readApprovalGuidance(),
+            ...(changed ? { voiceApprovalQuestion: t('voicePresence.browserWork.changed') } : {}),
         };
     }
 
@@ -303,6 +306,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             openGate(true);
             return settleOutcome(next, result, by, allowReview);
         },
+        askAgain: () => state?.phase === 'review' && state.review ? handReviewToVoice(state.review) : null,
     };
 
     return {

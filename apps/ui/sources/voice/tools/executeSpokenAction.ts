@@ -65,11 +65,19 @@ async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionRe
 async function decideWaitingRequest(input: unknown): Promise<ActionExecuteResult | null> {
   const { artifactId, decision } = readRecord(input);
   const feature = await getRegisteredVoiceVisualFeature();
-  if (!feature?.waitingRequests.waitsForTap(artifactId)) return null;
+  if (feature?.waitingRequests.readAsked(artifactId)?.voiceApprovalGuidance !== 'tap_required') return null;
   if (decision === 'approve') return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
   // The person may have tapped yes already: only the owner of the request knows whether it was still open.
   const taken = await feature.waitingRequests.withdraw(String(artifactId));
   return taken && !taken.ok ? taken : { ok: true, result: { artifactId, status: 'canceled' } };
+}
+
+/** The answer came before the question was heard to its end. The request is still open, so it is asked again. */
+async function askOpenRequestAgain(input: unknown): Promise<(ActionExecuteResult & VoiceApprovalAsk) | null> {
+  const { artifactId } = readRecord(input);
+  const feature = await getRegisteredVoiceVisualFeature();
+  return isVoiceBrowserReviewId(artifactId) ? feature?.available ? feature.browserWork.askAgain() : null
+    : feature?.waitingRequests.readAsked(artifactId) ?? null;
 }
 
 /** Consume shared admission facts; the live carrier owns only read-back completion. */
@@ -91,7 +99,10 @@ export async function executeSpokenAction(
     const decisionKey = resolveVoiceSpokenDecisionRequestKey(actionId, input);
     if (!decisionKey || !decisionTurn || !decisionTurn.ledger.consumeDecision(decisionKey, turnOrigin, decisionTurn.personTurnSeq)) {
       // The person is speaking but hasn't answered this request yet: Voice should ask, not send them to tap.
-      const errorCode = decisionKey && decisionTurn && turnOrigin === 'person' ? 'spoken_decision_required' : 'present_user_required';
+      const mayAsk = decisionKey && decisionTurn && turnOrigin === 'person';
+      const asked = mayAsk && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 ? await askOpenRequestAgain(input) : null;
+      if (asked) return asked;
+      const errorCode = mayAsk ? 'spoken_decision_required' : 'present_user_required';
       return { ok: false, errorCode, error: errorCode };
     }
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {

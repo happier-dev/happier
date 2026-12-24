@@ -12,6 +12,7 @@ import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolve
 import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
+import { describeReviewedForm } from '@/voice/visual/voiceReviewedForm';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 
 const [, , settingsSetActionId] = SETTINGS_DECLARATION_ACTION_IDS_V1;
@@ -62,10 +63,13 @@ export function resolveOpenRequestOutcome(result: unknown): string | null {
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
   const { body, ask } = readOwnerOutput(envelope);
-  if (!ActionApprovalRequestCreatedResultSchema.safeParse(body).success) return null;
+  const request = ActionApprovalRequestCreatedResultSchema.safeParse(body);
+  if (!request.success) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
-  const answer = t('voiceSurface.approvalAnswerRequired');
-  return ask.voiceApprovalQuestion ? `${ask.voiceApprovalQuestion} ${answer}` : answer;
+  const { browserForm } = request.data;
+  return [ask.voiceApprovalQuestion, browserForm && `${[t('voicePresence.browserWork.ready'),
+    ...describeReviewedForm(browserForm).map(({ label, value }) => `${label}: ${value}`)].join('. ')}.`,
+  t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */

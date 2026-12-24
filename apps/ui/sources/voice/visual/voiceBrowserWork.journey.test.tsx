@@ -177,7 +177,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
         playHostText: async ({ text }) => { said.push(text); return { status: 'completed' }; } });
     const barrier = createRealtimeToolBarrierForVoiceHandlers({ handlers,
         readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
-        submitResults: async () => {}, continueResponse: async () => {} });
+        submitResults: async () => {}, continueResponse: async (_id, _signal, _origin, _turn, hostText) => { asksAloud = hostText; } });
+    let asksAloud: string | undefined;
     let effect = 0;
     let turn = 0;
     /** A new utterance, as the call admits it. */
@@ -201,6 +202,8 @@ async function shareDraft(custodian?: Readonly<{ accountId: string; displayName:
     };
     return {
         page, sent, site, controls, feature, serverId, scope, machineId, asks, machine: machine.service, work: feature.browserWork, call, tool, said, heard,
+        /** What the call says in these words after the last tool call, instead of a reply the model writes. */
+        asksAloud: () => asksAloud,
         shareAgain: (access: 'see' | 'use') => picker?.disclose({ key: 'draft', access })?.share(),
         stopSharing: () => { feature.clearVoiceVisualTarget(feature.readVoiceVisualSelection(getVoiceSessionAttemptId())!); },
         fill: (locator: string, value: string) => call('browser.automation.setValue', { payload: { locator, value }, timeoutMs: 2_000 }),
@@ -267,11 +270,13 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         } });
         expect(work.read()).toMatchObject({ phase: 'review', review: { id: asked.artifactId, form: asked.browserForm } });
 
-        // A yes counts only after the read-out, in a later utterance.
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: false });
+        // A yes counts only after the read-out, in a later utterance. Until then the same form is asked again.
+        const sameQuestion = { ok: true, kind: 'approval_request_created', artifactId: asked.artifactId, browserForm: asked.browserForm };
+        expect(await draft.answer(asked.artifactId)).toMatchObject(sameQuestion);
         draft.readOut();
-        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: false });
+        expect(await draft.answer(asked.artifactId)).toMatchObject(sameQuestion);
         expect(sent).toEqual([]);
+        draft.readOut();
 
         // The page changed under the review: the yes sends nothing and the new values are asked.
         document.querySelector<HTMLInputElement>('#to')!.value = 'other@example.test';
@@ -304,6 +309,39 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(await draft.answer(corrected.artifactId)).toMatchObject({ ok: true, status: 'sent', pageMessages: ['Message sent'] });
         expect(work.read()).toMatchObject({ phase: 'accepted', messages: ['Message sent'], review: null });
         expect(sent).toEqual(['other@example.test', 'nora.weiss@example.test']);
+    });
+
+    it('asks for the form in its own words however early the model decides, and sends only on the answer to that question', async () => {
+        allowSpokenApproval(true);
+        const { tool, sent, site } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        await draft.fill('#subject', 'Kickoff notes');
+        const send = () => tool('action_execute', { actionId: 'browser.automation.click',
+            input: { payload: { reviewedClick: { locator: '#send', field: { locator: '#to', value: 'nora@example.test' } } } } });
+        const decide = (artifactId: string) => tool('approval_request_decide', { artifactId, decision: 'approve' });
+        // As it went live: "send it now", asked twice, and decided at once without a word to the person.
+        const first = (await send()).output.result.artifactId;
+        const second = (await send()).output.result.artifactId;
+        const question = draft.asksAloud();
+        for (const fact of ['mail.example.test/send', 'Send', 'To: nora@example.test', 'Subject: Kickoff notes', t('voiceSurface.approvalAnswerRequired')]) {
+            expect(question).toContain(fact);
+        }
+        for (const id of [second, second, first]) {
+            await decide(id);
+            expect(draft.asksAloud()).toBe(question);
+        }
+        // A yes spoken into it answers nothing yet.
+        await draft.personSpeaks();
+        await decide(second);
+        expect(draft.asksAloud()).toBe(question);
+        expect(sent).toEqual([]);
+
+        draft.readOut();
+        await draft.personSpeaks();
+        site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        expect(await decide(second)).toMatchObject({ status: 'success', summary: t('voiceSurface.browserFormSent') });
+        expect(draft.asksAloud()).toBeUndefined();
+        expect(sent).toEqual(['nora@example.test']);
     });
 
     it('takes the form from read to sent on nothing but what Voice is told, with each fill approved on the card', async () => {

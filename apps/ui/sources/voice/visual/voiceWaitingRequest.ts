@@ -7,7 +7,7 @@ import { waitForDeferredActionResult } from '@/components/approvals/observeActio
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { VoiceApprovalAsk, VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { isVoiceActionApprovalPending, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
@@ -44,8 +44,8 @@ export type VoiceWaitingRequests = Readonly<{
     /** What the Voice card draws. */
     read(): readonly VoiceWaitingRequest[];
     subscribe(listener: () => void): () => void;
-    /** Whether only the person's own tap says yes to this waiting request. */
-    waitsForTap(artifactId: unknown): boolean;
+    /** What Voice was answered when it asked for this request, while that still waits: who decides it and what is asked aloud. */
+    readAsked(artifactId: unknown): (ActionExecuteResult & VoiceApprovalAsk) | null;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
     /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. Answers whether the one named was taken back. */
@@ -84,7 +84,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        waitsForTap: artifactId => waiting.get(String(artifactId))?.answer.voiceApprovalGuidance === 'tap_required',
+        readAsked: artifactId => waiting.get(String(artifactId))?.answer ?? null,
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
         async withdraw(artifactId) {
             if (artifactId !== undefined) return await waiting.get(artifactId)?.withdraw() ?? null;
@@ -136,7 +136,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     waiting.set(artifactId, { actionId, input, once, answer, withdraw, decided(result) {
                         // An approval that still runs ends later, and only then is there something to tell.
                         decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
-                            && readRecord(decision.result).status !== 'approved', () => false);
+                            && !isVoiceActionApprovalPending(decision.result) && readRecord(decision.result).status !== 'approved', () => false);
                     } });
                     const lives = subject ? [subject, host.signal] : [host.signal];
                     for (const life of lives) life.addEventListener('abort', endWith, { once: true });

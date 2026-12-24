@@ -210,7 +210,7 @@ describe('What Voice asks aloud before it does something', () => {
         expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
     });
 
-    it('explains a yes that came over the question, asks the same request again and then does exactly that', async () => {
+    it('answers a yes that came over the question with that question, asks the same request again and then does exactly that', async () => {
         await begin();
         const asked = await asksForSetting(1100);
         const { artifactId } = asked.output.result ?? asked.output;
@@ -218,7 +218,7 @@ describe('What Voice asks aloud before it does something', () => {
         await call.reads({ over: true });
         call.personSpeaks();
         const early = await says(artifactId);
-        expect(early).toMatchObject({ errorCode: 'spoken_decision_required', summary: t('voiceSurface.approvalAnsweredEarly') });
+        expect(early).toMatchObject({ status: 'success', summary: asked.summary });
         expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
 
         // The model asks for the same thing again, as it did live, with its fields in another order.
@@ -248,7 +248,7 @@ describe('What Voice asks aloud before it does something', () => {
         call.personSpeaks();
         const id = (asked: Record<string, any>) => (asked.output.result ?? asked.output).artifactId;
         expect(id(second)).not.toBe(id(first));
-        expect(await says(id(second))).toMatchObject({ errorCode: 'spoken_decision_required' });
+        expect(await says(id(second))).toMatchObject({ status: 'success', summary: second.summary });
         expect(call.saved()).toBe(0);
     });
 

@@ -15,6 +15,7 @@ import type {
   VoiceTurnControlAction,
   RealtimeVoiceProviderRuntime,
   VoiceSdkHandleConnectionDriver,
+  VoiceHostTextPlayback,
 } from '@happier-dev/plugin-sdk/voice/client';
 
 import {
@@ -1457,6 +1458,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
   it('owns generic lifecycle/resources/tool barrier without provider-id policy branches', async () => {
     let controllerInput: VoiceConversationControllerDeps | null = null;
     let barrierInput: Parameters<BundledRealtimeProviderRuntimeHost['createToolBarrier']>[0] | null = null;
+    const playHostText = vi.fn<VoiceHostTextPlayback>(async () => ({ status: 'completed' }));
     const start = vi.fn(async (): Promise<VoiceConversationControllerStartResult> => ({ status: 'connected' }));
     const stop = vi.fn(async () => undefined);
     const fail = vi.fn(async () => undefined);
@@ -1689,6 +1691,7 @@ describe('createBundledRealtimeProviderRuntime', () => {
       outputLevelMeter: 'measured',
       encodeToolResults: vi.fn(() => [{ type: 'tool.output' }]), encodeToolContinuation: vi.fn(() => ({ type: 'response.create' })),
       beforeToolContinuation: vi.fn(async () => { sentEvents.push('playback-drained'); }),
+      playHostText,
       beforeInterrupt: vi.fn(async () => { interruptOrder.push('local-output-cleared'); }),
       encodePostCancelControls: vi.fn(() => [{ type: 'output_audio_buffer.clear' }]),
       runtimeActions: {
@@ -2285,6 +2288,15 @@ describe('createBundledRealtimeProviderRuntime', () => {
       'playback-drained',
       { type: 'response.create' },
     ]);
+
+    // Exact words are spoken by the host; the model answers only when the provider can't.
+    sentEvents.length = 0;
+    await barrier.continueResponse('response-2', signal, 'person', 1, 'Shall I send it?');
+    expect(playHostText).toHaveBeenCalledWith({ text: 'Shall I send it?', signal });
+    expect(sentEvents).toEqual(['playback-drained']);
+    playHostText.mockResolvedValueOnce({ status: 'unavailable', code: 'host_text_playback_unavailable' });
+    await barrier.continueResponse('response-3', signal, 'person', 1, 'Shall I send it?');
+    expect(sentEvents).toEqual(['playback-drained', 'playback-drained', { type: 'response.create' }]);
 
     sentEvents.length = 0;
     await expect(runtime.adapter.prepareTextTurn!({ controlSessionId: 'session-1', conversationSessionId: 'session-1', text: 'stale carrier text' })({ localId: 'voice-local-stale', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} })).rejects.toMatchObject({
