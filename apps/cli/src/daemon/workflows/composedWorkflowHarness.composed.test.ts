@@ -2133,8 +2133,9 @@ it.each(['before-native-admission', 'active', 'allowed'] as const)('persists a d
         nativeContext = context;
         let listener: ((event: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunConversationEventV1) => void) | undefined;
         return {
-          async send({ delivery }) {
+          async send({ delivery, inputIds }) {
             const { turnId } = delivery;
+            listener?.({ kind: 'input-accepted', inputIds, delivery });
             listener?.({ kind: 'turn-start', turnId, startedBy: 'host' });
             finishNative = () => {
               listener?.({ kind: 'message-delta', turnId, channel: 'assistant', text: 'done' });
