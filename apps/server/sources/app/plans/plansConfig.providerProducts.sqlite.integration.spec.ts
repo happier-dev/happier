@@ -267,12 +267,19 @@ describe("Cloud deployment product mappings at checkout", () => {
         let status: string | null = null;
         let currentProductId = plus.productId;
         let created = 0;
-        const fetchImpl: typeof fetch = async input => {
+        let endsAtPeriodEnd = true;
+        const fetchImpl: typeof fetch = async (input, init) => {
             const url = new URL(String(input));
+            // Choosing the product of a plan that is set to end keeps that plan.
+            if (url.pathname === "/v1/subscriptions/plus-sub") {
+                expect([init?.method, JSON.parse(String(init?.body))]).toEqual(["PATCH", { cancel_at_period_end: false }]);
+                endsAtPeriodEnd = false;
+                return Response.json({ id: "plus-sub", status });
+            }
             if (url.pathname === "/v1/subscriptions/") {
                 const items = status && url.searchParams.get("metadata[reference_id]") === subscriber.id
                     ? [{ id: "plus-sub", status, product_id: currentProductId, recurring_interval: "month",
-                        current_period_end: periodEnd, cancel_at_period_end: true }] : [];
+                        current_period_end: periodEnd, cancel_at_period_end: endsAtPeriodEnd }] : [];
                 return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
             }
             if (url.pathname === "/v1/orders/") return Response.json({ items: [], pagination: { max_page: 1, total_count: 0 } });
@@ -333,9 +340,10 @@ describe("Cloud deployment product mappings at checkout", () => {
                 const upgrade = await changePlan("pro");
                 expect(upgrade.statusCode).toBe(409);
                 expect(upgrade.json()).toEqual({ error: "plan_capacity_reached" });
-                const unchanged = await changePlan("plus");
-                expect(unchanged.statusCode).toBe(200);
-                expect(unchanged.json()).toEqual({ status: "unchanged" });
+                const resumed = await changePlan("plus");
+                expect(resumed.statusCode).toBe(200);
+                expect(resumed.json()).toEqual({ status: "changed" });
+                expect(endsAtPeriodEnd).toBe(false);
                 expect(created).toBe(2);
 
                 status = "past_due";
