@@ -1,4 +1,6 @@
 import { ActionIdSchema, isScmActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { readScmApprovalRepository } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -83,7 +85,11 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     if (subject && subjectName === null) withheld = true;
     // A title may be written from any name in the request. Without both shares it is the Action and what it acts on.
     // A Git request is asked in its own sentence, which says where it goes and what is lost. The Action's name says neither.
-    const sentence = sharesNames && isScmActionIdV1(actionId) ? sayable(request.summary) : null;
+    const counted = prefs.shareFilePaths || !isScmActionIdV1(actionId) ? null
+        : getActionSpec(actionId).approvalPresentation?.summary?.(request.actionArgs, { withoutFileNames: true, scmRepository: readScmApprovalRepository(request.preview) ?? undefined });
+    const asked = counted ?? request.summary;
+    if (asked !== request.summary) withheld = true;
+    const sentence = sharesNames && isScmActionIdV1(actionId) ? sayable(asked) : null;
     const title = sentence ?? sayable(resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title)
         ?? t('approvals.untitled');
 
@@ -97,6 +103,8 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
             const value = await sayValue(row.value, field.kind === 'value' ? field.value : '', row.source);
             if (value !== null && !isValueNamedBySummary(title, value)) facts.push(`${nameApprovalReferenceLabel(row.label, row.source?.reference)}: ${value}`);
         } else if (row.kind === 'entries') {
+            // The lists of a Git request are its files.
+            if (counted) continue;
             const said: string[] = [];
             for (const entry of row.entries) {
                 const value = entry.value === null ? null : await sayValue(entry.value, entry.value, entry.source);

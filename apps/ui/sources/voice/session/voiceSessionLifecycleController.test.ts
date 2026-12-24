@@ -1420,7 +1420,7 @@ describe('createVoiceSessionLifecycleController', () => {
         ])('records safe cause for a waiting cue $name', async ({ error, expected }) => {
             const state = await getStorage();
             const settings = state.getState().settings;
-            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct', audibleWaitingCue: true } } });
+            state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
             await loadLocalVoiceEngineWithCompatState();
             const { createLocalDirectVoiceAdapter } = await import('@/voice/adapters/localDirect/localDirectAdapter');
             const { registerVoiceAdapters } = await import('./voiceAdapterRegistry');
@@ -1428,8 +1428,7 @@ describe('createVoiceSessionLifecycleController', () => {
             const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
             const controller = createVoiceSessionLifecycleController();
             controller.setConfiguredProviderId('local_direct');
-            const transcription = createDeferred<string>();
-            localVoiceSpeechTranscription.mockImplementationOnce(() => transcription.promise);
+            localVoiceSpeechTranscription.mockImplementationOnce(async () => 'Run the tests');
             localVoiceSpeechOutputBoundary.encodedAudio.start.mockRejectedValueOnce(error);
             let committing: Promise<void> | undefined;
             log.clear();
@@ -1442,7 +1441,7 @@ describe('createVoiceSessionLifecycleController', () => {
                     outcome: 'provider_error', kind: 'tts_failed', reason: 'audio_playback_failed', failureCause: expected,
                 });
                 expect(records.join('\n')).not.toContain('private playback');
-            } finally { transcription.resolve(''); await committing?.catch(() => undefined); await controller.dispose(); }
+            } finally { await controller.dispose(); await committing?.catch(() => undefined); }
         });
 
         it.each([429, 503])('retains the cause when the previous provider Stop refuses with status %s', async status => {

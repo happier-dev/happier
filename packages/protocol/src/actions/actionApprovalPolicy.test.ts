@@ -559,7 +559,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
   it('keeps safe Voice Settings writes behind an answer while safe reads remain direct', () => {
     const actionId = 'settings.set';
     const spec = getActionSpec(actionId);
-    const input = { anchor: 'voiceConversations.audibleWaitingCue', value: true };
+    const input = { anchor: 'voiceConversations.waitingSound', value: true };
     const context = { surface: 'voice', authority: 'account_automation', actionCaller: { kind: 'host' } } as const;
     expect(resolveActionApprovalRouting({ actionId, spec, input, context, settings: EMPTY_SETTINGS }).required).toBe(true);
     expect(resolveActionApprovalRouting({ actionId, spec, input, context: { ...context,

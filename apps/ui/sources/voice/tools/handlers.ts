@@ -674,12 +674,21 @@ export function createVoiceToolHandlers(
     }
     const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
-    const allRuns = actionId === 'execution.run.list' && !normalizeId(input?.sessionId);
+    const isRunAction = (ACTION_ID_FAMILIES_V1.execution_run_control as readonly ActionId[]).includes(actionId) && !normalizeId(input?.sessionId);
+    const allRuns = actionId === 'execution.run.list' && isRunAction;
+    const allRunsInput = { actionId: 'execution.run.list', fieldPath: 'sessionId', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID };
+    const readAllRuns = (result: ActionExecuteResult) => result.ok
+      ? (result.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
+    // That list also knows where a Run named by its id alone is, which no words of the person say.
+    const namedRunId = isRunAction ? normalizeId(input?.runId) : null;
+    const namedRun = namedRunId ? readAllRuns(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
+      ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.find(run => run.runId === namedRunId) : undefined;
+    if (namedRun) actionInput = { ...asPlainObject(actionInput), sessionId: namedRun.sessionId ?? null };
     const actionRequestId = resolveVoiceActionRequestId(ctx);
     const waitingRequests = actionRequestId && !ctx?.approvalStaysWithCaller
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
-      ? { actionId, fieldPath: 'sessionId', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } : actionInput, {
+      ? allRunsInput : actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
@@ -689,6 +698,7 @@ export function createVoiceToolHandlers(
         ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
           ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
         defaultSessionId: allRuns ? null : defaultSessionId,
+        ...(namedRun?.machineId ? { executionRunTargetMachineId: namedRun.machineId } : {}),
         ...(serverId ? { serverId } : {}),
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
@@ -751,11 +761,10 @@ export function createVoiceToolHandlers(
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
     }
-    const listed = allRuns && res.ok
-      ? (res.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
+    const listed = allRuns ? readAllRuns(res)?.filter(run => input?.status === undefined || run.status === input.status) : undefined;
     if (listed && res.ok) {
-      res = { ...res, result: { runs: listed.filter(run => input?.status === undefined || run.status === input.status)
-        .slice(0, typeof input?.limit === 'number' ? input.limit : undefined) } };
+      res = { ...res, result: { total: listed.length, runs: listed.slice(0, typeof input?.limit === 'number' ? input.limit : undefined)
+        .map(({ machineId: _machineId, ...run }) => run) } };
     }
     const found = memoryQuery && res.ok ? MemorySearchResultV1Schema.safeParse(res.result) : null;
     const foundScope = found?.success ? readToolAccountScope(ctx) : null;

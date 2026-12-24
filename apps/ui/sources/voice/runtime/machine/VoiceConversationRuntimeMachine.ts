@@ -60,7 +60,7 @@ export type VoiceConversationRuntimeMachine = Readonly<{
     transitionToConnected: (args: TransitionArgs) => void;
     transitionToListening: (args: TransitionArgs) => void;
     transitionToTranscribing: (args: TransitionArgs) => void;
-    transitionToThinking: (args: TransitionArgs) => void;
+    transitionToThinking: (args: TransitionArgs & { silentWorkId?: string }) => void;
     transitionToSpeaking: (args: TransitionArgs) => void;
     transitionToDisconnected: (args: TransitionArgs & { error?: VoiceMachineError | null }) => void;
     setReconnecting: (args: TransitionArgs & {
@@ -220,6 +220,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         adapterId?: VoiceAdapterId | null;
         /** Existing controller attempt identity; `undefined` preserves it outside entry. */
         attemptId?: number | null;
+        silentWorkId?: string;
     }>;
 
     const applyStateTransition = (transition: StateTransition): void => {
@@ -294,6 +295,7 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
                 adapterId: nextAdapterId,
                 controlSessionId: transition.controlSessionId,
                 state: transition.toState,
+                silentWorkId: transition.silentWorkId,
                 reconnecting: nextReconnecting,
                 // Retirement ends capture without changing the user's mute
                 // fact. A newly admitted owner initializes its own projection.
@@ -437,8 +439,8 @@ export function createVoiceConversationRuntimeMachine(): VoiceConversationRuntim
         transitionToTranscribing: ({ controlSessionId, adapterId, attemptId }) => {
             applyStateTransition({ controlSessionId, toState: 'transcribing', clearError: true, adapterId, attemptId });
         },
-        transitionToThinking: ({ controlSessionId, adapterId, attemptId }) => {
-            applyStateTransition({ controlSessionId, toState: 'thinking', clearError: true, adapterId, attemptId });
+        transitionToThinking: ({ controlSessionId, adapterId, attemptId, silentWorkId }) => {
+            applyStateTransition({ controlSessionId, toState: 'thinking', clearError: true, adapterId, attemptId, silentWorkId });
         },
         transitionToSpeaking: ({ controlSessionId, adapterId, attemptId }) => {
             applyStateTransition({ controlSessionId, toState: 'speaking', clearError: true, adapterId, attemptId });

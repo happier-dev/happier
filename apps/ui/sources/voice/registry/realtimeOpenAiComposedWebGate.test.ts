@@ -1449,6 +1449,100 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
+  it('plays one soft sound for each tool that starts in silence, and none for an answer, over words or after the person speaks', async () => {
+    const context = new TestVoiceAudioContext();
+    const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => context as unknown as AudioContext });
+    const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
+    const sounds: Array<{ stopped: boolean }> = [];
+    vi.stubGlobal('AudioContext', undefined);
+    vi.stubGlobal('Audio', class {
+      stopped = false;
+      async play() { sounds.push(this); }
+      pause() { this.stopped = true; }
+    });
+    serveHostedVoiceCalls();
+    await environment.configureVoice({
+      ...acceptHostedVoiceProcessing(voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1)),
+      providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+    });
+    const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
+    const lifecycle = getVoiceSessionLifecycleController();
+    try {
+      if (!lifecycle) throw new Error('Expected the mounted Voice lifecycle');
+      await act(async () => { await lifecycle.toggle(null); });
+      const socket = XaiVoiceWebSocket.instances.at(-1)!;
+      const emit = (event: Readonly<Record<string, unknown>>) => socket.emit('message', { data: JSON.stringify(event) });
+      const sent = () => socket.sent.map(frame => JSON.parse(frame));
+      const personSays = async (id: string) => {
+        const start = sent().length;
+        emit({ type: 'input_audio_buffer.speech_started', item_id: id, event_id: `${id}_start` });
+        emit({ type: 'input_audio_buffer.speech_stopped', item_id: id, event_id: `${id}_end` });
+        emit({ type: 'input_audio_buffer.committed', item_id: id, event_id: `${id}_commit` });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id, event_id: `${id}_text`, transcript: 'Look it up.' });
+        await vi.waitFor(() => expect(sent().slice(start).map(event => event.type)).toContain('response.create'));
+      };
+      const begins = (id: string) => emit({ type: 'response.created', event_id: `${id}_created`, response: { id, status: 'in_progress' } });
+      const speaks = async (id: string) => {
+        emit({ type: 'response.output_audio.delta', event_id: `${id}_audio`, response_id: id, item_id: `${id}_words`,
+          delta: Buffer.from(new Int16Array(2_400).fill(8_000).buffer).toString('base64') });
+        await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('speaking'));
+      };
+      const isHeard = async (mode: string) => await vi.waitFor(() => {
+        for (const source of context.sources) source.onended?.();
+        expect(getVoiceSessionSnapshot().mode).toBe(mode);
+      });
+      const ends = (id: string, output: readonly unknown[] = []) =>
+        emit({ type: 'response.done', event_id: `${id}_done`, response: { id, status: 'completed', output } });
+      const usesTool = async (id: string) => {
+        ends(id, [{ type: 'function_call', call_id: `${id}_call`, name: 'searchActionSpecs', arguments: JSON.stringify({ query: 'sessions' }) }]);
+        await vi.waitFor(() => expect(sent().some(event => event.item?.call_id === `${id}_call`)).toBe(true), { timeout: 20_000 });
+      };
+
+      await personSays('question');
+      begins('answer');
+      await speaks('answer');
+      ends('answer');
+      await isHeard('idle');
+      expect(sounds).toHaveLength(0);
+
+      await personSays('request');
+      begins('first');
+      expect(sounds).toHaveLength(0);
+      await usesTool('first');
+      await vi.waitFor(() => expect(sounds).toHaveLength(1));
+      begins('second');
+      await usesTool('second');
+      await vi.waitFor(() => expect(sounds).toHaveLength(2));
+      begins('told');
+      await speaks('told');
+      await usesTool('told');
+      await isHeard('thinking');
+      begins('done');
+      await speaks('done');
+      ends('done');
+      await isHeard('idle');
+      expect(sounds).toHaveLength(2);
+
+      await personSays('another');
+      begins('third');
+      await usesTool('third');
+      await vi.waitFor(() => expect(sounds).toHaveLength(3));
+      expect(sounds[2]!.stopped).toBe(false);
+      emit({ type: 'input_audio_buffer.speech_started', item_id: 'interruption', event_id: 'interruption_start' });
+      await vi.waitFor(() => expect(sounds[2]!.stopped).toBe(true));
+      emit({ type: 'input_audio_buffer.speech_stopped', item_id: 'interruption', event_id: 'interruption_end' });
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).not.toBe('listening'));
+      expect(sounds).toHaveLength(3);
+    } finally {
+      await screen.unmount();
+      await lifecycle?.dispose();
+      setVoiceSessionLifecycleController(null);
+      capture.mockRestore();
+      browser.restore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('resumes the same depleted Hosted Voice conversation after its Pack receipt settles', async () => {
     const { TestVoiceAudioContext } = await import('@/dev/testkit/harness/voiceWebRtcHarness');
     const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');

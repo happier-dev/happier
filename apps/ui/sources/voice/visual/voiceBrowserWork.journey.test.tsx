@@ -345,6 +345,27 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(sent).toEqual(['nora@example.test']);
     });
 
+    it('asks to send with the call Voice is told, and the same call asks again once the tab was shared anew', async () => {
+        allowSpokenApproval(true);
+        const { tool, sent } = draft;
+        await draft.fill('#to', 'nora@example.test');
+        const send = async () => {
+            const [, example] = /browser\.automation\.click with (\{.*?\}\}\}\})/.exec(draft.feature.readSharedContext()!) ?? [];
+            const input = JSON.parse(example!.replace('<send button>', '#send').replace('<filled field>', '#to').replace('<its value>', 'nora@example.test'));
+            return tool('action_execute', { actionId: 'browser.automation.click', input });
+        };
+        const first = await send();
+        expect(first, JSON.stringify(first)).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created', browserForm: { control: 'Send' } } } });
+        expect(draft.shareAgain('use')).toBe(true);
+        await draft.personSpeaks();
+        const again = await send();
+        expect(again, JSON.stringify(again)).toMatchObject({ status: 'success', output: { result: { kind: 'approval_request_created' } } });
+        expect(again.output.result.artifactId).not.toBe(first.output.result.artifactId);
+        // The question about the first share is over: its yes sends nothing.
+        await tool('approval_request_decide', { artifactId: first.output.result.artifactId, decision: 'approve' });
+        expect(sent).toEqual([]);
+    });
+
     it('takes the form from read to sent on nothing but what Voice is told, with each fill approved on the card', async () => {
         allowSpokenApproval(true);
         await home.setActionPolicy(draft.serverId, 'browser.automation.setValue', 'voice', 'ask');

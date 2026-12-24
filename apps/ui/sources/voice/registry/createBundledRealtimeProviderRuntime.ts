@@ -192,6 +192,7 @@ export function createBundledRealtimeProviderRuntime(
     releasePromise: Promise<void> | null;
     /** The last `isAnswering` told to the adapter's subscribers. */
     answering: boolean;
+    silentWorkId: string | null;
     inUseVoice: VoiceSessionSnapshot['inUseVoice'];
     preparedInstructionsFor: VoiceSessionSnapshot['preparedInstructionsFor'];
   };
@@ -397,6 +398,7 @@ export function createBundledRealtimeProviderRuntime(
     preparePromise: null,
     releasePromise: null,
     answering: false,
+    silentWorkId: null,
     inUseVoice: undefined,
     preparedInstructionsFor: undefined,
   });
@@ -1669,8 +1671,10 @@ export function createBundledRealtimeProviderRuntime(
     const attemptId = runtime!.getOwnedAttemptId();
     const attempt = attemptId === null ? undefined : resourceAttempts.get(attemptId);
     const answering = runtime!.isAnswering();
-    if (!attempt || attempt.answering === answering) return;
+    const silentWorkId = runtime!.silentWorkId();
+    if (!attempt || attempt.answering === answering && attempt.silentWorkId === silentWorkId) return;
     attempt.answering = answering;
+    attempt.silentWorkId = silentWorkId;
     for (const listener of [...answeringListeners]) listener();
   };
   const projectAdapterSnapshot = (snapshot: unknown) => {
@@ -1685,6 +1689,7 @@ export function createBundledRealtimeProviderRuntime(
     };
     // The machine follows sound; between sounds the reply being made is what Voice is doing.
     if (projected.status === 'connected' && projected.mode === 'idle' && runtime?.isAnswering()) projected.mode = 'thinking';
+    if (projected.status === 'connected') projected.silentWorkId = runtime?.silentWorkId() ?? undefined;
     if (projected.status !== 'connected') projected.inUseVoice = undefined;
     if (projected.status !== 'connected') projected.preparedInstructionsFor = undefined;
     // A connected call can carry a notice; only an ended one has a terminal code.

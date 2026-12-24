@@ -363,11 +363,11 @@ describe('xAI Realtime protocol adapter', () => {
       const write = {
         type: 'response.function_call_arguments.done', event_id: 'settings-write', response_id: 'settings-response',
         call_id: 'settings-call', output_index: 0, name: 'action_execute',
-        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.audibleWaitingCue', value: false } }),
+        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.waitingSound', value: false } }),
       };
       const conflict = {
         ...write, event_id: 'conflicting-call', output_index: 1,
-        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.audibleWaitingCue', value: true } }),
+        arguments: JSON.stringify({ actionId: 'settings.set', input: { anchor: 'voiceConversations.waitingSound', value: true } }),
       };
       const item = { type: 'function_call', call_id: write.call_id, name: write.name, arguments: write.arguments };
       const output = fault === 'conflicting IDs in response output' ? [item, { ...item, arguments: conflict.arguments }]

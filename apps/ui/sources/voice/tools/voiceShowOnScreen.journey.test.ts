@@ -26,7 +26,12 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', a
 
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
-    machineRpcWithServerScope: async (request: { method: string }) => {
+    machineRpcWithServerScope: async (request: { method: string; machineId: string; payload: unknown }) => {
+        if (request.machineId === ATTIC) {
+            if (request.method === 'daemon.executionRuns.list') return { runs: [{ ...LOOSE_RUN, happySessionId: null, pid: 2, updatedAtMs: 2 }] };
+            if (request.method === 'execution.run.get' && (request.payload as { runId: string }).runId === LOOSE_RUN.runId) return { run: LOOSE_RUN };
+            throw new Error(`Unexpected Machine request ${request.method}`);
+        }
         if (request.method === 'daemon.memory.status') return {
             v: 1, enabled: true, indexMode: 'deep', hintsIndexReady: true, deepIndexReady: true, activeIndexReady: true,
             embeddingsEnabled: false, embeddingsMode: 'disabled', embeddingsPresetId: null, embeddingsProviderKind: null,
@@ -72,10 +77,13 @@ const WORK = {
         25: 'Decided: we move the delivery to Oslo to Thursday, because the van is in repair.', 33: 'Thanks, that is all' } },
 } as const;
 type SessionId = keyof typeof WORK;
+/** A Run without a Session, on another computer than the Sessions. */
+const ATTIC = 'attic-machine';
+const LOOSE_RUN: ExecutionRunPublicState = { ...run('run-loose', 'failed', 'Night check'), intent: 'task', startedAtMs: 2 };
 const GONE = { ok: false, error: 'Not found', errorCode: 'execution_run_not_found' } as const;
 
 /** One call as it runs. Only the model, whose tool calls the test supplies, the Home's HTTP and the Machine's socket are not real. */
-async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, { screenRefuses = false } = {}) {
+async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, { screenRefuses = false, attic = false } = {}) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-shows.test', serverIdentityId: 'srv_voice_shows', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
@@ -127,8 +135,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional',
         actionId: 'execution.run.get', execute: async () => GONE, failure: () => GONE });
     const desk = createAnsweredMachineFixture({ id: MACHINE, kind: 'persistent', active: true, activeAt: Date.now() });
-    storage.setState(state => ({ ...state, profileScope: scope, sessions, machines: { [MACHINE]: desk },
-        machineListByServerId: { ...state.machineListByServerId, [serverId]: [desk] }, settings: { ...state.settings, featureToggles: { ...state.settings.featureToggles, ...SEARCH_ON }, voice: voice as typeof state.settings.voice } }));
+    const machines = attic ? [desk, createAnsweredMachineFixture({ id: ATTIC, kind: 'persistent', active: true, activeAt: Date.now() })] : [desk];
+    storage.setState(state => ({ ...state, profileScope: scope, sessions, machines: Object.fromEntries(machines.map(row => [row.id, row])),
+        machineListByServerId: { ...state.machineListByServerId, [serverId]: machines }, settings: { ...state.settings, featureToggles: { ...state.settings.featureToggles, ...SEARCH_ON }, voice: voice as typeof state.settings.voice } }));
 
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
 
@@ -139,6 +148,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         opened.push(new URL((input as { href: string }).href, 'https://app.test'));
         return { ok: true };
     });
+    const boundSessionId = attic ? 'blue-notes' : null;
     let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
     let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
     let continued = () => {};
@@ -152,7 +162,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
         createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
-            handlers: createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: scope.serverId, decisionLedger }),
+            handlers: createVoiceToolHandlers({ resolveSessionId: () => boundSessionId, currentServerId: scope.serverId, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
@@ -207,6 +217,26 @@ describe('Voice shows a Run or a message on the screen', () => {
         const result = await call.calls('openSession', { sessionId, destination: { kind: 'run', runId } });
         expect(result, JSON.stringify(result)).toMatchObject({ status: 'success' });
         expect(call.shown()).toEqual([{ path: '/session/red-notes/runs/run-bad', home: call.serverId, message: null }]);
+    });
+
+    // As the model calls it: with the id from the list alone, or with the Session beside it.
+    it.each([
+        ['without a Session, on another computer', 'run-loose', {}, 'Night check'],
+        ['without a Session, said to have none', 'run-loose', { sessionId: null }, 'Night check'],
+        ['of another Session than the one Voice works in', 'run-bad', {}, 'Review'],
+        ['of the Session it is asked in', 'run-ok', {}, 'Review'],
+    ])('reads a Run %s, by its id', async (_name, runId, scope, title) => {
+        call = await startCall({}, { attic: true });
+        const listed = await call.calls('listExecutionRuns', { status: 'failed' });
+        expect(listed.output, JSON.stringify(listed)).toMatchObject({ total: 2, runs: [{ runId: 'run-loose' }, { runId: 'run-bad' }] });
+        const read = await call.calls('getExecutionRun', { runId, ...scope });
+        expect(read, JSON.stringify(read)).toMatchObject({ status: 'success', output: { run: { runId, display: { title } } } });
+    });
+
+    it('says that a Run nobody has is not there', async () => {
+        call = await startCall({}, { attic: true });
+        const read = await call.calls('getExecutionRun', { runId: 'run-old' });
+        expect(read, JSON.stringify(read)).toMatchObject({ status: 'error', errorCode: 'execution_run_not_found' });
     });
 
     it('opens the message it found, of the Session it belongs to', async () => {

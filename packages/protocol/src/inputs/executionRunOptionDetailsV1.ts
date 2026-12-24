@@ -11,6 +11,8 @@ export const ExecutionRunOptionDetailV1Schema = lazyZodSchema(() => z.strictObje
   runId: z.string().check(z.minLength(1)),
   /** The Session it belongs to, which opening the Run needs. A detached Run has none. */
   sessionId: z.optional(z.string().check(z.minLength(1))),
+  /** The Machine of a detached Run, which reading or stopping it needs. A Session knows its own. */
+  machineId: z.optional(z.string().check(z.minLength(1))),
   intent: ExecutionRunIntentSchema,
   status: ExecutionRunStatusSchema,
   startedAtMs: z.number().check(z.int(), z.nonnegative()),

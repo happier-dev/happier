@@ -24,7 +24,7 @@ function readDiscardPaths(input: unknown): string[] {
 }
 
 /** "Discard your changes to a.ts." then, on its own line, "This can’t be undone." For many files, the first three are named. */
-export function describeScmChangeDiscardApprovalSummary(input: unknown): string | null {
+export function describeScmChangeDiscardApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string | null {
   const paths = readDiscardPaths(input);
   if (!paths.length) return null;
   const parsed = ScmChangeDiscardRequestSchema.safeParse(input);
@@ -33,17 +33,18 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown): string 
     return entries.map((entry, index) => {
       if (entry.kind !== 'comparison') return '';
       const count = Array.isArray(entry.changeKeys) ? entry.changeKeys.length : Array.isArray(entry.changeRefs) ? entry.changeRefs.length : null;
-      if (count !== null) return `Revert ${count} ${count === 1 ? 'change' : 'changes'} in ${paths[index]}.`;
+      if (count !== null) return `Revert ${count} ${count === 1 ? 'change' : 'changes'} in ${nameFiles([paths[index]!], context)}.`;
       const source = entry.against?.source;
       return source?.kind === 'turnCheckpoint' && source.turnId
-        ? `Restore ${paths[index]} to before turn ${source.turnId}.` : `Restore ${paths[index]} to its comparison before state.`;
+        ? `Restore ${nameFiles([paths[index]!], context)} to before turn ${source.turnId}.` : `Restore ${nameFiles([paths[index]!], context)} to its comparison before state.`;
     }).join('\n');
   }
-  return `Discard your changes to ${nameFiles(paths)}.\nThis can’t be undone.`;
+  return `Discard your changes to ${nameFiles(paths, context)}.\nThis can’t be undone.`;
 }
 
 /** "a.ts", "a.ts and b.ts", or for many files their number and the first three. */
-function nameFiles(paths: readonly string[]): string {
+function nameFiles(paths: readonly string[], context: ApprovalPresentationContext | undefined): string {
+  if (context?.withoutFileNames) return paths.length === 1 ? '1 file' : `${paths.length} files`;
   const [first, second, third] = paths;
   if (paths.length === 1) return `${first}`;
   if (paths.length === 2) return `${first} and ${second}`;
@@ -62,7 +63,7 @@ export function describeScmCommitCreateApprovalSummary(input: unknown, context?:
   const { mode, scope, patches } = readRecord(input) as Partial<ScmCommitCreateRequest>;
   if (mode === 'amend') return `Replace the last commit${describePlace(context, 'on')}.`;
   const what = scope?.kind === 'all-pending' ? 'all your changes'
-    : scope ? `your changes in ${nameFiles(scope.include.map(path => describeWorkspaceRelativePath(null, path) ?? path))}`
+    : scope ? `your changes in ${nameFiles(scope.include.map(path => describeWorkspaceRelativePath(null, path) ?? path), context)}`
       : patches ? 'the selected changes' : 'the staged changes';
   return `Commit ${what}${describePlace(context, 'to')}.`;
 }

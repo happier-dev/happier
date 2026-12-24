@@ -27,8 +27,8 @@ export type VoicePlaybackController = Readonly<{
     interrupt: () => void;
     registerTarget: (target: VoicePlaybackTarget) => () => void;
     registerStopper: VoicePlaybackStopperRegistrar;
-    /** A finite earcon on entry, never a timer or an inference from silence. */
-    setWaitingCue: (waiting: boolean, play: (register: VoicePlaybackStopperRegistrar) => Promise<void>) => Promise<void>;
+    /** One finite earcon for each piece of silent work, never a timer. Another piece, or none, ends the last one. */
+    setWaitingCue: (work: string | null, play: (register: VoicePlaybackStopperRegistrar) => Promise<void>) => Promise<void>;
 }>;
 
 export function createVoicePlaybackController(): VoicePlaybackController {
@@ -42,7 +42,7 @@ export function createVoicePlaybackController(): VoicePlaybackController {
     let pendingInterrupt = false;
     let candidateActive = false;
     let candidateMode: VoicePlaybackInterruptionMode = 'unsupported';
-    let waitingCue = false;
+    let waitingWork: string | null = null;
 
     const stopTarget = (target: VoicePlaybackTarget): void => {
         try {
@@ -172,11 +172,11 @@ export function createVoicePlaybackController(): VoicePlaybackController {
         interrupt,
         registerTarget,
         registerStopper,
-        setWaitingCue: async (waiting, play) => {
-            if (waitingCue === waiting) return;
-            waitingCue = waiting;
+        setWaitingCue: async (work, play) => {
+            if (waitingWork === work) return;
+            waitingWork = work;
             interrupt();
-            if (waiting) await play(registerStopper.captureAttempt!());
+            if (work !== null) await play(registerStopper.captureAttempt!());
         },
     };
 }

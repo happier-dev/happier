@@ -590,7 +590,7 @@ function projectModelList(value: unknown, prefs: VoiceToolResultRedactionPrefs):
 /** A list of the Runs of all Sessions names the computer of each when there are several. */
 function withoutMachineLabels(runs: readonly unknown[]): unknown[] {
   return runs.map(entry => {
-    const { machineLabel: _machineLabel, ...run } = readResultRecord(entry);
+    const { machineId: _machineId, machineLabel: _machineLabel, ...run } = readResultRecord(entry);
     return run;
   });
 }

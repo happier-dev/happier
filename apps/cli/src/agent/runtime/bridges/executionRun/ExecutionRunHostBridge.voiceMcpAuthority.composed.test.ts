@@ -342,7 +342,7 @@ describe('OpenCode Voice authority through shared MCP', () => {
     let handle: VoiceAgentHandle | undefined;
     let opened: AgentSessionOpenRequest | undefined;
     let executed: unknown;
-    const actionInput = { anchor: 'voiceConversations.audibleWaitingCue', value: true };
+    const actionInput = { anchor: 'voiceConversations.waitingSound', value: true };
     const readBacks: string[] = [];
     let noteApproval!: () => void;
     const approvalCreated = new Promise<void>(resolve => { noteApproval = resolve; });

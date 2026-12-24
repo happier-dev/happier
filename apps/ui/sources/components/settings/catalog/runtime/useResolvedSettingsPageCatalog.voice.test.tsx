@@ -90,7 +90,7 @@ it('finds common Voice settings and refreshes the language label when the select
     const root = (query: string) => hook.getCurrent().search(query).find((item) => item.setting?.anchor === 'voiceConversations.assistantLanguage');
     expect(root(t('settingsVoice.pages.conversations.iSpeakTitle'))?.setting?.title).toBe(t('settingsVoice.pages.conversations.iSpeakTitle'));
     expect(hook.getCurrent().search('Waitng sound')).toEqual(expect.arrayContaining([
-        expect.objectContaining({ setting: expect.objectContaining({ anchor: 'voiceConversations.audibleWaitingCue' }) }),
+        expect.objectContaining({ setting: expect.objectContaining({ anchor: 'voiceConversations.waitingSound' }) }),
     ]));
     const lifetimeAnchor = 'voiceConversations.rootSessionPolicy';
     const lifetimeResults = hook.getCurrent().search(t('settingsVoice.local.conversation.rootSessionPolicy.title'))

@@ -1762,6 +1762,8 @@ describe('local voice engine agent behavior', () => {
         // its credentials changed before launch; that actual outcome owns speech.
         const incumbent = machineRpcWithServerScope.getMockImplementation();
         const creationInputs: Array<ReturnType<typeof SessionSpawnNewInputV2Schema.parse>> = [];
+        const { voiceConversationRuntimeMachine: machine } = await import('@/voice/runtime/machine/VoiceConversationRuntimeMachine');
+        let whileCreating: ReturnType<typeof machine.getSnapshot> | null = null;
         machineRpcWithServerScope.mockImplementation(async (request: MachineRequest) => {
             if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 return { protocolVersion: 1, projection: inventory.projection };
@@ -1772,6 +1774,7 @@ describe('local voice engine agent behavior', () => {
                 if (!incumbent) throw new Error('Expected Machine daemon boundary');
                 return incumbent(request);
             }
+            whileCreating = machine.getSnapshot();
             const input = SessionSpawnNewInputV2Schema.parse(request.payload);
             creationInputs.push(input);
             if (outcome === 'signed-out') return SessionSpawnNewResultV1Schema.parse({
@@ -1809,6 +1812,8 @@ describe('local voice engine agent behavior', () => {
 
         await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
 
+        // Nothing was said before this tool, so the person hears the waiting sound.
+        expect(whileCreating).toMatchObject({ state: 'thinking', silentWorkId: expect.any(String) });
         expect(creationInputs).toHaveLength(1);
         expect(creationInputs[0]?.agentTarget).toEqual({ kind: 'agent',
             identity: { pluginId: 'happier.agent.claude', localId: 'claude' } });

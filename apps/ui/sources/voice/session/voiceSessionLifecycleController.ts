@@ -239,13 +239,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
 
     const waitingPlayback = createVoicePlaybackController();
     const reconcileWaitingCue = () => {
-        // The visual and audible presentations consume the same actual phase.
-        // A finite cue marks entry to processing; silence never manufactures work.
-        const phase = resolveVoiceSurfaceState(publishedSnapshot);
+        // An answer is quiet. Work that begins without a word gets one finite cue; silence never manufactures work.
+        const { silentWorkId } = publishedSnapshot;
         const providerId = publishedSnapshot.adapterId ?? 'voice';
-        void waitingPlayback.setWaitingCue(!disposed
-            && storage.getState().settings.voice.audibleWaitingCue === true
-            && (phase === 'transcribing' || phase === 'thinking'), playWaitingCue).catch((error) => {
+        void waitingPlayback.setWaitingCue(!disposed && silentWorkId
+            && storage.getState().settings.voice.waitingSound
+            && resolveVoiceSurfaceState(publishedSnapshot) === 'thinking' ? silentWorkId : null, playWaitingCue).catch((error) => {
                 recordVoiceRuntimeFailure(providerId, 'provider_error', 'tts_failed', 'audio_playback_failed',
                     undefined, undefined, readSafeVoiceRuntimeFailureFacts(error).failureCause);
             });

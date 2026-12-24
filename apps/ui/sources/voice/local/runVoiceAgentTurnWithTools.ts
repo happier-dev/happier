@@ -160,6 +160,8 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
     actions: ReadonlyArray<unknown>;
     turnIndex: number;
   }>) => void | Promise<void>;
+  /** Tool work begins for this model turn. */
+  onToolsStart?: (turnIndex: number) => void;
   onToolResults?: (params: Readonly<{
     toolResults: ReadonlyArray<LocalVoiceAgentToolResultEntry>;
     turnIndex: number;
@@ -381,6 +383,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       }
 
       // Tool-result rounds continue the initiating turn, including its approval authority.
+      params.onToolsStart?.(turnIndex);
       const actionRun = await runActionsOnce(actions, effectiveTurnOrigin);
       const toolResults = actionRun.results;
       toolResultBatches.push(toolResults);

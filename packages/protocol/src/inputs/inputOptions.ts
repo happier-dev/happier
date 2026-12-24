@@ -303,10 +303,10 @@ function readDynamicOptionDirectory(
 }
 
 /** One Run's facts for its choice; its option label is only a plain fallback for hosts that do not word them. */
-function readExecutionRunOptionDetail(run: DaemonExecutionRunEntry, machineLabel: string | undefined): ExecutionRunOptionDetailV1 {
+function readExecutionRunOptionDetail(run: DaemonExecutionRunEntry, machineId: string, machineLabel: string | undefined): ExecutionRunOptionDetailV1 {
   const display = readRecord((run as Record<string, unknown>).display);
   const title = readNonEmptyString(display.title)?.trim() || readNonEmptyString(display.participantLabel)?.trim();
-  return { runId: run.runId, ...(run.happySessionId ? { sessionId: run.happySessionId } : {}), intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
+  return { runId: run.runId, ...(run.happySessionId ? { sessionId: run.happySessionId } : { machineId }), intent: run.intent, status: run.status, startedAtMs: run.startedAtMs,
     ...(title ? { title } : {}), ...(machineLabel ? { machineLabel } : {}) };
 }
 
@@ -768,7 +768,7 @@ export async function resolveInputOptions(params: Readonly<{
     const details = answered
       .flatMap(({ machine, runs }) => runs
         .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
-        .map(run => readExecutionRunOptionDetail(run, nameMachines ? machine.label : undefined)))
+        .map(run => readExecutionRunOptionDetail(run, machine.id, nameMachines ? machine.label : undefined)))
       .sort((left, right) => right.startedAtMs - left.startedAtMs);
     return { ok: true, executionRunDetails: details,
       result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };

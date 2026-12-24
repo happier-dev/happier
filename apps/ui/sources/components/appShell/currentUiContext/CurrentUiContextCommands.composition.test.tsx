@@ -139,7 +139,7 @@ describe('mounted current-context descendant commands', () => {
         ]);
         routeState.pathname = '/settings/voice/conversations';
         routeState.segments = ['(app)', 'settings', 'voice', 'conversations'];
-        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue;
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound;
         const screen = await renderMountedCurrentUiContext(
             <><ObserveReader /><SettingRow setting={setting} onPress={() => changes.push(setting.anchor)} /></>,
             { withModalProvider: true },
@@ -205,7 +205,7 @@ describe('mounted current-context descendant commands', () => {
         ]);
         routeState.pathname = '/settings/voice/conversations';
         routeState.segments = ['(app)', 'settings', 'voice', 'conversations'];
-        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue;
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound;
         const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
         function ObserveVoicePort() {
             observed.port = useCurrentUiContextVoiceToolPort();

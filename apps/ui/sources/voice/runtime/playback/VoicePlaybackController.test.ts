@@ -3,27 +3,27 @@ import { describe, expect, it, vi } from 'vitest';
 import { createVoicePlaybackController } from './VoicePlaybackController';
 
 describe('VoicePlaybackController', () => {
-    it('plays one waiting cue on a real phase edge, does no idle work, and stops on departure', async () => {
+    it('plays one waiting cue for each piece of work, does no idle work, and stops on departure', async () => {
         vi.useFakeTimers();
         const controller = createVoicePlaybackController();
         const stopped = vi.fn();
         // The only substitute is physical audio playback and its completion.
         const play = vi.fn(async (register: typeof controller.registerStopper) => {
-            register(stopped);
+            const release = register(() => { stopped(); release(); });
         });
         try {
-            controller.setWaitingCue(false, play);
+            controller.setWaitingCue(null, play);
             expect(play).not.toHaveBeenCalled();
-            controller.setWaitingCue(true, play);
-            for (let i = 0; i < 20; i++) controller.setWaitingCue(true, play);
+            controller.setWaitingCue('first', play);
+            for (let i = 0; i < 20; i++) controller.setWaitingCue('first', play);
             await vi.advanceTimersByTimeAsync(60_000);
             expect(play).toHaveBeenCalledTimes(1);
             expect(vi.getTimerCount()).toBe(0);
-            controller.setWaitingCue(false, play);
+            controller.setWaitingCue('second', play);
             expect(stopped).toHaveBeenCalledTimes(1);
-            controller.setWaitingCue(true, play);
             expect(play).toHaveBeenCalledTimes(2);
-            controller.setWaitingCue(false, play);
+            controller.setWaitingCue(null, play);
+            expect(stopped).toHaveBeenCalledTimes(2);
         } finally {
             controller.interrupt();
             vi.useRealTimers();

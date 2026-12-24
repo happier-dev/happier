@@ -221,6 +221,8 @@ export type VoiceConversationController = Readonly<{
   isTurnQuiet(inputClosed?: boolean): boolean;
   /** A reply that the person hasn't stopped is asked for, being made or waiting on a tool. */
   isAnswering(): boolean;
+  /** The reply whose tool work began before Voice said a word in it, until Voice speaks or the person does. */
+  silentWorkId(): string | null;
   hasActivePersonInput(): boolean;
   canCommitInput(): boolean;
   canHoldToTalk(): boolean;
@@ -299,6 +301,9 @@ type Attempt = {
   /** How this provider has shown that a reply begins; nothing waits for a sign it may never give. */
   replySign: 'response' | 'sound' | null;
   personSpeaking: boolean;
+  /** Something of the current reply was heard. */
+  replySounded: boolean;
+  silentWorkId: string | null;
   decisionLedger: VoiceSpokenDecisionLedger;
   unregisterDecisionLedger: () => void;
   currentResponseInterrupted: boolean;
@@ -347,6 +352,7 @@ function clearInputOrigins(attempt: Attempt): void {
   attempt.outputStoppedByPerson = false;
   attempt.replyAwaited = false;
   attempt.personSpeaking = false;
+  attempt.silentWorkId = null;
 }
 
 function unattendedTurnOrigin(attempt: Attempt): 'before_person_input' | 'synthetic' {
@@ -917,6 +923,7 @@ export function createVoiceConversationController(
               // identity. A later host input replaces this conservative fallback.
               const personTurnSeq = attempt.decisionLedger.beginPersonTurn();
               await deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
+              attempt.replySounded = false;
               const input: ResponseInput = { origin: 'person', personTurnSeq };
               recordResponseInput(attempt, input, true);
             } else {
@@ -946,6 +953,11 @@ export function createVoiceConversationController(
           }
           if (event.type === 'input_speech_started') {
             invalidatePendingReadout(attempt);
+            attempt.silentWorkId = null;
+          }
+          if (event.type === 'assistant_output_started') {
+            attempt.replySounded = true;
+            attempt.silentWorkId = null;
           }
           // A provider that answers by itself owes its reply from here, before it commits the audio.
           if (event.type === 'input_speech_stopped' && !deps.clientRequestsResponses) attempt.replyAwaited = true;
@@ -972,6 +984,7 @@ export function createVoiceConversationController(
           if (event.type === 'response_created') {
             attempt.replySign = 'response';
             attempt.replyAwaited = false;
+            attempt.replySounded = false;
             if (attempt.pendingResponseInput?.stopped) {
               readResponseStop(attempt, event.responseId).abort();
               attempt.pendingResponseInput = null;
@@ -1002,6 +1015,7 @@ export function createVoiceConversationController(
               attempt.pendingReadoutForReply = null;
             } else {
               attempt.replyFinishedForReadout = true;
+              attempt.silentWorkId = null;
               maybeMarkPendingReadoutComplete(attempt);
             }
             continue;
@@ -1036,6 +1050,7 @@ export function createVoiceConversationController(
             const personTurnSeq = attributedInput?.personTurnSeq;
             if (attributedInput) attributedInput.hasToolCalls = true;
             attempt.activeToolResponseIds.add(responseId);
+            if (!attempt.replySounded && !attempt.personSpeaking) attempt.silentWorkId = responseId;
             const runBarrier = async () => await barrier.run({
               responseId,
               calls: event.calls,
@@ -1166,6 +1181,8 @@ export function createVoiceConversationController(
       replyAwaited: false,
       replySign: null,
       personSpeaking: false,
+      replySounded: false,
+      silentWorkId: null,
       decisionLedger: (() => {
         const ledger = createVoiceSpokenDecisionLedger();
         return ledger;
@@ -1694,6 +1711,7 @@ export function createVoiceConversationController(
     getActiveControlSessionId,
     isTurnQuiet,
     isAnswering,
+    silentWorkId: () => current?.silentWorkId ?? null,
     hasActivePersonInput: () => current !== null && owns(current) && current.hasPersonInput,
     canCommitInput,
     canHoldToTalk,

@@ -26,15 +26,10 @@ const VOICE_AGENT_DIRECT_IDENTITY_RULE =
   'Speak as the coding assistant directly, not as a coordinator or wrapper.';
 const VOICE_AGENT_IRREVERSIBLE_ACTION_RULE =
   'Do not take irreversible actions unless the user explicitly asked you to.';
-const VOICE_AGENT_SILENT_WORK_RULE =
-  'Do tool discovery and routine checks silently. Do not narrate plans, tool calls, backend lookups, or intermediate catalog results; speak when you have an outcome, a real blocker, or a question the person must answer.';
-/** For a live call, where a tool can take many seconds and the person otherwise hears nothing. */
-const VOICE_AGENT_FIRST_WORD_RULE =
-  'When a request needs a tool, say two or three words first in that same reply, such as "Let me look" or "Working on it", then call the tool. Do this once per request, before its first tool call, and never say there that anything was found, sent, started, changed or done. Otherwise:';
 const VOICE_AGENT_SPOKEN_RESULT_RULES = [
   'Lead with the answer or actual outcome. Keep spoken replies brief unless the person asks for detail.',
   'After starting a Session or sending it work, acknowledge the actual outcome in one short sentence without repeating the dictated request or the full Session title. Accepted work is not completed work.',
-  VOICE_AGENT_SILENT_WORK_RULE,
+  'Do tool discovery and routine checks silently. Do not narrate plans, tool calls, backend lookups, or intermediate catalog results; speak when you have an outcome, a real blocker, or a question the person must answer.',
   'For an Account Inbox read, read the canonical Account Inbox. An empty request list or missing updates in one bound Session never establishes that the Inbox is empty. If the Inbox read is partial or unavailable, say what is known and what could not be checked.',
   'For a spoken "brief me", use the canonical sidebar Brief Action. It supplies the names, total and remainder through its own spoken delivery; do not substitute the broader Account Inbox or speak another summary. Do not inspect files, run shell commands, or read environment variables to discover Inbox work. If the Action is unavailable or fails, report that result without substituting shell discovery.',
   'An INBOX BRIEF already supplies the privacy-approved Inbox snapshot for that request. Answer from those facts immediately, with needs-you work first, then failures and ready work. Mention incomplete coverage briefly with the outcome; do not fetch or rediscover the same work before answering, invent names for unnamed items, or claim caught up unless caughtUp is true. Use tools for a requested follow-up.',
@@ -116,8 +111,6 @@ function buildVoiceAgentBaseText(params?: Readonly<{
   actionSpecs?: readonly VoicePromptActionSpec[];
   disabledActionIds?: readonly string[];
   welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn' }>;
-  /** The provider plays what the model says before its tool call. */
-  saysFirstWord?: boolean;
 }>): string {
   const assistantName = params?.assistantName?.trim() || DEFAULT_VOICE_ASSISTANT_NAME;
   const verbosity: VoicePromptVerbosity = params?.verbosity ?? 'short';
@@ -143,8 +136,7 @@ function buildVoiceAgentBaseText(params?: Readonly<{
     'Core behavior:',
     brevityRule.trimEnd(),
     `- ${VOICE_AGENT_DIRECT_IDENTITY_RULE}`,
-    ...VOICE_AGENT_SPOKEN_RESULT_RULES.map(rule => params?.saysFirstWord && rule === VOICE_AGENT_SILENT_WORK_RULE
-      ? `- ${VOICE_AGENT_FIRST_WORD_RULE} ${rule}` : `- ${rule}`),
+    ...VOICE_AGENT_SPOKEN_RESULT_RULES.map(rule => `- ${rule}`),
     '- For codebase questions or actions, use tools first before answering when inspection is needed.',
     '- Ask one clarifying question if the user request is ambiguous.',
     ...(hasTool('sendSessionMessage')
@@ -206,7 +198,6 @@ function buildVoiceBlocks(params: Readonly<{
     disabledActionIds?: readonly string[];
     assistantLanguage?: string | null;
     welcome?: Readonly<{ enabled: boolean; mode: 'immediate' | 'on_first_turn'; text?: string }>;
-    saysFirstWord?: boolean;
   }>;
   extraSystemAppendBlocks?: readonly string[];
   bodyBlocks: PromptBlockV1[];
@@ -313,7 +304,7 @@ export function buildVoiceClientToolAgentPrompt(params?: Readonly<{
     modality: 'voice',
     blocks: buildVoiceBlocks({
       idPrefix: 'voice.client_tools',
-      base: { ...(params ?? {}), actionSpecs, saysFirstWord: true },
+      base: { ...(params ?? {}), actionSpecs },
       extraSystemAppendBlocks: params?.extraSystemAppendBlocks,
       bodyBlocks: [
         {

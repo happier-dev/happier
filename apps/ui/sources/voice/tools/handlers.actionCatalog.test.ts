@@ -352,7 +352,7 @@ describe('Voice Action reference catalog', () => {
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     answerHomeFeatures(serverId, features);
     home.answer(serverId, 'GET /v2/account/settings', { body: { version: 1, content: {
-      t: 'plain', v: { voice: { ...settingsDefaults.voice, audibleWaitingCue: true } },
+      t: 'plain', v: { voice: { ...settingsDefaults.voice, waitingSound: true } },
     } } });
     const { registerFileViewActionOwner } = await import('@/sync/ops/actions/scopeActionFamily');
     const unregister = registerFileViewActionOwner('voice-file-view', () => ({
@@ -407,7 +407,7 @@ describe('Voice Action reference catalog', () => {
         expect(await tool.execute({ actionId: 'file.view.get', input: {} })).toMatchObject({
           ok: true, result: { mode: 'changes', blame: true },
         });
-        const anchor = 'voiceConversations.audibleWaitingCue';
+        const anchor = 'voiceConversations.waitingSound';
         expect(await invoke('action.spec.get', { id: 'settings.set' })).toMatchObject({ ok: true });
         const before = await invoke('settings.get', { anchor });
         expect(before, JSON.stringify(before)).toMatchObject({ ok: true, result: { value: true } });
@@ -581,7 +581,7 @@ describe('Voice Action reference catalog', () => {
     tryWriteServerEnabledBitInPlace(features, 'voice', true);
     answerHomeFeatures(serverId, features);
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
-      t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voiceSettingsV1, canApproveRequests: true, audibleWaitingCue: true } },
+      t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voiceSettingsV1, canApproveRequests: true, waitingSound: true } },
     };
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version: 1 } }) });
     home.answer(serverId, 'POST /v2/account/settings', { select: raw => {
@@ -598,10 +598,10 @@ describe('Voice Action reference catalog', () => {
       playHostText: async ({ text }) => { readBacks.push(text); return { status: 'completed' as const }; } });
     try {
       const result = JSON.parse(await handlers.action_execute!({ actionId: 'settings.set',
-        input: { anchor: 'voiceConversations.audibleWaitingCue', value: false } },
+        input: { anchor: 'voiceConversations.waitingSound', value: false } },
       { serverId, effectId: 'waiting-sound-off', turnOrigin: 'person' }));
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { value: false } });
-      expect(content.v).toMatchObject({ voiceSettingsV1: { audibleWaitingCue: false } });
+      expect(content.v).toMatchObject({ voiceSettingsV1: { waitingSound: false } });
       expect(readBacks).toEqual([]);
       expect(home.artifacts(serverId).list()).toEqual([]);
     } finally { resetVoiceSessionStoreForTests(); }
@@ -757,7 +757,7 @@ describe('Voice Action reference catalog', () => {
       answerHomeFeatures(serverId, features);
       let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = {
         t: 'plain', v: { voiceSettingsV1: { ...settingsDefaults.voice,
-          audibleWaitingCue: source === 'mcp-scalar-setting',
+          waitingSound: source === 'mcp-scalar-setting',
           canApproveRequests: source !== 'voice-off' && source !== 'mcp-off' && source !== 'mcp-scalar-setting'
             && source !== 'mcp-brief-rejected' } },
       };
@@ -799,7 +799,7 @@ describe('Voice Action reference catalog', () => {
       home.artifacts(serverId).afterNextCreate(async () => { noteApproval(); });
       const controller = new AbortController();
       const input = source === 'mcp-scalar-setting'
-        ? { anchor: 'voiceConversations.audibleWaitingCue', value: false }
+        ? { anchor: 'voiceConversations.waitingSound', value: false }
         : { anchor: 'voiceConversations.minSpeechMs', value: 1100 };
       const { Modal } = await import('@/modal');
       let review: Parameters<Parameters<typeof Modal.registerProvider>[0]['showModal']>[0] | undefined;
@@ -919,7 +919,7 @@ describe('Voice Action reference catalog', () => {
               artifactId: asks[0]!.id, actionId: 'settings.set' } });
           }
           expect(version).toBe(source === 'mcp-rejected' || source === 'mcp-brief-rejected' ? 1 : 2);
-          if (source === 'mcp-scalar-setting') expect(content.v.voiceSettingsV1).toMatchObject({ audibleWaitingCue: false });
+          if (source === 'mcp-scalar-setting') expect(content.v.voiceSettingsV1).toMatchObject({ waitingSound: false });
           expect(home.artifacts(serverId).list()).toHaveLength(1);
         }
         if (voice) voice.native.complete('The reviewed setting was updated.');

@@ -9981,16 +9981,17 @@ writes preserve admitted values without a transition, shim or parallel policy.
 
 ### Voice settings and transcript memory (development)
 
-The deliberate Account preference `voice.audibleWaitingCue` defaults to false
-in unreleased 0.3 source. The existing Settings declaration and Action writer
-own edits. When enabled, the lifecycle's transcribing/thinking phase starts
-one finite audible cue on entry; phase departure, opt-out and disposal stop
-it through the existing playback owner. There is no periodic cue timer or
-inference from silence. This adds no recording, progress or install state to
-Settings and requires no migration. The clean scoped 0.2 predecessor inspected
+The deliberate Account preference `voice.waitingSound` defaults to true
+in unreleased 0.3 source. It replaces `voice.audibleWaitingCue`, whose stored
+default can't be told from a choice, so readers ignore that key. The existing
+Settings declaration and Action writer own edits. When enabled, each reply
+whose tool work begins before Voice said a word in it starts one finite cue;
+speech, opt-out and disposal stop it through the existing playback owner. A
+plain answer is quiet. There is no periodic cue timer or inference from silence.
+This adds no recording, progress or install state to Settings and requires no migration. The clean scoped 0.2 predecessor inspected
 at `7a01417876753a916563b8df70cf25a6c563e2d8` has no cue preference; its
 Voice parser can discard this additive choice on an older-client edit, after
-which current readers return to the opt-out default. New Say/Stop Actions are
+which current readers return to the default. New Say/Stop Actions are
 client-local operations discovered from the answering client's catalog;
 older clients do not acquire speech support from a newer server.
 

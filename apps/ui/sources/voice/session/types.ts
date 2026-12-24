@@ -129,6 +129,8 @@ export type VoiceSessionSnapshot = Readonly<{
   hostedLeaseWarningMinutes?: number;
   /** Exact Session instructions accepted by this attempt's supported carrier; unknown is omitted. */
   preparedInstructionsFor?: SessionAddress;
+  /** The reply whose tool work began before Voice said a word in it. Another one is new work. */
+  silentWorkId?: string;
   agentRuntime?: import('@/voice/runtime/machine/voiceConversationRuntimeTypes').VoiceAgentRuntimeProjection;
   recoveryTarget?: VoiceAttemptRecoveryTarget | null;
 }>;

@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // @vitest-environment jsdom
 import 'fake-indexeddb/auto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { act, createElement } from 'react';
@@ -426,11 +426,11 @@ describe('What Voice asks aloud before it does something', () => {
         });
 
         it.each([
-            ['scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] }, ['login.txt', 'can’t be undone']],
+            ['scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] }, ['1 file', 'can’t be undone']],
             ['scm.remote.push', { remote: 'studio', branch: 'main', pushMode: 'force_with_lease', expectedRemoteOid: 'a'.repeat(40) }, ['studio/main', 'may be removed']],
         ])('says what is lost and changes nothing before the yes: %s', async (actionId, input, facts) => {
             git_('remote', 'add', 'studio', remote);
-            await begin({ ...shares, shareFilePaths: true }, SESSION);
+            await begin(shares, SESSION);
             const asked = await asks(actionId, input);
             expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
             for (const fact of facts) expect(asked.summary).toContain(fact);
@@ -439,6 +439,26 @@ describe('What Voice asks aloud before it does something', () => {
             await says(idOf(asked));
             expect(call.requests()).toMatchObject([{ status: 'open' }]);
             expect(git_('status', '--porcelain')).toContain('login.txt');
+        });
+
+        it('says how many files lose their changes while file paths are not shared, and discards them after the yes', async () => {
+            const paths = ['login.txt', 'pay.txt', 'src/app.ts', 'src/deep/er/cart.ts'];
+            mkdirSync(join(gitOnMachine.folder, 'src/deep/er'), { recursive: true });
+            for (const path of paths) writeFileSync(join(gitOnMachine.folder, path), 'before\n');
+            git_('add', '.');
+            git_('commit', '-m', 'Second');
+            for (const path of paths) writeFileSync(join(gitOnMachine.folder, path), 'after\n');
+            await begin(shares, SESSION);
+            const asked = await asks('scm.change.discard', { entries: paths.map(path => ({ path, kind: 'modified' })) });
+            expect(asked, JSON.stringify(asked)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
+            for (const fact of ['4 files', 'can’t be undone', t('voiceSurface.approvalDetailsOnScreen')]) expect(asked.summary).toContain(fact);
+            const chosen = await asks('scm.commit.create', { message: 'Fix', scope: { kind: 'paths', include: paths.slice(0, 2) } });
+            expect(chosen.summary, JSON.stringify(chosen)).toContain('2 files');
+            for (const path of paths) for (const said of [asked, chosen]) expect(said.summary).not.toContain(path.split('/').at(-1));
+            await call.reads();
+            call.personSpeaks();
+            expect(await says(idOf(asked))).toMatchObject({ status: 'success' });
+            expect(git_('status', '--porcelain')).toBe('');
         });
 
         it('says that no Session is chosen when there is none', async () => {

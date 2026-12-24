@@ -215,6 +215,7 @@ const SNAPSHOT_FIELDS = {
   inUseVoice: true,
   hostedLeaseWarningMinutes: true,
   preparedInstructionsFor: true,
+  silentWorkId: true,
   agentRuntime: true,
   recoveryTarget: true,
 } satisfies Record<keyof VoiceSessionSnapshot, true>;
@@ -257,6 +258,7 @@ function normalizeVoiceSessionSnapshot(snapshot: VoiceSessionSnapshot): VoiceSes
     inUseVoice: snapshot.status === 'connected' ? snapshot.inUseVoice : undefined,
     hostedLeaseWarningMinutes: snapshot.status === 'connected' ? snapshot.hostedLeaseWarningMinutes : undefined,
     preparedInstructionsFor: snapshot.status === 'connected' ? snapshot.preparedInstructionsFor : undefined,
+    silentWorkId: snapshot.status === 'connected' ? snapshot.silentWorkId : undefined,
     agentRuntime: snapshot.status === 'connected' || snapshot.status === 'connecting' ? snapshot.agentRuntime : undefined,
     recoveryTarget: snapshot.recoveryTarget,
   };

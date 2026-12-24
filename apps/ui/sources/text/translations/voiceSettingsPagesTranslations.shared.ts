@@ -262,8 +262,8 @@ export type VoiceSettingsPagesCopy = Readonly<{
       duringConversationTitle: string;
       duringConversationDescription: string;
       canApproveRequestsTitle: string;
-      audibleWaitingCueTitle: string;
-      audibleWaitingCueDescription: string;
+      waitingSoundTitle: string;
+      waitingSoundDescription: string;
       canApproveRequestsDescription: string;
       itMaySafe: string;
       itMaySafeDescription: string;
@@ -606,8 +606,8 @@ export const en: VoiceSettingsPagesCopy = {
       duringConversationTitle: "During a conversation",
       duringConversationDescription: "What Voice does while you talk.",
       canApproveRequestsTitle: "Voice agent can approve requests",
-      audibleWaitingCueTitle: "Waiting sound",
-      audibleWaitingCueDescription: "Play a quiet sound when Voice starts processing your words or preparing an answer.",
+      waitingSoundTitle: "Waiting sound",
+      waitingSoundDescription: "Plays a soft sound when Voice starts working on your request before it says anything.",
       canApproveRequestsDescription: "It reads each request out and answers it the way you say. Off: you decide each one with a tap.",
       itMaySafe: 'Safe edits',
       itMaySafeDescription: 'Can edit files and run safe checks; asks before destructive or external actions.',
