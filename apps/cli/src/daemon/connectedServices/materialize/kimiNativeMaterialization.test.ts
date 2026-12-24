@@ -1,12 +1,12 @@
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import { openFiniteAgentConversation } from '../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { openFiniteConversationFixture } from '../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { parse } from 'smol-toml';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { AgentExecutionRunEvent, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { applyProjectedCredentialKindRestrictions, isConnectedServiceProfileOptionSelectable } from '@happier-dev/agents';
@@ -150,8 +150,9 @@ async function completeThroughNativeFactory(result: Materialized, directory: str
       const context = createAcpExecutionRunRuntimeContextFixture({ pluginId: PLUGIN_MANIFEST.id, agentId: 'kimi',
         executionRunId: 'selected-finite', directory, signal: lifetime.signal, protocols });
       try {
-        const runtime = await openFiniteAgentConversation((request, context) => runs(request, context), { kind: 'create', runId: 'selected-finite', cwd: directory,
-          profile: { pluginId: 'happier.core', localId: 'delegate' }, input: { text: 'Complete the selected finite turn.' }, launchEnvironment }, context.context);
+        const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'selected-finite', cwd: directory,
+          profile: { pluginId: 'happier.core', localId: 'delegate' }, input: { text: 'Complete the selected finite turn.' }, launchEnvironment };
+        const runtime = await openFiniteConversationFixture({ request, open: () => runs(request, context.context) });
         const events: AgentExecutionRunEvent[] = [];
         const subscription = runtime.watch(event => { events.push(event); });
         try {

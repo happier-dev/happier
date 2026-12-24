@@ -95,9 +95,10 @@ describe('daemon admission of a Session computer Action', () => {
         registry: createMachineLiveStreamCaptureRegistry(), requesterHost: {
           custodianAccountId: 'owner', installationId: 'installation', readHomeServerIdentityId: async () => 'home',
           ...(options.separated ? { agentIsolation: { read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
-            status: { kind: 'ready' }, workspaceRoots: [] }) } } : {}),
-          prepareNativeOperation: async request => {
-            preparedFor.push(request.requesterIdentity.requester.accountId);
+            status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [] }) } } : {}),
+          prepareNativeOperation: async ({ requesterIdentity }) => {
+            if (requesterIdentity.kind === 'unknown') throw new Error('A desktop was prepared for nobody');
+            preparedFor.push(requesterIdentity.requester.accountId);
             throw Object.assign(new Error('Separated native desktop unavailable'), { code: 'agent_isolation_unavailable' });
           },
         } });

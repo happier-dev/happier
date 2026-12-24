@@ -1,5 +1,4 @@
 import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
-import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
 import { createFiniteAcpRunFixture } from '../../testkit/createFiniteAcpRunFixture';
 import { describe, expect, it, vi, type Mock } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -3816,12 +3815,13 @@ describe('createPublicAcpSession', () => {
       });
       try {
         const open = factory.sessions?.open as AgentConversationOpener;
-        const run = await openFiniteAgentConversation((request, context) => open(request, context), { kind: 'create', runId, cwd: dir,
+        const request: AgentExecutionRunOpenRequest = { kind: 'create', runId, cwd: dir,
           profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
             mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
             permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
           },
-        }, context.context);
+        };
+        const run = await openFiniteConversationFixture({ request, open: () => open(request, context.context) });
         const events: AgentExecutionRunEvent[] = [];
         const subscription = run.watch(event => events.push(event));
         try {
@@ -4994,10 +4994,11 @@ describe('createPublicAcpSession', () => {
         const contextFixture = createAcpExecutionRunRuntimeContextFixture({ pluginId: 'happier.agent.gemini', agentId: 'gemini',
           executionRunId: 'gemini-failure', directory: dir, signal, services, protocols });
         try {
-          const native = await openFiniteAgentConversation((request, context) => runs(request, context), { kind: 'create', runId: 'gemini-failure', cwd: dir,
+          const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'gemini-failure', cwd: dir,
             profile: { pluginId: 'happier.agent.gemini', localId: 'gemini' },
             input: { text: 'hello' }, localInputId: 'gemini-input',
-            launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } }, contextFixture.context);
+            launchEnvironment: { values: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key', PUBLIC_ACP_PROMPT_COUNT_PATH: promptCountPath }, unset: [] } };
+          const native = await openFiniteConversationFixture({ request, open: () => runs(request, contextFixture.context) });
           return { native, session: null, disposeContext: () => contextFixture.dispose() };
         } catch (error) { await contextFixture.dispose(); throw error; }
       })();

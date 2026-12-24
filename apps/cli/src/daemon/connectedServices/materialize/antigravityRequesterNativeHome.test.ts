@@ -25,7 +25,7 @@ async function createLaunches(allowNativeAccountCredentials: boolean) {
 
   const admit = (environmentVariables: Record<string, string>, grantedSecrets?: SpawnSessionOptions['secretReferenceOverlay']) =>
     resolveScopedSessionCredentialRefusal({ agentId, registry: runtime.registry, connectedServices: undefined, environmentVariables,
-      grantedSecrets, sessionCredentialGrants: false, teamCredentialBindings: undefined });
+      suppliedProvider: false, grantedSecrets, sessionCredentialGrants: false, teamCredentialBindings: undefined });
   const launch = async (sessionId: string, environmentVariables: Record<string, string>) => {
     const options = { directory: root, existingSessionId: sessionId,
       backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const };

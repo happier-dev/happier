@@ -1,5 +1,5 @@
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import { openFiniteAgentConversation } from '../../../../../../../packages/plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
+import { openFiniteConversationFixture } from '../../../../../../../packages/plugin-sdk/src/testing/finiteConversationFixture.js';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentAcpRuntimeOptions,
@@ -220,10 +220,11 @@ it.skipIf(!executable || process.platform === 'win32')('opens the official Kimi 
     } } });
     try {
       const open = factory.sessions?.open as AgentConversationOpener;
-      native = await openFiniteAgentConversation((request, context) => open(request, context), { kind: 'create', runId: 'kimi-run', cwd: model.workspace,
+      const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: 'kimi-run', cwd: model.workspace,
         profile: { pluginId: 'happier.agent.kimi', localId: 'kimi' }, input: { text: 'Complete this isolated run.' },
         localInputId: 'run-input', launchEnvironment: createKimiLoopbackEnvironment(model.home),
-      }, contextFixture.context);
+      };
+      native = await openFiniteConversationFixture({ request, open: () => open(request, contextFixture.context) });
       native.watch(event => { events.push(event); });
       await expect.poll(() => events.some(event => event.kind === 'run-complete'), { timeout: 15_000 }).toBe(true);
       expect(declaredObserver).toBe(true);

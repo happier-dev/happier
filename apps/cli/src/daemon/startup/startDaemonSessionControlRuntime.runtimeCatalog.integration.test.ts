@@ -2274,7 +2274,7 @@ describe('startDaemonSessionControlRuntime', () => {
             signedXWingRecipient: alicePqEnrollment, recipientEd25519Pk: alicePqEnrollment.binding.ed25519Pk }) : undefined;
         const presetContent = sealedSend ? await transitionManagedMachinePresetContentEncryptionModeV1({
             presetId: preset.id, fromMode: 'plain', toMode: 'e2ee', accountId: 'alice',
-            targetAccountRecipient: aliceRecipient ?? undefined,
+            targetContentPublicKey: null, targetAccountRecipient: aliceRecipient ?? undefined,
             source: { content: { t: 'plain', v: { v: 1, name: 'Guest', launch: enrolled.launch,
                 nativeResult: { kind: 'bound', resource: enrolled.resource } } }, recipientEnvelope: null },
             randomBytes: tweetnacl.randomBytes,

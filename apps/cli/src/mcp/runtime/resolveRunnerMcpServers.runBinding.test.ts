@@ -236,7 +236,7 @@ describe('Session-owned Run MCP binding', () => {
           } } },
           lease: { pluginId: 'happier.agent.claude', pluginVersion: '1.0.0', agentId: 'claude', localAgentId: 'claude',
             occurrenceId, isCurrent: () => true },
-          options: { ...options, cwd: '/repo', scope: 'session_owned' },
+          options: { ...options, accountSettings: settings, cwd: '/repo', scope: 'session_owned' },
           sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
           async createSessionContext({ signal, readActiveTurnAdmissionWitness }) {
             const operationContext = createInvocationSavedSecretOperationContextV1({ credentials,
