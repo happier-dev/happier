@@ -542,7 +542,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 title: 'A Workflow runs the Task in a fresh worktree',
-                detail: 'The queue Workflow starts each ready Task in its own worktree on your machine, or wakes an Always-On target through Happier Cloud while your laptop is closed. If several steps share temporary resources, group them and add cleanup under Always.',
+                detail: 'The queue Workflow starts each ready Task in its own worktree on your machine, or on a cloud machine that your Home wakes while your laptop is closed. If several steps share temporary resources, group them and add cleanup under Always.',
                 featureSlug: '/features/workflows',
                 featureLabel: 'Workflows',
                 shot: {
@@ -700,7 +700,7 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 slug: '/features/always-on',
                 label: 'Always-on',
-                why: 'Wake a target that keeps the queue moving while your laptop is closed.',
+                why: 'Wake a cloud machine that keeps the queue moving while your laptop is closed.',
                 icon: 'clock',
             },
         ],

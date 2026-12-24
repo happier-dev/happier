@@ -1185,7 +1185,7 @@ export default {
         ],
         [
           'How do I see what ran on my machines, and keep a package from updating?',
-          'Machines → Activity lists the deploys, rollbacks, and machine actions that people, agents, and workflows ran, filtered by machine, who, what, and when; anything that needs you stays in Inbox. Under a machine’s Security tab, updates show exactly what would install before anything changes, and Hold package keeps a package out of future updates until you release the hold. Happier never restarts the machine on its own.',
+          'Machines → Activity lists the deploys, rollbacks, and machine actions that people, agents, and workflows ran, filtered by machine, who, what, and when; anything that needs you stays in Inbox. Under a machine’s Security tab, updates show exactly what would install before anything changes, and Hold package keeps a package out of future updates until you release the hold. Happier restarts a machine by itself only if you allow restarts in its maintenance window.',
         ],
         [
           "Why doesn't Happier bind-mount my host folder into a sandbox?",
@@ -1197,7 +1197,7 @@ export default {
         ],
         [
           'Can I spin up a cloud sandbox from my phone or browser without a laptop online?',
-          `Yes for ${listNames(providerNames((p) => p.browser))}. Providers that are set up over SSH, like Hetzner, DigitalOcean, Fly and Boat, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
+          `Yes for ${listNames(providerNames((p) => p.browser))}. A saved preset that your Home runs can also make a Hetzner or DigitalOcean server, unless your Account is end-to-end encrypted. Other providers that are set up over SSH, like Fly, need the desktop or mobile app, or one of your machines online, to finish the setup.`,
         ],
         [
           'What does Remote Workspaces install on my Coder box or SSH server?',

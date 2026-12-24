@@ -223,30 +223,38 @@ const PLACE = {
     upSub: 'CX32 · Falkenstein · was stopped',
     note: 'Posted “Waking build-box” in the chat',
     stay: 'Code and transcript stay on build-box',
+    trigger: 'Telegram message received',
+    triggerSub: '02:14 · checked and queued once',
+    done: 'Reply sent to Telegram',
   },
-  sandbox: {
-    start: 'Asked Hetzner for a sandbox',
-    up: 'Sandbox created and authenticated',
-    upSub: 'node-22 preset · stops per retention policy',
-    note: 'Posted “Starting a sandbox” in the chat',
-    stay: 'Code and transcript stay in the sandbox',
+  preset: {
+    start: 'Asked Hetzner for a new machine',
+    up: 'New machine created and set up',
+    upSub: 'node-22 preset · stops after an hour unused',
+    note: 'Showed its progress on the Run’s page',
+    stay: 'Code and transcript stay on that machine',
+    trigger: 'Nightly Workflow is due',
+    triggerSub: '02:14 · no machine from the preset was free',
+    done: 'Result saved in the Run',
   },
 };
 const col = (rows) =>
   `<ol>${rows.map((r) => `<li>${r.g}<span><b${r.k ? ` data-ao-k="${r.k}"` : ''}>${r.t}</b>${r.s !== undefined ? `<small${r.ks ? ` data-ao-k="${r.ks}"` : ''}>${r.s}</small>` : ''}</span></li>`).join('')}</ol>`;
 const PLACE_HTML = `<div class="ao-place" data-ao-place data-kind="machine">
-  <div class="ed-seg ao-place__seg" role="radiogroup" aria-label="What the binding points to">
+  <div class="ed-seg ao-place__seg" role="radiogroup" aria-label="What starts for the work">
     <button type="button" role="radio" aria-checked="true" data-ao-kind="machine">A stopped machine</button>
-    <button type="button" role="radio" aria-checked="false" data-ao-kind="sandbox">A fresh sandbox</button>
+    <button type="button" role="radio" aria-checked="false" data-ao-kind="preset">A new one from a preset</button>
   </div>
   <div class="aui ao-cols" aria-hidden="true">
     <div class="ao-col">
       <p class="ao-col__h">${I.cloud(16)}<b>Always-On</b><small>Routes the work</small></p>
       ${col([
         {
-          g: mark('telegram', 14),
-          t: 'Telegram message received',
-          s: '02:14 · checked and queued once',
+          g: icon('clock', 14),
+          t: PLACE.machine.trigger,
+          k: 'trigger',
+          s: PLACE.machine.triggerSub,
+          ks: 'triggerSub',
         },
         {
           g: I.bolt(14),
@@ -280,7 +288,8 @@ const PLACE_HTML = `<div class="ao-place" data-ao-place data-kind="machine">
         },
         {
           g: icon('send', 14),
-          t: 'Reply sent to Telegram',
+          t: PLACE.machine.done,
+          k: 'done',
           s: '02:19 · from your daemon',
         },
       ])}
@@ -416,7 +425,7 @@ const tile = ({
   </button>`;
 const WHERE_FOOT = {
   own: `${I.server(15)}<span><b>vps-ams</b> listens for @fathom_ops_bot. The bot token stays on it.</span><em class="ao-st ao-st--on">${I.dot}Online</em>`,
-  cloud: `${I.cloud(15)}<span><b>Happier Cloud</b> listens for @fathom_ops_bot and wakes what each binding points to.</span>`,
+  cloud: `${I.cloud(15)}<span><b>Happier Cloud</b> listens for @fathom_ops_bot and wakes the machine it answers on.</span>`,
 };
 const WHERE_HTML = `<div class="ao-where" data-ao-where-root data-where="own">
   <div class="ed-plate ao-stage" data-palette="indigo" data-disc="0.5,0.18,1.05"><canvas class="art" aria-hidden="true"></canvas>
@@ -444,7 +453,7 @@ const WHERE_HTML = `<div class="ao-where" data-ao-where-root data-where="own">
           sub: 'Happier keeps listening, even while every machine sleeps.',
           pts: [
             [I.moon(14), 'Listens around the clock'],
-            [I.bolt(14), 'Wakes the machine or sandbox you choose'],
+            [I.bolt(14), 'Wakes the cloud machine you choose'],
             [icon('check', 14), 'Nothing to keep online, no ports to open'],
           ],
         })}
@@ -484,19 +493,19 @@ function mountWhere(sec) {
   });
 }
 
-/* ── Fresh sandbox per Run (#fresh-sandbox): a webhook reaches a Run on a machine started for it, with who pays and how
-   it stops. Drawn with the shared .aui run header, transcript event lines and one ItemGroup. ── */
-const FRESH_HTML = `<div class="aui aui--sheet" role="img" aria-label="Triage new issue, a Run started by a GitHub webhook at 02:14: no machine was ready, so Happier started a Node 22 sandbox on Happier Cloud, the daemon connected, the Run finished, and the sandbox stops 5 minutes after it. Paid from the Team's Happier Cloud hours.">
+/* ── A cloud machine when none is ready (#fresh-sandbox): a webhook reaches a Run on a machine started for it, with who
+   pays and when it stops. Drawn with the shared .aui run header, transcript event lines and one ItemGroup. ── */
+const FRESH_HTML = `<div class="aui aui--sheet" role="img" aria-label="Triage new issue, a Run started by a GitHub webhook at 02:14: no machine was ready, so Happier started a new machine from the Node 22 preset on Happier Cloud, the daemon connected, the Run finished, and the machine stops after an hour unused. Paid from the Team's Happier Cloud hours.">
   ${auiRun({ m: 'workflow', title: 'Triage new issue', sub: 'GitHub webhook · 02:14', st: auiState({ fixed: 'done', done: 'Finished in 3 min' }) })}
   <div class="aui-body">
     <div class="ao-fresh">
       ${auiEvent({ g: 'circleCheck', text: 'No machine ready', detail: 'build-box is busy' })}
-      ${auiEvent({ g: 'circleCheck', text: 'Started a Node 22 sandbox', detail: 'Happier Cloud · 38 s' })}
+      ${auiEvent({ g: 'circleCheck', text: 'Started a machine from the Node 22 preset', detail: 'Happier Cloud · 38 s' })}
       ${auiEvent({ g: 'circleCheck', text: 'Run finished', detail: 'Labelled bug · reply drafted' })}
     </div>
     ${auiGroup({ rows: [
       auiRow({ g: 'user', title: 'Paid by', sub: 'Team Cloud hours', meta: '0.1 h' }),
-      auiRow({ g: 'clock', title: 'Stops', sub: 'When the Run ends', meta: 'In 5 min' }),
+      auiRow({ g: 'clock', title: 'When unused', sub: 'Then the next Run wakes it', meta: 'Stop after 1 h' }),
     ] })}
   </div>
 </div>`;
@@ -524,27 +533,27 @@ export default {
     {
       type: 'custom',
       id: 'wake',
-      label: 'Wake a machine or start a sandbox',
-      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake an enrolled machine for incoming work</h3><p>When a message, webhook or schedule targets a stopped machine you enrolled, Happier starts it on your cloud account, waits for its daemon to connect, runs the job and reports the result. The same binding can point to a sandbox preset instead; see <a class="ed-inline-link" href="#fresh-sandbox">a fresh sandbox per Run</a>.</p><ul class="ed-spot__pts"><li>Each channel or trigger names its target: an enrolled machine, a pool, or a sandbox preset</li><li>SSH remote hosts join Machines with power control following their real capabilities, separate from cloud compute provisioning</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
+      label: 'Wake a machine or start a new one',
+      html: `<div class="ed-spot ao-split"><div class="ed-spot__text" data-quiet><p class="ed-eyebrow">YOUR OWN COMPUTE</p><h3 id="wake-h">Wake a cloud machine for incoming work</h3><p>When a message, webhook or schedule needs a stopped cloud machine, Happier starts it on your cloud account, waits for it to connect, runs the job and reports the result. A Workflow can also use a machine preset; see <a class="ed-inline-link" href="#fresh-sandbox">a cloud machine when none is ready</a>.</p><ul class="ed-spot__pts"><li>A chat answers on the machine you connect it to. A Workflow runs on a machine or a machine preset</li><li>SSH remote hosts join Machines with power control following their real capabilities, separate from cloud compute provisioning</li><li>A closed personal laptop is never woken; a trigger aimed at it says it is offline</li></ul></div><figure class="ed-spot__fig"><div class="ed-plate ed-spot__stage ao-stage" data-palette="indigo" data-disc="0.5,0.2,1"><canvas class="art" aria-hidden="true"></canvas>${PLACE_HTML}</div></figure></div>`,
       mount: mountPlace,
     },
     {
       type: 'spotlights',
       id: 'fresh-sandbox',
-      label: 'A fresh sandbox per Run',
+      label: 'A cloud machine when none is ready',
       items: [
         {
           flip: true,
-          eyebrow: 'FRESH SANDBOXES',
-          title: 'Start a fresh sandbox when nothing is&nbsp;ready',
-          text: 'Point a webhook or schedule at a sandbox preset. When no machine is ready, Happier starts one, runs the job and stops it after the Run.',
+          eyebrow: 'WHEN NO MACHINE IS READY',
+          title: 'Start a cloud machine when nothing is&nbsp;ready',
+          text: 'Let a Workflow run on a machine preset, with every computer of yours off. Happier uses a machine from that preset that has nothing to do, wakes it if it sleeps, and makes a new one only when none is free.',
           points: [
-            '<b>Who pays is set before it starts.</b> Happier Cloud hours, a Team provider or your own cloud account, shown on the binding.',
-            '<b>Every Run says how its machine stops.</b> After the Run, after a quiet period, or kept for the next one.',
+            '<b>You see who pays.</b> Your own cloud account or the hours in your plan, named on the machine’s page.',
+            '<b>You choose when it sleeps.</b> After an hour unused by default, after another time, or never.',
           ],
           link: { href: '/features/machines#pools', label: 'Send work to a Machine Pool →' },
           pic: { html: FRESH_HTML, ar: 1.05, w: 460 },
-          cap: 'A webhook at 02:14, a sandbox started for it, stopped after the Run.',
+          cap: 'A webhook at 02:14, a machine started for it, asleep again after an hour unused.',
         },
       ],
     },
@@ -569,7 +578,7 @@ export default {
       id: 'where',
       eyebrow: 'YOUR CHOICE',
       title: 'Run it on your own machine, or let Happier Cloud run it',
-      lede: 'If you already have a Mac mini, home server, or VPS, run Happier there and keep every trigger, monitor, and credential on your own hardware at no cost. If you would rather not maintain an always-on computer, let Happier Cloud run the listener and monitors for you so there is no box to keep online, no setup, and no ingress to maintain. Either way, every feature works the same.',
+      lede: 'If you already have a Mac mini, home server, or VPS, run Happier there and keep every trigger, monitor, and credential on your own hardware at no cost. If you would rather not maintain an always-on computer, let Happier Cloud run the listener and monitors for you so there is no box to keep online, no setup, and no ingress to maintain. Either way, your Workflows stay the same.',
       html: WHERE_HTML,
       mount: mountWhere,
     },
@@ -585,11 +594,19 @@ export default {
         ],
         [
           'Can Happier read my code or agent transcripts when a cloud worker wakes a machine?',
-          'No. The worker only routes the trigger, posts a short wake status notice, and calls your cloud provider to start your machine or sandbox. Your daemon runs the agent and handles your code and encrypted transcripts on your own compute.',
+          'The agent and your code run on your machine, not on the worker. The worker routes the trigger, posts a short wake notice and asks your cloud provider to start the machine. On an end-to-end encrypted Account, your transcripts stay encrypted. The exception is a Workflow you choose to have held by Happier: the Home can read what that Workflow needs in order to run it.',
+        ],
+        [
+          'Do I need a computer of my own?',
+          'No. Save a machine preset for a provider such as E2B, Vercel or Daytona and turn on Allow cloud runs. Your Home then makes the machine when a Workflow is due or you press Run now, installs the Agent if it is missing, and starts the machine again for the next Run. You sign in to the Agent as usual.',
+        ],
+        [
+          'What happens when a cloud machine can’t be made?',
+          'If the provider refuses to make it, or the provider key was removed, the Run ends and says why on its page and in your list. A Run waiting for a new or sleeping machine says what that machine is doing.',
         ],
         [
           'Who pays for the cloud machine or sandbox compute?',
-          'You see the payer at admission: Happier Cloud included or purchased Machine hours, an eligible Team provider, or your own cloud provider account directly. Compute settles when a funded sandbox stops, and Happier adds no markup on your own cloud account or AI model usage.',
+          'You see the payer at admission: Happier Cloud included or purchased Machine hours, an eligible Team provider, or your own cloud provider account directly. Compute settles when a funded sandbox stops, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
         ],
         [
           'Can Always-On wake my personal laptop while the lid is closed?',
