@@ -13,5 +13,5 @@ export function readNativeSubagentIdentity(tool: ToolCall): Readonly<{ type: str
 function readIdentityString(value: unknown): string | null {
     if (typeof value !== 'string') return null;
     const text = value.trim();
-    return text.length > 0 && text.length <= 512 ? text : null;
+    return text || null;
 }

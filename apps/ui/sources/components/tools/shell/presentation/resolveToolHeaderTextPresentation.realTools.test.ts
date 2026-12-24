@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ToolCall } from '@/sync/domains/messages/messageTypes';
+import { MetadataSchema } from '@/sync/domains/state/storageTypes';
 
 import { resolveToolHeaderTextPresentation } from './resolveToolHeaderTextPresentation';
 import { installToolShellPresentationCommonModuleMocks } from './toolShellPresentationTestHelpers';
@@ -116,6 +117,19 @@ describe('resolveToolHeaderTextPresentation (real known tools)', () => {
         });
 
         expect(model.title).toBe('GPT-5.6-Sol Explorer Agent');
+    });
+
+    it('labels a Claude child from observed identity even when the launch requests another model', () => {
+        const metadata = MetadataSchema.parse({ flavor: 'claude', sessionModelsV1: {
+            v: 1, provider: 'claude', updatedAt: 1, currentModelId: 'claude-haiku-5-5',
+            availableModels: [{ id: 'claude-sonnet-5-5', name: 'Reported Sonnet' }],
+        } });
+        const tool = makeToolCall({ name: 'Agent', input: { subagent_type: 'explore', model: 'opus' } });
+        const unknownTitle = resolveToolHeaderTextPresentation({ tool, metadata }).title;
+        expect(unknownTitle).toMatch(/Claude(?: Code)? Explore Agent/);
+
+        const observed = { ...tool, subagentModelId: 'claude-sonnet-5-5' };
+        expect(resolveToolHeaderTextPresentation({ tool: observed, metadata }).title).toBe('Reported Sonnet Explore Agent');
     });
 
     it('renders SubAgentRun with Sub-agent title and compacted subtitle', () => {
