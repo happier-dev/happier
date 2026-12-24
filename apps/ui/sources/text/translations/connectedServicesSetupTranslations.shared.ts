@@ -43,6 +43,9 @@ export type ConnectedServicesSetupTranslation = Readonly<{
     accountField: string;
     savedTeam: string;
     savedUsedBy: (params: Readonly<{ count: number }>) => string;
+    /** The choice to use no account: a tool's own login on the Machine (GitHub CLI). */
+    nativeSignIn: (params: Readonly<{ tool: string }>) => string;
+    nativeSignInHint: string;
     keyTitle: string;
     sheetUnavailable: string;
     sheetPurposeUnavailable: string;
@@ -104,6 +107,8 @@ export const connectedServicesSetupTranslationsEnglish = { en: {
         accountField: 'Account',
         savedTeam: 'Team',
         savedUsedBy: ({ count }) => count === 1 ? 'Used by 1 agent' : `Used by ${count} agents`,
+        nativeSignIn: ({ tool }) => `${tool} sign-in on this machine`,
+        nativeSignInHint: 'Used when no account is chosen',
         keyTitle: 'Add a key',
         sheetUnavailable: 'This sign-in belongs to another account, so it can’t be changed here.',
         sheetPurposeUnavailable: 'This plugin’s account purpose is unavailable. Reopen the source after the plugin loads.',

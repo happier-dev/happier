@@ -804,7 +804,8 @@ describe('the Releases Project page', () => {
     const page = await mountReleases({ rows: [RC4], calls,
       openConnectedAccounts: async ({ request }) => {
         opened.push(request);
-        chosen = true;
+        // Going back to the computer's own sign-in names no account, and the page still reads again.
+        if (!chosen) { chosen = true; return { kind: 'dismissed' }; }
         return { kind: 'selected', account: { service: { pluginId: 'happier.scm.forge.github', localId: 'github-account' }, accountId: 'work' } };
       },
       executeAction: async ({ action }): Promise<JsonValue> => {

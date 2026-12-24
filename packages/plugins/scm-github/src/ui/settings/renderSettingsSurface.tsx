@@ -83,6 +83,7 @@ export const renderSurface = createTriageSourceSettingsSurface({
   },
   DraftFields: GithubAlertFamilyFields,
   configuredInstanceKeyStability: GITHUB_TRIAGE_INSTANCE_KEY_STABILITY_V1,
+  repositoryHostingDescription: { key: 'plugins.github.settings.repositoryAccess', fallback: 'Happier signs in with it to recognize, clone and push your repositories, and for Actions and Releases. It can differ from the accounts above.' },
   nativeLoginLabel: { key: 'plugins.github.settings.nativeLogin', fallback: 'Use this machine’s GitHub CLI login' },
   nativeAuthenticationFailureLabel: { key: 'plugins.github.settings.nativeLoginUnavailable', fallback: 'Sign in with gh CLI on this machine.' },
 });

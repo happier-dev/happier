@@ -6379,6 +6379,8 @@ const connectedServicesSetupTranslations = { ja: {
         importFrom: 'インポート元',
         savedConnected: '接続済み',
         savedSignInAgain: '使うには再度サインインしてください',
+        nativeSignIn: ({ tool }) => `このマシンの ${tool} サインイン`,
+        nativeSignInHint: 'アカウントを選んでいないときに使います',
         savedReconnect: ({ name }: { name: string }) => `${name} を再接続`,
         accountNew: 'アカウントを追加',
         accountSaved: 'あなたのアカウント',

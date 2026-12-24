@@ -10,7 +10,7 @@ import { useConnectedAccountPurposeDefaults } from '@/hooks/server/connectedServ
 import { ConnectedAccountCatalogOperationError } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { readConnectedAccountPurposeSetupDeclaration, resolveConnectedAccountPurposeSetupSelectedAccount, resolveConnectedAccountPurposeSetupPlacement,
+import { readConnectedAccountPurposeSetupDeclaration, readScmHostingNativeLoginTool, resolveConnectedAccountPurposeSetupSelectedAccount, resolveConnectedAccountPurposeSetupPlacement,
     type ConnectedAccountPurposeSetupRequest, type ConnectedAccountPurposeSetupRuntime } from '@/sync/domains/connectedServices/connectedAccountPurposeSetup';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { projectConnectedServiceRegistryEntries, type ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
@@ -101,6 +101,14 @@ export function useConnectedAccountPurposeSetup(input: Readonly<{
             return null;
         }
     };
+    /** Take the stored choice back; the provider's own login serves again. */
+    const clear = async (): Promise<void> => {
+        if (!request) return;
+        try {
+            await mutateDefaults({ kind: 'resource', input: { machineId: request.machineId, purpose: request.purpose, target: null } });
+            if (lifetime?.isCurrent()) input.onClose();
+        } catch (error) { alertConnectedServiceSettingsFailure(error); }
+    };
     const onConnected = (account: QualifiedConnectedAccountRef, facts?: ConnectedAccountSetupFacts) => {
         // Authentication settling refreshes the canonical Account inventory before selection.
         void (async () => {
@@ -140,6 +148,8 @@ export function useConnectedAccountPurposeSetup(input: Readonly<{
         selectionDisabled: !input.onSelected && (purposeCatalog.status !== 'ready' || purposeCatalog.stale),
         selectionDisabledReason: input.onSelected || purposeCatalog.status === 'ready' && !purposeCatalog.stale ? undefined
             : t(purposeCatalog.status === 'loading' ? 'common.loading' : 'common.unavailable'),
-        select, onConnected, filterCatalog, execution,
+        // A returned selection belongs to its caller; only a stored choice has something to take back.
+        nativeLoginTool: request && !input.onSelected ? readScmHostingNativeLoginTool(request.purpose, accountSelection) : null,
+        select, clear, onConnected, filterCatalog, execution,
     };
 }

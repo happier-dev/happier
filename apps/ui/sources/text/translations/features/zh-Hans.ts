@@ -6319,6 +6319,8 @@ const connectedServicesSetupTranslations = { 'zh-Hans': {
         importFrom: '导入自',
         savedConnected: '已连接',
         savedSignInAgain: '重新登录后即可使用',
+        nativeSignIn: ({ tool }) => `此计算机上的 ${tool} 登录`,
+        nativeSignInHint: '未选择账户时使用',
         savedReconnect: ({ name }: { name: string }) => `重新连接 ${name}`,
         accountNew: '添加账户',
         accountSaved: '你的账户',

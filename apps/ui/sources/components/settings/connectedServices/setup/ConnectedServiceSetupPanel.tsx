@@ -109,10 +109,13 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
     chrome?: ConnectedServiceSetupPanelProps['chrome'];
     /** The chosen method's own demand: the same fact that shows the Machine chip. */
     machineRequired: boolean;
+    /** False when something other than an Agent signs in with the account (a repository, a Resource): its Agents are not the point. */
+    agentSignIn?: boolean;
     /** Resolves the service's declared offer ("Plus, Pro or Team plan.") in the reader's language. */
     localizePluginText?: PluginLocalizedTextResolver;
 }>): Readonly<{ title: string; purpose: string }> {
     const { selected } = input;
+    const usedBy = input.agentSignIn === false ? [] : selected?.usedBy ?? [];
     // A flow names the service by its brand when it declares one ("Connect Vercel", not "Connect Vercel account").
     const brand = selected?.entry?.shortName ?? selected?.label ?? '';
     const title = !selected
@@ -125,18 +128,21 @@ export function presentConnectedServiceSetupHeading(input: Readonly<{
             : input.chrome === 'page'
                 ? presentNewConnectedAccountDraftTitle(selected)
                 : t('connectedServicesSettings.setupServiceTitle', { service: brand });
+    const { localizePluginText } = input;
+    const localize = selected && localizePluginText
+        ? (value: Parameters<PluginLocalizedTextResolver>[1]) => localizePluginText(selected.service.pluginId, value) : undefined;
     const purpose = !selected
         ? t(input.machineRequired ? 'connectedServicesSettings.setupCatalogPurpose' : 'connectedServicesSettings.setupCatalogPurposeNoMachine')
-        : selected.usedBy.length > 0 && namedByWhatYouPaste(selected)
+        : usedBy.length > 0 && namedByWhatYouPaste(selected)
             // A key is not "your account": who can use it, as its Connect card says.
-            ? t('connectedServicesSetup.serviceCanUse', { agents: formatAgentNames(selected.usedBy) })
-        : selected.usedBy.length > 0
+            ? t('connectedServicesSetup.serviceCanUse', { agents: formatAgentNames(usedBy) })
+        : usedBy.length > 0
             // A plan people sign in with says which plan, then that their agents use it everywhere (lab connect-*:
             // "Plus, Pro or Team plan. …"), not every agent by name.
             ? presentPlanPurpose(selected, input.localizePluginText)
-                ?? t('connectedServicesSettings.setupServicePurpose', { agents: formatAgentNames(selected.usedBy) })
-            // A service no agent signs in with says what it is for in its declaration's words.
-            : resolveProjectedLocalizedText(selected.entry?.projectedDescription)
+                ?? t('connectedServicesSettings.setupServicePurpose', { agents: formatAgentNames(usedBy) })
+            // A use no agent signs in for says what it is for in its declaration's words.
+            : resolveProjectedLocalizedText(selected.entry?.projectedDescription, localize)
                 || t('connectedServicesSettings.setupServicePurposeNoAgents');
     return { title, purpose };
 }

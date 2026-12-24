@@ -64,10 +64,13 @@ const features = createRootLayoutFeaturesResponse({ capabilities: { connectedSer
     credentialDelete: { revisionGuard: false },
     qualifiedAccounts: { protocolVersion: 4 },
 } } });
+const githubDeclaration = { pluginId: github.id, pluginVersion: github.version, packageName: '@happier-dev/plugins-scm-github',
+    displayName: 'GitHub', entriesById: {}, normalizedManifest: github };
 function installPurposeDeclarations() {
     return installBundledPluginUiDeclarationsForTests([
         { pluginId: gitlab.id, pluginVersion: gitlab.version, packageName: '@happier-dev/plugins-scm-gitlab',
             displayName: 'GitLab', entriesById: {}, normalizedManifest: gitlab },
+        githubDeclaration,
     ]);
 }
 
@@ -87,6 +90,8 @@ it('reveals purpose pickers with their settled heading and saved choices after d
     const pending = new Promise<typeof declaration>(resolve => { release = resolve; });
     onTestFinished(installBundledPluginUiDeclarationsForTests([
         { ...declaration, normalizedManifest: undefined, presentationManifest: gitlab, loadDeclaration: () => pending },
+        // The App keeps the first bundled inventory it loads for the rest of this file.
+        githubDeclaration,
     ]));
     const scope = await account.restore({ machines: [], currentAccount: true, features });
     replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
@@ -225,6 +230,54 @@ it.each([390, 1440])('changes an Account purpose through the plugin Host produce
     await expect(recovered.result).resolves.toEqual({ kind: 'selected', account: current.ref });
     expect(value.bindings).toEqual([{ purpose, target: { kind: 'account', account: current.ref } }]);
     expect(rpc.state.requests).toHaveLength(0);
+});
+
+it.each([gitlab, github])('shows the stored $id repository account and offers the way back only where the Machine has its own login', async manifest => {
+    onTestFinished(installPurposeDeclarations());
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const provider = manifest.contributes.scmHostingProviders.find(entry => entry.authService !== undefined)!;
+    const purpose = { consumer: { pluginId: manifest.id, localId: provider.id }, purpose: SCM_HOSTING_CONNECTED_ACCOUNT_PURPOSE_ID };
+    const service = qualifyPluginContributionReferenceV1(provider.authService!, manifest.id);
+    const descriptor = manifest.contributes.connectedAccountDescriptors.find(entry => entry.id === service.localId)!;
+    const connected = (accountId: string) => QualifiedConnectedAccountProfileV4Schema.parse({ ref: { service, accountId },
+        status: 'connected', authenticationModeId: descriptor.authentication.defaultModeId,
+        revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+        configurationReady: true, configurationRevision: null, displayName: accountId, scopes: [] });
+    const scope = await account.restore({ machines: [], currentAccount: true, features,
+        waivedActions: ['connectedServices.purposes.default.set'] });
+    const catalog = createConnectedPurposeCatalogHttpBoundary({ initialValue: { v: 1, bindings: [{ purpose,
+        target: { kind: 'account', account: { service, accountId: 'chosen' } } }] } });
+    account.home.answer(scope.serverId, catalog.path, { select: async (_input, request) => {
+        const response = await catalog.handle(request.url, request.init);
+        if (!response) throw new Error('Expected the Home purpose ledger');
+        return { status: response.status, body: await response.json() };
+    } });
+    replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+    const admission = await readPluginAccountAvailability(scope).ensureCurrentAccountExecution(manifest.id);
+    expect(admission.kind === 'available' ? 'available' : JSON.stringify(admission)).toBe('available');
+    storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [connected('first'), connected('chosen')] });
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => { await act(async () => root.unmount()); container.remove(); });
+    await act(async () => root.render(<ModalProvider><React.Fragment /></ModalProvider>));
+    await act(async () => root.render(<ModalProvider><InjectedAuthProvider credentials={null}>
+        <ModalProvider active><React.Fragment /></ModalProvider>
+    </InjectedAuthProvider></ModalProvider>));
+    let result!: ReturnType<typeof openPluginConnectedAccountSheet>;
+    await act(async () => { result = openPluginConnectedAccountSheet({ scope, request: { service, purpose }, serverId: scope.serverId }); });
+    const row = (id: string) => document.querySelector<HTMLElement>(`[data-testid="connect-sheet:saved:${id}"]`);
+    await waitForHomeGovernance(() => expect(row('chosen'), document.body.textContent ?? '').not.toBeNull());
+    if (!descriptor.authentication.native) {
+        expect(row('native-login')).toBeNull();
+        return;
+    }
+    await waitForHomeGovernance(() => expect(row('chosen')!.getAttribute('aria-checked')).toBe('true'));
+    expect(row('native-login')!.textContent).toContain('GitHub CLI sign-in on this machine');
+    await act(async () => { row('native-login')!.click(); });
+    await act(async () => { document.querySelector<HTMLElement>('[data-testid="connect-sheet:use"]')!.click(); });
+    await expect(result).resolves.toEqual({ kind: 'dismissed' });
+    expect(catalog.value.bindings).toEqual([]);
 });
 
 it.each([gitlab, github])('opens and saves $id repository access on the selected Machine', async manifest => {

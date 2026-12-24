@@ -37,6 +37,17 @@ export function resolveConnectedAccountPurposeSetupPlacement(request: ConnectedA
         : { kind: 'machine', request };
 }
 
+/** The provider's own login on a Machine (GitHub: GitHub CLI), used while no account is chosen for its repositories. */
+export function readScmHostingNativeLoginTool(purpose: QualifiedConnectedAccountPurposeV1,
+    selection: Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }> | Readonly<{ kind: 'unavailable' }> | null | undefined) {
+    if (selection?.kind !== 'available'
+        || readDeclaredConnectedAccountPurposeV1({ purpose, accountSelection: selection })?.consumerKind !== 'scmHostingProvider') return null;
+    const { scmHostingProviders, connectedAccountDescriptors, systemTools } = selection.manifest.contributes;
+    const authService = scmHostingProviders.find(provider => provider.id === purpose.consumer.localId)?.authService;
+    const native = connectedAccountDescriptors.find(descriptor => descriptor.id === authService)?.authentication.native;
+    return native ? systemTools.find(tool => tool.id === native.systemTool)?.title ?? null : null;
+}
+
 export type ConnectedAccountPurposeSetupHandoff = Readonly<{
     request: ConnectedAccountPurposeSetupRequest;
     lifetime: ServerAccountScopeLifetime;

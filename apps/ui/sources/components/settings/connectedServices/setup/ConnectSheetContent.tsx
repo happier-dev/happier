@@ -60,6 +60,8 @@ import { isConnectSheetNpmRegistryRequest } from './connectSheetOpening';
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
 type SheetMode = 'new' | 'saved';
+/** The saved list's choice for the provider's own login on the Machine; never an account id. */
+const NATIVE_LOGIN_CHOICE_ID = 'native-login';
 
 /** Add account | Your accounts under its "Account" label (lab saved-*), shown only when there is something saved to pick. */
 function SheetModeSwitch(
@@ -216,6 +218,8 @@ function ConnectAccountSheetLeaf(
           (entry) => entry.serviceKey === target.serviceKey,
         ) ?? null);
   const localizeOffer = useProjectedPluginLocalizedTextResolver();
+  const useKind = model.purposeSetup.declaration?.consumerKind;
+  const agentSignIn = useKind === undefined || useKind === 'agent';
   const { title, purpose } = presentConnectedServiceSetupHeading({
     localizePluginText: localizeOffer,
     selected: selectedEntry,
@@ -223,6 +227,7 @@ function ConnectAccountSheetLeaf(
     repair: target.kind === 'reconnect' ? target.repair : undefined,
     chrome: 'sheet',
     machineRequired: model.machineRequired,
+    agentSignIn,
   });
 
   // A purpose request (a configurator's account row) chooses from the same one list of saved accounts; the purpose
@@ -261,12 +266,16 @@ function ConnectAccountSheetLeaf(
           />
         ))
       : [];
+  const nativeTool = purposeRequest && purposeSetup.nativeLoginTool
+    ? localizeOffer(purposeRequest.purpose.consumer.pluginId, purposeSetup.nativeLoginTool) : null;
+  const storedChoice = purposeSetup.selected;
   // A repair names its account and runs its sign-in; linking offers the accounts already here first, adding only the form.
   const repair = target.kind === 'reconnect';
   const canPick =
     !repair &&
     (purposeRequest
-      ? model.savedAccounts.length + purposeChoosers.length > 0
+      // A choice whose account is gone can still be taken back.
+      ? model.savedAccounts.length + purposeChoosers.length > 0 || Boolean(nativeTool && storedChoice)
       : target.kind !== 'catalog' && model.offerSaved);
   const [chosenMode, setChosenMode] = React.useState<SheetMode | null>(null);
   const mode: SheetMode = canPick ? (chosenMode ?? model.initialMode) : 'new';
@@ -277,7 +286,13 @@ function ConnectAccountSheetLeaf(
   const [chosenAccountId, setChosenAccountId] = React.useState<string | null>(
     null,
   );
-  const selectedAccountId = chosenAccountId ?? model.preselected?.accountId ?? null;
+  // Where the provider's own login is the other choice, the list opens on what is stored, once that is read.
+  const openingChoiceId = !nativeTool || props.request.account ? model.preselected?.accountId ?? null
+    : purposeSetup.selectionDisabled ? null
+    : !storedChoice ? NATIVE_LOGIN_CHOICE_ID
+    : storedChoice.kind === 'account' ? storedChoice.account.accountId : null;
+  const selectedAccountId = chosenAccountId ?? openingChoiceId;
+  const nativeChosen = nativeTool !== null && selectedAccountId === NATIVE_LOGIN_CHOICE_ID;
 
   const serviceTitle =
     selectedEntry?.label ?? t('connectedServices.fallbackName');
@@ -334,21 +349,24 @@ function ConnectAccountSheetLeaf(
   const setTarget = model.setTarget;
   // The saved list's one primary names its result: use a connected account, or sign a signed-out one in again through
   // the existing reconnect target (owner-approved lab saved-*).
+  const clearChoice = purposeSetup.clear;
   const usePrimary = React.useCallback(() => {
+    if (nativeChosen) { void clearChoice(); return; }
     const picked = model.savedAccounts.find((profile) => profile.ref.accountId === chosenId);
     if (!picked) return;
     if (isConnectedAccountSignedOut(picked.status)) {
       setTarget({ kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(picked.ref.service), accountId: picked.ref.accountId });
     } else onSelectChosen(picked.ref);
-  }, [chosenId, model.savedAccounts, onSelectChosen, setTarget]);
+  }, [chosenId, nativeChosen, clearChoice, model.savedAccounts, onSelectChosen, setTarget]);
   const renderSavedPrimary = () => (
     <RoundButton
       testID={chosenSignedOut ? 'connect-sheet:reconnect' : 'connect-sheet:use'}
-      title={!chosenLabel ? t('connectedServicesSetup.accountSaved')
+      title={nativeChosen ? t('connectedServicesSetup.keyUse', { name: nativeTool })
+        : !chosenLabel ? t('connectedServicesSetup.accountSaved')
         : chosenSignedOut ? t('connectedServicesSetup.savedReconnect', { name: chosenLabel })
         : t('connectedServicesSetup.keyUse', { name: chosenLabel })}
       // A purpose's choice waits for its catalog, as the purpose chooser does.
-      disabled={chosenId === null || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
+      disabled={chosenId === null && !nativeChosen || Boolean(purposeRequest) && purposeSetup.selectionDisabled && !chosenSignedOut}
       onPress={usePrimary}
     />
   );
@@ -363,7 +381,7 @@ function ConnectAccountSheetLeaf(
       lead={<ConnectSheetTrustLine />} />
     // Between steps (a catalog, a sign-in still preparing) the sheet can still be left.
   ) : <ModalCardFooterActions lead={<ConnectSheetTrustLine />} cancel={sheetCancel} />;
-  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, purposeRequest, purposeSetup.selectionDisabled, theme]);
+  }, [savedMode, mode, flowFooter, model.close, usePrimary, chosenId, chosenSignedOut, chosenLabel, nativeChosen, nativeTool, purposeRequest, purposeSetup.selectionDisabled, theme]);
   const showingLoading = !model.unavailableReason && model.loading;
   useConnectSheetHeading(props, {
     title,
@@ -462,6 +480,8 @@ function ConnectAccountSheetLeaf(
             catalog={model.catalog}
             fallbackEntry={selectedEntry}
             serviceTitle={serviceTitle}
+            agentSignIn={agentSignIn}
+            nativeTool={nativeTool}
             value={selectedAccountId}
             onChange={setChosenAccountId}
             onReconnect={(account) => setTarget({ kind: 'reconnect', serviceKey: buildQualifiedPluginContributionKey(account.service), accountId: account.accountId })}
@@ -498,6 +518,10 @@ function ConnectSheetSavedChoices(props: Readonly<{
   catalog: ConnectSheetAccountModel['catalog'];
   fallbackEntry: ConnectSheetAccountModel['catalog'][number] | null;
   serviceTitle: string;
+  /** Whether an Agent signs in with the choice, so how many already do is worth saying. */
+  agentSignIn: boolean;
+  /** The provider's own login on the Machine (its tool's name), offered beside the accounts. */
+  nativeTool: string | null;
   value: string | null;
   onChange: (accountId: string) => void;
   onReconnect: (account: ConnectSheetAccountModel['savedAccounts'][number]['ref']) => void;
@@ -512,7 +536,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
       theme={pluginTheme}
       testIDPrefix="connect-sheet:saved"
       accessibilityLabel={t('connectedServicesSetup.accountSaved')}
-      options={props.accounts.map((profile) => {
+      options={[...props.accounts.map((profile) => {
         const name = props.names.get(profile.ref.accountId);
         const signedOut = isConnectedAccountSignedOut(profile.status);
         const entry = props.catalog.find((candidate) => candidate.service.pluginId === profile.ref.service.pluginId
@@ -521,7 +545,7 @@ function ConnectSheetSavedChoices(props: Readonly<{
         const usedBy = indexModel.sheets.find((sheet) => sheet.serviceKey === serviceKey)?.usedByByAccountId?.[profile.ref.accountId]?.usedBy;
         const mark = <ConnectedServiceMark legacyServiceId={entry?.legacyServiceId ?? null} service={entry?.service ?? profile.ref.service} size="inline" />;
         const description = describeConnectSheetSavedAccount({
-          signedOut, identityLabel: name?.identityLabel, usedByCount: usedBy?.length ?? 0,
+          signedOut, identityLabel: name?.identityLabel, usedByCount: props.agentSignIn ? usedBy?.length ?? 0 : 0,
         });
         return {
           id: profile.ref.accountId,
@@ -533,7 +557,12 @@ function ConnectSheetSavedChoices(props: Readonly<{
           ...(profile.scopeSelection && profile.scopeSelection.scopes.length > 1
             ? { detail: <ConnectSheetSavedTeam account={profile.ref} selection={profile.scopeSelection} mark={mark} onReconnect={() => props.onReconnect(profile.ref)} /> } : {}),
         };
-      })}
+      }), ...(props.nativeTool ? [{
+        id: NATIVE_LOGIN_CHOICE_ID,
+        title: t('connectedServicesSetup.nativeSignIn', { tool: props.nativeTool }),
+        description: t('connectedServicesSetup.nativeSignInHint'),
+        leading: <Icon name="terminal" size={16} color={theme.colors.text.secondary} />,
+      }] : [])]}
       value={props.value}
       onChange={props.onChange}
     />

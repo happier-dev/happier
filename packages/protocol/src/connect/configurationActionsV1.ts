@@ -122,7 +122,8 @@ export const CONNECTED_SERVICE_CONFIGURATION_ACTION_INPUT_SCHEMAS_V1 = {
   })),
   'connectedServices.purposes.default.set': z.strictObject({
     machineId: z.optional(z.string().check(z.trim(), z.minLength(1))), purpose: QualifiedConnectedAccountPurposeV1Schema,
-    target: QualifiedConnectedAccountPurposeBindingTargetV1Schema,
+    /** `null` takes the stored choice back: the purpose is unselected again. */
+    target: z.nullable(QualifiedConnectedAccountPurposeBindingTargetV1Schema),
   }),
   'connectedServices.pools.get': z.strictObject({ group: QualifiedConnectedAccountGroupRefSchema }),
   'connectedServices.pools.create': lazyZodSchema(() => z.extend(QualifiedConnectedAccountGroupCreateV4Schema, { group: z.omit(QualifiedConnectedAccountGroupCreateV4Schema.shape.group, { state: true }) })),

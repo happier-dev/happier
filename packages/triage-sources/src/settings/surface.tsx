@@ -132,6 +132,8 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
    * section, so the two purposes stay visibly distinct.
    */
   repositoryHostingSignIn?: PurposeSelection;
+  /** What that sign-in is used for, when the source serves more with it than its checkouts. */
+  repositoryHostingDescription?: Readonly<{ key: string; fallback: string }>;
   /** The source's display name, exactly as its own descriptor spells it. */
   sourceDisplayName: string;
   /** Sources with a fixed initial scope can build a draft from the host's saved account profile. */
@@ -185,7 +187,7 @@ function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfiguratio
 export function createTriageSourceSettingsSurface(
   identity: TriageSourceSettingsSurfaceIdentityV1,
 ): RenderSurface {
-  const { sourceDisplayName, createSavedAccountDraft, repositoryHostingSignIn } = identity;
+  const { sourceDisplayName, createSavedAccountDraft, repositoryHostingSignIn, repositoryHostingDescription } = identity;
   const scopeSelection = identity.scopeSelection;
   const DraftEditor = scopeSelection === undefined ? identity.DraftEditor
     : (props: TriageSourceSettingsDraftEditorPropsV1) => <TriageSourceScopeSelectionEditor {...props}
@@ -648,7 +650,7 @@ export function createTriageSourceSettingsSurface(
             <ItemGroup title={text('plugins.triage.sourceSettings.repositoryAccess.title', 'Repository access')}>
               <Item
                 title={text('plugins.triage.sourceSettings.repositoryAccess.account', '{source} account for your checkouts', { source: sourceDisplayName })}
-                subtitle={text(
+                subtitle={repositoryHostingDescription ? text(repositoryHostingDescription.key, repositoryHostingDescription.fallback) : text(
                   'plugins.triage.sourceSettings.repositoryAccess.description',
                   'Happier signs in with it to recognize, clone and push your repositories. It can differ from the accounts above.',
                 )}

@@ -6420,6 +6420,8 @@ const connectedServicesSetupTranslations = { ca: {
         importFrom: 'Importa des de',
         savedConnected: 'Connectat',
         savedSignInAgain: 'Torna a iniciar la sessió per fer-lo servir',
+        nativeSignIn: ({ tool }) => `Inici de sessió de ${tool} en aquest equip`,
+        nativeSignInHint: 'S’utilitza quan no hi ha cap compte triat',
         savedReconnect: ({ name }: { name: string }) => `Torna a connectar ${name}`,
         accountNew: 'Afegeix un compte',
         accountSaved: 'Els teus comptes',

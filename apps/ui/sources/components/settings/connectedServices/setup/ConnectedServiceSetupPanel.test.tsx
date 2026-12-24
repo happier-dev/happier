@@ -85,6 +85,15 @@ describe('presentConnectedServiceSetupHeading', () => {
             .toBe('Run coding sessions on Hetzner Cloud servers.');
     });
 
+    it('says what the account is for, not its agents, when something other than an agent signs in with it', () => {
+        const github: ConnectedServiceSetupCatalogEntry = { ...tool, usedBy: ['Pi'], usedByAgentIds: ['pi'],
+            entry: { ...tool.entry, projectedDescription: 'GitHub account used for repositories.' } as ConnectedServiceSetupCatalogEntry['entry'] };
+        const heading = (agentSignIn?: false) => presentConnectedServiceSetupHeading({ selected: github, targetKind: 'service', chrome: 'sheet',
+            machineRequired: false, agentSignIn }).purpose;
+        expect(heading()).toContain('Pi');
+        expect(heading(false)).toBe('GitHub account used for repositories.');
+    });
+
     // JOURNEYS-A-ACCEPT-3-1204 R6: a sheet names the service by its brand ("Connect Vercel"), as its siblings do.
     it('titles a sheet with the service brand when the service declares one', () => {
         const vercel: ConnectedServiceSetupCatalogEntry = { ...tool, serviceKey: 'happier.machine.vercel/vercel-account',

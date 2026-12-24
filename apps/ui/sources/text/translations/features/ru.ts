@@ -6454,6 +6454,8 @@ const connectedServicesSetupTranslations = { ru: {
         importFrom: 'Импортировать с',
         savedConnected: 'Подключено',
         savedSignInAgain: 'Войдите снова, чтобы использовать',
+        nativeSignIn: ({ tool }) => `Вход ${tool} на этом компьютере`,
+        nativeSignInHint: 'Используется, когда аккаунт не выбран',
         savedReconnect: ({ name }: { name: string }) => `Переподключить ${name}`,
         accountNew: 'Добавить аккаунт',
         accountSaved: 'Ваши аккаунты',

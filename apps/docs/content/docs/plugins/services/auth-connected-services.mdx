@@ -316,7 +316,7 @@ or on the exact invoking Machine when one is supplied,
 offers compatible accounts and pools, and saves the choice through the existing
 approval-controlled `connectedServices.purposes.default.set` Action. Agents use
 that Action directly with the qualified `purpose` and an account or group
-`target`. Omit `machineId` for Account-origin configuration, which works without
+`target`; a `null` target takes the choice back. Omit `machineId` for Account-origin configuration, which works without
 an online Machine; supply it for Machine-origin configuration, which requires
 that exact Machine and never falls back to the Account declaration. Creating a
 connection alone does not select a purpose.

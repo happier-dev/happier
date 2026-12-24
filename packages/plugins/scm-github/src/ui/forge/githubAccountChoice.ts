@@ -10,7 +10,10 @@ const REPOSITORY_ACCOUNT_PURPOSE = resolveScmHostingConnectedAccountPurposeV1(
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
 ).purpose;
 
-/** The one account a person chooses for GitHub repositories, the same choice as Repository access in PRs & Issues. */
+/**
+ * The one account a person chooses for GitHub repositories, the same choice as Repository access in PRs & Issues.
+ * The page reads again whenever the sheet closes: going back to the computer's GitHub CLI login names no account.
+ */
 export function useGithubAccountChoiceV1(): ForgeCiAccountChoiceV1 {
   const host = usePluginHostApi();
   const t = usePluginTranslation();
@@ -18,8 +21,8 @@ export function useGithubAccountChoiceV1(): ForgeCiAccountChoiceV1 {
     label: t('plugins.triage.sourceSettings.hostingSignIn', 'Choose account'),
     choose: async () => {
       try {
-        const result = await host.openConnectedAccounts({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, purpose: REPOSITORY_ACCOUNT_PURPOSE });
-        return result?.kind === 'connected' || result?.kind === 'selected';
+        await host.openConnectedAccounts({ service: GITHUB_CONNECTED_ACCOUNT_SERVICE, purpose: REPOSITORY_ACCOUNT_PURPOSE });
+        return true;
       } catch {
         return false;
       }

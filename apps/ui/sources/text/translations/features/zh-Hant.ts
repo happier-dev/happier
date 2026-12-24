@@ -6340,6 +6340,8 @@ const connectedServicesSetupTranslations = { 'zh-Hant': {
         importFrom: '匯入自',
         savedConnected: '已連接',
         savedSignInAgain: '重新登入後即可使用',
+        nativeSignIn: ({ tool }) => `這台電腦上的 ${tool} 登入`,
+        nativeSignInHint: '未選擇帳戶時使用',
         savedReconnect: ({ name }: { name: string }) => `重新連接 ${name}`,
         accountNew: '新增帳戶',
         accountSaved: '你的帳戶',

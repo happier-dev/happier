@@ -6315,6 +6315,8 @@ const connectedServicesSetupTranslations = { es: {
         importFrom: 'Importar desde',
         savedConnected: 'Conectada',
         savedSignInAgain: 'Vuelve a iniciar sesión para usarla',
+        nativeSignIn: ({ tool }) => `Inicio de sesión de ${tool} en este equipo`,
+        nativeSignInHint: 'Se usa cuando no hay ninguna cuenta elegida',
         savedReconnect: ({ name }: { name: string }) => `Reconectar ${name}`,
         accountNew: 'Añadir cuenta',
         accountSaved: 'Tus cuentas',

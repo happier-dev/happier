@@ -1,7 +1,7 @@
 import { removeAgentConnectedAccountDefaultsForDeletedTarget, resolveAgentConnectedAccountPurposeDefaults, writeAgentConnectedServiceDefault, writeConnectedAccountPurposeDefault } from '../account/settings/connectedServicesSettings.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { readBuiltInLegacyConnectedServiceIdForQualifiedService } from './connectedServiceBindings.js';
-import type { QualifiedConnectedAccountPurposeBindingsV1 } from './connectedAccountPurposeBindings.js';
+import type { QualifiedConnectedAccountPurposeBindingsV1, QualifiedConnectedAccountPurposeBindingTargetV1 } from './connectedAccountPurposeBindings.js';
 import { writeAgentDefaultChoice, type AgentDefaultChoiceAgent } from './agentDefaultChoices.js';
 import { sameQualifiedConnectedAccountRef, QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
 import type { ConnectedMetadataCleanupV1 } from './connectedMetadataCatalogV1.js';
@@ -97,7 +97,8 @@ export type ConnectedServiceConfigurationActionHostV1 = Readonly<{
   mutatePurposeBindings(mutate: ConnectedAccountPurposeMutationIntentV1): Promise<void>;
   resolveAgent(agentId: string, machineId?: string): Promise<AgentDefaultChoiceAgent | null>;
   /** The installed consumer projection admits the exact target and retains its currentness. */
-  admitPurposeTarget?(input: ReturnType<(typeof inputs)['connectedServices.purposes.default.set']['parse']>): Promise<(() => void) | null>;
+  admitPurposeTarget?(input: ReturnType<(typeof inputs)['connectedServices.purposes.default.set']['parse']>
+    & Readonly<{ target: QualifiedConnectedAccountPurposeBindingTargetV1 }>): Promise<(() => void) | null>;
   resetQuota(input: QuotaResetInput): Promise<unknown>;
   /** Open B only through the captured Account's canonical reader. */
   readQuota?(input: ConnectedServiceQuotaGetInputV1): Promise<unknown>;
@@ -736,15 +737,20 @@ export async function executeConnectedServiceConfigurationActionV1(
     }
     case 'connectedServices.purposes.default.set': {
       const args = inputs[actionId].parse(input);
-      if (!host.admitPurposeTarget) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-      const assertDeclared = await host.admitPurposeTarget(args);
-      host.assertCurrent();
-      if (!assertDeclared) return { ok: false, errorCode: 'connected_account_purpose_unavailable', error: 'connected_account_purpose_unavailable' };
-      assertDeclared();
+      const { target } = args;
+      let assertDeclared: (() => void) | null = null;
+      // Only a choice has a target to admit; taking one back also works once its plugin or account is gone.
+      if (target) {
+        if (!host.admitPurposeTarget) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        assertDeclared = await host.admitPurposeTarget({ ...args, target });
+        host.assertCurrent();
+        if (!assertDeclared) return { ok: false, errorCode: 'connected_account_purpose_unavailable', error: 'connected_account_purpose_unavailable' };
+        assertDeclared();
+      }
       await host.mutatePurposeBindings(purposeBindings => {
-        host.assertCurrent(); assertDeclared();
+        host.assertCurrent(); assertDeclared?.();
         const { connectedAccountPurposeBindingsV1 } = writeConnectedAccountPurposeDefault({
-          purposeBindings, purpose: args.purpose, target: args.target,
+          purposeBindings, purpose: args.purpose, target,
         });
         return { purposeBindings: connectedAccountPurposeBindingsV1 };
       });

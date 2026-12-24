@@ -1038,7 +1038,7 @@ function createGithubPlugin(): GithubPlugin {
       declaration: {
         title: { key: 'plugins.scmGithub.text.githubAccount', fallback: 'GitHub account' },
         ui: { iconResourceId: 'service-mark', shortName: 'GitHub' },
-        description: { key: 'plugins.scmGithub.text.githubAccountUsedForRepositoryAndPull', fallback: 'GitHub account used for repository and pull-request operations.' },
+        description: { key: 'plugins.scmGithub.text.githubAccountUsedForRepositoryAndPull', fallback: 'GitHub account used for repositories, pull requests, Actions and Releases.' },
         authentication: {
           native: { systemTool: 'gh' },
           account: { artifactId: 'github-account-runtime', exportName: 'activate' },

@@ -421,6 +421,24 @@ describe('connected-service configuration Action owner', () => {
             target: { kind: 'account', account } }, context)).toMatchObject({ ok: false });
         expect(catalog.value.bindings).toEqual([{ purpose, target: { kind: 'account', account } }]);
     });
+    it('takes one stored purpose choice back without its account or its declaration, and leaves every other choice', async () => {
+        const catalog = purposeCatalogBoundary();
+        const hosting = { consumer: { pluginId: 'example.forge', localId: 'forge' }, purpose: 'authentication' };
+        const oneAction = { consumer: { pluginId: 'example.forge', localId: 'list-runs' }, purpose: 'scm-hosting-account' };
+        const target = { kind: 'account' as const, account: { service, accountId: 'work' } };
+        let declared = true;
+        const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
+            mutatePurposeBindings: catalog.mutatePurposeBindings, async resolveAgent() { return null; }, async resetQuota() {},
+            async admitPurposeTarget() { return declared ? () => {} : null; } };
+        const executor = createActionExecutor({ connectedServiceAction: ({ actionId, input }) =>
+            executeConnectedServiceConfigurationActionV1(host, actionId, input) } as unknown as ActionExecutorDeps);
+        const id = ActionIdSchema.parse('connectedServices.purposes.default.set');
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account' };
+        for (const purpose of [hosting, oneAction]) expect(await executor.execute(id, { purpose, target }, context)).toMatchObject({ ok: true });
+        declared = false;
+        expect(await executor.execute(id, { purpose: hosting, target: null }, context)).toEqual({ ok: true, result: { applied: true } });
+        expect(catalog.value.bindings).toEqual([{ purpose: oneAction, target }]);
+    });
     it('does not overwrite an intervening Agent default when accepting a new-account suggestion', async () => {
         const catalog = purposeCatalogBoundary();
         const host: ConnectedServiceConfigurationActionHostV1 = { assertCurrent() {}, async request() { throw new Error('unexpected_http'); },
