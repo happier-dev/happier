@@ -1,6 +1,9 @@
 import * as React from 'react';
 import { View, type ViewStyle } from 'react-native';
 
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { useLayoutMaxWidthStyle } from '@/components/ui/layout/layout';
 import { resolvePopoverSelectionListHeightBehavior } from '@/components/ui/selectionList/resolvePopoverSelectionListHeightBehavior';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
@@ -88,6 +91,15 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
             .map((path, index) => ({ path, lastUsedAt: index }));
     }, [favoriteKeys, props.machineHomeDir, props.recentPaths]);
 
+    const machineServerId = props.machineBrowse?.serverId;
+    const projectRows = useProjectAccountRows();
+    // The Projects the person added on this Machine: a new one has no Session yet, so it isn't a recent folder.
+    const projects = React.useMemo(() => !machineId || !projectRows ? [] : projectProjectListV1({
+        serverId: machineServerId ?? projectRows.scope.serverId, machineId, listing: 'listed',
+        workspaceRefs: projectRows.workspaceRefs, organizations: projectRows.organizations,
+        normalizeServerId: resolveServerProfileScopeIdForIdentifier,
+    }).items.map(({ rootPath, label }) => ({ path: rootPath, ...(label ? { label } : {}) })), [machineId, machineServerId, projectRows]);
+
     const handleToggleFavorite = React.useCallback((path: string) => {
         const next = toggleHomeAwareDirectoryFavorite(
             visibleFavoriteDirectories,
@@ -106,6 +118,7 @@ export function NewSessionPathSelectionContent(props: NewSessionPathSelectionCon
                 machineHomeDir={props.machineHomeDir}
                 favorites={visibleFavoriteDirectories.map((path) => ({ path }))}
                 recents={recentEntries}
+                projects={projects}
                 machineId={machineId}
                 serverId={props.machineBrowse?.serverId ?? null}
                 machinePlatform={machineMetadataPlatformToTarget(props.machinePlatform)}

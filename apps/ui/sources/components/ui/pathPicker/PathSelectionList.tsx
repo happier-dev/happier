@@ -57,6 +57,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 export type PathSelectionListFavorite = Readonly<{ path: string; label?: string }>;
 
+const NO_PROJECTS: ReadonlyArray<PathSelectionListFavorite> = [];
 const NO_FOLDER_OPTION_ID = 'no-folder';
 const ROOT_TEST_ID = 'path-selection-list';
 export type PathSelectionListRecent = Readonly<{ path: string; lastUsedAt: number }>;
@@ -96,6 +97,8 @@ export type PathSelectionListProps = Readonly<{
     autoFocusInput?: boolean;
     favorites: ReadonlyArray<PathSelectionListFavorite>;
     recents: ReadonlyArray<PathSelectionListRecent>;
+    /** Saved Projects on this Machine; one that is already a favorite or recent row is not repeated. */
+    projects?: ReadonlyArray<PathSelectionListFavorite>;
     machineHomeDir: string;
     /** Initial tree-browser folder for an empty draft; home still owns tilde expansion. */
     browseStartPath?: string;
@@ -187,7 +190,8 @@ function PathDrillDownButton(props: Readonly<{
     );
 }
 
-function buildFavoriteOptions(
+function buildSavedPathOptions(
+    kind: 'favorite' | 'project',
     favorites: ReadonlyArray<PathSelectionListFavorite>,
     machineHomeDir: string,
     onCommit: (path: string) => void,
@@ -198,7 +202,7 @@ function buildFavoriteOptions(
         .filter((entry) => entry && typeof entry.path === 'string' && entry.path.trim().length > 0)
         .map((entry) => {
             const absolutePath = resolveAbsolutePath(entry.path, machineHomeDir);
-            const optionId = `favorite:${absolutePath}`;
+            const optionId = `${kind}:${absolutePath}`;
             const accessoryTestIdPrefix = `${rootTestId}:path-root:option:${optionId}`;
             return {
                 id: optionId,
@@ -243,6 +247,7 @@ function resolveSavedPathOptionId(params: Readonly<{
     path: string;
     favorites: ReadonlyArray<PathSelectionListFavorite>;
     recents: ReadonlyArray<PathSelectionListRecent>;
+    projects: ReadonlyArray<PathSelectionListFavorite>;
     machineHomeDir: string;
 }>): string | null {
     const trimmedPath = params.path.trim();
@@ -259,6 +264,12 @@ function resolveSavedPathOptionId(params: Readonly<{
     );
     if (recentMatch) {
         return `recent:${resolveAbsolutePath(recentMatch.path, params.machineHomeDir)}`;
+    }
+    const projectMatch = params.projects.find((entry) =>
+        resolveDirectoryFavoriteComparisonKey(entry.path, params.machineHomeDir) === selectedKey,
+    );
+    if (projectMatch) {
+        return `project:${resolveAbsolutePath(projectMatch.path, params.machineHomeDir)}`;
     }
     return null;
 }
@@ -278,6 +289,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         initialSuggestionMode = 'browse',
         favorites,
         recents,
+        projects = NO_PROJECTS,
         machineHomeDir,
         browseStartPath,
         machineId,
@@ -433,6 +445,11 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             return true;
         });
     }, [machineHomeDir, recents, visibleFavoriteKeys]);
+    const visibleProjects = React.useMemo(() => {
+        const shownKeys = new Set([...visibleFavoriteKeys,
+            ...visibleRecents.map((entry) => resolveDirectoryFavoriteComparisonKey(entry.path, machineHomeDir))]);
+        return projects.filter((entry) => !shownKeys.has(resolveDirectoryFavoriteComparisonKey(entry.path, machineHomeDir)));
+    }, [machineHomeDir, projects, visibleFavoriteKeys, visibleRecents]);
     const selectedSavedPathOptionId = React.useMemo(() => {
         if (hasUserEditedInput) return null;
         if (noFolderSelected) return NO_FOLDER_OPTION_ID;
@@ -440,9 +457,10 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
             path: initialValue,
             favorites: visibleFavorites,
             recents: visibleRecents,
+            projects: visibleProjects,
             machineHomeDir,
         });
-    }, [hasUserEditedInput, initialValue, machineHomeDir, noFolderSelected, visibleFavorites, visibleRecents]);
+    }, [hasUserEditedInput, initialValue, machineHomeDir, noFolderSelected, visibleFavorites, visibleProjects, visibleRecents]);
 
     // Path-domain input behavior bound to the machine's platform (NEVER the
     // local browser's platform). When `machinePlatform === 'auto'`, the
@@ -659,7 +677,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 kind: 'static',
                 id: 'favorites',
                 title: t('newSession.pathPicker.favoritesTitle'),
-                options: buildFavoriteOptions(visibleFavorites, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
+                options: buildSavedPathOptions('favorite', visibleFavorites, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
                 // RUX-9.2: favorites carry path subtitles too — disable
                 // subtitle-tier ranking for the same reason.
                 disableSubtitleRanking: true,
@@ -670,6 +688,13 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
                 title: t('newSession.pathPicker.recentTitle'),
                 options: buildRecentOptions(visibleRecents, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
                 // RUX-9.2: same — recent rows have path subtitles.
+                disableSubtitleRanking: true,
+            },
+            {
+                kind: 'static',
+                id: 'projects',
+                title: t('tabs.projects'),
+                options: buildSavedPathOptions('project', visibleProjects, machineHomeDir, onCommit, renderFavoriteAccessoryStatic, ROOT_TEST_ID),
                 disableSubtitleRanking: true,
             },
         ];
@@ -703,6 +728,7 @@ export function PathSelectionList(props: PathSelectionListProps): React.ReactEle
         machinePlatform,
         onCommit,
         visibleFavorites,
+        visibleProjects,
         visibleRecents,
         renderFavoriteAccessoryStatic,
         projectDirectoryOptions,

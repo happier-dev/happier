@@ -383,6 +383,40 @@ describe('PathSelectionList', () => {
         act(() => screen.tree.unmount());
     });
 
+    it('offers the Projects saved on this computer to somebody who has not started a Session in them', async () => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { NewSessionPathSelectionContent } = await import('./NewSessionPathSelectionContent');
+        const scope = { serverId: 'home', accountId: 'account' };
+        const previous = storage.getState();
+        const checkout = (id: string, machineId: string, rootPath: string) => ({ id, serverId: scope.serverId, machineId, rootPath,
+            createdAtMs: 1, lastOpenedAtMs: 1 });
+        storage.setState({ profileScope: scope, projectAccountRows: { scope, status: 'ready', coverage: 'complete', workspaceRefs: [
+            checkout('shop', 'm-1', '/Users/leeroy/work/shop'), checkout('starred', 'm-1', '/Users/leeroy/starred'),
+            checkout('used', 'm-1', '/Users/leeroy/used'), checkout('elsewhere', 'm-2', '/Users/leeroy/elsewhere'),
+        ], relationships: [], organizations: [], revisionsByPhysicalKey: {} } });
+        const onChangeSelectedPath = vi.fn();
+        const screen = await renderScreen(
+            <NewSessionPathSelectionContent
+                machineHomeDir="/Users/leeroy" selectedPath="~" initialSuggestionMode="history"
+                onChangeSelectedPath={onChangeSelectedPath}
+                recentPaths={['/Users/leeroy/used']} favoriteDirectories={['~/starred']} onChangeFavoriteDirectories={() => {}}
+                usePickerSearch={false} searchQuery="" onChangeSearchQuery={() => {}}
+                machineBrowse={{ enabled: true, machineId: 'm-1', serverId: scope.serverId }}
+            />,
+        );
+        try {
+            const option = (name: string) => `path-selection-list:path-root:option:project:/Users/leeroy/${name}`;
+            expect(screen.findByTestId(option('starred'))).toBeNull();
+            expect(screen.findByTestId(option('used'))).toBeNull();
+            expect(screen.findByTestId(option('elsewhere'))).toBeNull();
+            await screen.pressByTestIdAsync(option('work/shop'));
+            expect(onChangeSelectedPath).toHaveBeenCalledWith('/Users/leeroy/work/shop');
+        } finally {
+            await screen.unmount();
+            storage.setState({ profileScope: previous.profileScope, projectAccountRows: previous.projectAccountRows });
+        }
+    });
+
     it('uses maxHeight as a cap without forcing the popover to its maximum height', async () => {
         const { PathSelectionList } = await import('./PathSelectionList');
 
