@@ -778,7 +778,15 @@ function RunDetailBody(
     run !== null &&
     run.state.phase !== 'completed' &&
     run.state.phase !== 'unknown';
-  const [tab, setTab] = useState<'summary' | 'jobs'>('summary');
+  // The Summary leads with what failed or waits for the person. Any other run opens on its Jobs, where there is
+  // something to read. Decided once per run, so a run that ends while it is open doesn't change the tab.
+  const [shown, setShown] = useState<Readonly<{ runId: string; tab: 'summary' | 'jobs' }> | null>(null);
+  if (run !== null && shown?.runId !== run.ref.runId) {
+    const kind = presentForgeCiStatusV1(run.state).kind;
+    setShown({ runId: run.ref.runId, tab: kind === 'failed' || kind === 'waiting' ? 'summary' : 'jobs' });
+  }
+  const tab = shown?.tab ?? 'summary';
+  const setTab = (next: 'summary' | 'jobs') => setShown((current) => current && { ...current, tab: next });
   // When the forge accepted a normal Cancel: the run may keep going while a long step finishes (lab a4 cancelling).
   const [cancelAcceptedAt, setCancelAcceptedAt] = useState<number | null>(null);
   // Every run control reports through the existing notice in RunControls.

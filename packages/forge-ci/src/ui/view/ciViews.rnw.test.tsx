@@ -43,6 +43,12 @@ afterEach(async () => {
   });
 });
 
+const PASSED = {
+  phase: 'completed',
+  outcome: 'success',
+  nativeLabel: 'success',
+  outcomeBucket: 'passed',
+} as const;
 const RUNNING = {
   phase: 'running',
   outcome: null,
@@ -326,6 +332,16 @@ describe('ForgeCiRunDetailView', () => {
       expect(paneTabs).toHaveLength(2);
       expect(paneTabs[0]?.name).toBe('Summary');
       expect(paneTabs[1]?.name).toMatch(/^Jobs\b/u);
+    } finally { b.reads.retire(); }
+  });
+
+  it.each(['page', 'pane'] as const)('opens a passed run in a %s on its Jobs, because its Summary has nothing to read', async presentation => {
+    const b = boundary({ run: { state: PASSED }, job: { state: PASSED } });
+    try {
+      const fixture = await mount(<ForgeCiRunDetailView ci={b.ci} selection={b.job.ref.selection}
+        presentation={presentation} {...(presentation === 'page' ? { pageKind: { pluginId: 'fixture.forge', localId: 'ci-run' } } : {})}
+        onOpenJob={() => undefined} />);
+      await expect(fixture.getByText(b.job.name)).resolves.toBeDefined();
     } finally { b.reads.retire(); }
   });
 
