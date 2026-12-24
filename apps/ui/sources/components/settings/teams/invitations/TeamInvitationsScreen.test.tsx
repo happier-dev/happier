@@ -73,7 +73,7 @@ installSettingsViewCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ getPreferredLanguage: () => languageMock.current });
+        return { ...createTextModuleMock(), usePreferredLanguage: () => languageMock.current };
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');

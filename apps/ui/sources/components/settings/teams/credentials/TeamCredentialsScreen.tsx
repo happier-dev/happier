@@ -12,7 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
@@ -118,6 +118,7 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
 }>) {
     const { context } = props;
     const router = useRouter();
+    const language = usePreferredLanguage();
     const [search, setSearch] = React.useState('');
     const [filter, setFilter] = React.useState<TeamCredentialResourceListFilterV1>('all');
     const { featureEnabled, projection, hasRows, rows, displayNames, recipientPending, error, settled, retry } = useTeamCredentialsProjection(context, search.trim() || undefined, filter);
@@ -241,7 +242,7 @@ const CredentialsPage = React.memo(function CredentialsPage(props: Readonly<{
             address={context.address}
             resource={resource}
             displayName={displayNames[resource.id] ?? null}
-            language={getPreferredLanguage()}
+            language={language}
             sharedState={groupState}
             share={shares.stateFor(resource)}
         />

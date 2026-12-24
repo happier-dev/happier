@@ -20,7 +20,7 @@ import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { DestinationBodyLoading } from '@/components/appShell/workspace/DestinationBodyLoading';
 import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
 import { useTeamMembersRoster, type TeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
@@ -110,7 +110,7 @@ export const TeamMembersView = React.memo(function TeamMembersView(props: Readon
         teamName: context.team.name, canMutate: context.canMutate && !context.approvalPending,
         rows: roster.rows, reload: roster.reload });
     const readFailureAction = useTeamReadFailureAction(context.address);
-    const language = getPreferredLanguage();
+    const language = usePreferredLanguage();
     const addressServerId = context.address.serverId;
     const teamId = context.address.teamId;
     const openMember = React.useCallback((membershipId: string) => {

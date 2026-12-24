@@ -26,7 +26,7 @@ import {
     revokeTeamInvitation,
 } from '@/sync/ops/teams/teamInvitationOperations';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
-import { getPreferredLanguage, t } from '@/text';
+import { t, usePreferredLanguage } from '@/text';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection } from '../TeamSection';
@@ -374,7 +374,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
         }
     }, [context.scope, context.address, context.requestApproval, invitations.reload, publishNotice, settleReissue, settleRevoke]);
 
-    const language = getPreferredLanguage();
+    const language = usePreferredLanguage();
     const firstSegmentKey = invitationSegments[0]?.key ?? null;
 
     return (
