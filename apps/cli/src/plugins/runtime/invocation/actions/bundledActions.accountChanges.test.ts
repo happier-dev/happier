@@ -102,8 +102,12 @@ describe('what our own plugins answer for another person in the Session', () => 
     'deployment-neon': 'projects-list-read provision-options-read', 'deployment-supabase': 'projects-list provision-options',
     'deployment-railway': 'postgresql-list postgresql-options mysql-list mysql-options',
     'machine-boat': 'options', 'machine-fly': 'options',
-    // What the owner pinned, saved and set up. Lists and searches of entries decide by their repository instead.
-    triage: 'marks/list-pinned-v1 views/read-v1 sources/read-configured-v1',
+    // What the owner pinned, saved and set up, and the entries of every source they connected.
+    triage: 'marks/list-pinned-v1 views/read-v1 sources/read-configured-v1 entries/list-v1 entries/search-v1 tasks/list-v1',
+    // The names of the workspaces, teams and projects behind those sources.
+    linear: 'linear/list-instances linear/list-scope-units linear/list-creation-places',
+    jira: 'triage/list-instances triage/list-projects jira/list-creation-places',
+    sentry: 'sentry/list-instances sentry/list-projects', posthog: 'posthog/list-instances posthog/list-scope-units',
   }))('%s says these answer with what the Account keeps outside the Session', (plugin, ids) => {
     expect(ids.split(' ').filter(id => actions.get(`${plugin} ${id}`)?.readsAccountContent !== true)).toEqual([]);
   });

@@ -111,7 +111,7 @@ export function isUnapprovedWorkForAnotherPersonV1(context: RequesterContext | u
 export function readAccountChangeRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {
     ok: false as const, errorCode: 'permission_denied',
-    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
+    error: 'This reaches something that belongs to the Session owner\u2019s Account, such as their other Sessions, settings, sign-ins, lists from services they connected, sharing, Teams or Machines, so it runs only when the Session owner asks for it. Ask the Session owner to send this request. An ordinary message in the Session is enough.',
   } : null;
 }
 

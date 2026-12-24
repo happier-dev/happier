@@ -34,14 +34,14 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         }),
     },
     [LINEAR_ACTIONS.listCreationPlaces]: {
-        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.linear.text.listLinearTaskCreationPlaces', fallback: 'List Linear task creation places' }, placementBindings: [],
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true, title: { key: 'plugins.linear.text.listLinearTaskCreationPlaces', fallback: 'List Linear task creation places' }, placementBindings: [],
         surfaces: sources.operations.listCreationPlaces.declaration.surfaces, dangerLevel: 'safe',
         inputSchema: TriageSourceConnectedAccountInputsV1.listCreationPlaces.jsonSchema,
         resultSchema: sources.operations.listCreationPlaces.declaration.resultSchema.jsonSchema,
         hostAccess: hostAccess, connectedAccountPurposeBindings: bindings, run: listLinearCreationPlaces,
     },
     [LINEAR_ACTIONS.listInstances]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.linear.text.discoverLinearWorkspaces', fallback: 'Discover Linear workspaces' }, description: 'List the workspace for each connected Linear account.', placementBindings: [],
         surfaces: sources.operations.listInstances.declaration.surfaces, dangerLevel: 'safe',
         inputSchema: TriageSourceConnectedAccountInputsV1.listInstances.jsonSchema,
@@ -49,7 +49,7 @@ export const LINEAR_ACCOUNT_ACTIONS = {
         hostAccess, run: listLinearInstances,
     },
     [LINEAR_ACTIONS.listScopeUnits]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.linear.text.listLinearTeams', fallback: 'List Linear teams' }, description: 'Search teams in this Linear workspace.', placementBindings: [],
         surfaces: sources.operations.listScopeUnits.declaration.surfaces, dangerLevel: 'safe',
         inputSchema: TriageSourceConnectedAccountInputsV1.listScopeUnits.jsonSchema,

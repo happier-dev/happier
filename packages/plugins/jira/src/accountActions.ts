@@ -35,7 +35,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         }),
     },
     [JIRA_ACTIONS.listCreationPlaces]: {
-        execution: ACCOUNT_EXECUTION, title: { key: 'plugins.jira.text.listJiraTaskCreationPlaces', fallback: 'List Jira task creation places' }, placementBindings: [],
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true, title: { key: 'plugins.jira.text.listJiraTaskCreationPlaces', fallback: 'List Jira task creation places' }, placementBindings: [],
         surfaces: sources.operations.listCreationPlaces.declaration.surfaces, dangerLevel: 'safe',
         inputSchema: TriageSourceConnectedAccountInputsV1.listCreationPlaces.jsonSchema,
         resultSchema: sources.operations.listCreationPlaces.declaration.resultSchema.jsonSchema,
@@ -129,7 +129,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         resultSchema: TriageTaskWriteResultV1Schema.jsonSchema, run: commentJiraIssue,
     },
     [JIRA_ACTIONS.listInstances]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.jira.text.discoverJiraSites', fallback: 'Discover Jira sites' }, surfaces: sources.operations.listInstances.declaration.surfaces,
         placementBindings: [], dangerLevel: 'safe', hostAccess: access,
         inputSchema: TriageSourceConnectedAccountInputsV1.listInstances.jsonSchema,
@@ -143,7 +143,7 @@ export const JIRA_ACCOUNT_ACTIONS = {
         resultSchema: sources.operations.scan.declaration.resultSchema.jsonSchema, run: scanJiraSource,
     },
     [JIRA_ACTIONS.listScopeUnits]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.jira.text.listJiraProjects', fallback: 'List Jira projects' }, surfaces: sources.operations.listScopeUnits.declaration.surfaces,
         placementBindings: [], dangerLevel: 'safe', hostAccess: access,
         connectedAccountPurposeBindings: [{ path: 'draft.binding.account', purpose: JIRA_ACCOUNT_PURPOSE }],

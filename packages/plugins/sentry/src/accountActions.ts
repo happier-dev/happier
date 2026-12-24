@@ -62,7 +62,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
         run: assignSentryIssue,
     },
     [SENTRY_ACTION_IDS.listInstances]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.sentry.text.discoverSentryOrganizations', fallback: 'Discover Sentry organizations' },
         description: 'Lists the Sentry organizations each connected Sentry account can reach.',
         surfaces: sources.operations.listInstances.declaration.surfaces,
@@ -78,7 +78,7 @@ export const SENTRY_ACCOUNT_ACTIONS = {
         run: listSentryInstances,
     },
     [SENTRY_ACTION_IDS.listScopeUnits]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.sentry.text.listSentryProjects', fallback: 'List Sentry projects' },
         description: 'Lists searchable projects in this organization, or reads its saved project selection.',
         surfaces: sources.operations.listScopeUnits.declaration.surfaces,

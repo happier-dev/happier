@@ -109,7 +109,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
         run: assignPosthogIssue,
     },
     [POSTHOG_ACTION_IDS.listScopeUnits]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.posthog.text.listPosthogEnvironments', fallback: 'List PostHog environments' },
         description: 'Lists selectable environments or the retained configured selection.',
         surfaces: sources.operations.listScopeUnits.declaration.surfaces,
@@ -136,7 +136,7 @@ export const POSTHOG_ACCOUNT_ACTIONS = {
         run: readPosthogConfigurationDirectory,
     },
     [POSTHOG_ACTION_IDS.listInstances]: {
-        execution: ACCOUNT_EXECUTION,
+        execution: ACCOUNT_EXECUTION, readsAccountContent: true,
         title: { key: 'plugins.posthog.text.discoverPosthogOrganizations', fallback: 'Discover PostHog organizations' },
         description: 'Lists the PostHog organizations each connected PostHog account can reach.',
         surfaces: sources.operations.listInstances.declaration.surfaces,

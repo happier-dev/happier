@@ -10223,9 +10223,10 @@ Source, is refused; no Action pays a Home read to find out. Where only a record 
 Session (`readOtherPersonRecordRefusal`): `review.get`, and every call on an existing Workflow Run. Detached Runs belong
 to no Session and are refused. Option sources that name the Account's own things are refused in `inputs/inputOptions.ts`.
 A plugin's Action answers for itself with the optional `readsAccountContent` in its [declaration](plugin-platform.md): the
-owner's drafts and scheduled posts, looking something up through their channel connections, or a list of everything at a
-service they connected. The same gate refuses it with the same sentence. What is about this Session's Project, or names
-one record, stays open. Starting a Workflow is refused when one of its plugin steps always declares this or `changesAccount`.
+owner's drafts and scheduled posts, looking something up through their channel connections, the pull requests, issues,
+errors and tasks of every source they configured, or a list of everything at a service they connected. The same gate
+refuses it with the same sentence. What is about this Session's Project, or names one record, stays open. Starting a
+Workflow is refused when one of its plugin steps always declares this or `changesAccount`.
 Lists are not filtered afterwards. The normal start of a Session, with its instructions and Skills, is not an Action and stays as it is.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent

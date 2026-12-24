@@ -232,7 +232,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
 ...INTERNAL_TASK_ACTIONS_V1,
 ...REVIEW_ACTIONS_V1,
 [TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1]: {
-        readOnly: true, returnsContent: 'none',
+        readOnly: true, returnsContent: 'none', readsAccountContent: true,
         title: { key: 'plugins.triage.text.listTasks', fallback: 'List tasks' },
         description: 'Reads the current task kinds from configured sources through the shared list window.',
         surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'], placementBindings: [],
@@ -388,6 +388,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1]: {
         readOnly: true,
+        readsAccountContent: true,
         title: {
           key: 'plugins.triage.action.listEntries.title',
           fallback: 'Read the current list window',
@@ -408,6 +409,7 @@ export const TRIAGE_ACCOUNT_ACTIONS: TriageAccountActions = {
       },
 [TRIAGE_SEARCH_ENTRIES_ACTION_LOCAL_ID_V1]: {
         readOnly: true,
+        readsAccountContent: true,
         // The Universal Search section header. It is the product name the
         // views already carry, which is a proper noun rather than translated
         // copy — the same reason `ui.views` declares it directly.
