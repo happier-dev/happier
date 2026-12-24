@@ -108,27 +108,31 @@ export function TeamSharedUsageMembers(props: TeamUsagePeople & Readonly<{
   const columns: readonly HappierDataColumn[] = phone
     ? [{ label: t('teams.usage.member') }, { label: '' }, { label: metric === 'cost' ? t('usage.cost') : t('usage.tokens'), trailing: true }]
     : [{ label: t('teams.usage.member') }, { label: t('teams.usage.shared.shares'), priority: 'secondary' },
-      { label: t('usage.cost') }, { label: t('usage.tokens'), priority: metric === 'tokens' ? 'primary' : 'secondary' }];
+      { label: t('usage.cost'), trailing: true }, { label: t('usage.tokens'), priority: metric === 'tokens' ? 'primary' : 'secondary' }];
   const waiting = members ? NO_IDS : props.roster.filter((membership) => membership.status === 'active').map((membership) => membership.accountId);
   const ids = members ? rows.map((member) => member.accountId) : waiting;
   const Rows = phone ? HappierDataRows : HappierDataTable;
+  const list = (
+    <Rows
+      theme={pluginTheme}
+      label={t('teams.tabs.members')}
+      columns={columns}
+      rowIds={ids}
+      rows={!members ? waiting.map((accountId) => [people.name(accountId), ...columns.slice(1).map(() => PENDING_VALUE)]) : rows.map(({ accountId, sharing, usage }) => phone
+        ? [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, metric)]
+        : [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, 'cost'), memberAmount(usage, 'tokens')])}
+      rowLeads={ids.map((accountId) => people.avatar(accountId, AVATAR))}
+      rowTrails={ids.map((accountId) => {
+        const role = people.role(accountId);
+        return role ? <Text variant="meta" style={styles.quiet}>{role}</Text> : undefined;
+      })}
+      {...(members ? {} : { pendingRows: 4 })}
+    />
+  );
   return (
     <View testID="team-shared-usage-members" accessibilityState={{ busy: !members }}>
-      <Rows
-        theme={pluginTheme}
-        label={t('teams.tabs.members')}
-        columns={columns}
-        rowIds={ids}
-        rows={!members ? waiting.map((accountId) => [people.name(accountId), ...columns.slice(1).map(() => PENDING_VALUE)]) : rows.map(({ accountId, sharing, usage }) => phone
-          ? [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, metric)]
-          : [people.name(accountId), teamUsageSharingLabel(sharing), memberAmount(usage, 'cost'), memberAmount(usage, 'tokens')])}
-        rowLeads={ids.map((accountId) => people.avatar(accountId, AVATAR))}
-        rowTrails={ids.map((accountId) => {
-          const role = people.role(accountId);
-          return role ? <Text variant="meta" style={styles.quiet}>{role}</Text> : undefined;
-        })}
-        {...(members ? {} : { pendingRows: 4 })}
-      />
+      {/* A table insets its own rows from the section's edge; plain rows stand in a content row, as the Agents below do. */}
+      {phone ? <SectionContentRow>{list}</SectionContentRow> : list}
     </View>
   );
 }

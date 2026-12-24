@@ -337,9 +337,13 @@ export function HappierDataTable(props: HappierDataRowsProps) {
     : { flexGrow: 0, flexShrink: 1, width: widths[index]! });
   // Figures read on their trailing edge with their header, in any column after the name: a money column beside a
   // word column left "$1.05" and "—" ragged (D309-5). A column of words keeps its leading edge; the last column keeps
-  // the end, as before.
+  // the end, as before. A `trailing` column is figures by declaration, also when one of them says "at least $16.00".
   const figureColumns = new Set<number>();
   for (let index = 1; index < props.columns.length; index += 1) {
+    if (props.columns[index]!.trailing) {
+      figureColumns.add(index);
+      continue;
+    }
     let hasValue = false;
     let allFigures = true;
     for (let r = 0; r < props.rows.length; r += 1) {

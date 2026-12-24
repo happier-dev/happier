@@ -36,7 +36,8 @@ export type HappierDataColumn = Readonly<{
   proportion?: boolean;
   /**
    * In rows, the one value the rows are compared by (a route's mean time), drawn at the row's end in the
-   * glance weight rather than in the quiet second line. Tables already end on their last column.
+   * glance weight rather than in the quiet second line. In a table, a column of figures read on their trailing edge even
+   * where one is said with words ("at least $16.00").
    */
   trailing?: boolean;
   /**

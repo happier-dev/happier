@@ -297,8 +297,8 @@ describe('public data nodes through React Native Web', () => {
   it('sets every figure column on its trailing edge with its header, whatever its place', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(<HappierDataTable testID="exact" theme={context.theme} label="Daily usage"
-      columns={[{ label: 'Day' }, { label: 'Claude' }, { label: 'Note' }, { label: 'Codex' }]}
-      rows={[['Nov 9', '$1.05', 'imported', '$3.53'], ['Nov 10', '—', 'live', '$0.00']]} />);
+      columns={[{ label: 'Day' }, { label: 'Claude' }, { label: 'Note' }, { label: 'Billed', trailing: true }, { label: 'Codex' }]}
+      rows={[['Nov 9', '$1.05', 'imported', 'at least $16.00', '$3.53'], ['Nov 10', '—', 'live', '$8.10', '$0.00']]} />);
     try {
       const cells = (row: number) => [...query(mount.container, `exact-row-${row}`)!.querySelectorAll('[role="cell"] div[dir="auto"], [role="cell"] span')];
       // The last match: the header row is preceded by its undrawn measuring copy.
@@ -307,6 +307,9 @@ describe('public data nodes through React Native Web', () => {
       expect(alignOf('$1.05')).toBe('right');
       expect(alignOf('—')).toBe('right');
       expect(alignOf('Claude')).toBe('right');
+      // A declared figure column keeps the edge when one of its figures is said with words.
+      expect(alignOf('$8.10')).toBe('right');
+      expect(alignOf('at least $16.00')).toBe('right');
       // A word column keeps its leading edge.
       expect(alignOf('imported')).not.toBe('right');
       expect(cells(0).length).toBeGreaterThan(0);
