@@ -4,7 +4,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { act } from 'react-test-renderer';
 import type { ReactTestInstance } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createPlainMachineRowFixture, createRootLayoutFeaturesResponse, pressTestInstanceAsync, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
+import { createPlainMachineRowFixture, createRootLayoutFeaturesResponse, waitForTestEvent, type RenderScreenResult } from '@/dev/testkit';
 import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { RenderWithAppProvidersOptions } from '@/dev/testkit/render/renderWithAppProviders';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
@@ -138,7 +138,8 @@ installHomeGovernanceBoundaries(home);
 installSessionActionRpcBoundary(request => machineRpc({
     method: request.method.slice(request.method.indexOf(':') + 1), params: request.params,
 }));
-const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+const { renderScreen: renderTestScreen } = await import('@/dev/testkit/render/renderScreen');
 const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
@@ -158,7 +159,7 @@ function createInputHost(element: Parameters<NonNullable<RenderWithAppProvidersO
 async function renderScreen(element: React.ReactElement) {
     const voiceDecision = await resolveRuntimeFeatureDecision({ featureId: 'voice' });
     expect(voiceDecision).toMatchObject({ state: 'enabled' });
-    return renderMountedCurrentUiContext(<ModalProvider>{element}</ModalProvider>, { createNodeMock: createInputHost });
+    return renderTestScreen(element, { createNodeMock: createInputHost, wrapper: signedInContext });
 }
 function flattenStyle(style: unknown): Record<string, unknown> {
     if (typeof style === 'function') {
@@ -298,7 +299,7 @@ afterAll(() => nativeRecorderBridge.dispose());
 await import('./AgentInput');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const { voiceSettingsParse } = await import('@/sync/domains/settings/voiceSettings');
-const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+const { getVoiceSessionSnapshot, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
 const { SessionAuthoringComposer } = await import('@/components/sessions/authoring/SessionAuthoringComposer');
 const { voiceDictationController } = await import('@/voice/dictation/useVoiceDictation');
@@ -307,11 +308,13 @@ const { voiceConversationRuntimeMachine } = await import('@/voice/runtime/machin
 const { setRuntimeFetch, resetRuntimeFetch } = await import('@/utils/system/runtimeFetch');
 const { ModalProvider } = await import('@/modal');
 const initialStorageState = getStorage().getState();
+let signedInContext: Awaited<ReturnType<typeof createMountedCurrentUiContextWrapper>>;
 let restoredConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
 let composerServerId = '';
 let stopObservingDictation: (() => void) | undefined;
 let disposeBrowserStorageLocks: (() => void) | undefined;
 beforeEach(async () => {
+    platformState.os = 'web';
     installBrowserDomBoundary();
     installBrowserMicrophoneBoundary();
     disposeBrowserStorageLocks = installBrowserStorageLockBoundary();
@@ -334,7 +337,7 @@ beforeEach(async () => {
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://composer.test', generation: 0 });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'composer-account' };
     const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'composer-home' } }, features: {
-        voice: { enabled: true, happierVoice: { enabled: false } },
+        voice: { enabled: true, agent: { enabled: true }, happierVoice: { enabled: false } },
         machines: { enabled: true, liveStream: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: true } } },
     } });
     features.capabilities.machines.liveStream.serverRouted = { disabledReason: null,
@@ -363,6 +366,8 @@ beforeEach(async () => {
         if (method.endsWith('stt.transcribe')) return { ok: true, requestId: 'composer-request', text: 'fresh words', language: 'en', modelPackId: null };
         throw new Error(`Unexpected composer RPC: ${method}`);
     });
+    // The sign-in is stored by this suite's web Home: read it here, before a case draws on its own platform.
+    signedInContext = await createMountedCurrentUiContextWrapper({ withModalProvider: true });
 });
 afterEach(async () => {
     await voiceDictationController.cancel();
@@ -435,24 +440,30 @@ describe('AgentInput voice accessory slots', () => {
         expect(microphone).not.toBeNull();
         const cluster = screen.findByTestId('agent-input-field-accessories')!;
         const clusterStyle = flattenStyle(cluster.props.style);
-        const libraryArea = readHitArea(library!);
-        const microphoneArea = readHitArea(microphone!);
-        // Both controls are drawn at their design square; a finger reaches them through the hit area.
-        expect(libraryArea.drawn).toEqual({ width: 24, height: 24 });
-        expect(microphoneArea.drawn).toEqual({ width: 24, height: 24 });
+        const expression = screen.findByTestId('agent-input-expression');
+        expect(expression).not.toBeNull();
+        const areas = new Map([
+            ['agent-input-prompt-library', readHitArea(library!)],
+            ['agent-input-expression', readHitArea(expression!)],
+            ['agent-input-dictation', readHitArea(microphone!)],
+        ]);
+        // Every control is drawn at its design square; a finger reaches it through the hit area.
+        for (const area of areas.values()) expect(area.drawn).toEqual({ width: 24, height: 24 });
         // The field corner reserves exactly the drawn squares plus its edge inset, never a 44 target each.
-        expect(Number(clusterStyle.width)).toBe(libraryArea.drawn.width + microphoneArea.drawn.width);
+        expect(Number(clusterStyle.width)).toBe(areas.size * 24);
         const field = screen.root.findByType(MultiTextInput);
         expect(field.props.paddingRight).toBe(Number(clusterStyle.width) + Number(clusterStyle.right));
-        // Each hit area clears the WCAG floor, and the two never overlap: they touch sideways, so
-        // neither reaches past its drawn edge there.
-        for (const area of [libraryArea, microphoneArea]) {
+        // Each hit area clears the WCAG floor, and neighbours never overlap: they touch sideways, so
+        // none reaches past its drawn edge there.
+        for (const area of areas.values()) {
             expect(area.width).toBeGreaterThanOrEqual(WCAG_MINIMUM_TARGET);
             expect(area.height).toBeGreaterThanOrEqual(WCAG_MINIMUM_TARGET);
         }
-        const [first, second] = readSlotOrder(cluster, 'agent-input-prompt-library', 'agent-input-dictation')
-            .map((id) => (id === 'agent-input-prompt-library' ? libraryArea : microphoneArea));
-        expect(hitAreaOverlap(first!, second!, { axis: 'horizontal' })).toBe(0);
+        const drawnOrder = readSlotOrder(cluster, ...areas.keys());
+        expect(drawnOrder).toHaveLength(areas.size);
+        for (let index = 1; index < drawnOrder.length; index++) {
+            expect(hitAreaOverlap(areas.get(drawnOrder[index - 1]!)!, areas.get(drawnOrder[index]!)!, { axis: 'horizontal' })).toBe(0);
+        }
         await screen.unmount();
 
         const quiet = await renderComposer({ submitDictation: false });
@@ -565,12 +576,12 @@ describe('AgentInput voice accessory slots', () => {
         });
 
         expect(screen.findByTestId('agent-input-expand-toggle')).toBeNull();
-        // One 24 square per accessory (library + the host's), in the corner inset the field reserves.
+        // One 24 square per accessory (library, emoji, the host's), in the corner inset the field reserves.
         expect(flattenStyle(screen.findByTestId('agent-input-field-accessories')!.props.style)).toMatchObject({
             position: 'absolute',
             top: 2,
             right: 6,
-            width: 48,
+            width: 72,
             height: 24,
         });
 
@@ -585,7 +596,7 @@ describe('AgentInput voice accessory slots', () => {
         expect(toggleArea.drawn).toEqual({ width: 24, height: 24 });
         expect(toggleArea.width).toBeGreaterThanOrEqual(WCAG_MINIMUM_TARGET);
         const fieldTargetStyle = flattenStyle(screen.findByTestId('agent-input-field-accessories')!.props.style);
-        expect(fieldTargetStyle).toMatchObject({ position: 'absolute', right: 6, width: 48, height: 24 });
+        expect(fieldTargetStyle).toMatchObject({ position: 'absolute', right: 6, width: 72, height: 24 });
         expect(Number(fieldTargetStyle.top)).toBeGreaterThan(2);
 
         // The toggle sits above the accessories and the two hit areas share the gap between their
@@ -999,7 +1010,7 @@ describe('AgentInput mounts the Voice composer', () => {
         const screen = await renderSessionComposer({ surfacePresentation: PRESENTED }, true);
         await act(async () => { source.write(0.4); });
         const activations = () => {
-            const callbacks = readReanimatedFrameCallbacks();
+            const callbacks = readReanimatedFrameCallbacks().filter(callback => callback.setActiveCalls.includes(true));
             expect(callbacks).toHaveLength(1);
             return callbacks[0]!.setActiveCalls;
         };
@@ -1047,13 +1058,15 @@ describe('AgentInput states the Voice planet’s target', () => {
 
     async function observeLifecycleRouting() {
         const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
-        const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+        const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
         const lifecycle = createVoiceSessionLifecycleController();
         lifecycle.setConfiguredProviderId('local_conversation');
-        setVoiceSessionLifecycleController(lifecycle);
-        return {
-            lifecycle,
+        const mount = () => {
+            setVoiceSessionLifecycleController(lifecycle);
+            acknowledgeVoiceSessionRuntimeReady(true);
         };
+        mount();
+        return { lifecycle, mount };
     }
 
     /**
@@ -1101,19 +1114,14 @@ describe('AgentInput states the Voice planet’s target', () => {
         expect(planet).not.toBeNull();
         expect(planet!.props.accessibilityLabel).toBe(t('voiceAssistant.startVoice'));
 
-        // The manager must reach the mounted lifecycle owner: with that real
-        // registration removed, the same control cannot admit any target.
+        // The press reaches the mounted lifecycle owner, and only that: while there is none, it starts nothing and waits.
         const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
-        const { VoiceComposerPlanet } = await import('@/components/voice/composer/VoiceComposerPlanet');
         setVoiceSessionLifecycleController(null);
-        // Await this refusal at the leaf callback: the IconButton press wrapper
-        // intentionally returns void, so restoring the owner immediately would
-        // let this first Action race the second press's admission.
-        await pressTestInstanceAsync(screen.findByType(VoiceComposerPlanet), 'composer Voice action');
+        await screen.pressByTestIdAsync(PLANET_TEST_ID);
+        await waitForHomeGovernance(() => expect(getVoiceSessionSnapshot().status).toBe('connecting'));
         expect(routing.lifecycle.getAttemptTargetSessionAddress()).toBeNull();
         expect(recording.starts).toBe(0);
-        setVoiceSessionLifecycleController(routing.lifecycle);
-        await screen.pressByTestIdAsync(PLANET_TEST_ID);
+        await act(async () => routing.mount());
         // A host press starts an asynchronous Action; observe its admitted target.
         await waitForHomeGovernance(() => expect(routing.lifecycle.getAttemptTargetSessionAddress()).toEqual({ serverId: 'server-b', sessionId: 'shared-session' }));
 
