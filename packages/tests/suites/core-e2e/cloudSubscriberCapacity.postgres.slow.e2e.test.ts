@@ -11,6 +11,11 @@ import { fetchJson } from '../../src/testkit/http';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 
+// The Server keeps its own compiler alias program; only this structural port crosses it.
+const serverStoragePath = '../../../../apps/server/sources/storage/prisma';
+const billingWorkerPath = '../../../../apps/server/sources/app/billing/billingReconciliationWorker';
+const globalLockPath = '../../../../apps/server/sources/storage/globalLock';
+
 const disposablePostgres = process.env.HAPPIER_E2E_DB_PROVIDER === 'postgres'
     && Boolean(process.env.HAPPIER_DB_CONTRACT_CONTAINER_ID);
 
@@ -128,7 +133,9 @@ describe.runIf(disposablePostgres)('Cloud intake across APIs', () => {
                 vi.stubEnv('DATABASE_URL', first.databaseUrl);
                 vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
                 vi.stubEnv('HANDY_MASTER_SECRET', masterSecret);
-                const { initDbPostgres, shutdownDbClient } = await import('../../../../apps/server/sources/storage/prisma');
+                const { initDbPostgres, shutdownDbClient } = await import(serverStoragePath) as {
+                    initDbPostgres(): void; shutdownDbClient(): Promise<void>;
+                };
                 initDbPostgres();
                 try {
                     const checkout = await fetchJson(first.baseUrl + '/v1/billing/checkout', {
@@ -159,8 +166,12 @@ describe.runIf(disposablePostgres)('Cloud intake across APIs', () => {
                     await expectPlusAvailability(subscriber.token, false);
 
                     failProviderReads = false;
-                    const { startBillingReconciliationWorker } = await import('../../../../apps/server/sources/app/billing/billingReconciliationWorker');
-                    const { readGlobalLockExpiryMs } = await import('../../../../apps/server/sources/storage/globalLock');
+                    const { startBillingReconciliationWorker } = await import(billingWorkerPath) as {
+                        startBillingReconciliationWorker(input: Readonly<{ env: NodeJS.ProcessEnv; fetchImpl: typeof fetch }>): { stop(): Promise<void> };
+                    };
+                    const { readGlobalLockExpiryMs } = await import(globalLockPath) as {
+                        readGlobalLockExpiryMs(key: string): Promise<number | null>;
+                    };
                     const utcDayMs = 86_400_000;
                     const nextUtcDay = (Math.floor(Date.now() / utcDayMs) + 1) * utcDayMs;
                     async function runSweep(sealedUntil: number) {

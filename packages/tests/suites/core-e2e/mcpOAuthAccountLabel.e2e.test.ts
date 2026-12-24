@@ -10,11 +10,10 @@ import {
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import type { PrivateLabelBindingV1, PrivateLabelReadPolicyV1, PrivateLabelReadV1, PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import type { PrivateLabelRecipientCensusOwnerV1 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { Encryption } from '../../../../apps/ui/sources/sync/encryption/encryption';
-import { createPrivateLabelClientForAccountContext } from '../../../../apps/ui/sources/sync/ops/privateLabels/privateLabelClient';
 import { createPqEnrolledTestAccount } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
@@ -25,6 +24,36 @@ const clientId = 'https://connect-label-fixture.example.test/client.json';
 const clientName = 'Label fixture assistant';
 const callback = 'http://127.0.0.1:9/mcp/callback';
 const run = createRunDirs({ runLabel: 'core' });
+
+// The App keeps its own compiler alias program; only this structural port crosses it.
+const encryptionPath = '../../../../apps/ui/sources/sync/encryption/encryption';
+const labelClientPath = '../../../../apps/ui/sources/sync/ops/privateLabels/privateLabelClient';
+type AppEncryption = Readonly<{
+    readOwnAccountXWingPublicKey(): Promise<Uint8Array | null | undefined>;
+    decryptEncryptionKey(encrypted: string, scope: Readonly<{
+        accountId: string; dataKeyPurpose: 'private-label'; workClass: 'interactive';
+    }>): Promise<Uint8Array | null>;
+}>;
+type AppEncryptionModule = Readonly<{ Encryption: Readonly<{
+    createFromContentKeyPair(params: { publicKey: Uint8Array; machineKey: Uint8Array; contentRoot?: Uint8Array }): Promise<AppEncryption>;
+}> }>;
+type AppLabelClientModule = Readonly<{
+    createPrivateLabelClientForAccountContext(context: Readonly<{
+        accountId: string;
+        homeId?: string | null;
+        isCurrent: () => boolean;
+        resolveContentEncryptionMode: () => Promise<'plain' | 'e2ee' | null>;
+        request: (path: string, init: RequestInit) => Promise<Readonly<{ ok: boolean; body: unknown }> | null>;
+        readXWingPublicKey: () => Promise<Uint8Array | null | undefined>;
+        decryptEncryptionKey: (encryptedDataKey: string) => Promise<Uint8Array | null>;
+    }>): Readonly<{
+        seal(input: Readonly<{ owner: PrivateLabelRecipientCensusOwnerV1; binding: PrivateLabelBindingV1; value: string }>): Promise<PrivateLabelStoredV1 | null>;
+        open(input: Readonly<{
+            binding: PrivateLabelBindingV1; readPolicy: PrivateLabelReadPolicyV1;
+            label: PrivateLabelReadV1 | PrivateLabelStoredV1 | null | undefined;
+        }>): Promise<string | null>;
+    }>;
+}>;
 
 /**
  * Home writes the default label of an OAuth-issued connection itself. The person's app must open it
@@ -94,6 +123,8 @@ describe('OAuth connection label on an encrypted Account', () => {
         // The browser's Account material: the same credential shape the web fixture installs.
         const credentials = buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' });
         if (!('encryption' in credentials) || !credentials.encryption) throw new Error('Missing Account key material');
+        const { Encryption } = await import(encryptionPath) as AppEncryptionModule;
+        const { createPrivateLabelClientForAccountContext } = await import(labelClientPath) as AppLabelClientModule;
         const encryption = await Encryption.createFromContentKeyPair({
             publicKey: decodeBase64(credentials.encryption.publicKey),
             machineKey: decodeBase64(credentials.encryption.machineKey),

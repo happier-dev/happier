@@ -20,9 +20,7 @@ import { encryptWithDataKey } from '../../../../apps/cli/src/api/encryption';
 import { enrollAccountPqWithRecoverySecret } from '../../../../apps/cli/src/auth/enrollAccountPqFromStoredCredentials';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
-import { runSqliteMigrationDeploy } from '../../../../apps/server/scripts/migrate.sqlite.deploy';
 import released from '../../../../apps/server/scripts/migrationsConsistency.released.json';
-import { applySqliteMigrations } from '../../../../apps/server/scripts/prismaMigrations';
 import { createTestTerminalAuth } from '../../src/testkit/auth';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
 import { fetchJson } from '../../src/testkit/http';
@@ -30,6 +28,10 @@ import { startHttpRequestRecordingProxy } from '../../src/testkit/httpRequestRec
 import { repoRootDir } from '../../src/testkit/paths';
 import { renderServerLightSqliteDatabaseUrl, startServerLight } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
+
+// The Server keeps its own compiler alias program; only this structural port crosses it.
+const serverMigrationsPath = '../../../../apps/server/scripts/prismaMigrations';
+const serverMigrationDeployPath = '../../../../apps/server/scripts/migrate.sqlite.deploy';
 
 const modes = ['plain', 'e2ee'] as const;
 type Mode = typeof modes[number];
@@ -81,6 +83,12 @@ describe.each(modes)('Personal %s Artifacts from the released Home through curre
       await mkdir(join(releasedMigrations, name), { recursive: true });
       await copyFile(join(currentMigrations, name, 'migration.sql'), join(releasedMigrations, name, 'migration.sql'));
     }));
+    const { applySqliteMigrations } = await import(serverMigrationsPath) as {
+      applySqliteMigrations(params: Readonly<{ databasePath: string; migrationsDir: string }>): Promise<unknown>;
+    };
+    const { runSqliteMigrationDeploy } = await import(serverMigrationDeployPath) as {
+      runSqliteMigrationDeploy(params: Readonly<{ serverRoot: string; env: NodeJS.ProcessEnv; runSchemaSync: () => Promise<void> }>): Promise<unknown>;
+    };
     await applySqliteMigrations({ databasePath, migrationsDir: releasedMigrations });
     const db = new DatabaseSync(databasePath);
     try { retained = seedReleasedPersonalArtifact(db, mode); }

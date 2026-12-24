@@ -8,8 +8,20 @@ import { createAgentSessionTurnInvariant } from '../../../agent-session-host/src
 import { handleGrokPromptComplete } from '../../../plugins/grok/src/agent/acp/completion';
 import { GROK_PROMPT_USAGE } from '../../../plugins/grok/src/agent/acp/usage';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from '../../../../apps/cli/src/agent/acp/runtime/publicSession/createPublicAcpSession';
-import { resolveScopedUsageContributions, type ScopedUsageEventRow } from '../../../../apps/server/sources/app/usage/query/resolveScopedUsageContributions';
 import { addUsageCost, addUsageTokens, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
+
+// The Server keeps its own compiler alias program; only this structural port crosses it.
+const usageQueryPath = '../../../../apps/server/sources/app/usage/query/resolveScopedUsageContributions';
+type UsageAmounts = Readonly<{ tokens: ReturnType<typeof createEmptyUsageTokens>; cost: ReturnType<typeof createEmptyUsageCost> }>;
+type ScopedUsageEventRow = UsageAmounts & Readonly<{
+  id: string; sessionId: string | null; agentId: string | null; source: string | null; observedAt: Date; createdAt: Date;
+  scope: string; isCumulative: boolean; turnId: string | null; modelId: string | null; backendMode: string | null;
+  projectKey: string | null; workspaceId: string | null; contextUsedTokens: number | null; contextWindowTokens: number | null;
+  metadata: unknown;
+}>;
+const { resolveScopedUsageContributions } = await import(usageQueryPath) as {
+  resolveScopedUsageContributions(rows: readonly ScopedUsageEventRow[]): Readonly<{ totalContributions: readonly UsageAmounts[] }>;
+};
 
 describe('public ACP prompt usage', () => {
   it.each(['prompt response', 'usage_update', 'both'] as const)('records %s accounting once after completion has settled the turn', async source => {

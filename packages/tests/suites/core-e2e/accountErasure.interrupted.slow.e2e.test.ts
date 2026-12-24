@@ -5,13 +5,41 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 
-import { db, initDbPostgres, shutdownDbClient } from '../../../../apps/server/sources/storage/db';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createTestAuth, createTestAccountRecoveryAuth } from '../../src/testkit/auth';
 import { applyEnvOverrides } from '../../src/testkit/env';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { startServerLight } from '../../src/testkit/process/serverLight';
 import { waitFor } from '../../src/testkit/timing';
+
+// The Server keeps its own compiler alias program; only this structural port crosses it.
+const serverDbPath = '../../../../apps/server/sources/storage/db';
+type Count = Readonly<{ count(args: Readonly<{ where: Readonly<Record<string, unknown>> }>): Promise<number> }>;
+type CreateMany = Readonly<{ createMany(args: Readonly<{ data: readonly Readonly<Record<string, unknown>>[] }>): Promise<unknown> }>;
+type RawQuery = Readonly<{ $executeRaw(query: TemplateStringsArray, ...values: unknown[]): Promise<number> }>;
+type AccountLookup = Readonly<{ where: Readonly<{ id: string }>; select: Readonly<{ id?: true; status?: true }> }>;
+const { db, initDbPostgres, shutdownDbClient } = await import(serverDbPath) as {
+  initDbPostgres(): void;
+  shutdownDbClient(): Promise<void>;
+  db: RawQuery & Readonly<{
+    $connect(): Promise<void>;
+    $queryRaw<T>(query: TemplateStringsArray, ...values: unknown[]): Promise<T>;
+    $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T>;
+    $transaction<T>(run: (tx: RawQuery & Readonly<{ accountChange: Count }>) => Promise<T>): Promise<T>;
+    account: Readonly<{
+      create(args: Readonly<{ data: Readonly<{ encryptionMode: 'plain' }> }>): Promise<Readonly<{ id: string }>>;
+      findUnique(args: AccountLookup): Promise<unknown>;
+      findUniqueOrThrow(args: AccountLookup): Promise<unknown>;
+    }>;
+    accountChange: Count;
+    artifact: Count & CreateMany;
+    machine: Count & CreateMany;
+    session: CreateMany;
+    sessionMessage: Count & CreateMany;
+    simpleCache: Count;
+    usageEvent: CreateMany;
+  }>;
+};
 
 const retainedChanges = 300_000;
 /** The Server's default database transaction limit. */

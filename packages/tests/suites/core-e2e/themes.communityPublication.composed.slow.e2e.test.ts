@@ -6,12 +6,7 @@ import { parseThemeProfileDocument, type ThemeProfileDocument } from '@happier-d
 import { ThemeActionOutputSchemas, type ThemeActionId, type ThemeActionInput, type ThemeActionOutput } from '@happier-dev/protocol/actions/themeActionFamily';
 import { THEME_ACTION_IDS } from '@happier-dev/protocol/actions/themeActionIdsV1';
 import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
-import { freezeArtifactForStore } from '../../../../apps/ui/sources/components/store/publish/freezeArtifactForStore';
-import { buildStorePublishInput } from '../../../../apps/ui/sources/components/store/publish/storePublication';
-import { publishCommunityListingToDestination, publishCommunityListingVersionToDestination, resolveStorePublishDestinations } from '../../../../apps/ui/sources/sync/api/communityIndex/apiCommunityIndexPublisher';
-import { APP_HAPPIER_COMMUNITY_SOURCE } from '../../../../apps/ui/sources/registries/appRegistrySources';
-import { getActiveServerAccountScope } from '../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope';
-import { getServerProfileById } from '../../../../apps/ui/sources/sync/domains/server/serverProfiles';
+import type { CommunityIndexPublishInputV1, CommunityIndexRepublishInputV1 } from '@happier-dev/protocol/registries/communityIndexV1';
 
 import { listArtifactsViaApi } from '../../src/testkit/artifactApi';
 import { createPqEnrolledTestAccount } from '../../src/testkit/auth';
@@ -20,6 +15,19 @@ import { startServerLight } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+type UiActionClientModule = typeof import('@happier-tests/ui-action-client');
+type StoreScope = ReturnType<UiActionClientModule['captureServerCredentialAccountScopeLifetime']>['scope'];
+type StorePublication = Readonly<{ payload: CommunityIndexPublishInputV1['payload'] & Readonly<{ version: string }> }>;
+type StoreDestination = Readonly<{ kind: string; id: string }>;
+type PublishResult = Readonly<{ ok: true; value: Readonly<{ slug: string; version: string }> }> | Readonly<{ ok: false; code: string }>;
+// The App keeps its own compiler alias program; only this structural port crosses it.
+const freezePath = '../../../../apps/ui/sources/components/store/publish/freezeArtifactForStore';
+const publicationPath = '../../../../apps/ui/sources/components/store/publish/storePublication';
+const publisherPath = '../../../../apps/ui/sources/sync/api/communityIndex/apiCommunityIndexPublisher';
+const registrySourcesPath = '../../../../apps/ui/sources/registries/appRegistrySources';
+const activeScopePath = '../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope';
+const serverProfilesPath = '../../../../apps/ui/sources/sync/domains/server/serverProfiles';
 
 type UiClient = Awaited<ReturnType<typeof import('@happier-tests/ui-action-client').connectUiSignedInActionClient>>;
 
@@ -40,6 +48,26 @@ function theme(name: string): ThemeProfileDocument {
 }
 
 it('keeps the exact published Theme in a different E2EE Account and opens it after reconnect', async () => {
+    const { freezeArtifactForStore } = await import(freezePath) as {
+        freezeArtifactForStore(scope: StoreScope, artifactId: string, signal: AbortSignal): Promise<Readonly<{ publication: StorePublication }> | null>;
+    };
+    const { buildStorePublishInput } = await import(publicationPath) as {
+        buildStorePublishInput(draft: Readonly<{ title: string; summary: string; description: string; tags: string;
+            licence: 'cc0'; customLicence: string; byline: string }>, publication: StorePublication): CommunityIndexPublishInputV1 | null;
+    };
+    const { publishCommunityListingToDestination, publishCommunityListingVersionToDestination, resolveStorePublishDestinations } =
+        await import(publisherPath) as {
+            resolveStorePublishDestinations(input: Readonly<{ scope: StoreScope; homeCommunityIndexEnabled: boolean;
+                cloudCommunityPublishEnabled: boolean; homeLabel: string; accountServiceLabel: string }>): readonly StoreDestination[];
+            publishCommunityListingToDestination(destination: StoreDestination, input: CommunityIndexPublishInputV1, signal: AbortSignal): Promise<PublishResult>;
+            publishCommunityListingVersionToDestination(destination: StoreDestination, slug: string,
+                input: CommunityIndexRepublishInputV1, signal: AbortSignal): Promise<PublishResult>;
+        };
+    const { APP_HAPPIER_COMMUNITY_SOURCE } = await import(registrySourcesPath) as { APP_HAPPIER_COMMUNITY_SOURCE: Readonly<{ url: string }> };
+    const { getActiveServerAccountScope } = await import(activeScopePath) as { getActiveServerAccountScope(): StoreScope | null };
+    const { getServerProfileById } = await import(serverProfilesPath) as {
+        getServerProfileById(id: string): Readonly<{ serverIdentityId?: string | null }> | null;
+    };
     const nativeModule = 'react-native';
     const { Platform } = await import(nativeModule) as { Platform: { OS: string } };
     const platform = Object.getOwnPropertyDescriptor(Platform, 'OS');

@@ -107,6 +107,13 @@ it('TS.E.githubCredential characterizes installed real gh against the external H
   } finally { await github.stop(); }
 });
 
+type ExpoAsset = { uri: string; localUri: string | null; downloaded: boolean };
+type ExpoAssetPort = {
+  fromModule(source: number | string | Readonly<{ uri: string; width: number; height: number }>): ExpoAsset;
+  fromURI(uri: string): ExpoAsset;
+};
+type ExpoFilePort = Readonly<{ write(content: Uint8Array): void; delete(): void }>;
+
 describe('Team setup E: GitHub credential process admission', () => {
   const directory = run.testDir(`github-composed-${randomUUID()}`);
   let fixture: TeamSetupFFixture | undefined;
@@ -126,7 +133,11 @@ describe('Team setup E: GitHub credential process admission', () => {
 
   beforeAll(async () => {
     restoreTaskConfirmation = installPersonTransientConfirmationBoundary();
-    const [{ Asset }, { File }] = await Promise.all([import('expo-asset'), import('expo-file-system')]);
+    // Expo's own declarations replace Node's process and timer globals, so its modules cross as structural ports.
+    const assetModule = 'expo-asset';
+    const fileSystemModule = 'expo-file-system';
+    const { Asset } = await import(assetModule) as { Asset: ExpoAssetPort };
+    const { File } = await import(fileSystemModule) as { File: new (uri: string) => ExpoFilePort };
     const packaged = { artifacts: [] as unknown[], declarations: [] as unknown[], files: new Map<number, Uint8Array>(), reads: 0 };
     await prepareAuthenticationInventory(packaged, { manifest: TRIAGE_MANIFEST,
       target: TRIAGE_DATA_ACTION_EXECUTION_V1.account, projectPath: 'packages/plugins/triage',

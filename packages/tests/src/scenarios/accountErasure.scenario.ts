@@ -4,13 +4,40 @@ import { join } from 'node:path';
 import { expect } from 'vitest';
 import { connectUiPersonActionClient, installUiNativeAlertAcknowledgementForTest, TokenStorage } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { db, initDbPostgres, shutdownDbClient } from '../../../../apps/server/sources/storage/db';
-import { inTx } from '../../../../apps/server/sources/storage/inTx';
-import { initFilesLocalFromEnv, loadFiles } from '../../../../apps/server/sources/storage/blob/files';
-import { discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix,
-  writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx } from '../../../../apps/server/sources/storage/privateFiles/accountPrivateFileCustody';
 import { applyEnvOverrides } from '../testkit/env';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
+
+// The Server keeps its own compiler alias program; only this structural port crosses it.
+const serverDbPath = '../../../../apps/server/sources/storage/db';
+const serverInTxPath = '../../../../apps/server/sources/storage/inTx';
+const serverFilesPath = '../../../../apps/server/sources/storage/blob/files';
+const serverPrivateFilesPath = '../../../../apps/server/sources/storage/privateFiles/accountPrivateFileCustody';
+type AccountLookup = Readonly<{ where: Readonly<{ id: string }> }>;
+type ServerTransaction = Readonly<{ uploadedFile: unknown }>;
+const { db, initDbPostgres, shutdownDbClient } = await import(serverDbPath) as {
+  initDbPostgres(): void;
+  shutdownDbClient(): Promise<void>;
+  db: Readonly<{ $connect(): Promise<void>; account: Readonly<{
+    findUnique(args: AccountLookup): Promise<unknown>;
+    findUniqueOrThrow(args: AccountLookup & Readonly<{ select: Readonly<{ status: true; tokenEpoch?: true }> }>):
+      Promise<Readonly<{ status: string; tokenEpoch: number }>>;
+  }> }>;
+};
+const { inTx } = await import(serverInTxPath) as { inTx<T>(run: (tx: ServerTransaction) => Promise<T>): Promise<T> };
+const { initFilesLocalFromEnv, loadFiles } = await import(serverFilesPath) as {
+  initFilesLocalFromEnv(): void; loadFiles(): Promise<void>;
+};
+const { discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix,
+  writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx } = await import(serverPrivateFilesPath) as {
+  discussionAttachmentWritingUploadPrefix: string;
+  discussionAttachmentRejectedUploadPrefix: string;
+  writeAccountPrivateFileCandidate(input: Readonly<{
+    accountId: string; path: string; bytes: Uint8Array; writingReuseKey: string; rejectedReuseKey: string;
+  }>): Promise<void>;
+  settleAccountPrivateFileUploadInTx(tx: ServerTransaction, input: Readonly<{
+    accountId: string; file: Readonly<{ path: string }>; writingReuseKey: string; reuseKey: string;
+  }>): Promise<'settled' | 'account_unavailable' | 'custody_unavailable'>;
+};
 
 /** J6: a real captured upload, real erasure HTTP/Action routes and real disk IO.
  * The producer deliberately remains between capture and settle, as after an

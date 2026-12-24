@@ -29,9 +29,37 @@ import { db } from "@/storage/db";
 import * as prismaStorage from "@/storage/prisma";
 import * as inTxModule from "@/storage/inTx";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
-import { createAccountPluginDataStorageHost } from "../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
 import { createPluginAvailabilityOperations } from "./operations";
 import { registerPluginAvailabilityRoutes } from "./routes";
+
+// The CLI keeps its own compiler alias program; only this structural port crosses it.
+const cliCollectionHostPath = "../../../../../cli/src/plugins/runtime/context/accountPluginDataStorage";
+type CliCollectionHostModule = Readonly<{
+    createAccountPluginDataStorageHost(params: Readonly<{
+        contracts: readonly ReturnType<typeof normalizePluginAccountCollectionContractV1>[];
+        readCredentials: () => Promise<Readonly<{ token: string; encryption: null }>>;
+        isCurrentAccount: () => boolean;
+        resolveAccountScopeKey: () => string;
+        resolveBaseUrl: () => string;
+        resolveReleaseLessDeclaration: () => ReturnType<typeof claimManifest>;
+        resolveReleaseLessCollectionMigrations: () => Promise<Readonly<Record<string, readonly CliCollectionMigration[]>>>;
+        resolveAccountEncryptionCurrentness: () => Promise<ReturnType<typeof AccountEncryptionCurrentnessResponseSchema.parse>>;
+        http: Readonly<{
+            get: () => Promise<never>;
+            post: (url: string, body: Readonly<Record<string, unknown>>, config: Readonly<{ headers?: unknown }>) =>
+                Promise<Readonly<{ status: number; data: unknown }>>;
+        }>;
+    }>): Readonly<{
+        bind(input: Readonly<{
+            pluginId: string; occurrenceId: string; signal: AbortSignal; isOccurrenceCurrent: () => boolean;
+        }>): Readonly<{ collection(definition: Readonly<{ migrations: readonly CliCollectionMigration[] }>): Readonly<{
+            get(rowId: string): Promise<unknown>;
+            put(value: Readonly<Record<string, JsonValue>>, options: Readonly<{ expectedRevision: number }>): Promise<unknown>;
+            delete(rowId: string, options: Readonly<{ expectedRevision: number }>): Promise<unknown>;
+        }> }> | null;
+    }>;
+}>;
+type CliCollectionMigration = Readonly<{ migrate: (value: Readonly<Record<string, JsonValue>>) => Readonly<Record<string, JsonValue>> }>;
 
 const PLUGIN_ID = "com.acme.hosted-perf";
 const RELEASE = { pluginId: PLUGIN_ID, version: "1.0.0" } as const;
@@ -639,6 +667,7 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
                 let preparations = 0;
                 let mutationReply: unknown;
                 const migration = { ...declaration.migrations[0]!, migrate: (value: Readonly<Record<string, JsonValue>>) => ({ ...value, title }) };
+                const { createAccountPluginDataStorageHost } = await import(cliCollectionHostPath) as CliCollectionHostModule;
                 const host = createAccountPluginDataStorageHost({
                     contracts: [contract], readCredentials: async () => ({ token: "fixture-account-token", encryption: null }),
                     isCurrentAccount: () => true, resolveAccountScopeKey: () => accountId,

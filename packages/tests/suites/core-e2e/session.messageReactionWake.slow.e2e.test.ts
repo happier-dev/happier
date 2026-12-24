@@ -8,11 +8,11 @@ import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { buildSessionMessagesPath, SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
+import type { MessageReactionChangeV1, SessionMessageReactionActionResultV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
+import { isSessionReactionWakeLocalIdV1, readSessionReactionWakeMetaV1, type SessionReactionTargetPositionV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { afterEach, expect, it } from 'vitest';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { executeSessionMessageReactionAction } from '../../../../apps/ui/sources/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
@@ -22,6 +22,14 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { waitFor } from '../../src/testkit/timing';
+
+// The App keeps its own compiler alias program; only this structural port crosses it.
+const reactionActionPath = '../../../../apps/ui/sources/components/sessions/transcript/reactions/executeSessionMessageReactionAction';
+type ExecuteReaction = (input: Readonly<{
+    serverId: string; accountId: string; sessionId: string; messageId: string;
+    change: MessageReactionChangeV1; targetPosition: SessionReactionTargetPositionV1;
+}>) => Promise<ReturnType<typeof SessionMessageReactionActionResultV1Schema.parse> | Readonly<{ kind: 'failed'; errorCode: string }>>;
+const { executeSessionMessageReactionAction } = await import(reactionActionPath) as { executeSessionMessageReactionAction: ExecuteReaction };
 
 const run = createRunDirs({ runLabel: 'session-reaction-wake' });
 let home: Awaited<ReturnType<typeof startProjectDaemonFixture>> | undefined;

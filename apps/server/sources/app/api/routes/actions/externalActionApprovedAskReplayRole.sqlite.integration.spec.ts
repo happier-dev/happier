@@ -15,8 +15,17 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
-import { createExternalActionAuthorizedRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
+
+// The CLI keeps its own compiler alias program; only this structural port crosses it.
+const cliAuthorizationPath = '../../../../../../cli/src/api/externalActionExecutionAuthorization';
+type ExecutionAuthorization = ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>;
+const { createExternalActionAuthorizedRequestHeaders } = await import(cliAuthorizationPath) as {
+  createExternalActionAuthorizedRequestHeaders(input: Readonly<{
+    authorization: ExecutionAuthorization; effectActionId: ActionId; target: Readonly<{ kind: 'machine'; machineId: string }>;
+    installationId: string; method: 'POST'; path: string; body: unknown; privateKey: Uint8Array;
+  }>): Readonly<Record<string, string>>;
+};
 
 // Pressing Allow on a stored Ask is new admission: a guest who no longer has the Machine role the request was made with
 // is refused. The daemon marks that one verification with APPROVED_ASK_REPLAY_VERIFY_HEADER_V1.

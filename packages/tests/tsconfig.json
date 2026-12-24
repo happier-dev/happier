@@ -4,7 +4,7 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,
-    "lib": ["ES2022", "ES2024.Promise", "DOM"],
+    "lib": ["ES2024", "DOM"],
     "strict": true,
     "skipLibCheck": true,
     "noEmit": true,
@@ -25,6 +25,11 @@
       "@happier-tests/server-machine-carrier-grant": ["./../../apps/server/sources/app/api/testkit/machineCarrierGrantIntegrationTestkit.d.mts"],
       "@happier-tests/server-managed-handoff-authorization": ["./../../apps/server/sources/app/api/testkit/managedHandoffAuthorizationFixture.d.mts"],
       "@happier-tests/server-automation-durability": ["./../../apps/server/sources/testkit/automationDurabilityFixture.d.mts"],
+      // This program runs in Node. React Native's global timer, fetch and process declarations conflict with it, so
+      // plugin-ui is read through its declarations and React Native types resolve to the Server's empty module.
+      "react-native": ["./../../apps/server/sources/app/account/profile/render/reactNativeTypes.d.ts"],
+      "@happier-dev/plugin-ui": ["./../plugin-ui/dist/index.d.ts"],
+      "@happier-dev/plugin-ui/*": ["./../plugin-ui/dist/*/index.d.ts", "./../plugin-ui/dist/*.d.ts"],
       // This program reaches CLI source through `@/*`; resolve its public SDK imports
       // through the same current source owner as direct test imports.
       "@happier-dev/plugin-sdk": ["./../plugin-sdk/src/index.public.ts"],
