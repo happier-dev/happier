@@ -20,6 +20,7 @@ import { DeploymentNewProjectV1Schema } from '@happier-dev/protocol/deployments/
 import { DeploymentTemplateInstantiationReviewV1Schema, type DeploymentTemplateInstantiationReviewV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentDomainNativeSetupReviewV1Schema, type DeploymentDomainNativeSetupReviewV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import {
+  DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   DEPLOYMENT_DEPLOY_ACTION_ID_V1,
   DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1,
   DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1,
@@ -250,9 +251,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
         technical={props.technical} />
       : props.fields ? <ActionApprovalFieldsCard {...props.fields} /> : null : null}
     {reboot.kind === 'machineReboot' ? <PreparedMachineRebootFacts review={reboot} serverId={serverId} testID={`${testID}.reboot`} /> : null}
-    {/* A previews switch's own facts say what it does; its webhook and trigger steps are mechanism, one press away. */}
+    {/* A previews switch's and a backup setup's own facts say what they do; their steps are mechanism, one press away. */}
     <ApprovalIncludedSteps preview={preview} serverId={serverId} testID={`${testID}.included-steps`}
-      placement={environmentUpdate?.previewTemplate !== undefined ? 'technical' : 'section'} />
+      placement={environmentUpdate?.previewTemplate !== undefined || actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? 'technical' : 'section'} />
   </>;
 }
 

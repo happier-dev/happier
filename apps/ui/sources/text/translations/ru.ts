@@ -21977,6 +21977,7 @@ settingsSession: {
         dataService: ({ service, port }: { service: string; port: number }) => `${service} · порт ${port}`,
         backupSourceDump: ({ service }: { service: string }) => `${service} (дамп базы данных)`,
         backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${volume} на ${service}`,
+        backupPausesService: ({ services }: { services: string }) => `${services} ненадолго останавливается, пока копируется папка.`,
         backupKeeps: "Хранит",
         backupKeepEverything: "Все копии",
         backupKeepLast: ({ count }: { count: number }) => `последние: ${count}`,

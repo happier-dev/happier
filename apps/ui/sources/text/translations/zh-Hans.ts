@@ -21653,6 +21653,7 @@ settingsSession: {
         dataService: ({ service, port }: { service: string; port: number }) => `${service} · 端口 ${port}`,
         backupSourceDump: ({ service }: { service: string }) => `${service}（数据库转储）`,
         backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${service} 上的 ${volume}`,
+        backupPausesService: ({ services }: { services: string }) => `复制文件夹时，${services} 会短暂停止。`,
         backupKeeps: "保留",
         backupKeepEverything: "每一份备份",
         backupKeepLast: ({ count }: { count: number }) => `最近 ${count} 份`,

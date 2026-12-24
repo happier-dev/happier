@@ -375,6 +375,25 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(text).toMatch(/safety backup.*retained/i);
   });
 
+  it('names the folder and its service before a kept folder backup is checked', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    await act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server',
+      loadChoices: async () => [{ snapshotId, takenAtMs: Date.parse(snapshotTime), kind: 'scheduled',
+        backupSource: { kind: 'volume', sourceId: 'data', service: 'db', volume: 'orders-data', consistency: 'stopDuringCopy' },
+        restore: { backup: { restoreBackupId: snapshotId, takenAtMs: Date.parse(snapshotTime), service: 'db', database: '', versionLabel: null },
+          operands: { environmentId: 'environment', targetLinkId: 'link', machineId: 'machine', installationId: 'installation',
+            expectedRevision: 1, source: { kind: 'repository', snapshotId, backupOperationId: 'backup-op' } } } }],
+      onApproval() {},
+      restore: async () => { throw new Error('Not pressed'); },
+    }));
+    await screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+    expect(screen.findByTestId('project-deployments.restore.fact.database')).toBeNull();
+    expect(screen.findByTestId('project-deployments.restore.fact.volume')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('db · orders-data');
+  });
+
   it('uploads a local backup through encrypted finite transfer before checking its opaque source', async () => {
     const bytes = new TextEncoder().encode('PGDMP-local-backup');
     const file = Object.assign(new Blob([bytes]), { name: 'backup.dump', lastModified: 0, webkitRelativePath: '' });

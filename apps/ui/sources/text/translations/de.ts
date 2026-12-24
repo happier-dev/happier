@@ -22154,6 +22154,7 @@ settingsSession: {
             dataService: ({ service, port }: { service: string; port: number }) => `${service} · Port ${port}`,
             backupSourceDump: ({ service }: { service: string }) => `${service} (Datenbank-Dump)`,
             backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${volume} auf ${service}`,
+            backupPausesService: ({ services }: { services: string }) => `${services} hält kurz an, während der Ordner kopiert wird.`,
             backupKeeps: "Behält",
             backupKeepEverything: "Jedes Backup",
             backupKeepLast: ({ count }: { count: number }) => `die letzten ${count}`,

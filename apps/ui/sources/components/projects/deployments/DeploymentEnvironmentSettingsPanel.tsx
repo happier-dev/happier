@@ -917,14 +917,17 @@ function BackupRows(props: SectionProps) {
 
   const { controllerMachineId } = props.detail.environment;
   const controllerMachineName = controllerMachineId === null ? null : props.machineName(controllerMachineId);
+  const pausedServices = [...new Set(backup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))].join(', ');
   return configSection(<>
       {/* What is copied, then where it goes, when, and how long copies stay. */}
       <Item
         testID={`${props.testID}.sources`}
         title={t('projects.deployments.backupSources')}
-        subtitle={backup.sources.map((source) => source.kind === 'dump'
+        subtitle={[backup.sources.map((source) => source.kind === 'dump'
           ? t('projects.deployments.backupSourceDump', { service: managedLink ? readPlatformResourceName(managedLink.content ?? undefined) ?? source.service : source.service })
-          : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })).join(', ')}
+          : t('projects.deployments.backupSourceVolume', { service: source.service, volume: source.volume })).join(', '),
+        // The nightly backup does this too, so it is said where backups are read, not only while setting them up.
+        ...(pausedServices ? [t('projects.deployments.backupPausesService', { services: pausedServices })] : [])].join(' · ')}
         mode="info"
       />
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}

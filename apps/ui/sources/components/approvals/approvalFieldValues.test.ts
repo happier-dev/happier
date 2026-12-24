@@ -33,6 +33,19 @@ it('names the Action, who uses it and the answer when a rule change asks for app
     expect(workspace![1]![2]).toBe('browser.workspace.open');
 });
 
+it('names each backup credential and its saved secret, not the way they are stored', () => {
+    const binding = (role: string, ref: string) => ({ purpose: 'backupDestination', configKey: 'destination', role,
+        source: { kind: 'secret', ref, resourceRevision: 1 } });
+    const rows = describeApprovalActionFields({ actionId: 'deployments.backups.configure', actionArgs: {
+        serverId: 'home', environmentId: 'environment', expectedRevision: 1, intent: 'initializeAndSave',
+        backupBindings: [binding('repositoryPassword', 'happier:shared-secret:v1:one'), binding('sshPrivateKey', 'happier:shared-secret:v1:two')],
+    } }).rows.filter(row => row.path.startsWith('backupBindings'));
+    expect(rows.map(row => [row.title, row.kind === 'value' ? row.reference : null])).toEqual([
+        [t('projects.deployments.settingsSections.credentialRepositoryPassword'), { kind: 'savedSecret', id: 'happier:shared-secret:v1:one' }],
+        [t('projects.deployments.settingsSections.credentialSshPrivateKey'), { kind: 'savedSecret', id: 'happier:shared-secret:v1:two' }],
+    ]);
+});
+
 it('names the App a contributed Action runs in, and reads as Not run when nothing started', () => {
     const request = { kind: 'plugin_target_action' as const, input: {}, secretInputPaths: [] };
     const app = (deviceLabel: string | null) => describeApprovalRequestFields({ ...request, answeringApp: { id: 'socket-1', deviceLabel } }).rows

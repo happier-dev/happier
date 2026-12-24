@@ -22030,6 +22030,7 @@ settingsSession: {
         dataService: ({ service, port }: { service: string; port: number }) => `${service} · porta ${port}`,
         backupSourceDump: ({ service }: { service: string }) => `${service} (dump del database)`,
         backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${volume} su ${service}`,
+        backupPausesService: ({ services }: { services: string }) => `${services} si ferma un momento mentre la sua cartella viene copiata.`,
         backupKeeps: "Conserva",
         backupKeepEverything: "Ogni backup",
         backupKeepLast: ({ count }: { count: number }) => `gli ultimi ${count}`,

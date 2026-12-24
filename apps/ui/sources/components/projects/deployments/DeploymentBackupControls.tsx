@@ -843,6 +843,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
         return <Item key={choice.sourceId} testID={`${id}.source.${choice.sourceId}`}
           title={choice.kind === 'dump' ? t('projects.deployments.backupSourceDump', { service })
             : t('projects.deployments.backupSourceVolume', { service, volume: choice.volume })}
+          subtitle={choice.kind === 'volume' ? t('projects.deployments.backupPausesService', { services: service }) : undefined}
           mode="info" rightElement={<Switch value={sourceIds.includes(choice.sourceId)} disabled={locked}
             onValueChange={include => {
               if (!include) setSourceIds(current => current.filter(value => value !== choice.sourceId));

@@ -174,7 +174,8 @@ function DeploymentRestoreSheet(
   props: DeploymentRestoreSheetInput & CustomModalInjectedProps,
 ) {
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
-  const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup | null; operands: DeploymentRestoreOperands }> | null>(
+  const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup | null; operands: DeploymentRestoreOperands;
+    source?: DeploymentBackupSourceV1 }> | null>(
     props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
   const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
   const uploadTarget = props.uploadTarget ?? null;
@@ -383,7 +384,9 @@ function DeploymentRestoreSheet(
   // Every step after Choose holds a chosen backup; an unchosen sheet only ever shows Choose.
   const backup = target?.backup ?? null;
   const takenAtMs = preparation?.takenAtMs ?? backup?.takenAtMs ?? null;
-  const destination = preparation?.destination ?? (backup ? { adapter: 'postgres-v1' as const, service: backup.service, database: backup.database } : null);
+  const destination = preparation?.destination ?? (target?.source?.kind === 'volume'
+    ? { adapter: 'volume-v1' as const, service: target.source.service, volume: target.source.volume }
+    : backup ? { adapter: 'postgres-v1' as const, service: backup.service, database: backup.database } : null);
   const managedRestore = preparation?.destination.adapter === 'managed-postgres-v1';
   const facts: Array<Readonly<{ key: string; label: string; value: string }>> = destination ? [
     { key: 'backup', label: t('projects.deployments.restoreBackup'), value: uploaded ? t('projects.deployments.settingsSections.restoreExtended.uploaded')
@@ -482,7 +485,7 @@ function DeploymentRestoreSheet(
                   title={formatAsOfTime(choice.takenAtMs)}
                   subtitle={chosen ? description : t('projects.deployments.restorePointNotYet', { kind: label })}
                   disabled={!chosen}
-                  {...(chosen ? { onPress: () => { setTarget(chosen); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
+                  {...(chosen ? { onPress: () => { setTarget({ ...chosen, source }); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
                 />
               );
             })}

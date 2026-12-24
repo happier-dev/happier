@@ -24526,6 +24526,7 @@ const enProjects = {
       dataService: ({ service, port }: { service: string; port: number }) => `${service} · port ${port}`,
       backupSourceDump: ({ service }: { service: string }) => `${service} (database dump)`,
       backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${volume} on ${service}`,
+      backupPausesService: ({ services }: { services: string }) => `${services} stops for a moment while its folder is copied.`,
       backupKeeps: "Keeps",
       backupKeepEverything: "Every backup",
       backupKeepLast: ({ count }: { count: number }) => `last ${count}`,

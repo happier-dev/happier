@@ -21942,6 +21942,7 @@ settingsSession: {
         dataService: ({ service, port }: { service: string; port: number }) => `${service} · ポート ${port}`,
         backupSourceDump: ({ service }: { service: string }) => `${service}（データベースダンプ）`,
         backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${service} の ${volume}`,
+        backupPausesService: ({ services }: { services: string }) => `フォルダーのコピー中、${services} は少しの間停止します。`,
         backupKeeps: "保持",
         backupKeepEverything: "すべてのバックアップ",
         backupKeepLast: ({ count }: { count: number }) => `直近${count}件`,

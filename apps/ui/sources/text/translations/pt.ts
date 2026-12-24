@@ -22126,6 +22126,7 @@ settingsSession: {
         dataService: ({ service, port }: { service: string; port: number }) => `${service} · porta ${port}`,
         backupSourceDump: ({ service }: { service: string }) => `${service} (dump do banco de dados)`,
         backupSourceVolume: ({ service, volume }: { service: string; volume: string }) => `${volume} em ${service}`,
+        backupPausesService: ({ services }: { services: string }) => `${services} para por um momento enquanto a sua pasta é copiada.`,
         backupKeeps: "Mantém",
         backupKeepEverything: "Todos os backups",
         backupKeepLast: ({ count }: { count: number }) => `os últimos ${count}`,

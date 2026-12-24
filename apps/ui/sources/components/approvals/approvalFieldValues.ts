@@ -22,11 +22,14 @@ import { DatabaseTargetV1Schema } from '@happier-dev/protocol/databases/database
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
+import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { EnvironmentBackupDestinationBindingInputV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { readActionPolicyAudienceTarget } from '@/components/settings/actions/actionSettingsTargetDefinitions';
 import { getActionTargetApprovalPolicy } from '@/components/settings/actions/actionSettingsTargetApproval';
 import { formatTriggerSummary } from '@/components/workflows/triggers/formatTriggerSummary';
+import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { getTranslationValue, t } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -161,6 +164,17 @@ function readActionPolicyDefaultAnswer(presentation: ApprovalActionFieldsPresent
     return t(policy.approvalRequiredByPolicy ? 'settingsActions.modes.askFirst' : 'settingsActions.modes.allowed');
 }
 
+/** A backup setup's credentials read as "Repository password: <saved secret>"; how the binding is stored is not a fact to review. */
+function readBackupCredentialRows(row: ApprovalActionFieldsPresentation['rows'][number]): ApprovalActionFieldsPresentation['rows'] | null {
+    if (row.kind !== 'value' || row.path !== 'backupBindings' || row.valueFormat) return null;
+    const secrets = (row.entries ?? []).flatMap(entry => entry.reference?.kind === 'savedSecret' ? [entry.reference] : []);
+    const literal: unknown = JSON.parse(row.value);
+    const bindings = Array.isArray(literal) ? literal.map(value => EnvironmentBackupDestinationBindingInputV1Schema.safeParse(value)) : [];
+    if (bindings.length !== secrets.length) return null;
+    return bindings.flatMap(({ data }, index) => data ? [{ kind: 'value' as const, path: `backupBindings.${index}`,
+        title: deploymentBackupCredentialLabel(data.role), value: secrets[index]!.id, reference: secrets[index]! }] : [row]);
+}
+
 /** Keep domain-authored review labels and contributed fields. Only localize the host form's declared titles and an Action rule's values. */
 function localizeHostApprovalFieldTitles(actionId: string, presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
     if (actionId === ACTION_INVOKE_ACTION_ID_V1 || presentation.rows.length === 0) return presentation;
@@ -171,6 +185,8 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
         if (byPath.get(row.path) !== row.title) return [row];
+        const credentials = actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 ? readBackupCredentialRows(row) : null;
+        if (credentials) return credentials;
         const title = localizeBuiltinInputFieldTitle(row.title);
         const named = row.kind === 'value' && isActionPolicyActionId(actionId) ? readActionPolicyFieldValue(row.path, row.value) : null;
         const value = named !== null && row.path === 'mode' && defaultAnswer ? joinHappierFacts(named, defaultAnswer) : named;
