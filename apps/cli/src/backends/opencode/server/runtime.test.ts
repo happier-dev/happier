@@ -12702,13 +12702,21 @@ describe('createOpenCodeServerRuntime', () => {
       await client.__emitAndWait({ directory: '/tmp', payload: {
         type: 'session.status', properties: { sessionID: childId, status: { type: 'busy' } },
       } });
-      await emitAssistantMessageUpdated(client, { sessionId: 'idle-child', messageId: 'late-idle-child', finish: 'stop' });
       await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'ambiguous-child-terminal', finish: 'stop' });
       expect(childStates()).toEqual(lost);
 
-      await sendTask(childId, 'after-witnessed-boundary');
-      await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'observed-child', finish: 'stop' });
-      await expect.poll(childStates).toEqual([...lost, { sidechainId: childId, status: 'completed' }]);
+      const resumedChildId = 'idle-child';
+      await sendTask(resumedChildId, 'new-follow-up');
+      const emitChildMessage = (info: Record<string, unknown>) => client.__emitAndWait({ directory: '/tmp', payload: {
+        type: 'message.updated', properties: { info: { sessionID: resumedChildId, ...info } },
+      } });
+      await emitChildMessage({ id: 'new-child-prompt', role: 'user', time: { created: 3 } });
+      await emitChildMessage({ id: 'new-child-reply', role: 'assistant', parentID: 'new-child-prompt', time: { created: 4 } });
+      await emitChildMessage({ id: 'old-child-reply', role: 'assistant', parentID: 'old-child-prompt', finish: 'stop', time: { completed: 5 } });
+      expect(childStates()).toEqual(lost);
+      await emitChildMessage({ id: 'new-child-reply', role: 'assistant', parentID: 'new-child-prompt', finish: 'stop', time: { completed: 6 } });
+      await expect.poll(childStates).toEqual([...lost, { sidechainId: resumedChildId, status: 'completed' }]);
+      expect(client.sessionStatusList).not.toHaveBeenCalled();
     } finally {
       await runtime.reset();
       await promptPromise.catch(() => undefined);
