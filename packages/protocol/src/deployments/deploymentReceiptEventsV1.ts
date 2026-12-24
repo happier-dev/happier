@@ -199,6 +199,16 @@ export function isSuccessfulDeploymentReceiptEventV1(source: Pick<AutomationPlug
     && source.eventRef.localId === succeeded.localId;
 }
 
+/** A trigger that starts after every successful deployment of exactly this Environment. */
+export function isEnvironmentDeploymentSucceededTriggerV1(
+  trigger: Readonly<{ kind: string }>, environment: Readonly<{ environmentId: string }>,
+): boolean {
+  if (trigger.kind !== 'pluginEvent' || !('sourceConfig' in trigger)
+    || !isSuccessfulDeploymentReceiptEventV1(trigger as unknown as AutomationPluginEventTrigger)) return false;
+  const source = DeploymentReceiptEventSourceConfigV1Schema.safeParse(trigger.sourceConfig);
+  return source.success && source.data.environmentId === environment.environmentId && source.data.previewChildren !== true;
+}
+
 export function isCloudDeploymentReceiptTriggerV1(
   trigger: Pick<AutomationPluginEventDefinitionTrigger, 'eventRef' | 'sourceContractVersion' | 'sourceConfig' | 'filter' |
     'maximumObservationAgeMs' | 'overlapPolicy'>

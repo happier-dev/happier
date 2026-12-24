@@ -1,4 +1,4 @@
-import { readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
+import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from './environmentScheduleAuthoring';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { createWorkflowActionTriggerEventDeclarationV1, type WorkflowTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -360,6 +360,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
     workflow: string;
     project: WorkflowProjectTargetV1 | null;
     scheduleEnvironment?: Parameters<typeof readEnvironmentScheduleAuthoring>[0];
+    shareDeployTrigger?: boolean;
     lifetimeSession?: Extract<WorkflowTriggerAddRequestV1, { observationOnly?: never }>['lifetimeSession'];
     set: WorkflowTriggerSetV1 | null;
     draft: WorkflowTriggerDraft;
@@ -450,6 +451,8 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             remaining = rest;
             params.onAcknowledged?.({ kind: 'setContext', context }, undefined, set, receipt.postWriteFailure);
         }
+        const sharedKind = (add: WorkflowTriggerDraft['adds'][number]) =>
+            environmentTriggerKind(add.trigger, params.scheduleEnvironment, params.shareDeployTrigger);
         const buildAddRequest = (add: WorkflowTriggerDraft['adds'][number], currentSet: WorkflowTriggerSetV1 | null) => {
             const project = params.lifetimeSession === undefined
                 ? currentSet?.project ?? context?.project ?? params.project
@@ -457,8 +460,8 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
             if ((project === null || project === undefined) && params.lifetimeSession === undefined) {
                 throw Object.assign(new Error('trigger_project_required'), { code: 'trigger_project_required' });
             }
-            const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, add.trigger.kind, currentSet,
-                params.draft.adds.some(row => row.trigger.kind !== 'schedule'));
+            const { deploymentEnvironment } = readEnvironmentScheduleAuthoring(params.scheduleEnvironment, sharedKind(add), currentSet,
+                params.draft.adds.some(row => sharedKind(row) !== 'schedule'));
             return {
                 workflow: params.workflow,
                 ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),

@@ -108,6 +108,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
     projectTarget: WorkflowProjectTargetV1 | null;
     lifetimeSession?: Parameters<typeof saveWorkflowTriggerDraft>[0]['lifetimeSession'];
     scheduleEnvironment?: Parameters<typeof saveWorkflowTriggerDraft>[0]['scheduleEnvironment'];
+    shareDeployTrigger?: boolean;
     /** A new habit authored from a Session may deliberately target all Sessions. */
     sessionIntake?: Readonly<{ subject: Readonly<{ sessionId: string }> }>;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -238,6 +239,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             workflow,
             project: captured.projectTarget,
             scheduleEnvironment: params.scheduleEnvironment,
+            shareDeployTrigger: params.shareDeployTrigger,
             ...(captured.lifetimeSession === undefined ? {} : { lifetimeSession: captured.lifetimeSession }),
             set: captured.set,
             draft: captured.draft,
@@ -307,7 +309,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     : t('workflows.triggers.editor.partialSaveBecause', { cause }) };
         }
         return outcome.kind;
-    }, [params.accountLifetime, params.scheduleEnvironment, acknowledge]);
+    }, [params.accountLifetime, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge]);
 
     const summary = React.useMemo(
         () => {

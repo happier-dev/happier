@@ -3768,7 +3768,11 @@ arming the saved regression Workflow with Automatic authorizes its declared
 `workflow.trigger.add` step. After a successful deployment, a read Action returns
 the once schedule from the receipt's finish time and the configured observation
 delay. The native step defaults to the Workflow that owns the firing trigger
-when the step omits its target. When the trigger fires, the Workflow compares
+when the step omits its target. When a manager opens this check from an
+Environment with a controller, the saved after-deployment trigger is attached to
+that Environment. Its members see it, managers can remove it, and the once
+schedule joins the same shared set with Automatic as well as with Ask. Otherwise
+the check is personal and the editor says so. When the trigger fires, the Workflow compares
 the serving release with the previous distinct
 release. It uses the source label from the Account-opened Receipt investigation
 and anchors the earlier observation window at the first successful deployment

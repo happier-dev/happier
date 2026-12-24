@@ -19,6 +19,7 @@ import { WorkflowDefinitionCreateRequestV1Schema } from '../../workflows/actions
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { getWorkflowStarterExamplesV1 } from '../../workflows/builtins/examples.js';
 import { resolveWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionResolverV1.js';
+import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { createWorkflowTriggerActions, type WorkflowTriggerActionsDependencies } from './workflowTriggerActions.js';
 import { WorkflowSubjectsListResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
 import { WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, WorkflowTriggerRemoveResultV1Schema } from '../../workflows/triggers/workflowTriggerActionsV1.js';
@@ -4459,6 +4460,61 @@ describe('workflow trigger Automation composition', () => {
     expect(second.set.automationId).toBe(first.set.automationId);
     expect(second.set.triggers).toHaveLength(2);
     expect(second.set.context).toMatchObject({ executionTarget: { kind: 'detached_run' }, inputs: { repository: 'repo' } });
+  });
+  it.each(['automatic', 'ask'] as const)('keeps the one-time follow-up of a shared after-deployment check in its own set with %s', async mode => {
+    const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
+    const eventRef = { ...DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded };
+    const deployed = { kind: 'pluginEvent' as const, enabled: true, eventRef, sourceContractVersion: 1, displayLabel: 'Production',
+      sourceInstanceId: 'deployments:production', filter: null, maximumObservationAgeMs: null,
+      sourceConfig: { v: 1, serverId: 'home', environmentId: 'production', observingSince: 1 },
+      observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: { machineId: project.machineId,
+        pluginId: eventRef.pluginId, materializationId: 'daemon-selected:happier.machine.services' } } };
+    const f = fixture();
+    const check = await f.actions.add({ workflow, project, trigger: deployed, deploymentEnvironment: environment });
+    const once = { workflow, project, trigger: { kind: 'schedule' as const, enabled: true,
+      schedule: { kind: 'once' as const, scheduledAt: 2_000_000_000_000 } } };
+    await expect(f.actions.add({ ...once, trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', scheduleExpr: null, everyMs: 60_000, timezone: null } } }))
+      .rejects.toMatchObject({ details: { scheduleSharing: 'already_shared' } });
+    const operation = { approvedBy: { accountId: 'owner' }, parent: { actionId: 'workflow.trigger.add', input: {} }, steps: [] };
+    // An approved Ask is replayed by the App, which no longer knows the Run that asked.
+    const followUp = mode === 'ask' ? await f.actions.add(once) : await invokeHostReviewedChildV1({ parent: operation.parent, approvedBy: operation.approvedBy,
+      context: { surface: 'workflow', authority: 'present_user', runtimeAccountId: 'owner' } as never,
+      child: { action: 'workflow.trigger.add', role: 'schedule', input: once },
+      workflowOnceScheduleConsent: { automationId: check.set.automationId, operation: operation as never },
+      execute: (_input, context) => f.actions.add(once, context) });
+    expect(followUp).toMatchObject({ set: { automationId: check.set.automationId, deploymentEnvironment: environment } });
+    expect(f.rows.get(check.set.automationId)?.triggers.map(row => row.kind)).toEqual(['pluginEvent', 'schedule']);
+
+    const g = fixture();
+    await g.actions.add({ workflow, project, trigger });
+    await expect(g.actions.add({ workflow, project, trigger: deployed, deploymentEnvironment: environment }))
+      .rejects.toMatchObject({ details: { scheduleSharing: 'personal' } });
+  });
+  it.each(['production', 'staging'])('refuses an after-deployment trigger for %s that would silently join a set shared with an Environment', async watched => {
+    const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };
+    const eventRef = { ...DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded };
+    const deployed = { kind: 'pluginEvent' as const, enabled: true, eventRef, sourceContractVersion: 1, displayLabel: watched,
+      sourceInstanceId: `deployments:${watched}`, filter: null, maximumObservationAgeMs: null,
+      sourceConfig: { v: 1, serverId: 'home', environmentId: watched, observingSince: 1 },
+      observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: { machineId: project.machineId,
+        pluginId: eventRef.pluginId, materializationId: 'daemon-selected:happier.machine.services' } } };
+    const { enabled: _enabled, ...changed } = deployed;
+    const f = fixture();
+    const shared = await f.actions.add({ workflow, project, deploymentEnvironment: environment, trigger });
+    await expect(f.actions.add({ workflow, project, trigger: deployed })).rejects.toMatchObject({
+      code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'already_shared' } });
+    await expect(f.actions.update({ automationId: shared.set.automationId, triggerId: shared.triggerId!,
+      expectedRevision: f.rows.get(shared.set.automationId)!.templateVersion, patch: { trigger: changed } })).rejects.toMatchObject({
+      code: 'invalid_input', details: { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'already_shared' } });
+    expect(f.rows.get(shared.set.automationId)?.triggers.map(row => row.kind)).toEqual(['schedule']);
+
+    const check = await f.actions.add({ workflow, project, deploymentEnvironment: environment, trigger: { ...deployed,
+      sourceConfig: { ...deployed.sourceConfig, environmentId: 'production' } } });
+    const edit = f.actions.update({ automationId: check.set.automationId, triggerId: check.triggerId!,
+      expectedRevision: f.rows.get(check.set.automationId)!.templateVersion, patch: { trigger: changed } });
+    // The check itself stays editable while it watches the Environment it belongs to.
+    await (watched === 'production' ? expect(edit).resolves.toMatchObject({ set: { deploymentEnvironment: environment } })
+      : expect(edit).rejects.toMatchObject({ details: { scheduleSharing: 'already_shared' } }));
   });
   it('checks requested schedule sharing before joining the Workflow’s existing set', async () => {
     const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'production' };

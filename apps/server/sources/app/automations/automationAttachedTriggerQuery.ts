@@ -5,6 +5,7 @@ import { appendBoundedPage, summarizeWorkflowRuns } from '@/app/workflows/workfl
 import { automationSubjectKeyV1, type AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/automations/automationApiV3';
 import { summarizeWorkflowTriggerInputsV1, type WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -28,6 +29,15 @@ import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmis
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 
 const { definitionEnvelope: _privateEnvelope, ...summaryTriggerSelect } = automationTriggerListItemSelect;
+
+/** A saved Workflow attached to its Environment and started by that Environment's successful deployments. */
+const environmentCheckTriggerWhere = { kind: 'pluginEvent', eventPluginId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.pluginId,
+    eventLocalId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId, automation: { workflowDefinitionId: { not: null } } } as const;
+function isEnvironmentCheckTrigger(row: Readonly<{ kind: string; eventPluginId?: string | null; eventLocalId?: string | null;
+    automation: Readonly<{ workflowDefinitionId: string | null }> }>): boolean {
+    return row.kind === environmentCheckTriggerWhere.kind && row.eventPluginId === environmentCheckTriggerWhere.eventPluginId
+        && row.eventLocalId === environmentCheckTriggerWhere.eventLocalId && row.automation.workflowDefinitionId !== null;
+}
 
 export type AutomationAttachedTriggerSelection = Readonly<{
     accountId: string;
@@ -95,7 +105,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             }
         }
         const candidateSelect = {
-            id: true, kind: true, subjectKind: true, subjectKey: true, reachesOthers: true,
+            id: true, kind: true, eventPluginId: true, eventLocalId: true, subjectKind: true, subjectKey: true, reachesOthers: true,
             automation: { select: { id: true, accountId: true, workflowDefinitionId: true, scopeSessionId: true } },
         } as const;
         type SubjectCandidate = Prisma.AutomationTriggerGetPayload<{ select: typeof candidateSelect }>;
@@ -152,13 +162,13 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                     })));
                 }
             }
-            // Start from admitted Environment Automations, then seek their schedule rows
+            // Start from admitted Environment Automations, then seek their schedule and after-deployment rows
             // through the existing per-Automation index and cursor merge.
             for (const ids of portableQueryChunks({ values: [...scheduleAttachments.keys()], bindingsPerValue: 1, fixedBindings: 6 })) {
                 accountNullSubjectArms.push(createCandidateArm((cursor, take) => tx.automationTrigger.findMany({
                     where: {
                         automationId: ids.length === 1 ? ids[0]! : { in: [...ids] },
-                        kind: 'schedule',
+                        OR: [{ kind: 'schedule' }, environmentCheckTriggerWhere],
                         deletedAt: null,
                         consentForAutomationId: null,
                         ...(cursor === null ? {} : { id: { gt: cursor } }),
@@ -286,13 +296,13 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
             const rows = await tx.$queryRawUnsafe<Array<Pick<SubjectCandidate, 'id' | 'subjectKind' | 'subjectKey' | 'reachesOthers'>
                 & SubjectCandidate['automation'] & { automationId: string }>>(query, ...selection.values);
             return rows.map(({ automationId, accountId, workflowDefinitionId, scopeSessionId, ...row }) => ({ ...row,
-                kind: 'action' as const, reachesOthers: Boolean(row.reachesOthers),
+                kind: 'action' as const, eventPluginId: null, eventLocalId: null, reachesOthers: Boolean(row.reachesOthers),
                 automation: { id: automationId, accountId, workflowDefinitionId, scopeSessionId } }));
         };
         const page: SubjectCandidate[] = [];
         const workflowAccess = new Map<string, WorkflowSummaryArtifactAccess>();
         const attachedEnvironmentKey = (row: SubjectCandidate) =>
-            row.kind === 'schedule' ? scheduleAttachments.get(row.automation.id) : undefined;
+            row.kind === 'schedule' || isEnvironmentCheckTrigger(row) ? scheduleAttachments.get(row.automation.id) : undefined;
         let skippedNotSharedCount = 0;
         let candidateCursor = params.cursor ?? null;
         for (;;) {
@@ -388,7 +398,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
                         ? 'direct' : 'context', summary: safeSummary,
                     ...(peer && exactEnvironmentSchedule ? { environmentScheduleAttachment: true as const } : {}),
                     ...(workflowAccess.has(trigger.id) ? { workflowAccess: workflowAccess.get(trigger.id)! } : {}),
-                    ...(trigger.kind === 'pluginEvent' ? { sourceStatus: events.get(trigger.id)?.sourceStatus ?? null,
+                    ...(trigger.kind === 'pluginEvent' && !peer ? { sourceStatus: events.get(trigger.id)?.sourceStatus ?? null,
                         sourceCatalogStatus: events.get(trigger.id)?.sourceCatalogStatus ?? null } : {}),
                     setUpBy: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) } });
             }

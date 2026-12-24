@@ -51,7 +51,7 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
   it('starts every deployment with this Environment, as well as a run by hand', async () => {
     seedPluginWorkflowResponse();
     const hook = await renderHook(() => useOpenTelemetryRegressionWorkflow(lifetime, {
-      id: 'env-releases', projectSourceId: 'source-releases', controllerMachineId: 'machine-controller',
+      id: 'env-releases', projectSourceId: 'source-releases', controllerMachineId: 'machine-controller', capabilities: { manage: true },
     } as never));
 
     await act(async () => { expect(await hook.getCurrent().open()).toBe(true); });
@@ -62,6 +62,23 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
     expect(restoreWorkflowTriggerSnapshot(null, seed!.triggers!).context).toEqual({ inputs });
   });
 
+  it.each([
+    ['a manager', { manage: true }, 'machine-controller', true],
+    ['someone who only deploys', { manage: false }, 'machine-controller', false],
+    ['a manager whose collector is another Machine', { manage: true }, 'machine-collector', true],
+  ] as const)('puts the check on the Environment for %s: %s', async (_who, capabilities, telemetryMachineId, shared) => {
+    seedPluginWorkflowResponse();
+    const hook = await renderHook(() => useOpenTelemetryRegressionWorkflow(lifetime, {
+      id: 'env-releases', serverId: `srv_${'a'.repeat(32)}`, projectSourceId: 'source-releases',
+      controllerMachineId: 'machine-controller', telemetryMachineId, capabilities,
+    } as never));
+    await act(async () => { expect(await hook.getCurrent().open()).toBe(true); });
+    const route = router.spies.push.mock.calls.at(-1)?.[0] as { params?: { definitionDraftSeedId?: string } };
+    const seed = readWorkflowDefinitionDraftSeed(String(route?.params?.definitionDraftSeedId), (lifetime as { scope: { serverId: string; accountId: string } }).scope);
+    expect(seed).toMatchObject({ shareDeployTrigger: true, scheduleEnvironment: shared
+      ? { serverId: `srv_${'a'.repeat(32)}`, projectSourceId: 'source-releases', environmentId: 'env-releases' } : null });
+  });
+
   it('seeds monitoringMachineId from telemetryMachineId when a Home-hosted Environment has no controllerMachineId', async () => {
     seedPluginWorkflowResponse();
     const hook = await renderHook(() => useOpenTelemetryRegressionWorkflow(lifetime, {
@@ -69,6 +86,7 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
       projectSourceId: 'source-fa35',
       controllerMachineId: null,
       telemetryMachineId: 'machine-collector',
+      capabilities: { manage: true },
     } as never));
 
     let opened = false;
@@ -91,6 +109,7 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
       projectSourceId: 'source-controller',
       controllerMachineId: 'machine-controller',
       telemetryMachineId: 'machine-collector',
+      capabilities: { manage: true },
     } as never));
 
     let opened = false;
@@ -108,6 +127,7 @@ describe('useOpenTelemetryRegressionWorkflow', () => {
       projectSourceId: 'source-unplaced',
       controllerMachineId: null,
       telemetryMachineId: null,
+      capabilities: { manage: true },
     } as never));
 
     let opened = false;

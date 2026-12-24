@@ -48,6 +48,8 @@ export type WorkflowDefinitionDraftSeed = Readonly<{
     deploymentEvent?: WorkflowTriggerDraftSeedIntent['deploymentEvent'];
     deploymentEnvironmentName?: string;
     scheduleEnvironment?: import('@happier-dev/protocol/deployments/deploymentEnvironmentRefV1').DeploymentEnvironmentRefV1 | null;
+    /** This page's after-deployment trigger is shared with `scheduleEnvironment` the way its schedules are. */
+    shareDeployTrigger?: boolean;
     /** `null`: the page's own place can't run a Workflow, so the person picks one and nothing is filled in. */
     project?: WorkflowProjectTargetV1 | null;
     /** Session lifetime is independent of the event's watched subject and execution placement. */
@@ -80,7 +82,7 @@ export function readWorkflowDefinitionDraftSeed(id: string, scope?: ServerAccoun
 export async function preparePluginWorkflowTemplateDraft(input: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     signal?: AbortSignal;
-    seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'triggers' | 'eventSeed'>;
+    seed?: Pick<WorkflowDefinitionDraftSeed, 'inputValues' | 'triggers' | 'eventSeed' | 'scheduleEnvironment' | 'shareDeployTrigger'>;
 }> & (Readonly<{ workflow: string }> | Readonly<{
     source: Pick<WorkflowPluginSourceV1, 'title' | 'description' | 'definition'>;
     name?: string;

@@ -3,8 +3,18 @@ import { WorkflowActionIdV1Schema } from '../../actions/actionIds.js';
 import { WorkflowActionInputSchemasV1 } from '../actionsV1.js';
 import { WorkflowActionFailureV1Schema } from '../workflowProgressV1.js';
 import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerSummaryInputV1Schema, WorkflowTriggerSummaryV1Schema, summarizeWorkflowTriggerInputsV1, summarizeWorkflowTriggerRowsV1 } from './workflowTriggerActionsV1.js';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { AutomationTriggerListItemSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationDeleteResponseSchema } from '../../automations/automationApiV3.js';
+
+const deploymentReceiptTrigger = (event: 'deployment-succeeded' | 'deployment-failed', environmentId: string) => {
+  const eventRef = { ...DEPLOYMENT_RECEIPT_EVENT_REFS_V1[event === 'deployment-succeeded' ? 'succeeded' : 'failed'] };
+  return { kind: 'pluginEvent', enabled: false, eventRef, sourceContractVersion: 1, displayLabel: 'Production',
+    sourceInstanceId: `deployments:${environmentId}`, filter: null, maximumObservationAgeMs: null,
+    sourceConfig: { v: 1, serverId: 'home', environmentId, observingSince: 1 },
+    observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { machineId: 'controller',
+      pluginId: eventRef.pluginId, materializationId: 'daemon-selected:happier.machine.services' } } } as const;
+};
 
 describe('workflow trigger Action boundary', () => {
   it('accepts a saved Workflow schedule attached to an Environment', () => {
@@ -18,6 +28,20 @@ describe('workflow trigger Action boundary', () => {
     const schema = WorkflowActionInputSchemasV1['workflow.trigger.add'];
     expect(schema.parse(request)).toMatchObject({ deploymentEnvironment: request.deploymentEnvironment });
     expect(schema.safeParse({ ...request, deployment: { branch: 'main' } }).success).toBe(false);
+  });
+  it('attaches a saved Workflow to an Environment only for that Environment’s successful deployments', () => {
+    const request = {
+      workflow: '9e1aa639-784a-4be7-80e9-bfa16ee8fbdc',
+      project: { machineId: 'controller', directory: '/workspace/app' },
+      deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },
+      trigger: deploymentReceiptTrigger('deployment-succeeded', 'environment'),
+    };
+    const schema = WorkflowActionInputSchemasV1['workflow.trigger.add'];
+    expect(schema.parse(request)).toMatchObject({ deploymentEnvironment: request.deploymentEnvironment });
+    for (const trigger of [deploymentReceiptTrigger('deployment-failed', 'environment'),
+      deploymentReceiptTrigger('deployment-succeeded', 'other')]) {
+      expect(schema.safeParse({ ...request, trigger }).success).toBe(false);
+    }
   });
   it('accepts one exact owned set without mixing it with an inventory', () => {
     const schema = WorkflowActionInputSchemasV1['workflow.trigger.list'];

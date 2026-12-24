@@ -7,7 +7,7 @@ import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.
 import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiagnostic.js';
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
-import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -103,7 +103,7 @@ export const WorkflowAttachedTriggerV1Schema = lazyZodSchema(() => z.strictObjec
     access: ArtifactCallerAccessV1Schema,
   })),
   relation: z.enum(['direct', 'context']),
-  /** The peer schedule is saved on the selected Environment itself. */
+  /** The peer schedule or after-deployment check is saved on the selected Environment itself. */
   environmentScheduleAttachment: z.optional(z.literal(true)),
   enabled: z.boolean(),
   revision: AutomationTriggerRevisionSchema,
@@ -347,7 +347,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
   trigger: SessionTriggerDefinitionInputV1Schema,
   managedGithubRepositoryId: z.optional(ManagedGithubRepositoryIdV1Schema),
   deployment: z.optional(AutomationDeploymentTriggerFilterV1Schema),
-  /** Scope of an Environment schedule, deployment receipt or preview registration. */
+  /** Scope of an Environment schedule, after-deployment check, deployment receipt or preview registration. */
   deploymentEnvironment: z.optional(DeploymentEnvironmentRefV1Schema),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
@@ -383,7 +383,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema: z.ZodMiniObject<
       && environment.previewRole === undefined && (hostedDeployment || value.deployment !== undefined)
       && value.inputs?.serverId === environment.serverId
       && value.inputs?.environmentId === environment.environmentId;
-    if ((!environmentSchedule && !environmentReceipt && !previewEnrollment) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
+    const environmentCheck = (value.workflow !== undefined || value.target?.kind === 'workflow') && value.deployment === undefined
+      && environment.previewRole === undefined && isEnvironmentDeploymentSucceededTriggerV1(value.trigger, environment);
+    if ((!environmentSchedule && !environmentCheck && !environmentReceipt && !previewEnrollment) || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined) {
       ctx.addIssue({ code: 'custom', path: ['deploymentEnvironment'],
         message: 'Choose the Environment used by this trigger' });
     }

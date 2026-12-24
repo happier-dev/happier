@@ -1,6 +1,14 @@
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
+import { isEnvironmentDeploymentSucceededTriggerV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { t } from '@/text';
+
+/** The kind this trigger is shared as: an Environment page's own after-deployment check follows its schedules' rule. */
+export function environmentTriggerKind(trigger: Readonly<{ kind: string }>,
+    environment: DeploymentEnvironmentRefV1 | null | undefined, shareDeployTrigger: boolean | undefined): string {
+    return shareDeployTrigger === true && (environment ? isEnvironmentDeploymentSucceededTriggerV1(trigger, environment)
+        : trigger.kind === 'pluginEvent') ? 'schedule' : trigger.kind;
+}
 
 /** An undefined reference is an ordinary trigger surface. Null is an Environment without manage access. */
 export function readEnvironmentScheduleAuthoring(

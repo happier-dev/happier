@@ -11,7 +11,7 @@ import type {
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
-import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, readDeploymentPreviewReceiptTemplateV1,
+import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
   readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { HealthCheckSourceConfigV1Schema, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
 import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
@@ -388,6 +388,18 @@ export function readManagedMachineTriggerAction(target: TriggerTargetV1) {
   const parsed = (block.actionId === 'machines.managed.delete' ? ManagedDeleteInputV1Schema : ManagedPowerInputV1Schema).safeParse(input);
   return parsed.success && parsed.data.when === 'after-idle'
     ? { actionId: block.actionId, input: parsed.data } : null;
+}
+
+/**
+ * Members of a set's Environment see every after-deployment trigger in it. One may join only by naming the
+ * Environment, or by editing the set's own check while it keeps watching that Environment.
+ */
+function joinsSharedChecksUnnamed(row: Pick<AutomationDefinitionDetail, 'deploymentEnvironment'>, trigger: Readonly<{ kind: string }>,
+  edited?: Readonly<{ kind: string }>): boolean {
+  const startsAfterDeployment = (item: Readonly<{ kind: string }>) => item.kind === 'pluginEvent'
+    && isSuccessfulDeploymentReceiptEventV1(item as Parameters<typeof isSuccessfulDeploymentReceiptEventV1>[0] & typeof item);
+  return row.deploymentEnvironment !== undefined && startsAfterDeployment(trigger)
+    && !(edited && startsAfterDeployment(edited) && isEnvironmentDeploymentSucceededTriggerV1(trigger, row.deploymentEnvironment));
 }
 
 function refuse(code: string, details?: unknown): never {
@@ -1898,6 +1910,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       })).filter(row => (row.scopeSessionId ?? null) === scopeSessionId
         && row.workflowDefinitionId === target.ref && !row.hostedWorkflow) : [];
       const isSchedule = input.trigger.kind === 'schedule';
+      const isOnceSchedule = input.trigger.kind === 'schedule' && input.trigger.schedule.kind === 'once';
       const scheduleConsent = isSchedule ? readWorkflowOnceScheduleConsent(caller, parsed) : undefined;
       let incompatibleScheduleSet = false;
       for (const row of existing) {
@@ -1909,7 +1922,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const current = await opened(row, false, caller);
         if (current.context.privateProvisionArm || current.context.privateGscSchedule) continue;
         if (!attached && !isSchedule && placementDiffers) refuseInput('workflow_trigger_placement_mismatch');
-        if (isSchedule) {
+        if (isSchedule || deploymentEnvironment
+          || joinsSharedChecksUnnamed(row, input.trigger)) {
           if (!linked && placementDiffers) {
             incompatibleScheduleSet ||= deploymentEnvironment !== undefined;
             continue;
@@ -1918,7 +1932,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
               && (linked.environmentId !== deploymentEnvironment.environmentId
                 || linked.serverId !== deploymentEnvironment.serverId
                 || linked.projectSourceId !== deploymentEnvironment.projectSourceId) ? 'another_environment'
-            : linked && !deploymentEnvironment ? 'already_shared'
+            // The one-time follow-up of an after-deployment check stays with that check; its Run doesn't name the Environment.
+            : linked && !deploymentEnvironment && !(isOnceSchedule && row.triggers.some(trigger =>
+              trigger.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(trigger))) ? 'already_shared'
             : !linked && deploymentEnvironment ? 'personal'
             : null;
           if (conflict) refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: conflict });
@@ -2104,6 +2120,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (usesInvocationPlacement && !nextProject
         && (trigger && (trigger.kind !== 'action' || 'consentFor' in trigger)
           || actionApproval === 'automatic' || deployment !== undefined || contextPatch.deploymentPreview !== undefined)) refuse('invalid_input');
+      if (trigger && joinsSharedChecksUnnamed(row, trigger, row.triggers.find(item => item.id === input.triggerId))) {
+        refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'already_shared' });
+      }
       if (trigger?.kind === 'runLifecycle') {
         if (trigger.source.kind === 'execution_run' && trigger.condition !== 'terminal') refuse('unsupported_condition');
         if (!deps.resolveRunSource) refuse('source_unavailable');

@@ -65,6 +65,24 @@ describe('workflow trigger draft', () => {
         expect(calls.map(([kind, payload]) => [kind, 'deploymentEnvironment' in payload])).toEqual([['add', false], ['add', false]]);
     });
 
+    it.each([
+        ['belongs to its Environment', { shareDeployTrigger: true }, true],
+        ['stays personal without the page asking for it', {}, false],
+    ] as const)('an after-deployment check %s', async (_name, share, attached) => {
+        const { writer, calls } = recordingWriter();
+        const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'environment' };
+        const eventRef = { ...DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded };
+        const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, { kind: 'add', clientId: 'deployed', trigger: {
+            kind: 'pluginEvent', enabled: true, eventRef, sourceContractVersion: 1, displayLabel: 'Production', filter: null,
+            maximumObservationAgeMs: null, sourceInstanceId: 'deployments:environment',
+            sourceConfig: { v: 1, serverId: 'home', environmentId: 'environment', observingSince: 1 },
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: { machineId: PROJECT.machineId,
+                pluginId: eventRef.pluginId, materializationId: 'daemon-selected:happier.machine.services' } } } });
+        await saveWorkflowTriggerDraft({ workflow: 'workflow-1', project: PROJECT, set: null, draft, writer,
+            scheduleEnvironment: environment, ...share });
+        expect(calls.map(([kind, payload]) => [kind, payload.deploymentEnvironment])).toEqual([['add', attached ? environment : undefined]]);
+    });
+
     it.each(['personal', 'another Environment'])('preserves the caller’s sharing choice for a set that is %s', async sharing => {
         const { writer, calls } = recordingWriter();
         const environment = { serverId: `srv_${'e'.repeat(32)}`, projectSourceId: 'source', environmentId: 'environment' };

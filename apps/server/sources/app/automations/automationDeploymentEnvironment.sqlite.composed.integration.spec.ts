@@ -37,7 +37,7 @@ import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerE
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { removeAutomationMachineAssignmentsTx } from '@/app/automations/automationMachineAssignmentRemoval';
 import { ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema, AutomationDefinitionListResponseSchema, AutomationTriggerEventDeclarationsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { createReleaseLessDeclarationV1 } from '@/app/plugins/availability/currentDeclaration';
@@ -932,6 +932,28 @@ describe('Environment-owned Automation controller assignment', () => {
             expect(visible).toMatchObject({ attached: [{ automationId: saved.set.automationId, triggerId, workflowDefinitionId: null,
                 relation: 'direct', enabled: false, environmentScheduleAttachment: true, summary: { kind: 'schedule', schedule } }] });
             expect(visible.attached?.[0]?.workflowAccess).toBeUndefined();
+            expect((await list(outsider.id)).attached).toEqual([]);
+            const eventRef = DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded;
+            const deployed = { ...event, eventRef: { ...eventRef }, displayLabel: 'Production', sourceInstanceId: 'deployments:environment',
+                sourceConfig: { v: 1, serverId, environmentId: f.environment.environmentId, observingSince: 1 } } as const;
+            const privateCheckWorkflowId = crypto.randomUUID();
+            expect(await createWorkflow(privateCheckWorkflowId)).toMatchObject({ ok: true });
+            const checkWorkflowId = crypto.randomUUID();
+            expect(await createWorkflow(checkWorkflowId)).toMatchObject({ ok: true });
+            await actions.add({ ...request, workflow: privateCheckWorkflowId, trigger: deployed }, author);
+            const check = await actions.add({ ...request, workflow: checkWorkflowId, trigger: deployed,
+                deploymentEnvironment: f.reference }, author);
+            expect((await list(member.id)).attached?.map(row => row.triggerId).sort()).toEqual([triggerId, check.triggerId].sort());
+            expect((await list(member.id)).attached?.find(row => row.triggerId === check.triggerId))
+                .toMatchObject({ workflowDefinitionId: null, relation: 'direct', environmentScheduleAttachment: true });
+            const status = (rows: Awaited<ReturnType<typeof list>>) => rows.attached?.find(row => row.triggerId === check.triggerId);
+            expect(status(await list(f.owner.id))).toHaveProperty('sourceStatus');
+            expect(status(await list(member.id))).not.toHaveProperty('sourceStatus');
+            expect(status(await list(member.id))).not.toHaveProperty('sourceCatalogStatus');
+            const removed = await app.inject({ method: 'DELETE', url: `/v3/automations/${check.set.automationId}/triggers`,
+                headers: { 'x-test-user-id': member.id }, payload: { triggerId: check.triggerId, expectedRevision: check.triggerRevision } });
+            expect(removed.statusCode, removed.body).toBe(404);
+            expect(status(await list(f.owner.id))).toBeDefined();
             expect((await list(outsider.id)).attached).toEqual([]);
         });
     });

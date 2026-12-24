@@ -126,7 +126,7 @@ import {
     type WorkflowRunComposerModalProps,
 } from '../run/useWorkflowRunComposerModal';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
+import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import { Text } from '@/components/ui/text/Text';
 import { resolveDefaultWorkflowEditorView, resolveShownWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
@@ -949,7 +949,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const triggers = useWorkflowTriggerEditing({ definitionId: editableDefinitionId, sourceKey: authoringSourceKey, projectTarget,
         ...(definitionDraftSeed?.lifetimeSession === undefined ? {} : { lifetimeSession: definitionDraftSeed.lifetimeSession }),
         ...(definitionDraftSeed?.startContext?.session === undefined ? {} : { sessionIntake: definitionDraftSeed.startContext.session }),
-        accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment });
+        accountLifetime, initialIncomplete, scheduleEnvironment: definitionDraftSeed?.scheduleEnvironment,
+        shareDeployTrigger: definitionDraftSeed?.shareDeployTrigger });
     const approvals = useWorkflowApprovalStarts({ triggers, workflow: useWorkflowEditorSelector(draftStore, readWorkflowApprovalProfileId),
         machineId: projectTarget?.machineId ?? null, scope: accountLifetime?.scope });
     const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
@@ -3139,9 +3140,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         );
     }
 
-    const scheduleNotice = triggers.draft.adds.some(row => row.trigger.kind === 'schedule')
+    const addedTriggerKinds = triggers.draft.adds.map(row => environmentTriggerKind(row.trigger,
+        definitionDraftSeed?.scheduleEnvironment, definitionDraftSeed?.shareDeployTrigger));
+    const scheduleNotice = addedTriggerKinds.includes('schedule')
         ? readEnvironmentScheduleAuthoring(definitionDraftSeed?.scheduleEnvironment, 'schedule', triggers.set,
-            triggers.draft.adds.some(row => row.trigger.kind !== 'schedule')).notice : undefined;
+            addedTriggerKinds.some(kind => kind !== 'schedule')).notice : undefined;
     return (
         <WorkflowEventValueContext.Provider value={eventValueContext}>
         <View style={styles.root}>

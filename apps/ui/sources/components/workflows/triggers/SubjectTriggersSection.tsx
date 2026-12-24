@@ -513,7 +513,8 @@ const ReadOnlyAutomationRow = React.memo(function ReadOnlyAutomationRow(props: R
   const menu = React.useMemo(() => {
     if (!onWithdraw || !attachment) return undefined;
     const actions: ItemAction[] = [];
-    if (!row.off) actions.push({
+    // Another person's after-deployment check can be removed here; only its author turns it off and on.
+    if (!row.off && attachment.summary.kind === 'schedule') actions.push({
       id: 'pause-attached-schedule', title: t('workflows.triggers.popover.turnOff'), icon: 'pause',
       disabled: pending === true, onPress: () => { void onWithdraw(attachment, 'pause'); },
     });
