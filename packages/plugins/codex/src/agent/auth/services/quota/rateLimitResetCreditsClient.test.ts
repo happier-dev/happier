@@ -21,7 +21,8 @@ describe('consumeCodexRateLimitResetCredit', () => {
     await expect(consumeCodexRateLimitResetCredit({
       accessToken: 'access-token',
       accountId: 'acct-1',
-      idempotencyKey: 'redeem-123',
+      limitResetAtMs: null,
+      fallbackIdempotencyKey: 'redeem-123',
       providerCreditId: '   ',
       runtimeFetch,
     })).resolves.toEqual({ code: 'reset', windowsReset: 2 });
@@ -43,7 +44,8 @@ describe('consumeCodexRateLimitResetCredit', () => {
     await consumeCodexRateLimitResetCredit({
       accessToken: 'access-token',
       accountId: 'acct-1',
-      idempotencyKey: 'redeem-456',
+      limitResetAtMs: null,
+      fallbackIdempotencyKey: 'redeem-456',
       providerCreditId: 'credit-123',
       runtimeFetch,
     });
@@ -60,7 +62,8 @@ describe('consumeCodexRateLimitResetCredit', () => {
 
     await expect(consumeCodexRateLimitResetCredit({
       accessToken: 'access-token',
-      idempotencyKey: '   ',
+      limitResetAtMs: null,
+      fallbackIdempotencyKey: '   ',
       runtimeFetch,
     })).rejects.toThrow('missing redeem request id');
     expect(request).not.toHaveBeenCalled();
@@ -76,7 +79,8 @@ describe('consumeCodexRateLimitResetCredit', () => {
 
     await expect(consumeCodexRateLimitResetCredit({
       accessToken: 'access-token',
-      idempotencyKey: 'redeem-123',
+      limitResetAtMs: null,
+      fallbackIdempotencyKey: 'redeem-123',
       runtimeFetch,
     })).resolves.toEqual(expected);
   });
@@ -86,7 +90,8 @@ describe('consumeCodexRateLimitResetCredit', () => {
 
     await expect(consumeCodexRateLimitResetCredit({
       accessToken: 'access-token',
-      idempotencyKey: 'redeem-123',
+      limitResetAtMs: null,
+      fallbackIdempotencyKey: 'redeem-123',
       runtimeFetch,
     })).rejects.toThrow('invalid consume response');
   });

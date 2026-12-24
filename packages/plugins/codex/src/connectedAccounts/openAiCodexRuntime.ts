@@ -31,7 +31,7 @@ import {
   parseOpenAiCodexConnectedAccountQuotaLimits,
 } from '../agent/auth/services/quota/openaiFetcher.js';
 import { mapCodexRateLimitResetCredits } from '../agent/auth/services/quota/rateLimitResetCredits.js';
-import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, readCodexRateLimitSnapshotPlanLabel } from '../agent/auth/services/quota/rateLimitSnapshot.js';
+import { CODEX_RATE_LIMIT_SNAPSHOT_STALE_AFTER_MS, readCodexRateLimitSnapshotPlanLabel, readCodexUsageLimitRecoveryEvidence } from '../agent/auth/services/quota/rateLimitSnapshot.js';
 import { fetchCodexSubscription, OPENAI_CODEX_DEFAULT_SUBSCRIPTION_URL } from '../agent/auth/services/quota/subscription.js';
 import {
   consumeCodexRateLimitResetCredit,
@@ -519,21 +519,22 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
       const signal = options?.signal ?? context.signal;
       const { accessToken } = await readCurrentAccessMaterial(context.credentials, options);
       const providerAccountId = await readCredential(context.credentials, PROVIDER_ACCOUNT_ID_KEY, options);
+      // The live limit identifies the reset, so read it before every spend.
+      const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal)
+        .catch((error: unknown) => {
+          if (error instanceof QuotaFetchError) {
+            throw new QuotaFetchError(error.message, { ...error, recoveryCreditConsumeOutcomeUnknown: false });
+          }
+          throw new QuotaFetchError('OpenAI Codex usage could not be read before reset.', {
+            quotaFetchErrorCode: 'network', recoveryCreditConsumeOutcomeUnknown: false,
+          });
+        });
+      if (!payload) {
+        throw new QuotaFetchError('OpenAI Codex returned malformed usage before reset.', {
+          quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: false,
+        });
+      }
       if (request.providerLimitIds !== undefined) {
-        const payload = await readCodexConnectedAccountUsage(context.services.http, accessToken, providerAccountId, signal)
-          .catch((error: unknown) => {
-            if (error instanceof QuotaFetchError) {
-              throw new QuotaFetchError(error.message, { ...error, recoveryCreditConsumeOutcomeUnknown: false });
-            }
-            throw new QuotaFetchError('OpenAI Codex usage could not be read before reset.', {
-              quotaFetchErrorCode: 'network', recoveryCreditConsumeOutcomeUnknown: false,
-            });
-          });
-        if (!payload) {
-          throw new QuotaFetchError('OpenAI Codex returned malformed usage before reset.', {
-            quotaFetchErrorCode: 'malformed', recoveryCreditConsumeOutcomeUnknown: false,
-          });
-        }
         // The Session may send a model ID where the provider reports a window ID.
         const hasExhaustedWindow = parseOpenAiCodexConnectedAccountQuotaLimits(payload).some(limit =>
           !isConnectedServiceQuotaCreditMeter(limit) && readConnectedServiceQuotaMeterExhaustion(limit) === true);
@@ -545,7 +546,8 @@ const openAiCodexRuntimeDefinition: PluginConnectedAccountRuntime = {
         accountId: providerAccountId,
         runtimeFetch: context.services.http,
         signal,
-        idempotencyKey: request.idempotencyKey,
+        limitResetAtMs: readCodexUsageLimitRecoveryEvidence(payload, Date.now())?.resetAtMs ?? null,
+        fallbackIdempotencyKey: request.idempotencyKey,
         providerCreditId: request.providerCreditId,
       });
       switch (outcome.code) {

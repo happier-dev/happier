@@ -10090,6 +10090,12 @@ with the Session’s `lastRuntimeIssue` when no recovery record exists yet.
 If Codex leaves out an exhausted window's reset time, the Action returns
 `codex_reset_credit_window_unavailable` and reports “This attempt didn’t use a reset credit.”
 
+In 0.3 development, this Action covers the native Codex login and `connectedServices.quota.reset`
+covers Connected Accounts. Both spend through `consumeCodexRateLimitResetCredit`, which names the
+redeem request after the ChatGPT account and the reset time of its exhausted limit. Two devices, the
+Session card and the account page, or automatic recovery and a person therefore spend one credit for
+one limit, and the later requests report that it was already used.
+
 In 0.3 development, `client` executes on the answering app through admitted daemon reverse dispatch where that
 host has a machine client; absence is typed unavailable. A client-placed Action with a declared
 CLI command is exposed through that ingress; undeclared client Actions remain closed. A

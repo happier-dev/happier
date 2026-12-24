@@ -272,15 +272,13 @@ export function createCodexUsageLimitRecoveryControl(
         if (inventory.credits.some(credit => credit.status === 'redeeming')) {
           return { status: 'unavailable', retryable: false, diagnostic: diagnostic('outcome_unknown') };
         }
-        // Reset readings for the same weekly window differed by up to 4 seconds, so round the redeem key only.
-        const window = Math.round(limit.resetAtMs / 300_000);
         signal.throwIfAborted();
         try {
           const outcome = await consumeCodexRateLimitResetCredit({
             ...client,
             // Use the provider's account-level selector on every try. Choosing today's
             // first available credit could change the request after a lost reply.
-            idempotencyKey: `${accountId}:${window}:reset-credit`,
+            limitResetAtMs: limit.resetAtMs,
           });
           if (outcome.code === 'no_credit') {
             return { status: 'rejected', retryable: false, diagnostic: diagnostic('codex_reset_credit_no_available_credit') };

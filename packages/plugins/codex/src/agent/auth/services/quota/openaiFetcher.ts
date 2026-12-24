@@ -14,9 +14,7 @@ import { QuotaFetchError, parseProviderResetAt } from '@happier-dev/plugin-sdk/c
 import { mapCodexRateLimitResetCredits } from './rateLimitResetCredits.js';
 import { mapCodexRateLimitSnapshotToUsageMeters, readCodexRateLimitSnapshotPlanLabel } from './rateLimitSnapshot.js';
 import {
-  OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL,
   OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL,
-  consumeCodexRateLimitResetCredit,
   fetchCodexRateLimitResetCredits,
 } from './rateLimitResetCreditsClient.js';
 import { resolveCodexUsageSubjectRef } from '../usage/identity.js';
@@ -98,20 +96,7 @@ export type CodexQuotaFetcher = Readonly<{
     now: number;
     signal: AbortSignal;
   }>) => Promise<AgentAccountUsageSnapshot | null>;
-  consumeRecoveryCredit?: (params: Readonly<{
-    record: OauthCredentialRecord | TokenCredentialRecord;
-    now: number;
-    idempotencyKey: string;
-    providerCreditId?: string;
-    signal: AbortSignal;
-  }>) => Promise<CodexQuotaRecoveryCreditConsumeOutcome>;
 }>;
-
-type CodexQuotaRecoveryCreditConsumeOutcome =
-  | 'consumed'
-  | 'already_consumed'
-  | 'not_available'
-  | 'nothing_to_reset';
 
 export type CodexQuotaFetcherDescriptor = Readonly<{
   id: string;
@@ -223,7 +208,6 @@ function buildCodexProviderHttpQuotaSnapshot(input: Readonly<{
 export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
   usageUrl?: string;
   resetCreditsUrl?: string;
-  resetCreditConsumeUrl?: string;
   subscriptionUrl?: string;
   staleAfterMs?: number;
   userAgent?: string;
@@ -246,11 +230,6 @@ export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
     : usageUrl === OPENAI_CODEX_DEFAULT_USAGE_URL
       ? OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDITS_URL
       : null;
-  const resetCreditConsumeUrl = typeof params?.resetCreditConsumeUrl === 'string' && params.resetCreditConsumeUrl.trim().length > 0
-    ? params.resetCreditConsumeUrl.trim()
-    : usageUrl === OPENAI_CODEX_DEFAULT_USAGE_URL
-      ? OPENAI_CODEX_DEFAULT_RATE_LIMIT_RESET_CREDIT_CONSUME_URL
-      : null;
   const staleAfterMs = typeof params?.staleAfterMs === 'number' && Number.isFinite(params.staleAfterMs)
     ? Math.max(1, Math.trunc(params.staleAfterMs))
     : 300_000;
@@ -261,34 +240,6 @@ export function createOpenAiCodexQuotaFetcher(params?: Readonly<{
 
   return {
     serviceId: 'openai-codex',
-    consumeRecoveryCredit: async ({ record, idempotencyKey, providerCreditId, signal }) => {
-      if (record.kind !== 'oauth') {
-        throw new Error('OpenAI reset-credit consume requires OAuth credentials');
-      }
-      if (!resetCreditConsumeUrl) {
-        throw new Error('OpenAI reset-credit consume endpoint unavailable');
-      }
-      const outcome = await consumeCodexRateLimitResetCredit({
-        accessToken: record.oauth.accessToken,
-        accountId: record.oauth.providerAccountId,
-        idempotencyKey,
-        providerCreditId,
-        consumeUrl: resetCreditConsumeUrl,
-        userAgent,
-        signal,
-        runtimeFetch,
-      });
-      switch (outcome.code) {
-        case 'reset':
-          return 'consumed';
-        case 'already_redeemed':
-          return 'already_consumed';
-        case 'no_credit':
-          return 'not_available';
-        case 'nothing_to_reset':
-          return 'nothing_to_reset';
-      }
-    },
     loadQuota: async ({ record, now, signal }) => {
       if (record.kind !== 'oauth') return null;
       if (!usageUrl) return null;
@@ -401,7 +352,6 @@ export const openAiCodexQuotaFetcherDescriptor: CodexQuotaFetcherDescriptor = {
   createFetcher: ({ env, staleAfterMs, userAgent }) => createOpenAiCodexQuotaFetcher({
     usageUrl: readNonEmptyEnv(env, 'HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_USAGE_URL'),
     resetCreditsUrl: readNonEmptyEnv(env, 'HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_RESET_CREDITS_URL'),
-    resetCreditConsumeUrl: readNonEmptyEnv(env, 'HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_RESET_CREDIT_CONSUME_URL'),
     subscriptionUrl: readNonEmptyEnv(env, 'HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_SUBSCRIPTION_URL'),
     staleAfterMs,
     userAgent,

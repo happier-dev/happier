@@ -330,59 +330,6 @@ describe('createOpenAiCodexQuotaFetcher', () => {
     expect(JSON.stringify(snapshot?.recoveryCredits)).not.toContain('user-secret');
   });
 
-  it('consumes reset credits with the same OAuth account headers', async () => {
-    const now = 1_000_000;
-    const requests: Array<Parameters<HttpService['request']>[0]> = [];
-    const request = vi.fn(async (input: Parameters<HttpService['request']>[0]) => {
-      requests.push(input);
-      return jsonResponse({ code: 'reset', windows_reset: 2 });
-    });
-    const runtimeFetch: Pick<HttpService, 'request'> = { request };
-
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: now + 60_000,
-      oauth: {
-        accessToken: 'at',
-        refreshToken: 'rt',
-        idToken: null,
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: 'user@example.com',
-      },
-    });
-
-    const fetcher = createOpenAiCodexQuotaFetcher({ runtimeFetch });
-    const outcome = await fetcher.consumeRecoveryCredit?.({
-      record,
-      now,
-      idempotencyKey: 'consume:work:credit-1',
-      providerCreditId: 'credit-1',
-      signal: new AbortController().signal,
-    });
-
-    expect(outcome).toBe('consumed');
-
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({
-      url: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
-      method: 'POST',
-      headers: expect.objectContaining({
-        Authorization: 'Bearer at',
-        'ChatGPT-Account-Id': 'acct',
-      }),
-      body: expect.any(Uint8Array),
-    });
-    expect(JSON.parse(new TextDecoder().decode(requests[0]?.body))).toEqual({
-      redeem_request_id: 'consume:work:credit-1',
-      credit_id: 'credit-1',
-    });
-  });
-
   it('fetches and parses approved OpenAI Codex usage proxy data into a quota snapshot', async () => {
     const now = 1_000_000;
     const fetchInputs: Array<string | URL | Request> = [];

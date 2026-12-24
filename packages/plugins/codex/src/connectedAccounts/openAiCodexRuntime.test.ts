@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ConnectedAccountRuntime as PluginConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import type { AgentSessionControlContext } from '@happier-dev/plugin-sdk/agents/runtime';
+
 import { activate } from '../activate.js';
+import { createCodexUsageLimitRecoveryControl } from '../agent/runtime/controls.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 
 function credentialStore(values = new Map<string, string>()) {
@@ -947,9 +950,10 @@ describe('OpenAI Codex Connected Account', () => {
     ['no_credit', 'not_available'], ['nothing_to_reset', 'nothing_to_reset'],
   ])('consumes recovery credits and maps %s without retrying the provider mutation', async (code, status) => {
     const runtime = activateConnectedAccountRuntime();
-    const request = vi.fn(async () => ({
-      status: 200, finalUrl: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
-      headers: {}, body: new TextEncoder().encode(JSON.stringify({ code })),
+    const request = vi.fn(async ({ method, url }: Readonly<{ method?: string; url: string }>) => ({
+      status: 200, finalUrl: url,
+      headers: {}, body: new TextEncoder().encode(JSON.stringify(method === 'POST' ? { code }
+        : { rate_limit: { secondary_window: { used_percent: 90 } } })),
     }));
     const context = {
       ...materializationContext(credentialStore(new Map([
@@ -960,12 +964,13 @@ describe('OpenAI Codex Connected Account', () => {
     expect(runtime.recoveryCredits).toBeDefined();
     await expect(runtime.recoveryCredits!.consume({ idempotencyKey: 'redeem-1', providerCreditId: 'credit-1' }, context))
       .resolves.toEqual({ status });
-    expect(request).toHaveBeenCalledExactlyOnceWith({
+    const posts = request.mock.calls.filter(([{ method }]) => method === 'POST');
+    expect(posts).toEqual([[{
       method: 'POST', url: 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume',
       headers: { Authorization: 'Bearer selected-token', 'ChatGPT-Account-Id': 'selected-account', Accept: 'application/json' },
       body: new TextEncoder().encode(JSON.stringify({ redeem_request_id: 'redeem-1', credit_id: 'credit-1' })),
       redirect: 'error',
-    }, { signal: context.signal });
+    }, { signal: context.signal }]]);
   });
 
   it.each([
@@ -1034,6 +1039,52 @@ describe('OpenAI Codex Connected Account', () => {
     }
     expect(consumed).toEqual(expectedPosts);
     expect(usageReads).toBe(1);
+  });
+
+  it('spends one credit when the Session card and the account page use a reset for the same limit together', async () => {
+    const { recoveryCredits } = activateConnectedAccountRuntime();
+    const resetAt = Math.floor(Date.now() / 1_000) + 3_600;
+    const usage = { rate_limit: { secondary_window: { used_percent: 100, reset_at: resetAt } } };
+    const redeemed = new Set<string>();
+    let available = 2;
+    const request = vi.fn(async ({ url, body }: Readonly<{ url: string; body?: Uint8Array }>) => {
+      const path = new URL(url).pathname;
+      let payload: unknown;
+      if (path === '/backend-api/wham/usage') payload = usage;
+      else if (path === '/backend-api/wham/rate-limit-reset-credits') {
+        payload = { available_count: available, credits: [{ id: 'credit-1', status: 'available' }, { id: 'credit-2', status: 'available' }] };
+      } else if (path === '/backend-api/wham/rate-limit-reset-credits/consume') {
+        // Upstream contract: the same redeem id never debits twice, whichever credit it names.
+        const id = JSON.parse(new TextDecoder().decode(body)).redeem_request_id;
+        payload = { code: redeemed.has(id) ? 'already_redeemed' : 'reset' };
+        if (!redeemed.has(id)) available--;
+        redeemed.add(id);
+      } else throw new Error(`Unexpected fixture request: ${path}`);
+      return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(payload)) };
+    });
+    const services = { http: { request } };
+    const account = {
+      ...materializationContext(credentialStore(new Map([
+        ['accessToken', 'connected-token'], ['providerAccountId', 'same-chatgpt-account'],
+      ])).store),
+      services,
+    } as Parameters<NonNullable<PluginConnectedAccountRuntime['recoveryCredits']>['consume']>[1];
+    const session = {
+      signal: new AbortController().signal, services,
+      session: { id: 'native-session', cwd: '/fixture', activity: 'active', connectedAccounts: [],
+        nativeHome: { readFiles: async () => ({ 'auth.json': new TextEncoder().encode(JSON.stringify({
+          auth_mode: 'chatgpt', tokens: { access_token: 'native-token', account_id: 'same-chatgpt-account' },
+        })) }) },
+      },
+    } as unknown as AgentSessionControlContext;
+    // Both read the exhausted limit before either debit settles.
+    const card = createCodexUsageLimitRecoveryControl(async () => usage);
+    await Promise.all([
+      card.execute({ kind: 'consumeResetCredit', issueFingerprint: 'limit' }, session),
+      recoveryCredits!.consume({ idempotencyKey: 'account-page', providerCreditId: 'credit-1' }, account),
+      recoveryCredits!.consume({ idempotencyKey: 'automatic', providerCreditId: 'credit-2', providerLimitIds: [] }, account),
+    ]);
+    expect(available).toBe(1);
   });
 
   it('allows the host to mint identity when OpenAI returns no stable account id', async () => {

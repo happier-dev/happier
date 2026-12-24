@@ -90,14 +90,26 @@ export async function fetchCodexRateLimitResetCredits(
   return readJsonBody(response);
 }
 
+/**
+ * The only place that spends a reset credit. One exhausted limit of one ChatGPT account has one
+ * redeem id, whoever asks: the Session card, the account page, automatic recovery or another
+ * Machine. The provider then debits once and answers `already_redeemed` to the others.
+ */
 export async function consumeCodexRateLimitResetCredit(
   params: CodexRateLimitResetCreditsClientParams & Readonly<{
     consumeUrl?: string;
-    idempotencyKey: string;
+    /** When the exhausted limit resets by itself; null when no exhausted window names a time. */
+    limitResetAtMs: number | null;
+    /** The caller's own id, for a request that no exhausted limit identifies. */
+    fallbackIdempotencyKey?: string;
     providerCreditId?: string | null;
   }>,
 ): Promise<CodexRateLimitResetCreditOutcome> {
-  const idempotencyKey = params.idempotencyKey.trim();
+  const accountId = params.accountId?.trim();
+  // Reset readings for the same weekly window differed by up to 4 seconds, so round the redeem id only.
+  const idempotencyKey = accountId && params.limitResetAtMs !== null
+    ? `${accountId}:${Math.round(params.limitResetAtMs / 300_000)}:reset-credit`
+    : params.fallbackIdempotencyKey?.trim();
   const providerCreditId = typeof params.providerCreditId === 'string'
     ? params.providerCreditId.trim()
     : '';
