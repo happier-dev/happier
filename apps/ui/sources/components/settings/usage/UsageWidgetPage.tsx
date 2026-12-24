@@ -45,7 +45,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
-import { useConnectedPlanAccounts } from './widgets/usageBodyHeightMemory';
+import { useNoPlanConnected } from './widgets/usageBodyHeightMemory';
 import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { readUsagePlansClockBoundaries, useUsagePlansNowMs } from './widgets/plans/useUsagePlans';
 import { readUsageChartAgentIds, UsageAgentColorProvider, useUsageAgentSeriesColor } from './usageAccent';
@@ -355,8 +355,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   if (plansReading !== 'unknown' && plansReading !== settledPlansFold) setPlansFold(plansReading);
   // Until that answer, the Profile already says whether any plan is connected: without one no card opens a place to
   // give up again.
-  const connectedPlanAccounts = useConnectedPlanAccounts();
-  const plansFold = settledPlansFold ?? (connectedPlanAccounts === 0 ? 'noPlans' : 'keep');
+  const noPlanConnected = useNoPlanConnected(props.authority?.scope.accountId ?? null);
+  const plansFold = settledPlansFold ?? (noPlanConnected ? 'noPlans' : 'keep');
   const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
     const absent: UsagePagePlacementAbsence[] = [];
     const allocations = new Map<UsageWorkUnallocatedReason, UsagePageDetailReason>();

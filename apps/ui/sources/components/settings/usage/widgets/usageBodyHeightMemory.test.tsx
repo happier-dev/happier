@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
-import { readUsageQueryBodyReadState, useUsageBodyHeightMemory, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
+import { readUsageQueryBodyReadState, useNoPlanConnected, useUsageBodyHeightMemory, useUsageBodyRememberedHeight } from './usageBodyHeightMemory';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageQuotaPageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
@@ -93,6 +93,18 @@ describe('the Usage body height memory (sweep 1110 N3)', () => {
       await act(async () => { plans.getCurrent()!.onLayout(layout(300)); });
       await plans.unmount();
       expect((await limits()).getCurrent()!.style).toEqual({ minHeight: 300 });
+    } finally { storage.setState({ profile }); }
+  });
+
+  it("says no plan is connected only once the Account's Profile has arrived", async () => {
+    // A device that never stored the Profile holds a blank one after sign-in: the cards that need a plan would leave and return.
+    const profile = storage.getState().profile;
+    try {
+      storage.setState({ profile: profileDefaults });
+      const said = await renderHook(() => useNoPlanConnected('account-a'));
+      expect(said.getCurrent()).toBe(false);
+      await act(async () => { storage.setState({ profile: { ...profileDefaults, id: 'account-a' } }); });
+      expect(said.getCurrent()).toBe(true);
     } finally { storage.setState({ profile }); }
   });
 

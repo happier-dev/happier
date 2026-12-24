@@ -32,10 +32,19 @@ function useLayoutClass(): string {
  * The plan accounts connected when the room was drawn. "No plans connected" is taller than the meters of two plans, so
  * the room of one set held for another pushed the cards below it (Overview 117 px, 1223). The Profile already names them.
  */
-export function useConnectedPlanAccounts(): number {
+function useConnectedPlanAccounts(): number {
   return useProfile((profile) => profile.connectedAccountsV4.length
     || profile.connectedServicesV2.reduce((count, service) => count + (service.profiles?.length ?? 0), 0),
   ['connectedAccountsV4', 'connectedServicesV2']);
+}
+
+/**
+ * No plan is connected: said only once this Account's Profile has arrived, as the quota read does. On a device that
+ * never stored it the Profile is blank at first, and a card that needs a plan keeps its place.
+ */
+export function useNoPlanConnected(accountId: string | null): boolean {
+  const profileId = useProfile((profile) => profile.id, ['id']);
+  return useConnectedPlanAccounts() === 0 && profileId === accountId;
 }
 
 function useHeightKey(occurrence: string): string {
