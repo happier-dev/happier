@@ -40,7 +40,13 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 ```
 
 - It takes your open edits along, prints the output here and cleans up after itself. `--target=<name>` picks the computer.
+- `OUT OF MEMORY` (exit code 137) means the run reached its memory limit; it says nothing about your test.
 - For builds, browsers, containers, whole groups, and once before landing a database, encryption, access or payment change.
+- A patch on a commit, without your open edits and without a worktree of its own:
+  `apps/stack/bin/hstack-exec --base=<commit> --patch=<file> -- pnpm --dir apps/cli exec vitest run src/a.test.ts`.
+  Repeat `--patch` for several. `--base` alone shows whether a failure was there before.
+  Built packages are not there: name `vitest.source.integration.config.ts` where it can run your test; `vitest.integration.config.ts` first builds every package.
+- `--repo=<folder>` runs a command in another worktree of this repository. One without `node_modules` uses the packages of the main checkout.
 - To check types yourself: `apps/stack/bin/hstack-exec --worker -- pnpm --dir <package> run typecheck`. Always use the repository's scripts or `pnpm run tsc`, never a bare `tsc`.
 
 ## 5. Look at it

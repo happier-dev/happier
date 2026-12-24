@@ -288,6 +288,9 @@ test('a worker runs a patch on a commit, without the open edits of the checkout 
 test('a run that names its test files does not wait for a large one', { skip }, async t => {
   const { start, run, write } = checkout(t);
   write('a.test.js', 'console.log(process.cwd())');
+  // This configuration builds every package first, which needs more memory.
+  const builds = run('--target=w', '--', 'node', 'a.test.js', '--config', 'vitest.integration.config.ts');
+  assert.match(builds.stdout, /\/runs\/large-1\n/, builds.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));

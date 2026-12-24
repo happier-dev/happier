@@ -382,7 +382,11 @@ run_there() {
     done <<<"$patches"
   fi
   size=large; [ -z "$base" ] || size=small
-  case "$*" in *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;; esac
+  case "$*" in
+    # Builds every package before the first test.
+    *vitest.integration.config*) size=large ;;
+    *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
+  esac
   # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
   node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), auto = c.commandExecution?.targets;
     for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null",
