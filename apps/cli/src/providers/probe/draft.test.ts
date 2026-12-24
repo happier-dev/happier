@@ -564,7 +564,9 @@ describe('draft provider probe service', () => {
         savedSecretReason,
         ...('transportError' in home
           ? { failureCause: { phase: 'dispatch', errorClass: 'Error', errorCode: 'ECONNRESET', httpStatus: null } }
-          : {}),
+          : home.status !== 200
+            ? { failureCause: { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: null, httpStatus: home.status } }
+            : {}),
       } });
     expect(transport).not.toHaveBeenCalled();
   });
