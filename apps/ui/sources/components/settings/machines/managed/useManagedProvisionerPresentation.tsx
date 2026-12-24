@@ -11,7 +11,6 @@ import { describeArchiveChoiceConsequence } from './managedRetentionPresentation
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
-import { loadDaemonMergedProjectionCacheEntry } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
@@ -23,7 +22,6 @@ import { useBundledPluginBrandPresentationResolution } from '@/components/plugin
 import { getPreferredLanguage, t } from '@/text';
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 import { resolvePluginContributedActionIconName } from '@/components/plugins/actions/pluginContributedActionPresentation';
-import { launchPluginSurfaceAction } from '@/components/plugins/surfaces/launchPluginSurfaceAction';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
@@ -47,10 +45,10 @@ import type { PluginSurfaceActionDispatchOutcome } from '@/components/plugins/su
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
-import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { describeManagedActionFailureDiagnostic } from './managedNativeFailurePresentation';
 import type { ManagedConfiguratorProvisioner } from './managedConfiguratorModel';
+import { launchManagedProvisionerRepair, managedRepairProjectionFailure, MANAGED_PROVISIONER_REPAIR_SECTIONS } from './launchManagedProvisionerRepair';
 
 export type ManagedProvisionerRepairFailure = Extract<PluginSurfaceActionDispatchOutcome, { ok: false }>;
 
@@ -84,8 +82,7 @@ export function projectManagedPresetProvisioner(preset: Pick<OpenedManagedMachin
 }
 // Identity, translations, credential titles and repair/option Actions are the
 // presented question. Other Agent, tool and workflow inventories are unrelated.
-const PRESENTATION_SECTIONS = ['familiesById.pluginUi', 'familiesById.machineProvisioners',
-    'familiesById.connectedAccounts', 'actionsById', 'resourcesById'] as const;
+const PRESENTATION_SECTIONS = MANAGED_PROVISIONER_REPAIR_SECTIONS;
 // The catalog picker renders marks and localized titles/descriptions without hydrating the
 // full Actions/Resources catalogue until a person invokes a repair action.
 const PICKER_SECTIONS = ['familiesById.pluginUi', 'familiesById.machineProvisioners'] as const;
@@ -272,45 +269,14 @@ export function useManagedProvisionerPresentation(input: Readonly<{
         const isCurrent = () => binding.isCurrent() && (isCurrentTarget?.() ?? true)
             && currentController.current?.machineId === controller?.machineId
             && currentController.current?.installationId === controller?.installationId;
-        if (!controller || !isCurrent()) return { ok: false as const, code: 'unavailable', reason: 'controller_unavailable' };
-        let repairUiProjection = uiProjection;
-        if (input.purpose === 'picker') {
-            if (projection.phase === 'error' || projection.phase === 'unsupported') {
-                const reason = projection.failureReason ?? 'controller_unavailable';
-                return { ok: false as const, code: 'unavailable', reason,
-                    ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
-            }
-            const loaded = await loadDaemonMergedProjectionCacheEntry({
-                machineId: controller.machineId,
-                serverId: input.serverId,
-                accountLifetime: binding,
-                signal,
-                reuseFreshReady: true,
-                sections: PRESENTATION_SECTIONS,
-            });
-            if (!isCurrent()) return { ok: false as const, code: 'unavailable', reason: 'controller_unavailable' };
-            if (loaded?.kind !== 'ready') {
-                const reason = loaded?.kind === 'error' ? loaded.reason : 'controller_unavailable';
-                return { ok: false as const, code: 'unavailable', reason,
-                    ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
-            }
-            repairUiProjection = loaded.inputs.pluginUiProjection;
-        } else if (projection.phase !== 'ready') {
-            const reason = projection.failureReason ?? 'controller_unavailable';
-            return { ok: false as const, code: 'unavailable', reason,
-                ...(reason === 'machine-unavailable' ? { message: describeManagedProvisionerFailure(reason) } : {}) };
+        if (!controller || !isCurrent()) return managedRepairProjectionFailure();
+        // A picker draws no Actions, so its repair reads them; every other surface already holds them.
+        const picker = input.purpose === 'picker';
+        if (picker ? projection.phase === 'error' || projection.phase === 'unsupported' : projection.phase !== 'ready') {
+            return managedRepairProjectionFailure(projection.failureReason ?? undefined);
         }
-        const result = await launchPluginSurfaceAction({ action: action.action, input: action.input,
-            contributedAction: { machineId: controller.machineId, serverId: input.serverId, accountLifetime: binding,
-                onApprovalPending: input.onApprovalPending },
-            clientAction: {},
-            hostAction: { execute: scopedHomeActionExecutor(binding.scope),
-                context: { serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId } },
-            pluginUiProjection: repairUiProjection, resolveContributedAction: createPluginUiProjectedActionResolver(repairUiProjection.actionsById),
-            ...(signal ? { signal } : {}),
-            isCurrent,
-        });
-        return result.outcome;
+        return launchManagedProvisionerRepair({ action, controller, serverId: input.serverId, binding, signal, isCurrent,
+            ...(picker ? {} : { projection: uiProjection }), onApprovalPending: input.onApprovalPending });
     };
     const installedPackages = projection.inputs?.pluginProjectionV2?.installedPackagesById;
     // The brand belongs to the package, so a launch whose definition this controller no longer projects

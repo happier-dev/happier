@@ -272,6 +272,27 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     expect(vi.mocked(router.push).mock.calls.at(-1)?.[0]).toBe('/settings/remote-hosts');
   });
 
+  it('connects a Coder account right where the menu was, not in the Credentials list', async () => {
+    attachableStateMock.current = { kind: 'choose_account', accounts: [] };
+    const { Modal } = await import('@/modal');
+    const show = vi.spyOn(Modal, 'show').mockReturnValue('connect-sheet');
+    const screen = await renderScreen(
+      <ProjectsAddMenu
+        testID="add"
+        machines={[{ id: 'm1', metadata: null } as never]}
+        onAdd={async () => {}}
+        remote={{ serverId: 'srv-1', onAdd: async () => {} }}
+      />,
+    );
+    await screen.pressByTestIdAsync('add');
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('remote:connect'); });
+    expect(show.mock.calls.at(-1)?.[0].props).toMatchObject({
+      request: { intent: 'add', service: { pluginId: 'happier.machine.coder', localId: 'coder-account' } },
+    });
+    show.mockRestore();
+  });
+
   it('keeps healthy Remote hosts visible when one connected provider account fails to list', async () => {
     const retryAccount = vi.fn();
     attachableStateMock.current = {

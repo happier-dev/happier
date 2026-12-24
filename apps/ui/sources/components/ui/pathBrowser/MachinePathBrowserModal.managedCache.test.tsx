@@ -49,7 +49,7 @@ vi.mock('react-native', async () => {
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string) => key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params?.reason ? `${key}: ${String(params.reason)}` : key });
 });
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
@@ -113,6 +113,32 @@ describe('MachinePathBrowserModal managed workspace cache & reuse fallback (A1/A
         await screen.pressByTestIdAsync('path-browser-prepare-retry');
         expect(prepare).toHaveBeenCalledTimes(2);
         expect(browseDirectoryMock).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('installs what the workspace access needs from the failed step, then prepares again', async () => {
+        const repair = vi.fn<() => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; message: string }>>>()
+            .mockResolvedValueOnce({ ok: false, message: 'The download stopped.' })
+            .mockResolvedValueOnce({ ok: true });
+        const failed = { kind: 'failed' as const, code: 'coder_cli_unavailable', message: 'The Coder CLI is missing.', repair };
+        const prepare = vi.fn<() => Promise<ManagedWorkspacePreparationOutcome>>().mockResolvedValue(failed);
+        const screen = await renderScreen(
+            <ChromeHost>
+                <MachinePathBrowserModal
+                    machineId={managedWorkspace.controller.machineId}
+                    serverId={managedWorkspace.serverId}
+                    prepare={{ name: 'demo', serverId: managedWorkspace.serverId, run: prepare }}
+                    onResolve={vi.fn()}
+                    onClose={vi.fn()}
+                />
+            </ChromeHost>,
+        );
+        await vi.waitFor(() => expect(screen.findByTestId('path-browser-prepare-repair')).toBeTruthy());
+        await screen.pressByTestIdAsync('path-browser-prepare-repair');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The download stopped.'));
+        expect(prepare).toHaveBeenCalledTimes(1);
+        await screen.pressByTestIdAsync('path-browser-prepare-repair');
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(2));
         await screen.unmount();
     });
 

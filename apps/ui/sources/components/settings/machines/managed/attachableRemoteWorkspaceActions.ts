@@ -13,6 +13,7 @@ import {
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { readActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
+import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { awaitActionApprovalResult, type ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { submitActionOperationTaskAnswer } from '@/components/inbox/actionOperations/useActionOperationTaskQuestion';
@@ -25,6 +26,7 @@ import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { t } from '@/text';
 import type { ManagedMachineCreationProgress } from './managedMachineCreation';
+import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 import { createManagedProvisionerClient, projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 
 type OptionsInput = ManagedMachineActionInputV1<'machines.provisioners.options'>;
@@ -40,7 +42,12 @@ export type AttachableRemoteWorkspace = Readonly<{
     template: string | null;
     status: 'running' | 'stopped' | 'starting' | 'unknown';
 }>;
-type RemoteWorkspaceFailure = Readonly<{ kind: 'failed'; code: string; message: string | null }>;
+type RemoteWorkspaceFailure = Readonly<{ kind: 'failed'; code: string; message: string | null;
+    /** What the provider declares repairs the refusal, such as installing its missing tool on the controller. */
+    repairAction?: NonNullable<ManagedPrerequisiteV1['repairAction']>;
+    /** Runs that repair; the surface then prepares again. */
+    repair?(signal: AbortSignal): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; message?: string }>>;
+}>;
 export type AttachableRemoteWorkspaceAccount = Readonly<{
     kind: 'ready';
     request: AttachableRemoteWorkspaceRequest;
@@ -197,7 +204,16 @@ export async function attachRemoteWorkspace(input: AttachRemoteWorkspaceChoice &
             }).catch(() => ({ kind: 'failed', code: 'provider_unavailable', message: undefined } as const));
             if (result.kind === 'approval_pending') return { approvalPending: true };
             if (result.kind === 'admitted') return failed('target_unavailable');
-            return result.kind === 'succeeded' ? succeed(result.value) : failed(result.code, result);
+            if (result.kind === 'succeeded') return succeed(result.value);
+            const failure = failed(result.code, result);
+            // A refusal with guidance may be one the provider can repair: its own check names how.
+            if (failure.kind !== 'failed' || !('remediation' in result && result.remediation)) return failure;
+            const check = await client.readCheck({ homeId: request.homeId, controller: request.controller,
+                contribution: request.contribution, ...(request.credentials ? { credentials: request.credentials } : {}) },
+            { signal: input.signal }).catch(() => null);
+            const repairAction = check?.kind === 'succeeded'
+                ? describeManagedProvisionerReadiness({ check: check.value }).repair?.action : undefined;
+            return repairAction ? { ...failure, repairAction } : failure;
         },
     });
     const finishFailure = (failure: ReturnType<typeof failed>) => {

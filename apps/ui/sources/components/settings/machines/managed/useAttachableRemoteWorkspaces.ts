@@ -14,6 +14,7 @@ import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachineListForServer } from '@/sync/store/hooks';
 import { useManagedControllerScope } from './useManagedControllerScope';
+import { launchManagedProvisionerRepair } from './launchManagedProvisionerRepair';
 import { readCurrentManagedMachineInventoryMachines } from './managedMachineInventorySnapshotReader';
 import { useManagedProvisioners } from './useManagedProvisioners';
 import { attachRemoteWorkspace, readAttachableRemoteWorkspaces,
@@ -328,6 +329,14 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
     const selection = settlement?.request === request && settlement?.retryRevision === retryRevision ? settlement : undefined;
     const currentSelection = React.useRef<Settlement | undefined>(undefined);
     currentSelection.current = selection;
+    const repairable = (outcome: AttachRemoteWorkspaceOutcome, request: AttachableRemoteWorkspaceRequest,
+        choice: AttachRemoteWorkspaceChoice): AttachRemoteWorkspaceOutcome => {
+        const action = outcome.kind === 'failed' ? outcome.repairAction : undefined;
+        if (outcome.kind !== 'failed' || !action || !binding) return outcome;
+        return { ...outcome, repair: signal => launchManagedProvisionerRepair({ action, controller: request.controller,
+            serverId: input.serverId, binding, signal, isCurrent: () => binding.isCurrent() && !signal.aborted,
+            onApprovalPending: choice.onApprovalPending }) };
+    };
     React.useEffect(() => () => { currentSelection.current = undefined; }, []);
     if (!input.open) return { kind: 'loading' };
     const controllerOffline = controllerScope.machineList === 'settled'
@@ -417,12 +426,12 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                             settled.result.request.scope,
                             settled.result.request.homeId,
                         );
-                        return await attachRemoteWorkspace({
+                        return repairable(await attachRemoteWorkspace({
                             ...choice,
                             account: settled.result,
                             ...(existingMachines ? { existingMachines } : {}),
                             signal,
-                        });
+                        }), settled.result.request, choice);
                     }
                     const listed = await readAttachableRemoteWorkspaces({
                         ...activeCandidate.request,
@@ -434,12 +443,12 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                         listed.request.scope,
                         listed.request.homeId,
                     );
-                    return await attachRemoteWorkspace({
+                    return repairable(await attachRemoteWorkspace({
                         ...choice,
                         account: listed,
                         ...(existingMachines ? { existingMachines } : {}),
                         signal,
-                    });
+                    }), listed.request, choice);
                 } finally {
                     cancellation.dispose();
                     retirement.dispose();
@@ -464,12 +473,12 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             const cancellation = mergeAbortSignals([choice.signal, retired.signal]);
             try {
                 const existingMachines = readCurrentManagedMachineInventoryMachines(result.request.scope, result.request.homeId);
-                return await attachRemoteWorkspace({
+                return repairable(await attachRemoteWorkspace({
                     ...choice,
                     account: result,
                     ...(existingMachines ? { existingMachines } : {}),
                     signal: cancellation.signal ?? choice.signal,
-                });
+                }), result.request, choice);
             } finally {
                 cancellation.dispose();
                 retirement.dispose();

@@ -35,7 +35,13 @@ export type ManagedWorkspacePreparationOutcome =
   | Readonly<{ kind: 'ready'; workspace: PreparedManagedWorkspace; reused?: boolean }>
   | Readonly<{ kind: 'unsupported_platform' }>
   | ManagedWorkspaceStoppedOutcome
-  | Readonly<{ kind: 'failed'; code: string; message: string | null }>;
+  | Readonly<{
+      kind: 'failed';
+      code: string;
+      message: string | null;
+      /** Installs what the access needs; a success prepares again. */
+      repair?(signal: AbortSignal): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; message?: string }>>;
+    }>;
 
 /**
  * Access to a workspace that has none yet (an attachment before its Project exists): the chooser runs it first,
@@ -128,6 +134,27 @@ export function ManagedWorkspacePreparation(
   const elapsed = useElapsedTime(attempt.startedAt, running);
   const unsupported = outcome?.kind === 'unsupported_platform';
   const failure = outcome?.kind === 'failed' ? outcome : null;
+  const repair = failure?.repair;
+  const [repairing, setRepairing] = React.useState<AbortController | null>(null);
+  React.useEffect(() => () => repairing?.abort(), [repairing]);
+  const runRepair = React.useCallback(() => {
+    if (!repair) return;
+    const lifetime = new AbortController();
+    setRepairing(lifetime);
+    void repair(lifetime.signal)
+      .catch(() => ({ ok: false as const, message: undefined }))
+      .then((result) => {
+        if (lifetime.signal.aborted) return;
+        setRepairing(null);
+        if (result.ok) retry();
+        else if (result.message) {
+          const message = result.message;
+          setAttempt((current) => current.outcome?.kind === 'failed'
+            ? { ...current, outcome: { ...current.outcome, message } }
+            : current);
+        }
+      });
+  }, [repair]);
   const stopped = outcome?.kind === 'stopped' ? outcome : null;
   const retryable = failure !== null || stopped !== null;
   const reason = failure
@@ -152,6 +179,7 @@ export function ManagedWorkspacePreparation(
             testID="path-browser-prepare-retry"
             title={t('common.retry')}
             size="normal"
+            {...(repair ? { display: 'inverted' as const, disabled: repairing !== null } : {})}
             onPress={retry}
           />
         ) : running && approval.approvalPending ? (
@@ -161,13 +189,25 @@ export function ManagedWorkspacePreparation(
             onPress={approval.openApproval}
           />
         ) : null}
+        {repair ? (
+          <RoundButton
+            testID="path-browser-prepare-repair"
+            title={t('common.install')}
+            size="normal"
+            loading={repairing !== null}
+            onPress={runRepair}
+          />
+        ) : null}
       </PathBrowserModalFooter>
     ),
     [
       approval.approvalPending,
       approval.openApproval,
       props.onCancel,
+      repair,
+      repairing,
       retryable,
+      runRepair,
       running,
     ],
   );

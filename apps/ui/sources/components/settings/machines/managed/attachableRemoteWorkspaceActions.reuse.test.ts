@@ -201,6 +201,25 @@ describe('attachRemoteWorkspace active attachment reuse (A3)', () => {
         })).resolves.toEqual({ kind: 'stopped', message, openUrl: url });
     });
 
+    it('names the repair the provider declares when it refuses for a missing tool', async () => {
+        const message = 'The Coder CLI is missing on this computer.';
+        const repairAction = { action: { pluginId: contribution.pluginId, localId: 'install-cli' }, input: {} };
+        const account = await setupAccount('running', new PluginError({
+            code: 'coder_cli_unavailable', message, remediation: { kind: 'openUrl', url: 'https://coder.com/docs/install/cli' },
+        }));
+        await answerExternalActionAccountForHome(harness, account.request.scope.serverId, {
+            ...controller, actionId: 'machines.provisioners.check', tokenEpoch: 0,
+            execute: () => ({ available: false, code: 'coder_cli_unavailable', prerequisites: [{
+                requirement: { kind: 'managedDependency', id: { pluginId: contribution.pluginId, localId: 'coder-cli' } }, status: 'unavailable', reason: message, repairAction,
+            }] }),
+        });
+        const { attachRemoteWorkspace } = await import('./attachableRemoteWorkspaceActions');
+        await expect(attachRemoteWorkspace({
+            account, workspaceId: 'ws-1', signal: new AbortController().signal,
+            onApprovalPending: () => { throw new Error('Unexpected approval'); },
+        })).resolves.toEqual({ kind: 'failed', code: 'coder_cli_unavailable', message, repairAction });
+    });
+
     it('falls back to machines.managed.acquire when workspace status is stopped or skipReuse is true', async () => {
         const stoppedAccount = await setupAccount('stopped');
         const { attachRemoteWorkspace } = await import('./attachableRemoteWorkspaceActions');

@@ -9,6 +9,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildMachineAddHref } from '@/components/settings/machines/collection/machineCollectionModel';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { remoteHostsUnavailableTitle, useRemoteHostsAvailability } from '@/components/settings/remoteHosts/collection/remoteHostsAvailability';
 
@@ -20,6 +21,8 @@ export type ProjectsAddMenuRemote = Readonly<{
   onAdd: ProjectsListModel['addProjectFromRemoteWorkspace'];
 }>;
 
+/** The one service whose account lists workspaces to attach. */
+const CODER_ACCOUNT_SERVICE = { pluginId: 'happier.machine.coder', localId: 'coder-account' } as const;
 const ITEM_PREFIX = 'remote:';
 const WORKSPACE_ITEM_SEPARATOR = '\u0000';
 const REMOTE_SUBMENU_MAX_WIDTH_PX = 360;
@@ -332,7 +335,8 @@ export function useRemoteWorkspaceAddItem(
       if (!itemId.startsWith(ITEM_PREFIX) || !remote) return false;
       const id = itemId.slice(ITEM_PREFIX.length);
       if (id === 'connect') {
-        router.push(SETTINGS_ROUTES.connectedServices as never);
+        // The account appears in the list the next time the menu opens.
+        void presentConnectSheet({ service: CODER_ACCOUNT_SERVICE, intent: 'add' });
         return true;
       }
       if (id === 'addHost') {
