@@ -1,15 +1,19 @@
 import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { connect, createServer, type Server, type Socket } from 'node:net';
 import { posix } from 'node:path';
 import type { Duplex } from 'node:stream';
 
+import { safeBashSingleQuote } from '@happier-dev/cli-common/ssh';
+
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { projectGitIdentityToTarget } from '@/scm/gitTurnIdentity';
 import { createOwnerOnlyLocalEndpoint } from '@/utils/ipc/ownerOnlyLocalEndpoint';
 import { getPathRemainderWithinBase, resolveSessionHandoffWorkspaceSessionPath } from '@/session/handoff/paths/sessionHandoffPathNormalization';
 
 import { observeLocalIpcPeerIdentity, resolveProcessCustodyPeerIdentityExecutable, type ProcessCustodyPeerIdentity } from './processCustody';
 import type { SessionHolderTarget } from './sessionHolder';
-import { prepareSessionTargetLaunchFiles } from './sessionTargetLaunchFiles';
+import { prepareSessionTargetLaunchFiles, readSessionTargetRuntimeHome } from './sessionTargetLaunchFiles';
 
 /**
  * The daemon→runner relay for a Session placed in a target (no daemon inside
@@ -193,13 +197,40 @@ export function prepareTargetAgentLaunch(launch: SessionTargetLaunch | undefined
         : { command: 'flock', args: ['-s', launch.lockPath, command, ...request.args] } : { command, args: request.args };
     // This owner admits target environment keys. Required-file projection can
     // rewrite their paths, but cannot promote any host-only entry.
-    const env: NodeJS.ProcessEnv = { ...launch?.env };
+    const env: NodeJS.ProcessEnv = { ...launch?.env, ...projectGitIdentityToTarget(request.env ?? {}, sessionTargetGitTurnFile(launch)) };
     for (const key of [...(launch?.providerEnvironmentKeys ?? []), ...(request.providerEnvironmentKeys ?? [])]) {
         env[key] = request.env?.[key];
     }
     return { ...locked,
         ...(cwd !== undefined ? { cwd } : {}), env: environmentProjection
             ? Object.fromEntries(Object.keys(env).map(key => [key, environmentProjection[key] ?? env[key]])) : env };
+}
+
+/** Where the Agent's Git reads whose turn it is; in the Session's own directory there, which ends with the Session. */
+function sessionTargetGitTurnFile(launch: SessionTargetLaunch | undefined): string | undefined {
+    const runtimeHome = readSessionTargetRuntimeHome(launch);
+    return runtimeHome && posix.join(runtimeHome, 'git-turn.gitconfig');
+}
+
+/** Carries the turn file this Machine's daemon wrote for an admitted turn to the Agent's target, when it changed. */
+export function createSessionTargetGitTurn(placement: SessionTargetPlacement, hostFile: string): (signal: AbortSignal) => Promise<void> {
+    let published: string | undefined;
+    return async signal => {
+        const file = sessionTargetGitTurnFile(placement.launch);
+        if (!file) return;
+        const content = await readFile(hostFile, 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') return '';
+            throw error;
+        });
+        signal.throwIfAborted();
+        if (content === published) return;
+        published = undefined;
+        const q = safeBashSingleQuote;
+        const { status } = await connectSessionTarget(placement)
+            .exec(`umask 077; printf %s ${q(content)} > ${q(`${file}.next`)} && mv -f ${q(`${file}.next`)} ${q(file)}`);
+        if (status !== 0) throw targetLaunchError('session_target_unavailable', 'The Session target could not take the name for commits');
+        published = content;
+    };
 }
 
 export const SESSION_TARGET_PLACEMENT_ENV_KEY = 'HAPPIER_SESSION_TARGET_PLACEMENT';

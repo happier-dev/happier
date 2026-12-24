@@ -1,4 +1,13 @@
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { gitTurnIdentityFile, removeGitTurnIdentity, withGitTurnIdentity, writeGitTurnIdentity } from '@/scm/gitTurnIdentity';
+import { SESSION_TARGET_PLACEMENT_ENV_KEY, connectSessionTarget, serveSessionTargetRelay } from '@/subprocess/supervision/sessionTargetRelay';
 
 import {
     ProviderConnectionIdSchema,
@@ -845,6 +854,71 @@ describe('runner Agent session runtime source', () => {
                 witness: daemonWitness,
             }),
         }));
+    });
+
+    it.skipIf(process.platform === 'win32')('names whose turn it is in the Git commands of an Agent in another computer', async () => {
+        const root = await mkdtemp('/tmp/git-target-');
+        const session = new AbortController();
+        const commands: string[] = [];
+        // This host's shell stands in for the other computer; its provider's `exec` is the boundary.
+        const { socketPath } = await serveSessionTargetRelay({ lifetime: session.signal, readTrustedCallerPid: () => process.pid,
+            socketPath: join(root, 'relay.sock'), operations: {
+                exec: async command => { commands.push(command);
+                    const ran = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
+                    return { status: ran.status ?? 1, stdout: ran.stdout, stderr: ran.stderr }; },
+                openChannel: () => { throw new Error('not used'); } } });
+        const runtimeHome = join(root, 'target');
+        const repository = join(root, 'repository');
+        mkdirSync(runtimeHome);
+        spawnSync('git', ['init', '-q', repository]);
+        spawnSync('git', ['-C', repository, 'config', 'user.name', 'Repository Owner']);
+        spawnSync('git', ['-C', repository, 'config', 'user.email', 'repository@example.test']);
+        const placement = { id: 'managed:git', holderPath: '/holder', socketDirectory: root, relaySocketPath: socketPath,
+            launch: { runtimeHome, executables: { agent: '/target/agent' }, env: { HOME: runtimeHome },
+                workspace: { hostRoot: '/host/work', targetRoot: '/target/work' } } };
+        sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify(placement);
+        let turn: Parameters<typeof writeGitTurnIdentity>[1] = 'own';
+        mocks.dispatch.mockImplementation(async input => {
+            await writeGitTurnIdentity('session-1', turn, { isolated: false });
+            return { ok: true, result: { kind: 'turn.admission', status: 'admitted',
+                witness: input.createRequest('B'.repeat(43)).operation.witness } };
+        });
+        const source = await createRunnerAgentSessionRuntimeSource({ happyHomeDir: '/tmp/happier-runner-source',
+            publicReleaseRing: 'stable', authorityFilePath: '/tmp/happier-runner-source/authority.json' });
+        try {
+            const owner = { GIT_AUTHOR_NAME: 'Settings Owner', GIT_AUTHOR_EMAIL: 'owner@example.test',
+                GIT_COMMITTER_NAME: 'Settings Owner', GIT_COMMITTER_EMAIL: 'owner@example.test' };
+            const launch = (env: Record<string, string>) => connectSessionTarget(placement).prepareLaunch!({ command: 'agent', args: [], env });
+            const { env } = await launch({ ...withGitTurnIdentity({ ...owner,
+                GIT_CONFIG_PARAMETERS: "'http.extraheader=host-only' 'user.name'='Newer Git notation'" }, gitTurnIdentityFile('session-1')), HOST_ONLY: 'host-only' });
+            expect(JSON.stringify(env)).not.toContain('host-only');
+            expect((await launch(owner)).env).toMatchObject(owner);
+            const author = () => spawnSync('git', ['-C', repository, 'var', 'GIT_AUTHOR_IDENT'], { encoding: 'utf8',
+                env: { ...env, PATH: process.env.PATH } });
+            const start = async (next: typeof turn) => {
+                turn = next;
+                await source!.authorizeNewTurn(witness, { signal: new AbortController().signal });
+            };
+            await start('own');
+            expect(author().stdout).toContain('Settings Owner <owner@example.test>');
+            await start({ person: null });
+            expect(author()).toMatchObject({ status: 128, stdout: '' });
+            await start({ person: null });
+            expect(commands).toHaveLength(2);
+            await start({ person: { name: "Guest O'Turn", email: 'guest@example.test' } });
+            expect(author().stdout).toContain("Guest O'Turn <guest@example.test>");
+            await start('own');
+            expect(author().stdout).toContain('Settings Owner <owner@example.test>');
+            session.abort();
+            // Out of reach, another person's turn must not start under the owner's name.
+            await expect(start({ person: null })).rejects.toMatchObject({ failureCause: { code: 'session_target_unavailable' } });
+        } finally {
+            session.abort();
+            delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY];
+            await removeGitTurnIdentity('session-1');
+            await source?.retire?.();
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it('passes the daemon-attested occurrence to development leaf opening and reports missing current source as typed unavailable', async () => {

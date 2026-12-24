@@ -30,9 +30,14 @@ users in the shared tools folder, which the Agent's user can enter and only the
 daemon's user can write. Where separate users were set up before that folder
 existed, the Agent starts without the file and another person's turn is refused
 until the setup runs again. Deleting the Session removes the file. A Run keeps
-the identity of whoever asked for it from its launch. An
-Agent placed in another computer or container doesn't see the file and keeps the
-Session person's identity there.
+the identity of whoever asked for it from its launch.
+
+An Agent placed in another computer or container gets the same settings, and no
+other Git setting of this Machine. The name from Settings isn't among them when
+the checkout on this Machine names its own author. Its turn file lies in the Session's own
+directory there. After the daemon admits a turn, the runner copies the file over
+the Session's relay when it changed since its last copy
+(`createSessionTargetGitTurn`). If the copy fails, the turn doesn't start.
 
 ## Guest Git sign-in (0.3 development)
 

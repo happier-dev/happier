@@ -9,6 +9,11 @@ import { writeManagedChannelFile } from '@/machines/managed/channelFileDelivery'
 import type { SessionHolderLaunch } from './sessionHolder';
 import type { SessionTargetLaunch } from './sessionTargetRelay';
 
+/** Old issued placements already name the same Session directory through its live lock. */
+export function readSessionTargetRuntimeHome(launch: SessionTargetLaunch | undefined): string | undefined {
+    return launch?.runtimeHome ?? (launch?.lockPath ? posix.dirname(launch.lockPath) : undefined);
+}
+
 /** The target publisher consumes the same selected bytes/argv as Unix native
  * isolation. Its Session directory already owns disposal of delivered files. */
 export async function prepareSessionTargetLaunchFiles(input: Readonly<{
@@ -18,8 +23,7 @@ export async function prepareSessionTargetLaunchFiles(input: Readonly<{
     openChannel(argv: readonly string[]): Duplex;
 }>): Promise<Readonly<{ args: readonly string[]; environment?: Readonly<Record<string, string>> }>> {
     if (!input.request.requiredFiles?.length) return { args: input.request.args };
-    // Old issued placements already name the same Session directory through its live lock.
-    const runtimeHome = input.launch?.runtimeHome ?? (input.launch?.lockPath ? posix.dirname(input.launch.lockPath) : undefined);
+    const runtimeHome = readSessionTargetRuntimeHome(input.launch);
     if (!runtimeHome) throw new PluginError({ code: 'agent_cli_target_unavailable', retryable: false,
         message: 'The Session target has no delivered-file directory' });
     const signal = input.request.signal ?? new AbortController().signal;

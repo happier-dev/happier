@@ -1,5 +1,8 @@
 import { resolveCurrentSessionCapabilityBinding } from '@/session/presentation/currentSessionUiBindings';
 import { randomUUID } from 'node:crypto';
+import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { gitTurnIdentityFile } from '@/scm/gitTurnIdentity';
+import { createSessionTargetGitTurn, readSessionTargetPlacement } from '@/subprocess/supervision/sessionTargetRelay';
 import type { ScmCommandRunner } from '@/scm/runtime';
 import { repositoryCheckpointPhaseUnavailable, type RepositoryCheckpointPhaseRunner } from '@/scm/checkpoints/repositoryCheckpointPhase';
 import { readMcpRequestAuthDispatchCause, type McpRequestAuthPort } from '@/mcp/runtime/mcpRequestAuth';
@@ -877,6 +880,8 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
         retainedAgent: authority.retainedAgent,
         ...(input.executionRunSnapshot ? { executionRunSnapshotId: input.executionRunSnapshot.snapshotId } : {}),
     });
+    const placement = input.executionRunSnapshot ? null : readSessionTargetPlacement(sessionProcessEnvironment());
+    const publishGitTurn = placement && createSessionTargetGitTurn(placement, gitTurnIdentityFile(authority.sessionId));
     const runnerManagedServiceOwner =
         await createRunnerManagedServiceInvocationOwner({
             paths: storePaths,
@@ -2055,6 +2060,12 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                     response.result.witness.userMessageSeqs,
                 ) === JSON.stringify(witness.userMessageSeqs)
             ) {
+                try { await publishGitTurn?.(options.signal); }
+                catch (error) {
+                    options.signal.throwIfAborted();
+                    throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), { failureCause: {
+                        code: 'session_target_unavailable', phase: 'turn_start' as const, failureReason: 'unknown' as const, retryable: true }, cause: error });
+                }
                 return Object.freeze({
                     status: 'admitted' as const,
                 });

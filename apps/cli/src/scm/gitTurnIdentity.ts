@@ -30,6 +30,18 @@ export function gitTurnIdentityFileForLaunch(sessionId: string, isolated: boolea
 }
 
 const quoteGitValue = (value: string) => `"${value.replace(/["\\]/g, '\\$&').replace(/\n/g, '\\n')}"`;
+/** Only who a commit names, never the computer's other Git settings, with the turn's file at its place in the Agent's target. */
+export function projectGitIdentityToTarget(environment: NodeJS.ProcessEnv, file: string | undefined): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const [variable] of IDENTITY_VARIABLES) if (environment[variable] !== undefined) next[variable] = environment[variable];
+  const settings = environment.GIT_CONFIG_PARAMETERS?.match(/'(?:[^']|'\\['!]')*'/g) ?? [];
+  if (file && settings.some(setting => setting.startsWith("'include.path=") && setting.includes('/git-turn-identity/'))) {
+    next.GIT_CONFIG_PARAMETERS = [...settings.filter(setting => /^'(?:author|committer|user)\.[^'=]+=/.test(setting)),
+      quoteGitParameter('include.path', file)].join(' ');
+  }
+  return next;
+}
+
 /** Git's own quoting for GIT_CONFIG_PARAMETERS, the variable behind `git -c`. */
 const quoteGitParameter = (key: string, value: string) => `'${`${key}=${value}`.replace(/['!]/g, "'\\$&'")}'`;
 
