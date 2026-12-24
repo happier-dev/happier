@@ -211,6 +211,39 @@ describe('native computer route authority', () => {
       await rm(home, { recursive: true, force: true });
     }
   });
+  it.each(['pick', 'approval'] as const)('takes the person’s %s of the window as consent for this Session’s agent, unless a saved Ask says otherwise', async how => {
+    native.call.mockImplementation(async ({ name }) => name === 'list_windows'
+      ? { structuredContent: { windows: [{ pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Fixture' }] } }
+      : name === 'get_window_state' ? { ...captureResult(),
+        content: [{ type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=' }],
+        structuredContent: { ...captureResult().structuredContent, screenshot_width: 1, screenshot_height: 1 } }
+        : { structuredContent: { x11: true, xsend_event: true } });
+    const registry = createMachineLiveStreamCaptureRegistry();
+    const routes = createComputerRoutes({ machineId: 'machine', registry, executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const request = { machineId: 'machine' };
+    const choice = { ...request, target: cuaTarget, access: 'see' as const };
+    const context = { ...agentContext, surface: 'mcp' as const };
+    const { executor, requests, decide } = policyExecutor(routes);
+    try {
+      if (how === 'pick') {
+        // A plugin's own selection isn't the person sharing the window with the agent.
+        expect(await routes.dispatch('computer.target.select', choice, { ...agentContext, surface: 'plugin', authority: 'present_user' }))
+          .toMatchObject({ consentGranted: false });
+        expect(await routes.dispatch('computer.target.select', choice, { ...agentContext, surface: 'ui', authority: 'present_user' }))
+          .toMatchObject({ consentGranted: true });
+      } else {
+        expect(await executor.execute('computer.target.select', choice, context))
+          .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(await decide('approve')).toMatchObject({ ok: true });
+      }
+      const asked = requests.length;
+      expect(await executor.execute('computer.capture', request, context)).toMatchObject({ ok: true, result: { status: 'captured' } });
+      expect(requests).toHaveLength(asked);
+      const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: { 'computer.capture': { approvalRequiredSurfaces: ['mcp'] } } });
+      expect(await executor.execute('computer.capture', request, { ...context, actionsSettings }))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    } finally { await routes.dispose(); }
+  });
   it.each(['see', 'control'] as const)('replays an unchanged MCP clipboard Ask on its admitted Machine with %s access', async access => {
     const registry = createMachineLiveStreamCaptureRegistry();
     const source = createComputerCaptureSource({ sessionId: 'session', target: cuaTarget, access: access === 'see' ? 'see' : 'use', executablePath: '/managed/cua-driver' });

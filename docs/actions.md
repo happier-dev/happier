@@ -9807,7 +9807,11 @@ Window enumeration can disclose other windows' titles, so it has its own approva
 The daemon Computer route consumes the canonical Action policy admission without a second
 present-user approval floor. Machine/Session isolation and selected-source consent still apply.
 Approval preserves the agent's `account_automation` authority; it does not turn the caller
-into a present user or grant observation consent merely for selecting or handing back.
+into a present user. When the person chooses the window or display for a Session themselves, in the
+picker or by approving the agent's proposal, that is their yes to the agent's looks and, with Use
+access, clicks and keys on it: only a saved **Ask** asks again. A waiver that let the agent choose,
+a plugin's selection and handing back grant no such consent. Choosing a target on the Machine's own
+page is for watching until the person shares it with Voice.
 When Happier prepares an agent's Computer proposal, its target lookup uses the existing
 Account Action transport with the caller, Session context and automation authority intact. The
 direct present-user Computer RPC serves only the person's controls.

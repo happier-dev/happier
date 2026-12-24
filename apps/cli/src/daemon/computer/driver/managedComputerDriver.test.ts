@@ -655,7 +655,7 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
       expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed' } });
       expect(registry.list()[0]?.computer?.target).toEqual(chosen);
       expect(registry.list()[0]?.computer?.access).toBe(access);
-      expect(registry.list()[0]?.computer?.consentGranted()).toBe(false);
+      expect(registry.list()[0]?.computer?.consentGranted()).toBe(true);
       expect(stored).toMatchObject({ executionOriginV1: { authority: 'account_automation' } });
       expect(updates).toEqual(expect.arrayContaining([expect.objectContaining({ status: 'approved',
         actionArgs: expect.objectContaining({ target, access: 'use', requestedTarget: 'Requested app' }),
@@ -748,7 +748,8 @@ describe.skipIf(process.platform !== 'linux')('managed native computer driver (X
         expect(waived).toMatchObject({ ok: true });
         if (actionId === 'computer.targets.list') expect(waived).toMatchObject({ result: { targets: [{ target, title: 'Fixture' }] } });
         expect(requested).toBeUndefined();
-        if (actionId !== 'computer.targets.list') expect(registry.list()[0]?.computer?.consentGranted()).toBe(false);
+        // Only the person's approval of the window itself is their yes to the agent's first look or click.
+        if (actionId !== 'computer.targets.list') expect(registry.list()[0]?.computer?.consentGranted()).toBe(actionId === 'computer.target.select');
       } finally { await routes.dispose(); }
     });
 

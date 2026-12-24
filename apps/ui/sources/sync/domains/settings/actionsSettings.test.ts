@@ -1,8 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { settingsParse } from './settings';
-import { isActionEnabledInState, isActionApprovalRequiredByAccountSettings, isActionApprovalRequiredInState, resolveActionsSettingsV1FromState } from './actionsSettings';
+import { isActionEnabledInState, isActionApprovalRequiredByAccountSettings, isActionApprovalRequiredInState, isActionApprovalSavedAsRequiredInState, resolveActionsSettingsV1FromState } from './actionsSettings';
 
 describe('actionsSettings', () => {
+    it('tells a saved Ask apart from the default question a shared window already answers', () => {
+        const agent = { surface: 'agent' } as const;
+        const fresh = { settings: settingsParse({}) };
+        expect(isActionApprovalRequiredInState(fresh, 'computer.capture', agent)).toBe(true);
+        expect(isActionApprovalSavedAsRequiredInState(fresh, 'computer.capture', agent)).toBe(false);
+        const saved = { settings: settingsParse({ actionsSettingsV1: { v: 1,
+            actions: { 'computer.capture': { approvalRequiredSurfaces: ['agent'] } } } }) };
+        expect(isActionApprovalSavedAsRequiredInState(saved, 'computer.capture', agent)).toBe(true);
+    });
+
     it('resolves admitted UI confirmation defaults against the current Account waiver and Ask-first policy', () => {
         const actionId = 'widgets.item.move';
         const context = { surface: 'ui', authority: 'present_user' } as const;

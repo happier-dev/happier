@@ -1,7 +1,7 @@
 import { SCM_REMOTE_PUSH_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 import { isActionEnabledByActionsSettings, normalizeActionsSettingsV1, type ActionEnablementContext, type ActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { isApprovalRequiredByActionsSettings, readExplicitActionApprovalPreferenceV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
 import { resolveLocalFeaturePolicyEnabled } from '@/sync/domains/features/featureLocalPolicy';
@@ -105,6 +105,11 @@ export function isActionApprovalRequiredInState(
 ): boolean {
     return isActionApprovalRequiredByAccountSettings(
         actionId, state.settings, ctx, { contributedApprovalDefault });
+}
+
+/** Whether the person saved Ask for an Action: what still asks after they shared the window themselves. */
+export function isActionApprovalSavedAsRequiredInState(state: ActionSettingsState, actionId: ActionSettingsActionId, ctx: ApprovalContext): boolean {
+    return readExplicitActionApprovalPreferenceV1(actionId, resolveExecutorActionsSettingsV1(state.settings), ctx) === true;
 }
 
 /**

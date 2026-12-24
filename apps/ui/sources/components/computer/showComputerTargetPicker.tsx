@@ -14,7 +14,7 @@ import {
     type ComputerScope,
 } from '@/sync/domains/computer/computerControlClient';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { isActionApprovalRequiredInState } from '@/sync/domains/settings/actionsSettings';
+import { isActionApprovalRequiredInState, isActionApprovalSavedAsRequiredInState } from '@/sync/domains/settings/actionsSettings';
 import { useStorage } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -106,6 +106,11 @@ let frontDoorExecute: ComputerActionExecute | null = null;
 const COMPUTER_ACTION_APPROVAL_SCOPE: StorageSubscriptionScope = Object.freeze({
     settings: Object.freeze(['actionsSettingsV1']),
 });
+// Sharing with a Session's agent is the person's yes: only a saved Ask still asks for each step.
+const selectComputerCaptureAskSaved = (current: StorageState) =>
+    isActionApprovalSavedAsRequiredInState(current, 'computer.capture', { surface: 'agent' });
+const selectComputerInputAskSaved = (current: StorageState) =>
+    isActionApprovalSavedAsRequiredInState(current, 'computer.input', { surface: 'agent' });
 const selectComputerCaptureApprovalRequired = (current: StorageState) =>
     isActionApprovalRequiredInState(current, 'computer.capture', { surface: 'agent' });
 const selectComputerInputApprovalRequired = (current: StorageState) =>
@@ -123,8 +128,9 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
         [props.scope.machineId, props.scope.serverId]);
     const driverRepair = useComputerDriverRepair(props.scope, accountLifetime, picker.retry, picker.recovery);
     // The person's own Ask-first preferences for the agent (the existing Actions approval owner).
-    const asksBeforeScreenshots = useStorage(selectComputerCaptureApprovalRequired, COMPUTER_ACTION_APPROVAL_SCOPE);
-    const asksBeforeInput = useStorage(selectComputerInputApprovalRequired, COMPUTER_ACTION_APPROVAL_SCOPE);
+    const inSession = Boolean(props.scope.sessionId);
+    const asksBeforeScreenshots = useStorage(inSession ? selectComputerCaptureAskSaved : selectComputerCaptureApprovalRequired, COMPUTER_ACTION_APPROVAL_SCOPE);
+    const asksBeforeInput = useStorage(inSession ? selectComputerInputAskSaved : selectComputerInputApprovalRequired, COMPUTER_ACTION_APPROVAL_SCOPE);
     const policy = React.useMemo(() => ({ asksBeforeScreenshots, asksBeforeInput }), [asksBeforeInput, asksBeforeScreenshots]);
     const router = useRouter();
     const compact = useDeviceType() === 'phone';

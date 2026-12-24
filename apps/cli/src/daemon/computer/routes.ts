@@ -252,7 +252,10 @@ export function createComputerRoutes(input: Readonly<{machineId: string; machine
         const access = resolveComputerAccess(request.access);
         const existing = selected(provider);
         const select = (source: import('./source').ComputerCaptureSource) => {
-          if (request.agentConsent && context.authority === 'present_user') source.grantConsent();
+          // Choosing the window for this Session's agent, in the picker or on its request, is the person's yes to its first look
+          // or click. A choice on the Machine's own page is for watching, until it is shared with Voice.
+          if (context.authority === 'present_user' && (request.agentConsent || sourceIdentity.kind === 'session' && context.surface === 'ui')
+            || context.approvedActionReplay?.personDecision) source.grantConsent();
           return selection(provider);
         };
         if (request.target && conflictingSelection(sourceIdentity, provider, request.target)) return failure('computer_target_in_use');
