@@ -106,6 +106,28 @@ describe('ended-runner execution run marker gc', () => {
     expect(cachedAfterExpiry).toBeNull();
   }, 180_000);
 
+  it('keeps the marker of a kept Run for a week and that of a one-off Run for hours', async () => {
+    delete process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS;
+    const { listExecutionRunMarkers, writeExecutionRunMarker } = await import('@/daemon/executionRunRegistry');
+    const { collectEndedExecutionRunMarkers } = await import('./heartbeat');
+    const hour = 60 * 60 * 1000;
+    for (const [runId, retentionPolicy, hoursAgo] of [
+      ['kept-9-hours', 'resumable', 9], ['one-off-9-hours', 'ephemeral', 9], ['one-off-5-hours', 'ephemeral', 5], ['kept-8-days', 'resumable', 8 * 24],
+    ] as const) {
+      const finishedAtMs = Date.now() - hoursAgo * hour;
+      await writeExecutionRunMarker({
+        pid: process.pid, happySessionId: 'sess-1', runId, callId: `call-${runId}`, sidechainId: `side-${runId}`, intent: 'delegate',
+        backendTarget: { kind: 'backend', backendId: 'claude' }, status: 'failed', retentionPolicy,
+        startedAtMs: finishedAtMs - 1, updatedAtMs: finishedAtMs, finishedAtMs,
+      });
+    }
+    expect(await listExecutionRunMarkers()).toHaveLength(4);
+
+    await collectEndedExecutionRunMarkers(new Map());
+
+    expect((await listExecutionRunMarkers()).map(marker => marker.runId).sort()).toEqual(['kept-9-hours', 'one-off-5-hours']);
+  });
+
   it('removes stale terminal execution run markers in the ended-runner retirement pass', async () => {
     const { writeExecutionRunMarker, listExecutionRunMarkers } = await import('@/daemon/executionRunRegistry');
     await writeExecutionRunMarker({

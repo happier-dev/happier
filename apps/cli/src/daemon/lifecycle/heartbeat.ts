@@ -45,6 +45,9 @@ function readRunTerminalTtlMs(): number {
   return parseNonNegativeInt(process.env.HAPPIER_DAEMON_EXECUTION_RUN_TERMINAL_TTL_MS, 6 * 60 * 60 * 1000);
 }
 
+/** "Which run failed?" is asked days later too. */
+const KEPT_RUN_MARKER_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** Run visibility retirement at daemon startup, runner exit and terminal expiry. */
 export async function collectEndedExecutionRunMarkers(
   trackedSessionsByKey: TrackedSessionMap,
@@ -53,6 +56,7 @@ export async function collectEndedExecutionRunMarkers(
   await gcExecutionRunMarkers({
     nowMs: Date.now(),
     terminalTtlMs: readRunTerminalTtlMs(),
+    keptRunMarkerTtlMs: KEPT_RUN_MARKER_TTL_MS,
     expiredEphemeralRunsOnly: reason === 'expired_ephemeral_runs',
     isPidAlive: isPidPresent,
     isPidSafeHappyProcess: async (pid) => {

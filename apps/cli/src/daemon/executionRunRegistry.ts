@@ -69,11 +69,13 @@ function notifyExecutionRunLiveWorkChanged(): void {
  * custody. A demand-owned directory watcher also observes Session process writes.
  * Native watcher failure and incomplete parsing cannot establish inactivity.
  */
+/** The markers as last read. Each read asks the file system whether a file changed before it takes one from here. */
+const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
+
 export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   const listeners = new Set<() => void>();
   type RetainedWork = Readonly<{ runId: string; state: LiveWorkItemV1['state']; attribution?: RequesterWorkAttributionV1 }>;
   const retainedProjections = new Map<string, RetainedExecutionRunProjection<RetainedWork>>();
-  const markerProjections = new Map<string, ExecutionRunMarkerProjection>();
   let invalidated = true;
   let pending: Promise<Awaited<ReturnType<LiveWorkProducerV1['read']>>> | undefined;
   let watcher: FSWatcher | undefined;
@@ -92,7 +94,6 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
     watchedDirectory = undefined;
     watchedIdentity = undefined;
     retainedProjections.clear();
-    markerProjections.clear();
     current?.close();
   };
   const armWatcher = () => {
@@ -1386,7 +1387,7 @@ export async function listExecutionRunMarkers(scope?: Readonly<
   | { requester: RequesterWorkAttributionV1; homeServerIdentityId: string | null }
   | { requesterAccountId: string }
 >): Promise<ExecutionRunMarker[]> {
-  const markers = await listExecutionRunMarkersRaw();
+  const markers = await listExecutionRunMarkersRaw(undefined, { projections: markerProjections });
   const visibleMarkers = scope ? markers.filter(marker => {
     if ('requesterAccountId' in scope) return isExecutionRunInRequesterAccountScope(marker, scope.requesterAccountId);
     const requester = scope.requester;
@@ -1430,7 +1431,10 @@ export async function readExecutionRunMarker(runId: string): Promise<ExecutionRu
 
 export async function gcExecutionRunMarkers(params: Readonly<{
   nowMs: number;
+  /** How long an ended one-off Run stays: its marker, its record and the folder of a Review. */
   terminalTtlMs: number;
+  /** How long the marker of an ended Run that is kept stays, so that lists still name it. Same as above when left out. */
+  keptRunMarkerTtlMs?: number;
   expiredEphemeralRunsOnly?: boolean;
   isPidAlive: (pid: number) => boolean | Promise<boolean>;
   isPidSafeHappyProcess: (pid: number) => boolean | Promise<boolean>;
@@ -1535,7 +1539,8 @@ export async function gcExecutionRunMarkers(params: Readonly<{
       continue;
     }
     if (isTerminal && typeof marker.finishedAtMs === 'number') {
-      if (params.nowMs - marker.finishedAtMs > params.terminalTtlMs) {
+      const ttlMs = marker.retentionPolicy === 'resumable' ? params.keptRunMarkerTtlMs ?? params.terminalTtlMs : params.terminalTtlMs;
+      if (params.nowMs - marker.finishedAtMs > ttlMs) {
         await removeMarker(marker.runId);
         continue;
       }
