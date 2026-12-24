@@ -5,6 +5,8 @@ import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { t } from '@/text';
 import { Modal } from '@/modal';
 import type { ReviewRoundReviewer } from '../reviewRoundReviewers';
 import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
@@ -14,14 +16,21 @@ type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 /** A reviewer being retried, using the same identity the opened Review names. */
 export type ReviewRetriedReviewer = Pick<ReviewRoundReviewer, 'reviewerId' | 'name' | 'agentId'>;
 
-export function projectReviewNewRoundWorkflowResult(invocations: readonly WorkflowInvocationDetailV1[]):
-    Readonly<{ refusal: ReviewNewRoundRefusalV1 | null }> | null {
+type RoundStartResult = Readonly<{ refusal: ReviewNewRoundRefusalV1 | null; failure?: string }>;
+
+/** The round is recorded once its Workflow has prepared it; until then only the Run can say why it did not start. */
+export function projectReviewNewRoundWorkflowResult(invocations: readonly WorkflowInvocationDetailV1[]): RoundStartResult | null {
     const prepare = invocations.find(({ progress }) => progress.invocationPath.blockId === 'prepare'
         && progress.invocationPath.scope.length === 0);
-    if (prepare?.index.lifecycle === 'failed') {
-        const reason = prepare.progress.reason;
+    const failed = prepare?.index.lifecycle === 'failed' ? prepare
+        : invocations.find(({ index }) => index.parentRecordId === null && index.lifecycle === 'failed');
+    if (failed && prepare?.index.lifecycle !== 'completed') {
+        const reason = failed.progress.reason;
         const refusal = ReviewNewRoundRefusalV1Schema.safeParse(reason?.failureCause?.errorCode ?? reason?.code);
-        return { refusal: refusal.success ? refusal.data : null };
+        if (refusal.success) return { refusal: refusal.data };
+        return { refusal: null, failure: resolveActionExecutionErrorMessage({
+            errorCode: reason?.failureCause?.errorCode ?? reason?.code, error: reason?.message, details: reason?.details,
+        }, reason?.message ?? t('common.error')) };
     }
     if (prepare?.index.lifecycle === 'completed' || prepare?.index.lifecycle === 'cancelled'
         || invocations.some(({ index }) => index.parentRecordId === null && index.lifecycle === 'cancelled')) {
@@ -33,14 +42,14 @@ export function projectReviewNewRoundWorkflowResult(invocations: readonly Workfl
 function ReviewNewRoundWorkflowResult(props: Readonly<{
     runId: string;
     lifetime: ServerAccountScopeLifetime;
-    onSettled: (refusal: ReviewNewRoundRefusalV1 | null) => void;
+    onSettled: (result: RoundStartResult) => void;
 }>) {
     const { runId, lifetime, onSettled } = props;
     const { byRunId } = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime: lifetime, enabled: true });
     const invocations = byRunId.get(runId);
     React.useEffect(() => {
         const result = invocations && projectReviewNewRoundWorkflowResult(invocations);
-        if (result && lifetime.isCurrent()) onSettled(result.refusal);
+        if (result && lifetime.isCurrent()) onSettled(result);
     }, [invocations, lifetime, onSettled]);
     return null;
 }
@@ -58,25 +67,28 @@ export function useReviewNewRound(input: Readonly<{
     const native = previous?.runs.find((run): run is NativeRef => run.kind === 'execution');
     const workflow = personOnly ? undefined : previous?.runs.find(run => run.kind === 'workflow');
     const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(native || workflow));
-    const [rangeAttempt, setRangeAttempt] = React.useState<Readonly<{
+    // A started round appears only once it is prepared: until then its Run is followed here, so the page can say it is
+    // starting or why it could not start.
+    const [startAttempt, setStartAttempt] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime;
         reviewId: string;
         roundOrdinal: number;
-        outcome: { runId: string } | { refusal: ReviewNewRoundRefusalV1 };
+        outcome: { runId: string } | { refusal: ReviewNewRoundRefusalV1 } | { failedRunId: string; message: string };
     }> | null>(null);
-    const activeRange = rangeAttempt && rangeAttempt.lifetime === execution.binding
-        && rangeAttempt.reviewId === input.record?.reviewId && rangeAttempt.roundOrdinal === previous?.ordinal ? rangeAttempt : null;
+    const activeStart = startAttempt && startAttempt.lifetime === execution.binding
+        && startAttempt.reviewId === input.record?.reviewId && startAttempt.roundOrdinal === previous?.ordinal ? startAttempt : null;
     const open = React.useCallback(async (scope?: ReviewNewRoundScopeV1) => {
-        if (!available || !input.record || !previous || activeRange && 'runId' in activeRange.outcome) return;
+        if (!available || !input.record || !previous || activeStart && 'runId' in activeStart.outcome) return;
         const rangeOption = scope === undefined ? {} : { scope };
-        const attempt = scope === 'new_commits' && execution.binding
+        const attempt = execution.binding
             ? { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal } : undefined;
-        const onRangeRefusal = attempt ? (refusal: ReviewNewRoundRefusalV1) => setRangeAttempt({ ...attempt, outcome: { refusal } }) : undefined;
+        const onRangeRefusal = attempt && scope === 'new_commits'
+            ? (refusal: ReviewNewRoundRefusalV1) => setStartAttempt({ ...attempt, outcome: { refusal } }) : undefined;
         if (workflow && execution.binding) {
             const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
             Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal,
                 ...rangeOption, onRangeRefusal,
-                onRangeWorkflowStarted: attempt ? runId => setRangeAttempt({ ...attempt, outcome: { runId } }) : undefined,
+                onWorkflowStarted: attempt ? runId => setStartAttempt({ ...attempt, outcome: { runId } }) : undefined,
                 runId: workflow.runId, lifetime: execution.binding, execute: execution.execute } });
             return;
         }
@@ -93,24 +105,30 @@ export function useReviewNewRound(input: Readonly<{
                 const result = await execution.execute('review.new_round', { reviewId: input.record!.reviewId, ...rangeOption });
                 return projectReviewNewRoundStart(result, onRangeRefusal);
             } });
-    }, [activeRange, available, execution.binding, execution.execute, input.people, input.record, native, previous, workflow]);
+    }, [activeStart, available, execution.binding, execution.execute, input.people, input.record, native, previous, workflow]);
     // Retrying reviewers that didn't finish starts a new round of the same Workflow with only them (`review.new_round
     // { runId, reviewerIds }`); a round its Workflow did not run has no per-reviewer retry.
     const retryAvailable = available && Boolean(workflow);
     const retry = React.useCallback(async (reviewers: readonly ReviewRetriedReviewer[]) => {
-        if (!retryAvailable || !previous || !workflow || !execution.binding || reviewers.length === 0) return;
+        if (!retryAvailable || !input.record || !previous || !workflow || !execution.binding || reviewers.length === 0) return;
+        const attempt = { lifetime: execution.binding, reviewId: input.record.reviewId, roundOrdinal: previous.ordinal };
         const { WorkflowReviewNewRoundDialog } = await import('./ReviewNewRoundDialogs');
         Modal.show({ component: WorkflowReviewNewRoundDialog, props: { previousRound: previous.ordinal, runId: workflow.runId,
             lifetime: execution.binding, execute: execution.execute, retried: reviewers,
+            onWorkflowStarted: runId => setStartAttempt({ ...attempt, outcome: { runId } }),
             retriedEveryone: previous.reviewerIds.every(id => reviewers.some(reviewer => reviewer.reviewerId === id)) } });
-    }, [execution.binding, execution.execute, previous, retryAvailable, workflow]);
+    }, [execution.binding, execution.execute, input.record, previous, retryAvailable, workflow]);
     const baselineHead = previous?.state === 'completed' || previous?.state === 'partial' ? previous.reviewedHead : undefined;
-    const pendingRange = activeRange && 'runId' in activeRange.outcome ? activeRange.outcome : null;
-    const rangeRefusal = activeRange && 'refusal' in activeRange.outcome ? activeRange.outcome.refusal : null;
-    const rangeWorkflowResult = pendingRange && activeRange ? <ReviewNewRoundWorkflowResult key={pendingRange.runId}
-        runId={pendingRange.runId} lifetime={activeRange.lifetime} onSettled={refusal => {
-            setRangeAttempt(attempt => attempt === activeRange ? refusal ? { ...attempt, outcome: { refusal } } : null : attempt);
+    const outcome = activeStart?.outcome;
+    const startingRunId = outcome && 'runId' in outcome ? outcome.runId : null;
+    const startResult = startingRunId && activeStart ? <ReviewNewRoundWorkflowResult key={startingRunId}
+        runId={startingRunId} lifetime={activeStart.lifetime} onSettled={({ refusal, failure }) => {
+            setStartAttempt(attempt => attempt !== activeStart ? attempt : refusal ? { ...attempt, outcome: { refusal } }
+                : failure !== undefined ? { ...attempt, outcome: { failedRunId: startingRunId, message: failure } } : null);
         }} /> : null;
-    return { available, open, baselineHead, rangeRefusal, rangeWorkflowResult, rangePending: pendingRange !== null,
+    return { available, open, baselineHead, rangeRefusal: outcome && 'refusal' in outcome ? outcome.refusal : null,
+        startResult, starting: startingRunId !== null,
+        startFailure: outcome && 'failedRunId' in outcome && previous
+            ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,
         retry: retryAvailable ? retry : null, approval: execution.approval };
 }

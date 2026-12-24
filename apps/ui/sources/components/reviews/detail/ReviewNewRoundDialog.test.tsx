@@ -39,7 +39,20 @@ it('handles a scope refusal from a newer producer in Action replies and Workflow
     invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: errorCode, failureCause },
   } });
   expect(prepare.progress.reason?.failureCause?.errorCode).toBe(errorCode);
-  expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null });
+  expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null, failure: t('common.error') });
+});
+
+it('keeps the reason a round could not start, and none once it was prepared', () => {
+  const index = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+  const message = 'The selected Connected Account is no longer available for this Action form';
+  const prepare = (lifecycle: 'failed' | 'completed') => WorkflowInvocationDetailV1Schema.parse({
+    index: createWorkflowInvocationIndexFixture({ lifecycle }), parentRevision: 1, progress: {
+      kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+      invocationPath: { blockId: 'prepare', scope: [] },
+      ...(lifecycle === 'failed' ? { reason: { code: 'plugin_action_form_connected_account_options_unavailable', message } } : {}),
+    } });
+  expect(projectReviewNewRoundWorkflowResult([prepare('failed')])).toEqual({ refusal: null, failure: message });
+  expect(projectReviewNewRoundWorkflowResult([prepare('completed')])).toEqual({ refusal: null });
 });
 
 function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {

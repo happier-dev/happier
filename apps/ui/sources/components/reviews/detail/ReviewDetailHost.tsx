@@ -881,7 +881,17 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const implementAction = canEdit && findings.implement.count > 0 ? {
     title: t('runPage.review.implementFixes', { count: findings.implement.count }), testID: 'review-detail:implement-primary',
     disabled: findings.implement.destinationDisabled, loading: findings.implement.busy, onPress: implementFindings } : null;
-  const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), onPress: () => { void newRound.open(); } } : null;
+  const newRoundAction = newRound.available ? { title: t('reviewWalkthrough.detail.newRound'), loading: newRound.starting,
+    onPress: () => { void newRound.open(); } } : null;
+  const newRoundNotice = <>
+    {newRound.startResult}
+    {newRound.startFailure && scope ? <SurfaceStateCard testID="review-detail:new-round-failed" kind="error" size="line"
+      title={t('reviewWalkthrough.detail.newRoundFailed', { round: newRound.startFailure.roundOrdinal })}
+      reason={newRound.startFailure.message} action={{ testID: 'review-detail:new-round-failed:run',
+        label: t('reviewWalkthrough.detail.workflowRun'), onPress: () => {
+          router.push(createWorkflowRunRoute(newRound.startFailure!.runId, scope.serverId));
+        } }} /> : null}
+  </>;
   // Only the admitted Review can settle decisions across finding pages.
   const settledNewRoundAction = review?.counts.needsDecision === 0 ? newRoundAction : null;
   // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
@@ -1037,9 +1047,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {requiredGroupNotice}
       {peopleApprovalNotice}
       {peopleEditor}
-      {newRound.rangeWorkflowResult}
+      {newRoundNotice}
       {newRound.available && props.renderNewRoundOffer ? props.renderNewRoundOffer({
-        reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.rangePending,
+        reviewedHead: newRound.baselineHead, refusal: newRound.rangeRefusal, pending: newRound.starting,
         onReview: scope => { void newRound.open(scope); },
       }) : null}
       {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
@@ -1104,6 +1114,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       notice={<>
         {homeNotice}
         {requiredGroupNotice}
+        {newRoundNotice}
         {scope && newRound.approval.approvalPending && newRound.approval.approvalId ? <ActionApprovalPendingNotice
         testID="review-detail:new-round-approval" message={t('approvals.title')}
         onOpenApproval={() => router.push(`/inbox/approvals/${encodeURIComponent(newRound.approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} /> : null}

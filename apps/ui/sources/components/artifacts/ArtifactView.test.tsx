@@ -56,9 +56,9 @@ import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
@@ -522,7 +522,18 @@ describe('Artifact composed view reads', () => {
             if (request.path === '/v3/automations/runs/workflow-storage') {
                 const operation = (request.body as { operation: string }).operation;
                 if (operation === 'get') return Response.json({ run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus });
-                if (operation === 'invocations.list') return Response.json({ invocations: [], parentRevision: run.revision, keyCensus, progressEnvelopesByInvocationId: {} });
+                if (operation === 'invocations.list') {
+                    // The started round's first step refuses: nothing records the round on the Review itself.
+                    const startedRunId = (request.body as { runId: string }).runId;
+                    if (startedRunId === runId) return Response.json({ invocations: [], parentRevision: run.revision, keyCensus, progressEnvelopesByInvocationId: {} });
+                    const index = createWorkflowInvocationIndexFixture({ runId: startedRunId, lifecycle: 'failed' });
+                    return Response.json({ invocations: [index], parentRevision: run.revision, keyCensus: { ...keyCensus, runId: startedRunId },
+                        progressEnvelopesByInvocationId: { [index.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+                            mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'owner', runId: startedRunId, recordId: index.id, sequence: index.sequence,
+                                parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt }, progress: { kind: 'happier.workflow-progress.v1', blockKind: 'action',
+                                logicalInvocationRecordId: index.id, attempt: index.attempt, invocationPath: { blockId: 'prepare', scope: [] },
+                                reason: { code: 'plugin_action_form_connected_account_options_unavailable', message: 'The pull request could not be read' } } })) } });
+                }
                 if (operation === 'run-key.census') return Response.json(keyCensus);
             }
             if (http && (request.path.startsWith('/v1/actions/') || request.path.startsWith('/v1/machines')))
@@ -594,6 +605,8 @@ describe('Artifact composed view reads', () => {
             } finally { await footer.unmount(); }
             expect(starts).toHaveLength(1);
             expect(starts[0]).toMatchObject({ source: { replay: { runId, intent: 'another_round' } } });
+            await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail:new-round-failed')).not.toBeNull());
+            expect(screen.getTextContent()).toContain('The pull request could not be read');
             expect(served.requests.filter(request => request.path === '/v1/actions/execution.run.get'
                 || request.path === '/v1/actions/execution.run.action')).toHaveLength(0);
             expect(nativeReads.filter(request => request.method.endsWith(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION)

@@ -256,6 +256,7 @@ export type ReviewWalkthroughTranslations = {
         copyFixPrompt: string;
         newRoundDescription: string;
         newRoundNote: (params: Readonly<{ round: number }>) => string;
+        newRoundFailed: (params: Readonly<{ round: number }>) => string;
         startRound: string;
         continuesSession: string;
         /** A finite engine resumes its interrupted scan from the saved checkpoint. */
@@ -603,6 +604,7 @@ export const en: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copy fix prompt',
         newRoundDescription: 'The same reviewers read the updated code in this review.',
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched exactly against round ${round}: new, still there or not found. You decide what is fixed.`,
+        newRoundFailed: ({ round }) => `Round ${round} couldn’t start`,
         startRound: 'Start round',
         continuesSession: 'continues its session',
         continuesSavedWork: 'continues saved work',

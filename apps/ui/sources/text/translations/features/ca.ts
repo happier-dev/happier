@@ -16164,6 +16164,7 @@ const ca: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copia les instruccions per corregir',
         newRoundDescription: 'Els mateixos revisors llegeixen el codi actualitzat en aquesta revisió.',
         newRoundNote: ({ round }) => `Els veredictes de la ronda ${round} continuen visibles, marcats com a ronda ${round}, i ja no compten. Les troballes es comparen exactament amb la ronda ${round}: noves, encara presents o no trobades. Tu decideixes què està corregit.`,
+        newRoundFailed: ({ round }) => `No s’ha pogut iniciar la ronda ${round}`,
         startRound: 'Inicia la ronda',
         continuesSession: 'continua la seva sessió',
         continuesSavedWork: 'continua la feina desada',

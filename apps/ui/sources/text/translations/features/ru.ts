@@ -16207,6 +16207,7 @@ const ru: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Копировать запрос на исправление',
         newRoundDescription: 'Те же рецензенты читают обновлённый код в этом обзоре.',
         newRoundNote: ({ round }) => `Вердикты раунда ${round} остаются видны с пометкой «раунд ${round}» и больше не учитываются. Замечания точно сопоставляются с раундом ${round}: новые, всё ещё есть или не найдены. Что исправлено, решаете вы.`,
+        newRoundFailed: ({ round }) => `Не удалось начать раунд ${round}`,
         startRound: 'Начать раунд',
         continuesSession: 'продолжает свою сессию',
         continuesSavedWork: 'продолжает сохранённую работу',

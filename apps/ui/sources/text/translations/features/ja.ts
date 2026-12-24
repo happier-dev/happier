@@ -16117,6 +16117,7 @@ const ja: ReviewWalkthroughTranslations = {
         copyFixPrompt: '修正用プロンプトをコピー',
         newRoundDescription: '同じレビュアーが、このレビュー内で更新されたコードを読みます。',
         newRoundNote: ({ round }) => `ラウンド${round}の判定は「ラウンド${round}」として表示されたまま残り、数には入りません。指摘はラウンド${round}と完全一致で照合されます（新規・残っている・見つからない）。何が修正済みかはあなたが決めます。`,
+        newRoundFailed: ({ round }) => `ラウンド ${round} を開始できませんでした`,
         startRound: 'ラウンドを開始',
         continuesSession: 'セッションを続けます',
         continuesSavedWork: '保存された作業を続けます',

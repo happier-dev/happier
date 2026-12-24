@@ -16158,6 +16158,7 @@ const pt: ReviewWalkthroughTranslations = {
         copyFixPrompt: 'Copiar instruções de correção',
         newRoundDescription: 'Os mesmos revisores leem o código atualizado nesta revisão.',
         newRoundNote: ({ round }) => `Os vereditos da rodada ${round} continuam visíveis, marcados como rodada ${round}, e não contam mais. As constatações são comparadas exatamente com a rodada ${round}: novas, ainda presentes ou não encontradas. Você decide o que está corrigido.`,
+        newRoundFailed: ({ round }) => `Não foi possível iniciar a rodada ${round}`,
         startRound: 'Iniciar rodada',
         continuesSession: 'continua sua sessão',
         continuesSavedWork: 'continua o trabalho salvo',

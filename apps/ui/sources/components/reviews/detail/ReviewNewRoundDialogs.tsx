@@ -81,7 +81,7 @@ function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewRevie
 /** The accepted Workflow owns the repeat roster and a single replay, including every executable leaf. */
 export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & RoundScopeChoice & Readonly<{
     previousRound: number; runId: string; lifetime: ServerAccountScopeLifetime; execute: Execution['execute'];
-    onRangeWorkflowStarted?: (runId: string) => void;
+    onWorkflowStarted?: (runId: string) => void;
     /** Retry only these reviewers of the round (they did not finish); absent repeats the whole roster. */
     retried?: readonly ReviewRetriedReviewer[];
     /** The retried reviewers are the round's whole roster. */
@@ -158,9 +158,9 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                 setRetryRefused(true);
                 return { ok: false, message: t('reviewWalkthrough.detail.retryReviewerUnavailable') };
             }
-            if (result.ok && props.onRangeWorkflowStarted && props.lifetime.isCurrent()) {
+            if (result.ok && props.onWorkflowStarted && props.lifetime.isCurrent()) {
                 const started = parseWorkflowRunStartActionResultReferenceV1(result);
-                if (started) props.onRangeWorkflowStarted(started.runId);
+                if (started) props.onWorkflowStarted(started.runId);
             }
             return projectReviewNewRoundStart(result, props.onRangeRefusal);
         }} />;
