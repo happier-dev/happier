@@ -46,6 +46,7 @@ async function resolveApprovedTerminalEvidenceInTx(
         accountId: string;
         approvalTokenEpoch: number | null;
         snapshotValue: unknown;
+        requestHomeEnv: NodeJS.ProcessEnv;
     }>,
 ): Promise<Readonly<
     | { status: "current"; evidence: readonly AuthTokenAuthenticationEvidenceV1[] }
@@ -63,7 +64,7 @@ async function resolveApprovedTerminalEvidenceInTx(
     const snapshot = parseAuthenticationEvidenceSnapshot(input.snapshotValue);
     if (!snapshot) return { status: "unavailable" };
     const evidence = await resolveCurrentAuthenticationEvidenceInTx(tx, {
-        env: process.env,
+        env: input.requestHomeEnv,
         accountId: input.accountId,
         evidence: snapshot.evidence,
     });
@@ -218,11 +219,13 @@ export function registerTerminalAuthRequestRoutes(
                 return reply.send({ state: "authorized" as const });
             }
             const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+            const requestHomeEnv = await readRequestHomeEnv(request);
             const tokenResult = await inReadSnapshot(async (tx) => {
                 const resolved = await resolveApprovedTerminalEvidenceInTx(tx, {
                     accountId: answer.responseAccountId!,
                     approvalTokenEpoch: answer.approvalTokenEpoch,
                     snapshotValue: answer.authenticationEvidence,
+                    requestHomeEnv,
                 });
                 if (resolved.status === "unavailable") {
                     return { status: "evidence_unavailable" } as const;
@@ -383,6 +386,7 @@ export function registerTerminalAuthRequestRoutes(
         }
 
         const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+        const requestHomeEnv = await readRequestHomeEnv(request);
         const tokenResult = await inTx(async (tx) => {
             const signIn = await tx.accountSignIn.findUnique({
                 where: { id: authRequest.id, accountId: responseAccountId },
@@ -414,6 +418,7 @@ export function registerTerminalAuthRequestRoutes(
                 accountId: responseAccountId,
                 approvalTokenEpoch: authRequest.approvalTokenEpoch,
                 snapshotValue: authRequest.authenticationEvidence,
+                requestHomeEnv,
             });
             if (resolved.status === "unavailable") {
                 return { status: "evidence_unavailable" } as const;

@@ -687,12 +687,23 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         }
     });
 
-    it("copies approved credential evidence to the exact terminal request and revalidates it at claim", async () => {
+    it.each([
+        ["the deployment", "key_challenge"],
+        ["the Home's settings", "mtls"],
+    ])("copies approved credential evidence of a method enabled by %s to the exact terminal request and revalidates it at claim", async (_owner, methodId) => {
         const account = await createE2eeAccountWithCurrentContentKey();
-        const approvingToken = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",
+        if (methodId === "mtls") {
+            harness.resetEnv({ HAPPIER_SERVER_TRUST_PROXY: "127.0.0.1", HAPPIER_PUBLIC_SERVER_URL: "https://gateway.example.test" });
+            await db.homeSettings.create({ data: { id: "home", revision: 1, values: {
+                HAPPIER_FEATURE_AUTH_MTLS__ENABLED: true, HAPPIER_FEATURE_AUTH_MTLS__MODE: "forwarded",
+                HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true,
+            } } });
+            await db.accountIdentity.create({ data: { accountId: account.id, provider: "mtls", providerUserId: "phone@example.test" } });
+        }
+        const approvingToken = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: methodId,
             kind: "account",
             authority: "present_user",
-            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+            authenticationEvidence: [{ kind: "home_method", methodId }],
         });
         const terminal = createTerminalKeypair();
         const claimSecret = new Uint8Array(randomBytes(32));
@@ -731,7 +742,7 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         expect(authorized.statusCode, authorized.body).toBe(200);
         const successor = await auth.verifyToken((authorized.json() as { token: string }).token);
         expect(successor?.authenticationEvidence).toEqual([
-            { kind: "home_method", methodId: "key_challenge" },
+            { kind: "home_method", methodId },
         ]);
         await app.close();
     });
