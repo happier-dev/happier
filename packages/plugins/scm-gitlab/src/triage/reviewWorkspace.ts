@@ -21,12 +21,15 @@ import type {
 import { admitForgeRequestUrl, executeTriageReviewWorkspaceActionV1, projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 
 import { admitGitlabItemInvocation } from './admission.js';
+import { buildGitlabComparisonSource } from './detail/comparison.js';
+import { listGitlabDiffVersions } from './detail/diffVersions.js';
 import type { GitlabDetailReadDependenciesV1 } from './detail/reads.js';
 import { buildGitlabItemUrl, buildGitlabProjectUrl } from './detail/routes.js';
 import { requestGitlabJson } from './http/gitlabClient.js';
 import { buildGitlabEntryIdentity } from './identity.js';
 import { readGitlabMergeRequestReviewRevision } from './mapping/mergeRequestHead.js';
 import type { GitlabConfiguredOrigin } from './origin.js';
+import { projectGitlabSourceFailure } from './sourceFailure.js';
 
 function readRecord(value: unknown): Readonly<Record<string, unknown>> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -164,6 +167,8 @@ type GitlabAuthorizedReviewWorkspace =
   | Readonly<{
     kind: 'authorized';
     sourceTip: GitlabPreparedSourceTip;
+    /** Set for a Review of the version its event named, which may no longer be the newest. */
+    comparisonSource?: ReturnType<typeof buildGitlabComparisonSource>;
     pullRequest: Readonly<{ number: number; title?: string }>;
     botAuthorId?: string;
   }>
@@ -239,7 +244,16 @@ async function authorizeGitlabReviewWorkspace(
   if (revision === null) return { kind: 'refused', reason: 'pullRequestMoved' };
   // The revision comparison precedes the source-project read: a merge request
   // that already moved is refused without spending a second provider request.
-  if (revision.baseSha !== input.observed.baseSha
+  const pinned = input.observed.pinnedOccurrence === true
+    ? { baseOid: input.observed.baseSha, headOid: input.observed.headSha } : null;
+  if (pinned !== null) {
+    const versions = await listGitlabDiffVersions(admitted.route, admitted.dependencies);
+    context.signal.throwIfAborted();
+    if (!versions.ok) return { kind: 'unavailable', reason: 'account', failure: projectGitlabSourceFailure(versions.failure) };
+    if (!versions.value.some(version => version.baseOid === pinned.baseOid && version.headOid === pinned.headOid)) {
+      return { kind: 'refused', reason: 'observedHeadMoved' };
+    }
+  } else if (revision.baseSha !== input.observed.baseSha
     || revision.headSha !== input.observed.headSha
     || revision.nativeRevision !== input.observed.nativeRevision) {
     return { kind: 'refused', reason: 'observedHeadMoved' };
@@ -261,7 +275,12 @@ async function authorizeGitlabReviewWorkspace(
     kind: 'authorized' as const,
     ...(author?.bot === true && typeof authorId === 'number' && Number.isSafeInteger(authorId) && authorId > 0
       ? { botAuthorId: String(authorId) } : {}),
-    sourceTip: sourceTip.sourceTip,
+    // The source branch has moved past a pinned version; concurrent Reviews of one merge request keep apart.
+    sourceTip: pinned === null ? sourceTip.sourceTip : { ...sourceTip.sourceTip, sourceHeadSha: pinned.headOid,
+      fetchRef: pinned.headOid, branch: `review/pr-${pullRequestNumber}/${pinned.headOid}` },
+    ...(pinned === null ? {} : { comparisonSource: buildGitlabComparisonSource({ instance: input.instance, localRef: input.entryRef,
+      origin: admitted.route.origin, repositoryKey: admitted.route.repositoryKey, routingToken, number: pullRequestNumber,
+      revision: pinned, pinned: true }) }),
     pullRequest: Object.freeze({ number: pullRequestNumber,
       ...(typeof row.title === 'string' ? { title: row.title } : {}) }),
   });
@@ -316,6 +335,7 @@ export async function prepareGitlabReviewWorkspace(
     created: materialized.created,
     currentness: materialized.currentness,
     pullRequest,
+    ...(authorized.comparisonSource === undefined ? {} : { comparisonSource: authorized.comparisonSource }),
     ...(authorized.botAuthorId === undefined ? {}
       : { reviewAuthor: { id: authorized.botAuthorId, kind: 'bot' } }),
   };

@@ -368,9 +368,12 @@ export type GitlabPipelinesResultV1 = ReturnType<typeof GitlabPipelinesResultV1S
 
 /* ------------------------------------------------------------------- changes */
 
+const ComparisonOidSchema = defineProtocolString({ pattern: '^[a-f0-9]{40}(?:[a-f0-9]{24})?$' });
 export const GitlabChangesInputV1Schema = defineProtocolObject({
   ...pagedPlaneFields,
-  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head')]).optional(),
+  /** The current version, its head only, or the version with exactly these commits. */
+  comparison: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral('head'),
+    defineProtocolObject({ baseOid: ComparisonOidSchema, headOid: ComparisonOidSchema }, { policy: 'closed' })]).optional(),
 }, { policy: 'closed' });
 export type GitlabChangesInputV1 = ReturnType<typeof GitlabChangesInputV1Schema.parse>;
 

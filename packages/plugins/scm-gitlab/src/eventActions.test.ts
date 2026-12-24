@@ -28,8 +28,9 @@ function webhookInput(projectId = 77) {
       rawBodyBytes: body.byteLength, rawBodyBase64: encodeBase64(body, 'base64') },
     verified: { verifier: 'gitlab_token_v1', eventType: 'Push Hook' } };
 }
-function webhookContext(execute: (id: string, input: unknown) => Promise<unknown>): PluginInvocationContext {
-  const transport = createStubGitlabTransport({ respond: () => { throw new Error('Webhook must not contact GitLab'); } });
+function webhookContext(execute: (id: string, input: unknown) => Promise<unknown>, transport = createStubGitlabTransport({
+  respond: () => { throw new Error('Unexpected GitLab request'); },
+})): PluginInvocationContext {
   // The host Action transport is the system boundary; the SDK admission bridge stays real.
   return { ...transport.context, surface: 'plugin', caller: { kind: 'host', domain: 'ingress', originSurface: 'webhook',
     contribution: { id: GITLAB_WEBHOOK_CONTRIBUTION_ID, qualifiedId: `${GITLAB_PLUGIN_ID}/${GITLAB_WEBHOOK_CONTRIBUTION_ID}` } },
@@ -37,9 +38,14 @@ function webhookContext(execute: (id: string, input: unknown) => Promise<unknown
 }
 
 describe('GitLab repository Event Actions', () => {
-  it.each(['open', 'reopen', 'update'] as const)('admits the configured reviewable %s head through the authenticated durable bridge', async action => {
-    const transport = createStubGitlabTransport({ origin: baseUrl, respond: () => ({
-      status: 200, body: { id: 77, path_with_namespace: 'acme/widgets' },
+  it.each(['open', 'reopen', 'update'] as const)('admits the configured reviewable %s head with the version it was sent for', async action => {
+    const baseOid = 'd'.repeat(40);
+    const versionsPath = '/gitlab/api/v4/projects/acme%2Fwidgets/merge_requests/4/versions';
+    const transport = createStubGitlabTransport({ origin: baseUrl, respond: ({ url }) => ({ status: 200,
+      body: new URL(url).pathname !== versionsPath ? { id: 77, path_with_namespace: 'acme/widgets' } : [
+        { id: 24, head_commit_sha: 'e'.repeat(40), start_commit_sha: 'c'.repeat(40), base_commit_sha: 'f'.repeat(40) },
+        { id: 23, head_commit_sha: 'b'.repeat(40), start_commit_sha: 'c'.repeat(40), base_commit_sha: baseOid },
+      ],
     }) });
     const setup = await setupGitlabRepositoryEvent({ credentialRef: GITLAB_TEST_ACCOUNT, baseUrl,
       repository: 'acme/widgets' }, transport.context);
@@ -60,7 +66,7 @@ describe('GitLab repository Event Actions', () => {
         return { results: [{ kind: 'admitted', runId: 'review-run', checkpointSafe: true }] };
       }
       throw new Error(`Unexpected Action ${id}`);
-    });
+    }, transport);
     const body = new TextEncoder().encode(JSON.stringify({ project: { id: 77, path_with_namespace: 'acme/widgets' },
       user: { id: 99, username: 'maintainer' }, object_attributes: { id: 123, iid: 4, action, state: 'opened', author_id: 12,
         source_project_id: 88, target_project_id: 77, source_branch: 'feature', target_branch: 'main',
@@ -80,15 +86,16 @@ describe('GitLab repository Event Actions', () => {
           headRepository: { kind: 'gitlab', deployment: baseUrl, repository: 'contributor/widgets' },
           author: { id: '12', login: null, kind: 'unsupported' }, authorAssociation: 'unknown' },
         reviewTarget: {
+          occurrenceNativeRevision: 'b'.repeat(40),
           lastKnownLocator: { v: 1, routingToken: 'acme/widgets' },
           entryRef: { source: { pluginId: GITLAB_PLUGIN_ID, localId: 'gitlab-forge' }, kindId: 'merge-request',
             collisionScope: sourceInstanceId, entryId: '4' },
           comparisonSource: { kind: 'pullRequest', locator: { providerId: 'gitlab',
-            repository: `${baseUrl}/acme/widgets`, number: 4, headOid: 'b'.repeat(40) } },
+            repository: `${baseUrl}/acme/widgets`, number: 4, baseOid, headOid: 'b'.repeat(40) } },
         } },
       definitions: [{ automationId: definition.automationId, triggerId: definition.triggerId,
         triggerRevision: definition.triggerRevision, sourceSelectorId: definition.sourceSelectorId }] })]);
-    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests.filter(({ url }) => new URL(url).pathname === versionsPath)).toHaveLength(1);
   });
 
   it('resolves the exact account and configured deployment through one authenticated project read', async () => {

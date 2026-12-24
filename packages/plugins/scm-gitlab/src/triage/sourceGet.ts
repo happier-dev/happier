@@ -33,10 +33,10 @@ import {
   GITLAB_SCOPE_OUTSIDE_BINDING_FAILURE,
   resolveGitlabItemRoute,
 } from './admission.js';
-import { GITLAB_PLUGIN_ID, GITLAB_TRIAGE_DETAIL_ACTION_IDS, GITLAB_TRIAGE_KIND_IDS } from './contribution.js';
-import { GITLAB_CHANGES_PAGE_SIZE_V1 } from './detail/routes.js';
+import { GITLAB_TRIAGE_KIND_IDS } from './contribution.js';
+import { buildGitlabComparisonSource } from './detail/comparison.js';
 import { readGitlabComparisonEndpoints } from './mapping/mergeRequestHead.js';
-import { buildGitlabComparisonRepositoryKey, readGitlabProjectIdWithinOrigin } from './identity.js';
+import { readGitlabProjectIdWithinOrigin } from './identity.js';
 import {
   requestGitlabJson,
   type GitlabConnectedAccounts,
@@ -208,13 +208,8 @@ async function executeGitlabTriageEntry(
   };
   const endpoints = readGitlabComparisonEndpoints(item.response.body);
   if (endpoints === null) return exact;
-  return { ...exact, comparisonSource: { kind: 'pullRequest', locator: {
-    providerId: 'gitlab', repository: buildGitlabComparisonRepositoryKey(origin, entry.locator.repositoryKey), number,
-    baseOid: endpoints.baseOid, headOid: endpoints.headOid,
-    sourceAction: { action: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_DETAIL_ACTION_IDS.listChanges },
-      input: { v: 1, instance: input.get.instance, localRef, routingToken: entry.locator.routingToken,
-        limit: GITLAB_CHANGES_PAGE_SIZE_V1, comparison: true } },
-  } } };
+  return { ...exact, comparisonSource: buildGitlabComparisonSource({ instance: input.get.instance, localRef, origin,
+    repositoryKey: entry.locator.repositoryKey, routingToken: entry.locator.routingToken, number, revision: endpoints }) };
 }
 
 export async function getGitlabTriageEntry(

@@ -23,6 +23,7 @@ import {
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import { GITLAB_PLUGIN_ID } from '../contribution.js';
+import { listGitlabDiffVersions, readGitlabDiffVersionFiles } from '../detail/diffVersions.js';
 import { projectGitlabPatchEvidence } from '../detail/projection.js';
 import { buildGitlabItemUrl } from '../detail/routes.js';
 import {
@@ -248,32 +249,16 @@ type EntrySpec = DraftSpec | SummaryEntrySpec;
 type Revisions = ReturnType<typeof rawReviewRevisions>;
 type VersionEvidence = Readonly<{ files?: readonly unknown[]; failure?: TriageSourceFailureV1 }>;
 
-function matchesDiffVersion(raw: RecordValue | null, revisions: Revisions): boolean {
-  return raw !== null
-    && raw.base_commit_sha === revisions.base
-    && raw.start_commit_sha === revisions.start
-    && raw.head_commit_sha === revisions.head;
-}
-
 async function readDiffVersionEvidence(preflight: PublicationPreflight, revisions: Revisions): Promise<VersionEvidence> {
-  const versionsUrl = `${buildGitlabItemUrl(preflight.route)}/versions`;
-  const { invocation, fetcher, signal, nowMs } = preflight.dependencies;
-  const versions = await requestGitlabJson({ invocation, url: versionsUrl, fetcher, signal, nowMs });
-  if (versions.kind === 'failed') return { failure: projectGitlabSourceFailure(versions.failure) };
-  if (!Array.isArray(versions.response.body)) return {};
-  const matching = versions.response.body.map(record).filter(row => matchesDiffVersion(row, revisions));
+  const versions = await listGitlabDiffVersions(preflight.route, preflight.dependencies);
+  if (!versions.ok) return { failure: projectGitlabSourceFailure(versions.failure) };
+  const matching = versions.value.filter(version => version.baseOid === revisions.base
+    && version.startOid === revisions.start && version.headOid === revisions.head);
   if (matching.length !== 1) return {};
-  const versionId = externalId(matching[0]?.id);
-  if (versionId === null) return {};
 
-  const version = await requestGitlabJson({
-    invocation, url: `${versionsUrl}/${encodeURIComponent(versionId)}`, fetcher, signal, nowMs,
-  });
-  if (version.kind === 'failed') return { failure: projectGitlabSourceFailure(version.failure) };
-  const raw = record(version.response.body);
-  return matchesDiffVersion(raw, revisions) && externalId(raw?.id) === versionId && Array.isArray(raw?.diffs)
-    ? { files: raw.diffs }
-    : {};
+  const version = await readGitlabDiffVersionFiles(preflight.route, matching[0]!, preflight.dependencies);
+  if (!version.ok) return { failure: projectGitlabSourceFailure(version.failure) };
+  return version.value === null ? {} : { files: version.value.files };
 }
 
 async function projectEntry(

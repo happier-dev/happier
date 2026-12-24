@@ -564,8 +564,9 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                     const { source, comparisonId } = input as { source?: typeof comparisonSource; comparisonId?: string };
                     if (source === undefined) return capturedComparison && capturedComparison.id === comparisonId
                         ? { success: true, comparison: capturedComparison } : { success: false };
-                    const revision = providerRevisions.get(source.locator.headOid);
-                    if (revision?.baseSha !== source.locator.baseOid || source.locator.number !== currentPullRequestNumber) {
+                    const { baseOid, headOid } = source.locator;
+                    const revision = headOid === undefined ? undefined : providerRevisions.get(headOid);
+                    if (revision === undefined || revision.baseSha !== baseOid || source.locator.number !== currentPullRequestNumber) {
                         return { success: false };
                     }
                     capturedComparison = { id: 'c'.repeat(64), source,

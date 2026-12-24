@@ -1,14 +1,15 @@
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
-import { admitDurablePushPluginEventObservationV1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
+import { admitDurablePushPluginEventObservationForSourcesV1, PluginEventAutomationSetupResultV1Schema } from '@happier-dev/plugin-sdk/events';
 import { decodePluginWebhookActionRawBody, PluginWebhookActionInputSchema,
   type PluginWebhookActionResult } from '@happier-dev/plugin-sdk/webhooks';
-import { GitlabEventRepositorySchema, GitlabEventSetupInputSchema, GITLAB_WEBHOOK_CONTRIBUTION_ID,
-  normalizeGitlabWebhookDelivery } from './events.js';
+import { GitlabEventRepositorySchema, GitlabEventSetupInputSchema, GitlabEventSourceConfigSchema, GITLAB_WEBHOOK_CONTRIBUTION_ID,
+  normalizeGitlabWebhookDelivery, withGitlabEventVersion } from './events.js';
 import { GITLAB_CONNECTED_ACCOUNT_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE, GITLAB_PLUGIN_ID } from './triage/contribution.js';
 import { normalizeGitlabConfiguredBaseUrl } from './triage/origin.js';
 import { buildGitlabProjectCollisionScope } from './triage/identity.js';
 import { authorizeGitlabBoundAccount } from './triage/configuredInstance.js';
+import { listGitlabDiffVersions } from './triage/detail/diffVersions.js';
 import { buildGitlabApiUrl, requestGitlabJson } from './triage/http/gitlabClient.js';
 import { createGitlabHttpFetcher, readGitlabConnectedAccounts } from './triage/invocation.js';
 
@@ -46,6 +47,31 @@ export async function setupGitlabRepositoryEvent(input: unknown, context: Plugin
   });
 }
 
+/**
+ * A Review can start after a newer push, so its event keeps the version it was sent for: GitLab's webhook names
+ * the head but not the base. Before GitLab lists that version, the event keeps the head alone, which can be
+ * reviewed while it is current.
+ */
+async function withQueuedVersion(
+  payload: NonNullable<ReturnType<typeof normalizeGitlabWebhookDelivery>>['payload'],
+  definitions: readonly Readonly<{ sourceConfig: unknown }>[],
+  context: PluginInvocationContext,
+) {
+  if (!('reviewTarget' in payload)) return payload;
+  const config = definitions.map(definition => GitlabEventSourceConfigSchema.safeParse(definition.sourceConfig)).find(parsed => parsed.success);
+  const origin = config?.success ? normalizeGitlabConfiguredBaseUrl(config.data.repository.baseUrl) : null;
+  if (!config?.success || !origin) return payload;
+  const authorized = await authorizeGitlabBoundAccount({ instance: { binding: { purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE,
+    account: config.data.credentialRef } }, origin, connectedAccounts: readGitlabConnectedAccounts(context), signal: context.signal,
+    ...(context.requestId === undefined ? {} : { requestId: context.requestId }) });
+  const versions = authorized.kind === 'failed' ? null : await listGitlabDiffVersions(
+    { origin, repositoryKey: payload.repository.nameWithOwner, iid: String(payload.pullRequest.number), kindId: 'merge-request' },
+    { invocation: authorized.resolved.invocation, fetcher: createGitlabHttpFetcher(context), signal: context.signal, nowMs: Date.now() });
+  if (!versions?.ok) throw new PluginError({ code: 'gitlab_event_version_unavailable' });
+  const version = versions.value.find(candidate => candidate.headOid === payload.pullRequest.headSha);
+  return version === undefined ? payload : withGitlabEventVersion(payload, version);
+}
+
 /** Host-authenticated bytes enter the existing Automation admission bridge exactly once. */
 export async function receiveGitlabWebhook(rawInput: unknown, context: PluginInvocationContext): Promise<PluginWebhookActionResult> {
   context.signal.throwIfAborted();
@@ -77,11 +103,23 @@ export async function receiveGitlabWebhook(rawInput: unknown, context: PluginInv
     return { kind: 'deadLetter', code: 'gitlab_payload_invalid' };
   }
   if (!event || event.sourceInstanceId !== input.endpoint.sourceInstanceId) return { kind: 'settled', disposition: 'ignored' };
-  const admitted = await admitDurablePushPluginEventObservationV1({ eventRef: event.eventRef,
-    sourceInstanceId: event.sourceInstanceId, sourceContractVersion: 1, occurrenceId: event.occurrenceId,
-    occurredAt: event.occurredAtMs, observationReceivedAt: input.delivery.receivedAtMs,
-    observedDelta: input.delivery.attempt === 1 && input.delivery.replay === 0 ? 1 : 0, payload: event.payload,
-  }, context, input.endpoint.webhookEndpointId!);
+  const observed = event;
+  let admitted: Awaited<ReturnType<typeof admitDurablePushPluginEventObservationForSourcesV1>>;
+  try {
+    admitted = await admitDurablePushPluginEventObservationForSourcesV1({ eventRef: observed.eventRef,
+      sourceInstanceIds: [observed.sourceInstanceId], sourceContractVersion: 1,
+      buildObservation: async definitions => ({ occurrenceId: observed.occurrenceId, occurredAt: observed.occurredAtMs,
+        observationReceivedAt: input.delivery.receivedAtMs,
+        observedDelta: input.delivery.attempt === 1 && input.delivery.replay === 0 ? 1 : 0,
+        payload: await withQueuedVersion(observed.payload, definitions, context) }),
+    }, context, input.endpoint.webhookEndpointId!);
+  } catch (error) {
+    context.signal.throwIfAborted();
+    if (error instanceof PluginError && error.code === 'gitlab_event_version_unavailable') {
+      return { kind: 'retry', code: 'gitlab.version-unavailable' };
+    }
+    throw error;
+  }
   if (admitted.kind === 'unsettled') return { kind: 'retry', code: 'gitlab.automation-unavailable' };
   return { kind: 'settled', disposition: admitted.admissions?.some(({ result }) => result.kind === 'admitted' || result.kind === 'rejoined') ? 'accepted' : 'ignored' };
 }

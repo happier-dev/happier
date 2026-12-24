@@ -120,6 +120,14 @@ export function buildGitlabItemUrl(input: GitlabItemReadRouteV1): string {
   return buildGitlabApiUrl(input.origin, itemPath(input, ''));
 }
 
+/** `GET …/merge_requests/{iid}/versions[/{id}]`: every pushed diff, or the files of one. */
+export function buildGitlabMergeRequestVersionsUrl(input: GitlabDetailRouteInputV1, versionId?: string): string {
+  assertRoute(input);
+  return versionId === undefined
+    ? buildGitlabApiUrl(input.origin, itemPath(input, '/versions'), [['per_page', String(GITLAB_REST_MAX_PAGE_SIZE)]])
+    : buildGitlabApiUrl(input.origin, itemPath(input, `/versions/${encodeURIComponent(versionId)}`));
+}
+
 /**
  * `PUT …/merge_requests/{iid}/merge`.
  *

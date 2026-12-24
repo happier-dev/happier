@@ -49,6 +49,18 @@ function positiveId(value: unknown): string {
   return String(value);
 }
 
+/** Seals both commits of the version an event was sent for, so its Review can start after a newer push. */
+export function withGitlabEventVersion(
+  payload: ReturnType<typeof GitlabPullRequestLifecyclePayloadSchema.parse>,
+  version: Readonly<{ baseOid: string; headOid: string }>,
+) {
+  const { comparisonSource } = payload.reviewTarget;
+  if (comparisonSource.kind !== 'pullRequest') return payload;
+  return GitlabPullRequestLifecyclePayloadSchema.parse({ ...payload, reviewTarget: { ...payload.reviewTarget,
+    occurrenceNativeRevision: version.headOid,
+    comparisonSource: { ...comparisonSource, locator: { ...comparisonSource.locator, baseOid: version.baseOid, headOid: version.headOid } } } });
+}
+
 /** Provider codec only. Authentication and durable delivery belong to host ingress. */
 export function normalizeGitlabWebhookDelivery(input: Readonly<{ eventType?: string; providerDeliveryId: string;
   receivedAtMs: number; rawBody: Uint8Array; baseUrl: string }>) {

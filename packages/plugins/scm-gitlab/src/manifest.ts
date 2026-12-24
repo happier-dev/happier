@@ -243,6 +243,7 @@ export const GITLAB_PLUGIN = definePlugin({
     [GITLAB_EVENT_ACTION_IDS.webhook]: {
       title: 'Receive GitLab webhook', description: 'Processes one authenticated GitLab webhook delivery.',
       surfaces: ['plugin'], dangerLevel: 'safe',
+      hostAccess: [GITLAB_CLOUD_NETWORK_HOST_ACCESS_ID, GITLAB_ACCOUNT_NETWORK_HOST_ACCESS_ID, GITLAB_CONNECTED_ACCOUNT_PURPOSE],
       inputSchema: PluginWebhookActionInputSchema.jsonSchema, resultSchema: PluginWebhookActionResultSchema.jsonSchema,
       run: receiveGitlabWebhook,
     },
