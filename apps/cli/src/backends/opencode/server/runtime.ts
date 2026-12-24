@@ -2377,6 +2377,9 @@ export function createOpenCodeServerRuntime(params: {
     // Wait for observed idle before opening another observation.
     if (child.run && (!child.run.observationLost || !child.usesExecutionEvents)) return;
     if (child.run) retireNativeChildAttention(child.remoteSessionId);
+    if (child.legacyAssistant?.kind === 'processing' && child.legacyAssistant.idleBeforeCleanup) {
+      child.legacyAssistant = undefined;
+    }
     const callId = randomUUID();
     child.run = { callId, observationLost: false };
     child.callRevision += 1;
@@ -3493,7 +3496,7 @@ export function createOpenCodeServerRuntime(params: {
       }
       if (!isTerminalStatus) return;
       if (isNativeTask) {
-        // History can acknowledge an existing launch. Live evidence owns child registration and outcomes.
+        // History can acknowledge a known child. Live evidence owns activation and outcomes.
         if (!child || !childCall || childCall.messageId !== messageID || childCall.toolName !== toolLower
           || (status === 'completed' && !isBackgroundLaunch)) return;
         sidechainId = childCall.parentSidechainId;
@@ -3546,17 +3549,24 @@ export function createOpenCodeServerRuntime(params: {
         nativeTaskChildByCallKey.set(callKey, child ?? null);
       }
     }
-    // A matched history receipt can confirm the same V1 promotion as live progress.
-    // Only live progress can reactivate an inactive registration, without changing its sidechain.
     if (child && childCall && isBackground) {
-      // V1 supplies the same child job ID when it promotes an already running
-      // foreground task. Its initial busy may predate the background transition.
-      const livePromotion = !child.background && metadata?.background === true && metadata.jobId === child.remoteSessionId;
+      const wasBackground = child.background;
       child.background = true;
-      if (!child.usesExecutionEvents && provenance.source === 'provider-live-subscription' && !isTerminalStatus
-        && nativeChildByRemoteSessionId.get(child.remoteSessionId) === child) {
-        activeNativeChildren.add(child);
-        if (livePromotion) startNativeChildRun(child);
+      if (!child.usesExecutionEvents) {
+        const live = provenance.source === 'provider-live-subscription';
+        const registeredChild = nativeChildByRemoteSessionId.get(child.remoteSessionId);
+        const identifiesJob = metadata?.background === true && metadata.jobId === child.remoteSessionId
+          && childCall.messageId === messageID && childCall.toolName === toolLower;
+        if (!registeredChild && identifiesJob && (isBackgroundLaunch || (live && status === 'running'))) {
+          // The promotion receipt can outlive the foreground route. Restore the
+          // known child binding so the next live activity can reuse its sidechain.
+          nativeChildByRemoteSessionId.set(child.remoteSessionId, child);
+          if (live) activeNativeChildren.add(child);
+        } else if (live && registeredChild === child && !isTerminalStatus) {
+          activeNativeChildren.add(child);
+          // This live promotion still has the original execution's child route.
+          if (!wasBackground && identifiesJob) startNativeChildRun(child);
+        }
       }
     }
 
@@ -4379,6 +4389,9 @@ export function createOpenCodeServerRuntime(params: {
         // writes. Keep the child active until that assistant update arrives.
         if (legacyAssistant?.kind === 'processing' && legacyAssistant.error) {
           legacyAssistant.idleBeforeCleanup = true;
+          // Idle ends the ambiguity from a stream gap. Keep routing any final
+          // writes, even when the outcome already closed as Unknown.
+          if (child.run?.observationLost) child.run = undefined;
           return;
         }
         const outcome = legacyAssistant?.kind === 'finished' ? legacyAssistant.outcome : undefined;

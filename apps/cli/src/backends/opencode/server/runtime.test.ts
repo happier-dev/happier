@@ -12047,9 +12047,10 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['live', 'history', 'retained', 'after foreground retirement'] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
+  it.each(['live', 'history', 'retained', 'progress after foreground retirement', 'receipt after foreground retirement'] as const)('preserves the original child sidechain for a promoted V1 task (%s)', async (evidence) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'ses_promoted_child';
+    const retired = evidence.endsWith('after foreground retirement');
     const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
     const part = (status: 'running' | 'completed', metadata: Record<string, unknown>) => ({
       ...task, state: { status, input: { description: 'Promoted task' }, metadata },
@@ -12072,7 +12073,7 @@ describe('createOpenCodeServerRuntime', () => {
       }
       await emitTask(part('running', { sessionId: childId }));
       if (evidence === 'live') await childBusy();
-      if (evidence === 'after foreground retirement') {
+      if (retired || evidence === 'history') {
         await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'foreground-child-message' });
       }
       if (evidence === 'history') {
@@ -12084,6 +12085,12 @@ describe('createOpenCodeServerRuntime', () => {
           parts: [part('completed', background)],
         }] : []);
         await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      } else if (retired) {
+        await emitTask(part(evidence === 'receipt after foreground retirement' ? 'completed' : 'running', background));
+        expect(sentAgentMessagesOfType(session, 'tool-call')
+          .filter((call) => (call as { name?: string }).name === 'SubAgent')).toEqual([]);
+        await childBusy();
+        await emitTask(part('completed', background));
       } else {
         await emitTask(part('running', background));
         if (evidence === 'live') {
@@ -12099,19 +12106,26 @@ describe('createOpenCodeServerRuntime', () => {
       ]));
       const runs = sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string; input: unknown }>;
       const childRuns = runs.filter(value => value.name === 'SubAgent');
-      if (evidence === 'history' || evidence === 'after foreground retirement') {
+      if (evidence === 'history') {
         expect(childRuns).toEqual([]);
         await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
         expect(sentAgentMessagesOfType(session, 'tool-call')).toEqual(runs);
         expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual([
           expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId } }),
         ]);
+        await childBusy();
+        const liveRun = (sentAgentMessagesOfType(session, 'tool-call') as typeof runs).find((call) => call.name === 'SubAgent');
+        expect(liveRun?.input).toMatchObject({ sidechainId });
+        await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'witnessed-child-message' });
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toContainEqual(
+          expect.objectContaining({ callId: liveRun?.callId, output: { status: 'completed', sidechainId } }),
+        );
         return;
       }
       expect(childRuns).toHaveLength(evidence === 'retained' ? 2 : 1);
       const run = childRuns.at(-1);
       expect(run?.input).toMatchObject({ sidechainId });
-      if (evidence === 'retained') {
+      if (evidence === 'retained' || retired) {
         await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'promoted-child-message' });
       }
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
@@ -12698,7 +12712,7 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it.each(['before assistant creation', 'processor', 'processor after reconnect', 'processor after promotion', 'compaction'] as const)('routes V1 child cleanup and its observed outcome during %s', async (failure) => {
+  it.each(['before assistant creation', 'processor', 'processor after reconnect', 'processor after promotion', 'cleanup lost across reconnect', 'compaction'] as const)('routes V1 child cleanup and its observed outcome during %s', async (failure) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'legacy-failed-child';
     const emit = (type: string, properties: Record<string, unknown>) =>
@@ -12733,6 +12747,18 @@ describe('createOpenCodeServerRuntime', () => {
         await emit('session.idle', { sessionID: childId });
         const lost = failure === 'processor after reconnect';
         expect(childResults()).toHaveLength(lost ? 1 : 0);
+        if (failure === 'cleanup lost across reconnect') {
+          await emit('server.connected', {});
+          expect(childResults()).toEqual([expect.objectContaining({ output: { status: 'unknown', sidechainId } })]);
+          await childStatus('idle');
+          await childStatus('busy');
+          await emitTerminalAssistantAndIdle(client, { sessionId: childId, messageId: 'next-child-assistant' });
+          expect(childResults()).toEqual([
+            expect.objectContaining({ output: { status: 'unknown', sidechainId } }),
+            expect.objectContaining({ output: { status: 'completed', sidechainId } }),
+          ]);
+          return;
+        }
         await emit('message.part.updated', { part: {
           id: 'legacy-child-cleanup-tool', type: 'tool', sessionID: childId, messageID: assistant.id,
           callID: 'child-cleanup-tool', tool: 'bash', state: { status: 'error', input: { command: 'exit 1' }, error: 'Aborted' },
