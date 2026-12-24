@@ -185,6 +185,8 @@ type SessionParticipantComposerProps = Readonly<{
     expressionAttachmentDelivery?: 'send' | 'draft' | 'unavailable';
     recipient: ParticipantRecipientV1 | null;
     executionRunRequestedAction?: PendingRequestedActionV1;
+    /** The draft was taken with this choice; a refused draft keeps it. */
+    onExecutionRunRequestedActionSent?: (sent: PendingRequestedActionV1) => void;
     extraActionChips?: ReadonlyArray<AgentInputExtraActionChip>;
     browserContextState?: BrowserContextState | null;
     /** Host-owned initial text for a newly mounted draft; never overwrites an existing edit. */
@@ -771,7 +773,10 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
                     const submissionLocalId = (preserveDraft ? null : draftIdentity.pendingLocalId) ?? randomUUID();
                     if (!preserveDraft) draftIdentity.pendingLocalId = submissionLocalId;
                     const onOutboundHandoff = () => {
-                        if (!preserveDraft) draftIdentity.pendingLocalId = null;
+                        if (!preserveDraft) {
+                            draftIdentity.pendingLocalId = null;
+                            if (props.executionRunRequestedAction) props.onExecutionRunRequestedActionSent?.(props.executionRunRequestedAction);
+                        }
                         handoff.accept();
                         clearSubmittedTransferDrafts();
                         return readParticipantDocument();
@@ -979,6 +984,7 @@ function SessionParticipantComposerContent(props: SessionParticipantComposerProp
         props.isSendDisabled,
         props.lockSendWhilePending,
         props.executionRunRequestedAction,
+        props.onExecutionRunRequestedActionSent,
         props.recipient,
         props.sessionId,
         props.submitPreparedMessage,

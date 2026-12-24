@@ -1312,6 +1312,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             expressionAttachmentDelivery={expressionAttachmentDelivery}
                             initialText={props.initialText}
                             executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
+                            onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
                             extraActionChips={executionRunRoutingControls.extraActionChips}
                             initialLocalId={props.retryInputLocalId}
                             browserContextState={browserContextRuntime?.composerContext.state ?? null}

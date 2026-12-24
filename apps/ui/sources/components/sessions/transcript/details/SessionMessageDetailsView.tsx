@@ -298,6 +298,7 @@ function ToolCallDetailsView(props: Readonly<{
                     canSendMessages={interaction.canSendMessages}
                     recipient={recipientState.recipient}
                     executionRunRequestedAction={recipientState.executionRunRequestedAction}
+                    onExecutionRunRequestedActionSent={recipientState.clearSentExecutionRunRequestedAction}
                     initialLocalId={props.composerInitialLocalId}
                     browserContextState={props.browserContextState}
                     extraActionChips={extraActionChips}

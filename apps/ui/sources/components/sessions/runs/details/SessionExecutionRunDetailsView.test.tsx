@@ -719,11 +719,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         runState = liveRun({ turnInFlight: busy, ...(busy ? { runClass: 'bounded', retentionPolicy: 'ephemeral' } : {}) });
         const strictSteeringRefusal = pickerChoice === 'steer_now';
         const refusalMessage = 'This agent cannot steer the active turn';
+        let refusals = strictSteeringRefusal ? 1 : 0;
         sendReply = async input => {
-            if (runState.turnInFlight && (input.localInputId || input.delivery !== delivery)) {
+            if (runState.turnInFlight && input.localInputId) {
                 return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
             }
-            return strictSteeringRefusal
+            return refusals-- > 0
                 ? { ok: false, errorCode: 'execution_run_steer_unsupported', error: refusalMessage }
                 : { ok: true };
         };
@@ -750,12 +751,18 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', refusalMessage));
             expect(readComposerText(screen.findByType(AgentInput))).toBe('Explain the next line');
             expect(info().run.turnInFlight).toBe(true);
+            // The refused message still waits here with its own choice.
+            await screen.pressByTestIdAsync('new-session-composer-send');
+            await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(2));
+            expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[1]?.[1]).toMatchObject({ message: 'Explain the next line', delivery: 'steer' });
             return;
         }
         await vi.waitFor(() => expect(readComposerText(screen.findByType(AgentInput))).toBe(''));
         await act(async () => { input.props.onChangeText('And the following line?'); });
         await screen.pressByTestIdAsync('new-session-composer-send');
         await vi.waitFor(() => expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)).toHaveLength(2));
+        // A choice counts for the message it was made for; the next one follows the setting.
+        expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND)[1]?.[1]).toMatchObject({ delivery: pickerChoice ? 'prompt' : delivery });
         const inputIds = calls(SESSION_RPC_METHODS.EXECUTION_RUN_SEND).map(([, payload]) => ExecutionRunSendRequestSchema.parse(payload).localInputId);
         if (busy) {
             expect(inputIds).toEqual([undefined, undefined]);
@@ -1602,6 +1609,11 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         await act(async () => { tellChanged(); tellChanged(); read.answer.resolve(); });
         await vi.waitFor(() => expect(screen.findByType(ChainTranscriptList).props.pendingMessages).toEqual([
             expect.objectContaining({ text: 'Also check the links', pendingDeliveryStatus: 'blocked' })]));
+
+        await act(async () => screen.findByType(AgentInput).props.onSend({ inputTextOverride: 'Then update the index' }));
+        await vi.waitFor(() => expect(sentMessages).toHaveLength(2));
+        // "Steer now" counted for the first message; this one follows the Account's setting, by default "Add to turn".
+        expect(sentMessages[1]).toMatchObject({ message: 'Then update the index', recipient, requestedAction: { v: 1, kind: 'steer_if_active' } });
     });
 
     it('hydrates both retained Run turns from the canonical sidechain on a cold open', async () => {

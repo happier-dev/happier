@@ -39,24 +39,14 @@ See [Pending queue](/sessions/pending-queue#message-sending-settings) for detail
 
 When the selected recipient is a **running execution run**, Happier shows a **Delivery** chip next to the composer.
 
-The app currently exposes two modes:
+- **Add to turn** adds your message to the active turn. If the agent can't take it right now, for example while it waits for a permission, the message waits and gets its own turn next.
+- **Wait for turn** waits for the active turn to finish.
+- **Steer now** adds your message to the active turn or refuses it with the reason. It never waits.
+- **Stop and send** stops the active turn and sends your message next, ahead of messages that are waiting.
 
-### Steer
+The chip starts with your **While the agent is working** setting. A choice you make there counts for one message: once it is sent, the chip returns to the setting. If the message is refused and stays in the box, its choice stays too.
 
-This is the default for execution runs.
-
-Behavior:
-
-- if the backend supports steering, Happier steers the active turn,
-- otherwise Happier interrupts the current turn and follows the **Interrupt** behavior below.
-
-### Interrupt
-
-In 0.3 development builds, Happier asks the Agent to cancel the current turn and
-waits for that turn to finish before sending your message as a new turn. Happier
-refuses the replacement if cancellation fails or the Run has already ended.
-If it cannot identify the current turn's completion, it reports that the Run
-is busy.
+[Participant routing](/accounts/participant-routing#execution-run-delivery-modes) covers when a run can take messages and what happens when it ends first.
 
 ## Important distinction: interrupting a turn is not stopping a run
 
