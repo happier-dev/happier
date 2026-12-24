@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { setFocusedSessionId, resetSessionSurfaceVisibilityForTests } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -31,6 +31,8 @@ function emitNative(name: string, payload: unknown) {
 }
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('@/sync/domains/state/browserRecordStorage', async () =>
+    (await import('@/dev/testkit/mocks/browserRecordStorage')).createBrowserRecordStorageModuleMock());
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 const homes = createHomeGovernanceHarness();
@@ -42,7 +44,9 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { resetSessionDraftValueCachesForTests } = await import('@/dev/testkit/sessionDraftRepositoryTestkit');
 const { writeExistingSessionDraft, getSessionDraftSnapshot } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { readComposerPresentationSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
-const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+const { readSessionAttachmentDrafts, clearSessionAttachmentDrafts, resolveSessionAttachmentDraftScope,
+    sessionAttachmentDraftKey } = await import('@/components/sessions/attachments/sessionAttachmentDraftStore');
+const { retainAttachmentDraftsForKey, flushAttachmentDraftsForKey } = await import('@/components/sessions/attachments/attachmentDraftMemoryStore');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { createNativeScreenCaptureAction } = await import('./screenCaptureActions');
 const { registerDesktopAppWindowWorkspace } = await import('@/desktop/window/appWindowRuntime');
@@ -68,6 +72,7 @@ describe('screen capture through the default executor and native adapter', () =>
     let restoredWindows: AppWindowRecord[] = [];
     let target: Readonly<{ serverId: string; accountId: string; sessionId: string }>;
     let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+    let releaseComposer: (() => void) | undefined;
     beforeEach(async () => {
         await homes.reset();
         resetSessionDraftValueCachesForTests();
@@ -78,10 +83,20 @@ describe('screen capture through the default executor and native adapter', () =>
         storage.getState().activateProfileScope(target);
         await storage.getState().activateSettingsScope(target);
         storage.getState().activateSessionLocalStateScope(target);
+        // Capture add addresses the Session through its Home, which answers it by id.
+        const session = createSessionFixture({ id: target.sessionId, serverId: target.serverId });
+        const wire = createPlainSessionByIdResponseFixture(session).session;
+        for (const query of ['', '?accessProjectionVersion=1']) {
+            homes.answer(serverId, `/v2/sessions/${session.id}${query}`, { body: { session: wire } });
+        }
         storage.setState(state => ({
-            sessions: { ...state.sessions, [target.sessionId]: createSessionFixture({ id: target.sessionId, serverId: target.serverId }) },
+            sessions: { ...state.sessions, [target.sessionId]: session },
             sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [target.serverId]: {} },
         }));
+        // An open composer keeps its attachments in memory; an idle one rests in device storage.
+        const draftKey = sessionAttachmentDraftKey(resolveSessionAttachmentDraftScope(target));
+        releaseComposer = retainAttachmentDraftsForKey(draftKey);
+        await flushAttachmentDraftsForKey(draftKey);
         writeExistingSessionDraft({ scope: target, sessionId: target.sessionId, patch: { text: 'Existing words' } });
         commands.length = 0; preparedMissing = false; inUse = true; settleFailed = false; openedTarget = undefined; windowTextRefusal = null;
         discardFailed = false; events.clear(); emitted.length = 0; nativeWindowLabel = null;
@@ -139,6 +154,7 @@ describe('screen capture through the default executor and native adapter', () =>
     });
     afterEach(async () => {
         clearSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target));
+        releaseComposer?.(); releaseComposer = undefined;
         resetSessionSurfaceVisibilityForTests();
         await connection?.dispose(); connection = undefined;
         events.clear(); vi.unstubAllGlobals(); await standardCleanup();
@@ -225,9 +241,10 @@ describe('screen capture through the default executor and native adapter', () =>
         // The Capture window committed these words with the prepared pixels; any later ingress reads them from native.
         inUse = false;
         preparedNote = 'Numbered marks:\n1. Steer is the wrong default\n2. (no note)\n3. Queue should come first';
-        expect(await createDefaultActionExecutor().execute('screenCapture.addToDraft', {
+        const added = await createDefaultActionExecutor().execute('screenCapture.addToDraft', {
             captureRef: captured.captureRef, session: target,
-        }, { surface: 'ui', serverId: target.serverId })).toMatchObject({ ok: true, result: { imageNumber: 1 } });
+        }, { surface: 'ui', serverId: target.serverId });
+        expect(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { imageNumber: 1 } });
         expect(readComposerPresentationSnapshot({ kind: 'session', sessionId: target.sessionId })?.text)
             .toContain('Numbered marks:\n1. Steer is the wrong default\n2. (no note)\n3. Queue should come first');
         expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(target))).toHaveLength(1);
