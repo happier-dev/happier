@@ -1,6 +1,7 @@
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { describe, expect, it } from "vitest";
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
@@ -26,8 +27,7 @@ interface WireToolShape {
 
 async function createAuthedMcpApp(options?: Readonly<{ withApiCompression?: boolean; requireBearer?: string }>): Promise<AppFastify> {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     if (options?.withApiCompression) {
         await enableApiCompression(app);
     }
@@ -90,7 +90,7 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             const tools = (res.json() as { result: { tools: WireToolShape[] } }).result.tools;
             expect(tools.length).toBeGreaterThan(1000);
 
-            let schemaDirectiveKeys = 0;
+            const schemaDirectiveTools: string[] = [];
             let preservedLiteralSchemaProperties = 0;
             let emptyRequired = 0;
             let additionalTrue = 0;
@@ -98,10 +98,11 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             const mapKeywords = new Set(["properties", "patternProperties", "dependentSchemas", "$defs", "definitions"]);
             const arrayKeywords = new Set(["anyOf", "oneOf", "allOf", "prefixItems"]);
             const childKeywords = new Set(["not", "if", "then", "else", "items", "contains", "additionalItems", "additionalProperties", "unevaluatedProperties", "unevaluatedItems", "propertyNames"]);
+            let toolName = "";
             const walkSchemaNode = (node: unknown): void => {
                 if (!node || typeof node !== "object" || Array.isArray(node)) return;
                 const rec = node as Record<string, unknown>;
-                if ("$schema" in rec) schemaDirectiveKeys += 1;
+                if ("$schema" in rec) schemaDirectiveTools.push(toolName);
                 if (Array.isArray(rec.required) && rec.required.length === 0) emptyRequired += 1;
                 if (rec.additionalProperties === true) additionalTrue += 1;
                 if (rec.additionalProperties === false) additionalFalse += 1;
@@ -121,9 +122,10 @@ describe("Remote MCP /mcp tools/list wire compaction, HTTP compression and curso
             };
             for (const tool of tools) {
                 expect(tool.inputSchema).toMatchObject({ type: "object" });
+                toolName = tool.name;
                 walkSchemaNode(tool.inputSchema);
             }
-            expect(schemaDirectiveKeys).toBe(0);
+            expect(schemaDirectiveTools).toEqual([]);
             expect(preservedLiteralSchemaProperties).toBeGreaterThan(0);
             expect(emptyRequired).toBe(0);
             expect(additionalTrue).toBe(0);

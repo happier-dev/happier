@@ -154,7 +154,9 @@ function acceptsRemoteMcpMachineSelector(spec: ReturnType<typeof getActionSpec>)
 }
 
 function buildActionExecuteInputJsonSchema(): Readonly<Record<string, unknown>> {
-    const schema = zodSchemaToJsonSchemaObject(RemoteActionExecuteInputSchema, { target: "draft-7" });
+    const schema = compactRemoteMcpInputSchema(
+        zodSchemaToJsonSchemaObject(RemoteActionExecuteInputSchema, { target: "draft-7" }),
+    );
     cachedMachineSelector ??= (schema.properties as Readonly<Record<string, unknown>>).machineId;
     return schema;
 }
