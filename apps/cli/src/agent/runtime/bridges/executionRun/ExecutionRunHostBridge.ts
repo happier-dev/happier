@@ -3957,6 +3957,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (!authority.ok) return authority;
       params = { ...params, causalPermissionAuthority: authority.causalPermissionAuthority,
         effectiveCallerPermissionMode: authority.effectiveCallerPermissionMode };
+    } else if (!params.pendingInput && !params.causalPermissionAuthority && params.effectiveCallerPermissionMode === undefined) {
+      // A direct send that names no limits works under the Run's own permission, like its start.
+      // With none, the Agent could ask nobody and its first question would stop the turn.
+      params = { ...params, causalPermissionAuthority: readExecutionRunWorkAuthority(run, undefined) };
     }
     const incumbent = this.controllers.get(runId);
     if (incumbent?.kind === 'backend' && incumbent.delegatedTurn) {

@@ -130,3 +130,75 @@ it.each([false, true])('enforces the narrowed Session ceiling before a person’
         },
     });
 });
+
+it.each(['fresh', 'continued'] as const)('hands an Agent the refusal of a tool outside its Run’s list and lets the %s turn go on', { timeout: 75_000 }, async phase => {
+    await withAdmittedSessionRun({
+        parentRuntime: true, directOwner: true, resume: true,
+        parentMetadata: { permissionMode: 'default', permissionModeUpdatedAt: 1 },
+        runtimePluginIds: ['happier.agent.custom-acp'],
+        acpCatalog(directory) {
+            const script = writeAcpTestAgentScript({ dir: directory, fileName: 'listed-run.mjs', source: `
+                import { appendFileSync } from 'node:fs';
+                import { createInterface } from 'node:readline';
+                const sessionId = 'listed-run';
+                const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+                const log = value => appendFileSync(${JSON.stringify(join(directory, 'acp-events.jsonl'))}, JSON.stringify(value) + '\\n');
+                const update = value => send({ method: 'session/update', params: { sessionId, update: value } });
+                let turn = 0, prompt;
+                for await (const line of createInterface({ input: process.stdin })) {
+                    const message = JSON.parse(line);
+                    if (message.method === undefined) {
+                        log({ turn, outcome: message.result?.outcome });
+                        update({ sessionUpdate: 'tool_call_update', toolCallId: 'call-' + turn, status: 'failed' });
+                        update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ summary: 'done', deliverables: [] }) } });
+                        send({ id: prompt, result: { stopReason: 'end_turn' } }); prompt = undefined;
+                    } else if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } });
+                    else if (message.method === 'session/new') send({ id: message.id, result: { sessionId } });
+                    else if (message.method === 'session/cancel') { if (prompt) log({ turn, cancelled: true }); }
+                    else if (message.method === 'session/prompt') {
+                        turn += 1; prompt = message.id;
+                        const toolCall = { toolCallId: 'call-' + turn, title: 'bash', kind: 'execute', rawInput: { command: 'touch made' } };
+                        update({ sessionUpdate: 'tool_call', status: 'pending', ...toolCall });
+                        send({ id: 'ask-' + turn, method: 'session/request_permission', params: { sessionId, toolCall, options: [
+                            { optionId: 'once', kind: 'allow_once', name: 'Allow once' },
+                            { optionId: 'always', kind: 'allow_always', name: 'Always allow' },
+                            { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+                        ] } });
+                    } else if (message.id != null) send({ id: message.id, result: {} });
+                }
+            ` });
+            return AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'listed', name: 'listed', title: 'Listed',
+                launch: { kind: 'command', command: process.execPath, args: [script] }, env: {},
+                capabilities: { supportsLoadSession: true, supportsModes: 'no', supportsModels: 'unknown',
+                    supportsConfigOptions: 'unknown', promptImageSupport: 'no' }, createdAt: 1, updatedAt: 2,
+            }] });
+        },
+        run: async fixture => {
+            const { actions, bridge } = admittedRunActions(fixture);
+            const { runId } = await bridge.start({
+                sessionId: fixture.session.sessionId, intent: 'delegate',
+                backendTarget: { kind: 'configuredAcpBackend', backendId: 'listed' },
+                instructions: 'Use bash', permissionMode: 'default', allowedTools: ['Read'], unlistedTools: 'deny',
+                retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                modelSelection: null, connectedServices: null,
+            });
+            await bridge.waitForTerminal(runId);
+            if (phase === 'continued') {
+                const sent = await actions.execute('execution.run.send', { sessionId: fixture.session.sessionId, runId,
+                    message: 'Use bash again', resume: true, localInputId: 'again' }, { surface: 'cli', authority: 'present_user',
+                    defaultSessionId: fixture.session.sessionId });
+                expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+                await bridge.waitForTerminal(runId);
+            }
+            const readEvents = async () => (await readFile(join(fixture.directory, 'acp-events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+            const turns = phase === 'continued' ? 2 : 1;
+            await vi.waitFor(async () => { const events = await readEvents(); expect(events.length, JSON.stringify(events)).toBeGreaterThanOrEqual(turns); }, { timeout: 30_000 });
+            await bridge.waitForTerminal(runId);
+            const events = await readEvents();
+            expect({ events, status: bridge.getPublic(runId)?.status, error: bridge.getPublic(runId)?.error }).toEqual({
+                events: Array.from({ length: turns }, () => ({ turn: 1, outcome: { outcome: 'selected', optionId: 'reject' } })),
+                status: 'succeeded', error: undefined,
+            });
+        },
+    });
+});
