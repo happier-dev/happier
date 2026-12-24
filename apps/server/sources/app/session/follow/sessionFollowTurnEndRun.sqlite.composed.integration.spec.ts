@@ -96,6 +96,8 @@ describe('Crew lead notice after a member turn-end Run', () => {
                 const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
                     credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: createTestMetadata({ machineId: machine.id }), agentState: null });
                 const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), active: true, lastActiveAt: new Date(),
+                    // Its runner is connected; without this the Home asks the daemon to start it again.
+                    runtimeActivityState: 'idle', runtimeActivityObservedAt: BigInt(Date.now()), runtimeActivityRevision: 1n,
                     encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
                     ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
                 await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'opaque-session-key' } });
