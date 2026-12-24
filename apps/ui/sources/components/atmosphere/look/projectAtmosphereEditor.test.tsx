@@ -4,7 +4,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema,
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowMutationResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -73,6 +73,11 @@ async function createProjectHarness(mode: 'plain' | 'e2ee' = 'plain') {
         if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
             reads++;
             return Response.json({ ...listed, rows: [...rows.filter(item => item.key.kind !== 'project-organization'), row] });
+        }
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+            reads++;
+            expect(ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).key).toEqual(key);
+            return Response.json({ status: 'present', row });
         }
         if (path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) return request(input, init);
         const mutation = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));

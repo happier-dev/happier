@@ -207,6 +207,7 @@ describe('picture credit and remove interactions', () => {
             expect(confirmation.presented).toHaveLength(1);
             confirmation.settle(false);
             await act(async () => {});
+            confirm.mockClear();
             expect(await pictureStore.get(localId)).toBeDefined();
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
                 v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] },

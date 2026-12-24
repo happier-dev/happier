@@ -80,15 +80,15 @@ vi.mock('@expo/vector-icons', async () => {
 
 // Keep Expo's permission hook and browser permission implementation real. Only
 // the camera preview and browser APIs are boundaries in the permission regression.
-vi.mock('expo-modules-core', async () => {
+vi.mock('expo', async importOriginal => {
     const { createRequire } = await import('node:module');
     const appRequire = createRequire(import.meta.url);
     const coreRequire = createRequire(appRequire.resolve('expo-modules-core/package.json'));
-    const core = await import('@/dev/expoModulesCoreStub');
+    const { PermissionStatus } = await import('@/dev/expoModulesCoreStub');
     const { UnavailabilityError } = await vi.importActual<typeof import('expo-modules-core')>(
         coreRequire.resolve('./src/errors/UnavailabilityError.ts'),
     );
-    return { ...core, UnavailabilityError };
+    return { ...await importOriginal<typeof import('expo')>(), PermissionStatus, UnavailabilityError };
 });
 
 let lastCameraProps: any = null;
@@ -219,11 +219,12 @@ describe('QrCodeScannerView', () => {
             testIDPrefix="test"
         />);
 
-        await flushHookEffects({ cycles: 1, turns: 1 });
-
+        await vi.waitFor(async () => {
+            await flushHookEffects({ cycles: 1, turns: 1 });
+            expect(lastCameraProps).not.toBeNull();
+        });
         expect(getUserMedia).toHaveBeenCalledWith({ video: true });
         expect(track.stop).toHaveBeenCalled();
-        expect(lastCameraProps).not.toBeNull();
     });
 
     it('does not keep the camera mounted when scanner activity is paused', async () => {

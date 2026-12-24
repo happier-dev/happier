@@ -4,13 +4,13 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATMOSPHERE_PICTURES, releaseLook } from '@happier-dev/brand/atmosphere';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema,
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountOrganizationV1Schema, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
     ProjectAccountRowMutationResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import { createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
+import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -349,6 +349,10 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             const path = new URL(String(input)).pathname;
             if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json({ ...initialRows,
                 rows: [...initialRows.rows.filter(item => item.key.kind !== 'project-organization'), row] });
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                expect(ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body))).key).toEqual(key);
+                return Response.json({ status: 'present', row });
+            }
             if (path !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) return request(input, init);
             const mutation = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             expect(mutation.mutations).toHaveLength(1);
@@ -592,15 +596,18 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             await act(async () => { account.replaceSettings(settingsParse({ ...account.persistedSettings,
                 actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
             })); });
+            const rejected = holdNativeConfirmation();
             await chooseShowOn(screen, 'everywhere');
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+            await vi.waitFor(() => expect(rejected.presented).toHaveLength(1));
             expect(account.settingsWrites).toEqual([]);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            await act(async () => { rejected.settle(false); });
             expect(account.persistedSettings.homeAtmosphere.showOn.includes('sessions')).toBe(false);
 
+            const approved = holdNativeConfirmation();
             await chooseShowOn(screen, 'everywhere');
-            await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+            await vi.waitFor(() => expect(approved.presented).toHaveLength(1));
+            expect(account.settingsWrites).toEqual([]);
+            await act(async () => { approved.settle(true); });
             await vi.waitFor(() => expect(account.persistedSettings.homeAtmosphere.showOn.includes('sessions')).toBe(true));
             expect(storage.getState().settings.homeAtmosphere.showOn.includes('sessions')).toBe(true);
 
@@ -610,7 +617,8 @@ describe('Home Atmosphere editor through declared Settings Actions', () => {
             await chooseShowOn(screen, 'home');
             await vi.waitFor(() => expect(account.persistedSettings.homeAtmosphere.showOn.includes('sessions')).toBe(false));
             expect(account.persistedSettings.memoryUseInNewSessions).toBe(false);
-            expect(account.artifacts.list()).toHaveLength(2);
+            expect(approved.presented).toHaveLength(1);
+            expect(account.artifacts.list()).toEqual([]);
         } finally { standardCleanup(); await account.dispose(); }
     });
 

@@ -716,6 +716,11 @@ it.each([
             }
             return Response.json({ token: fixture.token });
         }
+        // Home A stays selected and is asked who it is; it answers as itself, not as the fixture's Home B. A late
+        // answer from one row could otherwise file Home B's identity under Home A's address in the next.
+        if (path === '/v1/features/authenticated' && endpoint === homeA.serverUrl) {
+            return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_home_a' } } }));
+        }
         return fixture.request(endpoint, path, init);
     });
     screen = await renderScreen(<AuthProvider initialCredentials={credentialsA}>{provider === 'mtls' ? <MtlsCallbackScreen /> : <OAuthProviderReturn />}</AuthProvider>);
