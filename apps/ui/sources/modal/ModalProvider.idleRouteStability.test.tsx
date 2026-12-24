@@ -116,6 +116,20 @@ describe('ModalProvider idle route stability cost contract', () => {
                 setRoute({ pathname: '/session/s20', params: {} });
             });
             expect(observedSuspended.at(-1)).toBe(false);
+
+            // After a page was opened by its address, the router leaves that page's parameters on every
+            // later page. The dialog still steps aside for the page its link opened, and comes back.
+            await act(async () => {
+                triggerWillNavigate!('/friends?tab=requests');
+            });
+            await act(async () => {
+                setRoute({ pathname: '/friends', params: { tab: 'requests', workspaceRefId: 'p1' } });
+            });
+            expect(observedSuspended.at(-1)).toBe(true);
+            await act(async () => {
+                setRoute({ pathname: '/session/s20', params: {} });
+            });
+            expect(observedSuspended.at(-1)).toBe(false);
         } finally {
             await screen.unmount();
         }

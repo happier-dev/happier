@@ -60,9 +60,19 @@ type ModalHostEntry = ModalConfig & Readonly<{
     departure?: ModalDeparture;
 }>;
 
+/** Expo keeps the path parameters of a page opened by its address on every later page, so more parameters than the link named still are its page. */
+function hasReachedDestination(departure: ModalDeparture, href: string): boolean {
+    if (departure.destination === null || href === departure.origin) return false;
+    const [path, query] = href.split('?', 2);
+    const [destinationPath, destinationQuery] = departure.destination.split('?', 2);
+    const params = new URLSearchParams(query);
+    return path === destinationPath
+        && [...new URLSearchParams(destinationQuery)].every(([key, value]) => params.getAll(key).includes(value));
+}
+
 function isSuspended(modal: ModalHostEntry, href: string): boolean {
     const departure = modal.departure;
-    return departure !== undefined && (departure.destination === null ? href !== departure.origin : href === departure.destination);
+    return departure !== undefined && (departure.destination === null ? href !== departure.origin : hasReachedDestination(departure, href));
 }
 
 type ModalHostState = Readonly<{
@@ -212,7 +222,7 @@ export function ModalProvider({ active = true, children }: ModalProviderProps) {
             modals: previous.modals.map(modal => {
                 const departure = modal.departure;
                 if (!departure?.destination || departure.origin === routeHref) return modal;
-                return { ...modal, departure: departure.destination === routeHref
+                return { ...modal, departure: hasReachedDestination(departure, routeHref)
                     ? { origin: departure.origin, destination: null } : undefined };
             }),
         }));
