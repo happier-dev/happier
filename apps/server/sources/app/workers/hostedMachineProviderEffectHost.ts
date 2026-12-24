@@ -194,6 +194,8 @@ export async function openHostedProvider(
             if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
                 throw new ManagedMachineError(grant.error);
             }
+            // The person deleted the key or disconnected the account, so no later try finds one. The computer itself is still there.
+            if (grant.error === 'resource_not_found' || grant.error === 'cloud_credential_missing') throw new ManagedMachineNativeRefusal('credential_unavailable');
             return null;
         }
         const { hostedWakeConfiguration, secretValue } = grant.value;

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -89,6 +89,14 @@ async function connectKey(accountId: string, token: string, expectedCredentialRe
         content: { t: 'plain', v: { v: 1, values: { token } } }, metadata: { kind: 'token', scopes: [] } });
     if (written.status !== 'written') throw new Error(`Connecting failed: ${written.status}`);
     return written.credentialRevision;
+}
+
+/** The person disconnects the provider account, deletes its Saved Secret, or the Home can't read the key right now. */
+async function loseKey(how: 'disconnected' | 'deleted' | 'unreadable', used: Awaited<ReturnType<typeof createUsedComputer>>) {
+    if (how === 'deleted') await db.savedSecretResource.deleteMany({ where: { ownerAccountId: used.account.id } });
+    else if (how === 'unreadable') await db.serviceAccountToken.updateMany({ where: { accountId: used.account.id }, data: { token: Buffer.from('unreadable') } });
+    else expect(await deleteQualifiedConnectedServiceCredential({ accountId: used.account.id, ref, expectedCredentialRevision: used.credentialRevision!,
+        cleanupGroupReferences: true })).toMatchObject({ status: 'deleted' });
 }
 
 /** A preset that allows one computer at a time, and the computer its first Run made and left behind. */
@@ -281,6 +289,47 @@ it.each([
             .toMatchObject({ state: errorCode ? 'failed' : 'queued', errorCode, assignments: [] });
         expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
         expect(used.e2b.state.created).toBe(1);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it.each([
+    ['start', 'disconnected', 'credential_unavailable'],
+    ['start', 'deleted', 'credential_unavailable'],
+    ['start', 'unreadable', null],
+    ['stop', 'disconnected', 'credential_unavailable'],
+    ['stop', 'deleted', 'credential_unavailable'],
+    ['stop', 'unreadable', null],
+] as const)('ends a Run whose computer cannot %s because the key is %s only when there is no key any more', async (effect, how, errorCode) => {
+    const used = await createUsedComputer(true);
+    try {
+        if (effect === 'start') await used.stop();
+        const runId = effect === 'stop' ? await used.admitWaitingRun() : null;
+        await loseKey(how, used);
+        const id = runId ?? await used.admitRun();
+        await (effect === 'stop' ? used.hearNothing() : used.look());
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id }, include: { assignments: true } }))
+            .toMatchObject({ state: errorCode ? 'failed' : 'queued', errorCode, assignments: [] });
+        // The computer is still there and still costs money.
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null });
+        expect(used.e2b.sandboxes.size).toBe(1);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('keeps a computer it cannot delete without a key, and deletes it once the account is connected again', async () => {
+    const used = await createUsedComputer(true);
+    try {
+        await loseKey('disconnected', used);
+        await admitManagedControl({ actorAccountId: used.account.id, custodianAccountId: used.account.id, input: { action: 'machines.managed.delete',
+            requestId: randomUUID(), input: { homeId, managedId: used.managedId, intent: 'delete', when: 'now',
+                expectedRevision: (await used.read()).intentRevision, reviewedDependencies: true } } });
+        await used.look();
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'bound', archivedAt: null, desired: 'delete' });
+        expect(used.e2b.sandboxes.size).toBe(1);
+        await connectKey(used.account.id, 'provider-key', null);
+        await used.look();
+        expect(await used.read()).toMatchObject({ allocation: 'confirmed-absent' });
+        expect(used.e2b.sandboxes.size).toBe(0);
     } finally { await used.worker.stop(); }
 }, 120_000);
 

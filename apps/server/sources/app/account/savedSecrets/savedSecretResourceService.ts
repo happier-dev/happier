@@ -1494,7 +1494,8 @@ type HostedWorkerSavedSecretError =
     | 'automation_resource_consent_required'
     | 'automation_rearm_required'
     | 'external_secret_unsupported'
-    | 'cloud_credential_missing';
+    | 'cloud_credential_missing'
+    | 'cloud_credential_unavailable';
 
 type HostedWorkerSavedSecretValue = Readonly<{
     resourceId: string;
@@ -1658,8 +1659,9 @@ async function readPlainWakeConnectedAccountInTx(
         },
         async refresh() { throw new Error('hosted_wake_credential_unavailable'); },
     });
+    // Only an account that is no longer connected is missing; every other failure may pass.
     if (!opened.ok) return { ok: false, error: opened.error === 'secret_requires_home_managed_storage'
-        ? 'secret_requires_home_managed_storage' : 'cloud_credential_missing' };
+        || opened.error === 'cloud_credential_missing' ? opened.error : 'cloud_credential_unavailable' };
     return { ok: true, value: { resourceId, revision, ownerAccountId, kind: 'token', ...opened.value } };
 }
 
