@@ -444,7 +444,7 @@ export const managedMachinesEn = {
             fromThis: { phone: "From this phone", browser: "From this browser", desktop: "From this computer" },
             keepOpen: ({ name }: { name: string }) => `Keep Happier open until ${name} joins.`,
             sendsOriginal: "Your original request is sent. Your edits stay as a draft.",
-            stopping: "Stopping. If the computer already exists, you decide next whether to keep it.",
+            stopping: "If the computer already exists, you decide next whether to keep it.",
             startedTooLateTitle: "The Session had already started",
             startedTooLateBody: "It couldn’t be cancelled anymore, so it’s open now. You can stop it there. Its computer stays.",
             unreadTitle: ({ name }: { name: string }) => `Can’t check ${name} right now`,

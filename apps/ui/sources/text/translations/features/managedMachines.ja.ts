@@ -429,7 +429,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             fromThis: { phone: "このスマートフォンから", browser: "このブラウザから", desktop: "このコンピューターから" },
             keepOpen: ({ name }: { name: string }) => `${name} が参加するまで Happier を開いたままにしてください。`,
             sendsOriginal: "元の依頼が送信されます。編集内容は下書きとして残ります。",
-            stopping: "停止しています。コンピューターがすでにある場合は、次に残すかどうかを選べます。",
+            stopping: "コンピューターがすでにある場合は、次に残すかどうかを選べます。",
             startedTooLateTitle: "セッションはすでに開始していました",
             startedTooLateBody: "もうキャンセルできなかったため、開いています。そこで停止できます。コンピューターは残ります。",
             unreadTitle: ({ name }: { name: string }) => `現在 ${name} を確認できません`,

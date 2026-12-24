@@ -429,7 +429,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             fromThis: { phone: "来自这部手机", browser: "来自这个浏览器", desktop: "来自这台电脑" },
             keepOpen: ({ name }: { name: string }) => `请保持 Happier 打开，直到 ${name} 加入。`,
             sendsOriginal: "发送的是你原来的请求。你的修改会保留为草稿。",
-            stopping: "正在停止。如果电脑已经存在，接下来由你决定是否保留。",
+            stopping: "如果电脑已经存在，接下来由你决定是否保留。",
             startedTooLateTitle: "会话已经开始",
             startedTooLateBody: "它已无法取消，因此现在已打开。你可以在那里停止它。它的电脑会保留。",
             unreadTitle: ({ name }: { name: string }) => `目前无法检查 ${name}`,

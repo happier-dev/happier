@@ -235,14 +235,14 @@ export function presentManagedCreationRun(
   return {
     title: settled ? settled.title : setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
       : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
-      : described.stopping ? t('managedMachines.creation.stopping')
+      : described.stopping ? t('runs.stop.stoppingLabel')
       : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
     failure: described.failed && cause ? { cause, ...(code && !(progress.kind === 'failed' && progress.stoppedByPerson) ? { details: code } : {}) } : null,
     line: settled ? settled.title : described.failed ? t('managedMachines.creation.startFailedQueued')
-      : described.stopping ? t('managedMachines.creation.stopping')
+      : described.stopping ? t('runs.stop.stoppingLabel')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
       : t('managedMachines.creation.starting', { name: machineName }),
   };

@@ -8,6 +8,8 @@ type NewSessionLaunchStatusParams = Readonly<{
     isCreating: boolean;
     /** The canonical launch presentation already carries progress when active. */
     launchPresentation?: NewSessionLaunchPresentation;
+    /** The person stops the creation, and its own card says so. */
+    stopping?: boolean;
     disabledReason?: string | null;
     /** The chosen agent cannot start on the chosen machine: that cause leads the line, with its own actions. */
     agentStartBlock?: (AgentSessionStartBlockLine & { wrapText?: boolean }) | null;
@@ -38,7 +40,7 @@ export function buildNewSessionLaunchStatus(params: NewSessionLaunchStatusParams
     const badges: ReadonlyArray<AgentInputStatusBadge> = params.requesterDisclosure
         ? [buildRequesterDisclosureStatusBadge(params.requesterDisclosure)] : [];
     if (params.isCreating) {
-        return { line: params.launchPresentation && params.launchPresentation !== 'none'
+        return { line: params.stopping || params.launchPresentation && params.launchPresentation !== 'none'
             ? null : { kind: 'starting', text: params.translate('newSession.startingSession') }, badges };
     }
     // One cause, one line: the agent's own start block (with its actions) says why the launch is disabled.

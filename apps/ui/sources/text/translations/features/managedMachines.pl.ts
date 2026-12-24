@@ -430,7 +430,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             fromThis: { phone: "Z tego telefonu", browser: "Z tej przeglądarki", desktop: "Z tego komputera" },
             keepOpen: ({ name }: { name: string }) => `Nie zamykaj Happier, dopóki ${name} nie dołączy.`,
             sendsOriginal: "Wysyłana jest pierwotna prośba. Twoje zmiany pozostają w szkicu.",
-            stopping: "Zatrzymywanie. Jeśli komputer już istnieje, zaraz zdecydujesz, czy go zachować.",
+            stopping: "Jeśli komputer już istnieje, zaraz zdecydujesz, czy go zachować.",
             startedTooLateTitle: "Sesja już się rozpoczęła",
             startedTooLateBody: "Nie można było jej już anulować, więc jest teraz otwarta. Możesz ją tam zatrzymać. Jej komputer pozostaje.",
             unreadTitle: ({ name }: { name: string }) => `Nie można teraz sprawdzić ${name}`,

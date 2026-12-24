@@ -67,6 +67,9 @@ describe('buildNewSessionLaunchStatus', () => {
         expect(status).toEqual({ line: { kind: 'starting', text: 'newSession.startingSession' }, badges: [] });
         expect(translate).toHaveBeenCalledWith('newSession.startingSession');
     });
+    it('says no start beside the card of a creation that is being stopped', () => {
+        expect(buildNewSessionLaunchStatus({ isCreating: true, stopping: true, translate: key => key }).line).toBeNull();
+    });
     it.each(['machine', 'temporary_computer'] as const)('leaves progress to the active %s launch presentation', (launchPresentation) => {
         const status = buildNewSessionLaunchStatus({
             isCreating: true, launchPresentation,

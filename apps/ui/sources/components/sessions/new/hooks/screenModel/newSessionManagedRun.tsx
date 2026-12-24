@@ -80,6 +80,8 @@ export function presentNewSessionManagedRun(
   const selection = draft?.selection;
   if (!draft || !selection) return null;
   const { progress } = draft;
+  // The person deleted it, maybe from a composer that is gone: nothing is left to retry or cancel.
+  if ((progress.kind === 'idle' || progress.kind === 'failed') && draft.retainedMachine?.machine.desired === 'delete') return null;
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
@@ -143,8 +145,9 @@ export function presentNewSessionManagedRun(
   );
   if (!run) return null;
   const stopping = progress.kind === 'acquiring' && progress.stopping === true;
-  // The Start goes out as it was first sent, so the person sees that their edits are not in it.
-  const editsNote = !stopping && (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
+  // A stop says what comes next. A Start goes out as it was first sent, so the person sees that their edits are not in it.
+  const note = stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
+    : (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
     const retryAction = selectManagedMachineCreationRetryAction(progress);
@@ -176,7 +179,7 @@ export function presentNewSessionManagedRun(
       steps: run.steps,
       activeStepStartedAtMs: null,
       failure: { cause, ...(details ? { details } : {}) },
-      ...editsNote,
+      ...note,
       busy: false,
       ...retryOf(retry),
       ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
@@ -195,7 +198,7 @@ export function presentNewSessionManagedRun(
     failure: null,
     busy: stopping,
     onCancel: draft.cancel,
-    ...editsNote,
+    ...note,
     ...(localRecipe && device && !stopping
       ? {
           note: {

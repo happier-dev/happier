@@ -5304,8 +5304,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const teamModelBlockLine = buildNewSessionTeamModelBlockLine(teamCredentialModelRequirement, agentLabel, () => requestComposerPicker('model'));
     const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
         ? discoveredConnectedAccountDefaultsBlockLine : null;
+    const managedCreationStopping = managedMachineCreationProgress.kind === 'acquiring' && managedMachineCreationProgress.stopping === true;
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
+            stopping: managedCreationStopping,
             disabledReason: createAdmission.disabledReason
                 ?? (launchPreparationFailure === 'target_changed' ? t('newSession.startTargetChanged') : null),
             translate: t,
@@ -5319,7 +5321,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 }), wrapText: true }
                 : teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, launchPreparationFailure,
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
             agentLaunchRefusal, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
