@@ -41,6 +41,8 @@ export type WorkspaceSyncStateTranslationKey =
 export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.componentUnavailable'
     | 'workspaceSync.error.machineOffline'
+    | 'workspaceSync.error.machinesUnreachable'
+    | 'workspaceSync.error.machinesUnreachableNoRelay'
     | 'workspaceSync.error.destinationNeedsPreparation'
     | 'workspaceSync.error.gitPreparationFailed'
     | 'workspaceSync.error.authorizationExpired'
@@ -167,6 +169,8 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'controller_unavailable':
         case 'peer_unavailable':
             return 'workspaceSync.error.machineOffline';
+        case 'machines_unreachable': return 'workspaceSync.error.machinesUnreachable';
+        case 'machines_unreachable_no_relay': return 'workspaceSync.error.machinesUnreachableNoRelay';
         case 'target_bootstrap_required':
         case 'target_not_empty':
             return 'workspaceSync.error.destinationNeedsPreparation';

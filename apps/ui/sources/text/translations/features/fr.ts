@@ -25931,6 +25931,8 @@ const fr = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'La synchronisation de l’espace de travail n’est pas disponible dans cette version. Installe le composant requis, puis réessaie.',
         machineOffline: 'La machine de destination est indisponible. Reconnecte-la, puis réessaie.',
+        machinesUnreachable: 'Ces machines n’arrivent pas à se joindre, même par le relais de ce Home. Vérifie qu’aucun pare-feu ou VPN ne bloque l’une d’elles, puis réessaie.',
+        machinesUnreachableNoRelay: 'Ces machines n’arrivent pas à se joindre. Connecte-les au même réseau, ou demande à la personne qui gère ce Home d’autoriser un relais. Puis réessaie.',
         destinationNeedsPreparation: 'Le dossier de destination doit être préparé avant le début de la synchronisation.',
         gitPreparationFailed: 'L’un de ces dossiers n’est pas un dépôt Git, donc ses fichiers sous contrôle de version ne peuvent pas être synchronisés. Choisis Tous les fichiers dans Avancé, puis réessaie.',
         authorizationExpired: 'L’autorisation de l’espace de travail a expiré. Relance l’opération.',

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
+import { IrohError } from '@happier-dev/iroh-native/node';
 
 import {
   createDirectRouteGrantSigningInputV2,
@@ -18,6 +19,7 @@ import { createPeerMediationLoopbackApp } from '../mediation/loopback/server';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
+import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
 import type { MachineCarrierTransportOpenInput } from './machineCarrier';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
@@ -386,7 +388,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     );
   });
 
-  it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
+  function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[]) {
     const signingKeyPair = tweetnacl.sign.keyPair();
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
@@ -394,16 +396,14 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       id: 'machine-target',
       operationProtocolCapabilitiesRevision: 7,
       operationProtocolCapabilities: { irohMachineEndpoint: {
-        protocolVersions: [1], endpointId: targetEndpointId, relayUrls: ['https://relay.example.test'],
+        protocolVersions: [1], endpointId: targetEndpointId, ...(relayUrls ? { relayUrls } : {}),
       } },
-      daemonStateVersion: 7,
-      daemonState: { peerMediation: { iroh: { endpoint: { endpointId: targetEndpointId, relayUrls: ['https://relay.example.test'] } } } },
     };
     const mintGrant = vi.fn(async (request: DirectRouteGrantRequestV2) => {
       const { kind, ttlMs: _ttlMs, ...binding } = request;
       const payload = {
         ...binding,
-        grantId: 'grant-cancel', accountId: 'account-1', iat: 1_000, exp: 301_000,
+        grantId: 'grant-dial', accountId: 'account-1', iat: 1_000, exp: 301_000,
         aud: 'happier-daemon-route-grant' as const, proofKind: kind,
       };
       return {
@@ -417,6 +417,19 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
         },
       };
     });
+    const open = createWorkspaceMachineCarrierTunnelOpen({
+      accountId: 'account-1', localMachineId: 'machine-source',
+      runtime: { available: true, endpoint: { endpointId: localEndpointId }, openTunnel } as never,
+      resolveTrustRoots: () => [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }],
+      resolveVerifiedHomeId: async () => 'home-1',
+      readTargetMachine: async () => target,
+      mintGrant,
+      nowMs: () => 2_000,
+    });
+    return { open, targetEndpointId };
+  }
+
+  it('settles promptly on cancellation while a native dial is pending and closes a late tunnel handle', async () => {
     let settleDial!: (value: {
       localPort: number;
       localCapability: string;
@@ -429,15 +442,7 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     });
     const close = vi.fn(async () => undefined);
     const openTunnel = vi.fn(() => pendingDial);
-    const open = createWorkspaceMachineCarrierTunnelOpen({
-      accountId: 'account-1', localMachineId: 'machine-source',
-      runtime: { available: true, endpoint: { endpointId: localEndpointId }, openTunnel } as never,
-      resolveTrustRoots: () => [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }],
-      resolveVerifiedHomeId: async () => 'home-1',
-      readTargetMachine: async () => target,
-      mintGrant,
-      nowMs: () => 2_000,
-    });
+    const { open, targetEndpointId } = createDialFixture(openTunnel, ['https://relay.example.test']);
     const controller = new AbortController();
     const reason = new Error('broker closed');
     const opening = open({
@@ -455,6 +460,34 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       observedPath: 'relay', close,
     });
     await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+  });
+
+  it.each([
+    { relay: 'with a relay', relayUrls: ['https://relay.example.test'], code: 'machines_unreachable' },
+    { relay: 'without a relay', relayUrls: undefined, code: 'machines_unreachable_no_relay' },
+  ])('says that the Machines cannot reach each other when no connection comes up in time, $relay', async ({ relayUrls, code }) => {
+    const openTunnel = vi.fn(() => new Promise<never>(() => undefined));
+    const { open } = createDialFixture(openTunnel, relayUrls);
+    const controller = new AbortController();
+    const outcome = expect(open({
+      operationId: 'operation-deadline', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync', signal: controller.signal,
+    })).rejects.toMatchObject({ code });
+    await vi.waitFor(() => expect(openTunnel).toHaveBeenCalledTimes(1));
+    controller.abort(new BrokerProtocolError('expired_request', 'external stream open timed out'));
+    await outcome;
+  });
+
+  it.each([
+    { nativeCode: 'transport_timeout', code: 'machines_unreachable_no_relay' },
+    { nativeCode: 'home_unreachable', code: 'machines_unreachable_no_relay' },
+    { nativeCode: 'transport_closed', code: 'transport_closed' },
+  ] as const)('reads the native $nativeCode of a dial as $code', async ({ nativeCode, code }) => {
+    const { open } = createDialFixture(async () => { throw new IrohError(nativeCode, 'native dial failed'); });
+    await expect(open({
+      operationId: 'operation-native', sourceMachineId: 'machine-source',
+      targetMachineId: 'machine-target', flow: 'workspace_sync',
+    })).rejects.toMatchObject({ code });
   });
 
   it('settles promptly when target-machine control-plane read is hung and never admits a native tunnel', async () => {

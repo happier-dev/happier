@@ -28,6 +28,16 @@ export function machineCarrierUnavailableError(): MachineCarrierError {
     );
 }
 
+/** Both Machines are up, but no connection between them came about. Only without a relay does asking for one help. */
+export const MACHINES_UNREACHABLE_CODES: ReadonlySet<unknown> = new Set(['machines_unreachable', 'machines_unreachable_no_relay']);
+
+export function machinesUnreachableError(remote: Readonly<{ relayUrls?: readonly string[] }>, cause: unknown): MachineCarrierError {
+    return Object.assign(new MachineCarrierError(
+        remote.relayUrls?.length ? 'machines_unreachable' : 'machines_unreachable_no_relay',
+        'These Machines cannot reach each other',
+    ), { cause });
+}
+
 export function machineCarrierRouteMismatchError(): MachineCarrierError {
     return new MachineCarrierError(
         MACHINE_CARRIER_ROUTE_MISMATCH_CODE,

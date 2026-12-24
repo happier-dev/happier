@@ -97,6 +97,8 @@ export const WORKSPACE_SYNC_BROKER_TERMINAL_ERROR_CODES = [
   'root_changed',
   'peer_unavailable',
   'machine_carrier_unavailable',
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
   'machine_carrier_route_mismatch',
   'transport_identity_mismatch',
   'handshake_invalid',

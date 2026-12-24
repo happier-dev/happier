@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
+import { MACHINES_UNREACHABLE_CODES } from '@/daemon/peer/iroh/machineCarrier';
 import { SESSION_HANDOFF_GUEST_UNSUPPORTED, SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCode } from '../../../session/handoff/agentBundle/import';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
@@ -86,6 +87,7 @@ function resolveTypedImportFailureMessage(
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
   if (error && typeof error === 'object' && 'code' in error
     && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
+      || MACHINES_UNREACHABLE_CODES.has(error.code)
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
     return error.code;
   }

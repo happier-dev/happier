@@ -19,6 +19,7 @@ import {
   awaitMachineCarrierTunnelOpen,
   MachineCarrierError,
   machineCarrierUnavailableError,
+  machinesUnreachableError,
   verifyMachineCarrierHandshakeV1,
 } from './machineCarrier';
 import type { DaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
@@ -41,6 +42,22 @@ async function requireExpectedRemoteEndpoint<T extends Readonly<{
     'transport_identity_mismatch',
     'Authenticated transport endpoint identity does not match the machine handshake.',
   );
+}
+
+/** The native dial's own word for "no way there", or the broker's deadline for opening it (`expired_request`). */
+const DIAL_UNREACHABLE_CODES: ReadonlySet<unknown> = new Set(['transport_timeout', 'home_unreachable', 'expired_request']);
+
+async function dialMachine<T extends Readonly<{ close(): Promise<void> }>>(
+  dial: Promise<T>,
+  remote: Readonly<{ relayUrls?: readonly string[] }>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  try {
+    return await awaitMachineCarrierTunnelOpen(dial, signal);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && DIAL_UNREACHABLE_CODES.has(error.code)) throw machinesUnreachableError(remote, error);
+    throw error;
+  }
 }
 
 /**
@@ -220,12 +237,12 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
       if (request.flow === 'file_transfer') {
         const homeId = await awaitMachineCarrierControlPlane(input.resolveVerifiedHomeId(), request.signal);
         if (!homeId) throw machineCarrierUnavailableError();
-        const tunnel = await requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(runtime.openTunnel({
+        const tunnel = await requireExpectedRemoteEndpoint(await dialMachine(runtime.openTunnel({
             alpn: MACHINE_ALPN,
             remoteEndpointId: verified.remoteEndpointId,
             flow: 'finite_transfer',
             handshake,
-          }, endpoint), request.signal), verified.remoteEndpointId);
+          }, endpoint), endpoint, request.signal), verified.remoteEndpointId);
         return {
           localPort: tunnel.localPort,
           observedPath: tunnel.observedPath,
@@ -234,13 +251,13 @@ export function createWorkspaceMachineCarrierTunnelOpen(input: Readonly<{
           close: tunnel.close,
         };
       }
-      const tunnel = await runStage('native_tunnel_open', async () => requireExpectedRemoteEndpoint(await awaitMachineCarrierTunnelOpen(runtime.openTunnel({
+      const tunnel = await runStage('native_tunnel_open', async () => requireExpectedRemoteEndpoint(await dialMachine(runtime.openTunnel({
             alpn: MACHINE_ALPN,
             remoteEndpointId: verified.remoteEndpointId,
             flow: 'workspace_sync',
             operationId: request.operationId,
             handshake,
-          }, endpoint), request.signal), verified.remoteEndpointId));
+          }, endpoint), endpoint, request.signal), verified.remoteEndpointId));
       return {
         localPort: tunnel.localPort,
         localCapability: tunnel.localCapability,

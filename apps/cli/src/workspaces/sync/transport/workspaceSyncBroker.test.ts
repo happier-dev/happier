@@ -1162,6 +1162,25 @@ describe('workspace sync broker authentication and attach rules', () => {
     } finally { await client.close(); }
   });
 
+  it('keeps the reason of an endpoint that did not open in time', async () => {
+    const fixture = await useFixture(await startBroker({
+      openExternalStream: async ({ signal }) => await new Promise<PeerStream>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('These Machines cannot reach each other'),
+          { code: 'machines_unreachable_no_relay' })), { once: true });
+      }),
+    }));
+    const client = await connectClient(fixture);
+    const endpointId = deriveWorkspaceSyncEndpointId('unreachable-operation', 'beta');
+    client.onCommand(async () => {
+      await expect(client.openStream(endpointId, { expiresAtMs: Date.now() + 50 })).rejects.toMatchObject({ code: 'expired_request' });
+      throw new BrokerProtocolError('engine_unavailable', 'Native command failed');
+    });
+    try {
+      await expect(fixture.broker.command({ t: 'resume', requestId: 'unreachable', sessionIdentifier: 'session' },
+        { operationId: 'unreachable-operation' })).rejects.toMatchObject({ code: 'machines_unreachable_no_relay' });
+    } finally { await client.close(); }
+  });
+
   it.each([
     { nativeCode: 'git_selection_unavailable', expectedCode: 'git_selection_unavailable' },
     { nativeCode: 'engine_unavailable', expectedCode: 'peer_unavailable' },

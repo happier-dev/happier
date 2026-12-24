@@ -384,8 +384,10 @@ selectable and copyable. It stays out of the way until you ask for it.
 In 0.3 development builds, the receiving machine uses an encrypted Iroh connection
 to fetch the Agent session data and, for managed directories, the workspace seed.
 This applies to handoffs within one Account and across Accounts. Iroh can
-connect directly or use a configured Iroh relay. If the machines cannot
-establish that connection, the handoff reports that transfer is unavailable.
+connect directly or use a configured Iroh relay. If the machines cannot reach
+each other, the handoff says so. Connect them to the same network. If this Home
+has no relay, the person who runs it can also
+[turn one on](/self-hosting/iroh-relay).
 
 Ongoing Workspace Sync has its own connection lifecycle.
 

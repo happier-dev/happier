@@ -21,7 +21,11 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
   });
   afterAll(async () => { await runtime?.dispose(); });
-  it('publishes finite carrier unavailability before attempting member import', async () => {
+  it.each([
+    { carrier: 'unavailable', refusal: machineCarrierUnavailableError(), errorCode: 'transport_unavailable' },
+    { carrier: 'unreachable', refusal: Object.assign(new Error('These Machines cannot reach each other'), { code: 'machines_unreachable' }),
+      errorCode: 'machines_unreachable' },
+  ])('publishes why the finite carrier is $carrier before attempting member import', async ({ refusal, errorCode }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-target-carrier-unavailable-'));
     try {
       const handoffId = 'handoff_row33';
@@ -41,7 +45,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
           request,
           openCarrier: async input => {
             await input.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
-            throw machineCarrierUnavailableError();
+            throw refusal;
           },
           prepare: async () => ({ kind: 'unavailable', allowServerRelay: false }),
         }),
@@ -52,7 +56,7 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
         prepareJobStore, readPersistedPrepareJob, isTerminalHandoffStatus,
         invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }),
       });
-      await expect(getResult({ handoffId })).resolves.toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
+      await expect(getResult({ handoffId })).resolves.toMatchObject({ ok: false, errorCode });
       expect(importMember).not.toHaveBeenCalled();
     } finally { await rm(activeServerDir, { recursive: true, force: true }); }
   });

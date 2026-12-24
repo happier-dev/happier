@@ -244,6 +244,8 @@ function isRecoveryHoldCode(code: string | undefined): code is string {
 }
 
 const INSPECT_UNREACHABLE_CODES = new Set([
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
   'peer_unavailable',
   'target_unavailable',
   'target_bootstrap_offline',

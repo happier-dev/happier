@@ -103,6 +103,8 @@ describe('workspaceSyncPresentation', () => {
     it('maps actionable daemon failures without exposing implementation vocabulary', () => {
         expect(resolveWorkspaceSyncErrorTranslationKey('engine_unavailable')).toBe('workspaceSync.error.componentUnavailable');
         expect(resolveWorkspaceSyncErrorTranslationKey('machine_carrier_unavailable')).toBe('workspaceSync.error.machineOffline');
+        expect(resolveWorkspaceSyncErrorTranslationKey('machines_unreachable')).toBe('workspaceSync.error.machinesUnreachable');
+        expect(resolveWorkspaceSyncErrorTranslationKey('machines_unreachable_no_relay')).toBe('workspaceSync.error.machinesUnreachableNoRelay');
         expect(resolveWorkspaceSyncErrorTranslationKey('target_bootstrap_required')).toBe('workspaceSync.error.destinationNeedsPreparation');
         expect(resolveWorkspaceSyncErrorTranslationKey('git_selection_unavailable')).toBe('workspaceSync.error.gitPreparationFailed');
         expect(resolveWorkspaceSyncErrorTranslationKey('root_changed')).toBe('workspaceSync.error.rootNoLongerAuthorized');

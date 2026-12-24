@@ -100,6 +100,7 @@ type PendingStream = {
   resolveDataReady: (accepted: boolean) => void;
   attachRequested: boolean;
   attached: boolean;
+  openExpired?: true;
   terminalSent: boolean;
   closed: boolean;
 };
@@ -506,6 +507,7 @@ export class WorkspaceSyncBroker {
     stream.openTimer = setTimeout(() => {
       if (stream.closed) return;
       const error = new BrokerProtocolError('expired_request', 'external stream open timed out');
+      stream.openExpired = true;
       stream.openController.abort(error);
       this.failPending(stream, error.code, error.message);
     }, Math.max(1, message.expiresAtMs - now));
@@ -519,7 +521,8 @@ export class WorkspaceSyncBroker {
   ): Promise<void> {
     const socket = stream.control;
     const failExternal = (failure: BrokerProtocolError): void => {
-      if (stream.closed) return;
+      // The open deadline closes the stream first; its operations still need the reason it did not open.
+      if (stream.closed && !stream.openExpired) return;
       for (const [requestId, command] of this.commands) {
         if (!command.endpointIds?.includes(message.endpointId)) continue;
         // Resume tries both endpoints before reporting the first initialization
@@ -533,6 +536,7 @@ export class WorkspaceSyncBroker {
         const control = this.authenticatedControl;
         if (control && !control.destroyed) this.send(control, { t: 'cancel', requestId });
       }
+      if (stream.closed) return;
       if (stream.attached) {
         void this.closePending(stream);
         return;
@@ -609,6 +613,8 @@ export class WorkspaceSyncBroker {
       stream.attachTimer.unref();
     } catch (error) {
       clearTimeout(stream.openTimer);
+      // An opener that only repeats the deadline names no reason.
+      if (stream.openExpired && error === stream.openController.signal.reason) return;
       failExternal(typedError(error, 'peer_unavailable', 'external stream unavailable'));
     }
   }

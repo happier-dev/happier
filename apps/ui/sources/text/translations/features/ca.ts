@@ -25871,6 +25871,8 @@ const ca = completeWorkspaceSyncTranslation({
     error: {
         componentUnavailable: 'La sincronització de l’espai de treball no està disponible en aquesta compilació. Instal·la el component necessari i torna-ho a provar.',
         machineOffline: 'L’ordinador de destinació no està disponible. Torna’l a connectar i torna-ho a provar.',
+        machinesUnreachable: 'Aquests ordinadors no es poden connectar entre si, ni tan sols amb el relay d’aquest Home. Comprova que cap tallafoc ni VPN en bloquegi cap i torna-ho a provar.',
+        machinesUnreachableNoRelay: 'Aquests ordinadors no es poden connectar entre si. Connecta’ls a la mateixa xarxa o demana a qui gestiona aquest Home que permeti un relay. Després, torna-ho a provar.',
         destinationNeedsPreparation: 'Cal preparar la carpeta de destinació abans d’iniciar la sincronització.',
         gitPreparationFailed: 'Una d’aquestes carpetes no és un repositori Git, així que els seus fitxers amb control de versions no es poden sincronitzar. Tria Tots els fitxers a Avançat i torna-ho a provar.',
         authorizationExpired: 'L’autorització de l’espai de treball ha caducat. Torna a iniciar l’operació.',

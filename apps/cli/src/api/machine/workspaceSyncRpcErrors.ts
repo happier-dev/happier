@@ -28,6 +28,8 @@ const WORKSPACE_SYNC_RPC_ERROR_CODES: ReadonlySet<string> = new Set([
   'invalid_request',
   'machine_carrier_unavailable',
   'machine_manage_required',
+  'machines_unreachable',
+  'machines_unreachable_no_relay',
   'peer_unavailable',
   'project_requester_authority_unavailable',
   'project_workspace_changed',
