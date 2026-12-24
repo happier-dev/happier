@@ -103,15 +103,22 @@ The host opens that account for the fetch and keeps the credential in the
 repository relay. Ordinary Git commands by the Machine custodian may still
 use their existing native sign-in.
 
-## The clone an Agent works in (0.3 development)
+## The clone or copy an Agent works in (0.3 development)
 
 A Session or Workflow Run that starts with a repository opens it through
 `projects.open` with `managedSessionCheckout`. Where the Machine gives Agents
 their own user, that user makes the clone, in the person's own workspace folder:
-the daemon's folders are closed to it. `resolveAgentCloneIdentity` in
+the daemon's folders are closed to it. `resolveAgentCheckout` in
 `apps/cli/src/workspaces/activation/openProject.ts` decides this, and the private
 checkout guests already use does the work. A clone someone makes by hand stays in
 the folder they chose, and a Machine without separate users keeps its clones.
+
+Files copied from the person's other computer, once or kept in sync, go the same
+way when their target is the folder the daemon reserved for the Session. The
+same reserved name is then used in the person's own workspace folder, and the
+Session keeps owning it. The other computer asks with the Account's own sign-in:
+its calls reach only the copy that Account opened (or the link it already has),
+never another Account's.
 
 The owner's Agent signs in with the account this computer is connected with;
 another person's Agent only with their own. The credential stays in the
@@ -201,8 +208,9 @@ the inspected rules, table and service must precede a fresh review. Updating
 the renderer prevents recurrence but does not repair an already inconsistent
 table, and an unknown approval must not be replayed.
 
-Inspect's unavailable native facts carry that administrator remedy even when
-there is no plan to configure. It identifies `/etc/happier/firewall/rules.nft`,
+Inspect's unavailable facts about the rules carry that administrator remedy even
+when there is no plan to configure; a fact about the computer itself, such as its
+open ports, only names what could not be read. The remedy identifies `/etc/happier/firewall/rules.nft`,
 the effective `inet happier` table, and
 `/etc/systemd/system/happier-firewall.service` with its enabled/running state.
 The administrator reconciles them against the intended policy and available
@@ -1474,16 +1482,21 @@ approval or sandbox settings cannot be represented by a named profile.
 
 ## High-level layout
 
-In 0.3 development, Linux daemons release glibc-retained free pages from the
-existing heartbeat after startup and at most once per ten minutes. Maintenance
-requires an idle decision from the canonical managed-activity inventory; busy,
-unknown and shutting-down daemons skip it. The existing Iroh Node addon runs
+In 0.3 development, Linux daemons clean up unused memory from the existing
+heartbeat: one V8 low-memory collection, then a release of glibc-retained free
+pages. It runs once per idle phase and at most once per ten minutes; the next one
+needs work to have run in between. Maintenance requires an idle decision from the
+canonical managed-activity inventory; busy, unknown and shutting-down daemons skip
+it. It also waits until pending plugin claims at the Home have settled
+(`hasPendingClaims` of the plugin runtime owner). A claim has no deadline, so it
+stays out of the idle decision, which reboot, maintenance and sleep also use. The collection pauses the event loop and shares its owner with the Session
+host (`apps/cli/src/utils/process/idleHeapCollection.ts`). If Node Inspector is
+unavailable, the daemon logs that once and only trims. The existing Iroh Node addon runs
 `malloc_trim(0)` as a NAPI async task, leaving the JS event loop free and avoiding
 Iroh runtime startup in standard-only daemons.
 Failures are logged and do not stop heartbeat publication. Musl builds return a
 no-op result; macOS and Windows do not schedule this maintenance. This changes
-allocator residency, without forcing V8 garbage collection or changing live
-Session state.
+allocator residency without changing live Session state.
 
 The Linux daemon process also starts with glibc allocator settings (two arenas,
 64 KiB trim and mmap thresholds; `daemon/runtime/daemonAllocatorEnvironment.ts`).
@@ -6393,7 +6406,7 @@ New round and follow-up child Runs retain the original requester and authored Ro
 
 The start composer's “Report to this session” choice uses the existing optional boolean `notifyParentOnCompletion`. Review/Plan/Delegate Action starts and the rowless first-Send start preserve explicit `true` and `false`; malformed values are refused rather than silently dropped. When omitted, `resolveExecutionRunNotifyParentDefaultV1` defaults bounded work to On and long-lived conversations to the existing Account preference (Off unless enabled). The runtime uses that one resolved value for state and the daemon marker. `review.start` requests `retentionPolicy: 'resumable'`, but continuation still depends on the Agent's retained resume support.
 
-`review.follow_up` admits a successful review only when the runtime lifecycle owner proves that its exact retained provider session can resume. It never substitutes a fresh reviewer. Running or retiring reviews return `execution_run_busy`; cancelled, failed or timed-out reviews return `review_follow_up_ended`; ephemeral reviews return `review_follow_up_not_resumable`; missing or mismatched resume handles return `review_follow_up_resume_unavailable`. The card's retention pre-check is advisory; runtime admission remains authoritative. `execution.run.cancel_turn` uses the existing `execution.run.cancelTurn.v1` RPC and cancellation owner, addressing an exact Run occurrence and turn without stopping the Run.
+`review.follow_up` admits a successful review only when the runtime lifecycle owner proves that its exact retained provider session can resume. It never substitutes a fresh reviewer. Running or retiring reviews return `execution_run_busy`; cancelled, failed or timed-out reviews return `review_follow_up_ended`; ephemeral reviews return `review_follow_up_not_resumable`; missing or mismatched resume handles return `review_follow_up_resume_unavailable`. The card's retention pre-check is advisory; runtime admission remains authoritative. `review.new_round` never returns these refusals: a reviewer that cannot continue, or whose session does not come back when the round starts, reads the code fresh (`resolveReviewRunContinuityV1` decides it for the App's row and the Run host). `execution.run.cancel_turn` uses the existing `execution.run.cancelTurn.v1` RPC and cancellation owner, addressing an exact Run occurrence and turn without stopping the Run.
 
 The execution-run host bridge materializes successful review findings through the existing signed ReviewComment transport before publishing terminal evidence. A detached native reviewer records an `executionRun` author with its Agent and actual Run id; it does not fabricate a Session or Workflow identity. Home binds that author's Run and Agent to the existing signed materialization intent and the signing Machine's workspace, using ordinary Review access. Session and Workflow reviewers retain their existing actor shapes. This additive actor arm is unreleased 0.3 source and requires matching Protocol readers. ReviewComment, not a transient review overlay or a Judge response, owns persisted dispositions. Findings retain the returned comment reference so triage can read and CAS-update the same comment after the execution run leaves memory. A finding decision (Implement fix · Ignore · Decide later) is one `reviews.comments.transition` built by `buildReviewTriageTransitionRequestV1`, whether the review card writes it (user principal) or `review.triage` does (agent principal); `review.triage` no longer rewrites or republishes the run's `review_findings` result, so the result carries no decision copy (0.3 development). Review scopes may use a Project or a machine/path workspace; semantic identity is separate from the reviewed worktree fingerprint and line range.
 
@@ -7943,8 +7956,10 @@ runtime composition finish, `startDaemon` invokes the session-control runtime's
 nonblocking startup pass. That pass delegates `if_stale` and reason
 `restart_session_runners_on_update_config` to the existing bulk/per-runner restart
 owners, preserving exact process witnesses, Agent-runtime currentness, resume
-eligibility and known turn custody. It skips observed busy runners without retry.
-Missed notifications, including during daemon downtime, can leave activity
+eligibility and known turn custody. A runner that is busy, or whose work can't be
+read, stays; the pass asks it again when it reports through the daemon's live-work
+producer that its work is finished, once for each such report, until it has moved or
+ended. This lives in memory only, without a timer. Missed notifications, including during daemon downtime, can leave activity
 unobserved; this opt-in does not provide fresh runner-owned idle admission.
 
 The planned signal primitive checks the daemon admission owner's shutdown state
@@ -9594,7 +9609,8 @@ whatever `restartSessionRunnersOnUpdate` says, and so does the person's own rest
 `endRunnerForItsPerson` ends it once its runner reports settled work, and the next
 message or Resume starts it on the current version. The daemon reads that work on the
 owner-only local Session channel (`/v1/session-rpc/live-work`), which answers only the
-daemon that owns the runner. Busy or unreadable work keeps the runner and the notice.
+daemon that owns the runner. Busy or unreadable work keeps the runner and the notice
+until the runner reports finished work and is asked again.
 A message sent while the runner is ending can stay visibly queued until it is sent again.
 
 Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP
@@ -10181,11 +10197,9 @@ that admission; Account revocation closes the open stream through the existing
 socket eviction owner. Presence still checks the installed publisher's custody,
 installation and availability under the Machine write lock, and retains its
 monotonic observation/deadline fence. Semantic beats advance only `active` and
-`lastActiveAt`, not content timestamps, versions or Account changes. Each beat
-still pushes a content-free `machine-activity` fact to current recipients:
-released UI 0.2.19 and the prospective 0.2 reader require advancing `activeAt`
-within their 60-second online grace. Reconnect and changed-work hints remain
-explicit additions to that same delivery, not content or another transport.
+`lastActiveAt`, not content timestamps, versions or Account changes, and tell
+nobody. Going online, going offline, reconnecting and changed work each push
+their own content-free fact to current recipients.
 
 In 0.3 development, any observed daemon socket disconnect withdraws Online
 presence immediately, including transport close or ping timeout. The current
