@@ -13,8 +13,6 @@ import { oauthProviderIconName } from '@/components/account/auth/homeAuthenticat
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { StepTransitionFrame, resolveStepTransitionDirection, type StepTransitionDirection } from '@/components/ui/motion/StepTransitionFrame';
-import { ActionListSection } from '@/components/ui/lists/ActionListSection';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { completeAccountServicePostAuth, confirmAccountServiceHomeRelink, isCompletedAccountPostAuthResult, resumeAccountServicePostAuth, supplyAccountServiceHomeMaterial,
@@ -26,7 +24,9 @@ import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/s
 import { openEnrolledHomeOrReturnToShell, type OpenEnrolledHomeResult } from '@/auth/pairing/openEnrolledHome';
 import { useAuth } from '@/auth/context/AuthContext';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
-import { WelcomeActionAdmissionContext } from '@/components/onboarding/preAuth/WelcomeActionList';
+import { WelcomeActionAdmissionContext, WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
+import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
+import { useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
 import { describeAccountPostAuthResultReason, describeAccountServiceFailure } from './accountServiceFailurePresentation';
 import { resolveDirectoryHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -83,6 +83,7 @@ export function AccountServiceContinuation(props: Readonly<{
     const admission = React.useContext(WelcomeActionAdmissionContext);
     const inFlight = React.useRef(false);
     const [busy, setBusy] = React.useState(false);
+    const [choosing, setChoosing] = React.useState<string | null>(null);
     const run = async (actionId: string, action: () => unknown) => {
         if (inFlight.current || props.input.signal?.aborted) return false;
         inFlight.current = true;
@@ -107,6 +108,7 @@ export function AccountServiceContinuation(props: Readonly<{
         if (ownsPending && pending) await cancelPendingDirectoryHomeEnrollment(pending);
         props.onBack();
     };
+    const shellBack = useStepBackOverride(props.result.kind === 'choose_home' && recoveryView === 'key' ? () => { void back(); } : undefined);
     const retry = async (input = props.input) => { await props.onResult(await resumeAccountServicePostAuth(input, props.result)); };
     const material = props.result.kind === 'home_material_required' ? props.result : null;
     const failure = props.result.kind === 'failure' ? props.result : null;
@@ -320,17 +322,27 @@ export function AccountServiceContinuation(props: Readonly<{
               * address and the preferred hint — otherwise identically labelled
               * Homes are indistinguishable and the user picks blind.
               */}
-            <ActionListSection actions={props.result.homes.map((home) => ({
-                id: home.homeServerIdentityId,
-                testID: `account-service-choose-home-${home.homeServerIdentityId}`,
-                label: home.label,
-                subtitle: home.preferred
-                    ? `${resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl)} · ${t('settingsAccount.accountServicePreferredHome')}`
-                    : resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl),
-                disabled: busy || admission.pendingActionId !== null || (hasAuthenticatedHomeAccount && !mountedAction.ready),
-                onPress: () => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId }),
-            }))} />
-            <RoundButton title={t('common.back')} display="secondary" onPress={back} />
+            {/* The same doors as every other choice of the sign-in. `requestStep` holds the one admission of this step. */}
+            <WelcomeActionList admission={{
+                pendingActionId: choosing ?? admission.pendingActionId ?? (busy ? 'account-home-bootstrap' : null),
+                run: async (testID, choose) => {
+                    setChoosing(testID);
+                    try { await choose(); } finally { setChoosing(null); }
+                },
+            }}>
+                {props.result.homes.map((home) => {
+                    const address = resolveDirectoryHomeDisplayAddress(home.homeServerIdentityId, home.canonicalServerUrl);
+                    return <WelcomeActionCard key={home.homeServerIdentityId}
+                        testID={`account-service-choose-home-${home.homeServerIdentityId}`}
+                        title={home.label}
+                        subtitle={home.preferred ? `${address} · ${t('settingsAccount.accountServicePreferredHome')}` : address}
+                        iconName="house"
+                        disabled={hasAuthenticatedHomeAccount && !mountedAction.ready}
+                        onPress={() => requestStep({ operation: 'choose', homeServerIdentityId: home.homeServerIdentityId })} />;
+                })}
+                {shellBack ? null : <WelcomeActionCard testID="account-service-choose-home-back" title={t('common.back')}
+                    iconName="arrow-left" presentation="pill" escape onPress={back} />}
+            </WelcomeActionList>
         </View>;
     } else if (props.result.kind === 'approval_required' && approvalStopped) {
         // Stopping the wait is not the same as leaving: the Account sign-in survives

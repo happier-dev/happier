@@ -913,18 +913,23 @@ describe('exact invoking-surface continuation', () => {
         });
         const outcomes: AccountPostAuthResult[] = [];
         screen = await renderScreen(<AccountServiceContinuation input={input} result={{ kind: 'choose_home', homes: [fixture.home, other] }} onResult={(result) => { outcomes.push(result); }} onBack={() => {}} />);
-        let first!: Promise<void>;
-        act(() => { first = screen!.findByTestId(`account-service-choose-home-${fixture.home.homeServerIdentityId}`)!.props.onPress(); });
+        const chosen = `account-service-choose-home-${fixture.home.homeServerIdentityId}`;
+        expect(screen.findByTestId(`${chosen}-subtitle`)).toBeTruthy();
+        const card = (testID: string) => screen!.findHostByTestId(testID)!;
+        screen.pressByTestId(chosen);
         await vi.waitFor(() => expect(homeReads).toBe(1));
+        // The Home being opened says so on its own card; the others wait.
+        await vi.waitFor(() => expect(card(chosen).props.accessibilityState).toMatchObject({ busy: true }));
+        expect(card('account-service-choose-home-srv_other').props.accessibilityState).toMatchObject({ busy: false, disabled: true });
         let second!: Promise<void>;
         act(() => { second = screen!.findByTestId('account-service-choose-home-srv_other')!.props.onPress(); });
         try {
             await act(async () => { await Promise.resolve(); });
             expect(homeReads).toBe(1);
         } finally {
-            await act(async () => { release(); await Promise.all([first, second]); });
+            await act(async () => { release(); await second; });
         }
-        expect(outcomes).toHaveLength(1);
+        await vi.waitFor(() => expect(outcomes).toHaveLength(1));
     });
 
     it('resumes retained authority even when device service selection changes', async () => {
