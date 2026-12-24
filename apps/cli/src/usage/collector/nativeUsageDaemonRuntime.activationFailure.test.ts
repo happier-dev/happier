@@ -70,14 +70,14 @@ describe('native Usage discovery activation', () => {
         });
     });
 
-    it('drops the folderless refusal once the plugin starts again, and keeps the found folder while it does not', async () => {
+    it.each(['plugin_activation_failed', 'agent_error'])('drops a folderless %s once the folder can be read again, and keeps the found folder while it cannot', async error => {
         await withTempDir('happier-native-activation-recovery-', async directory => {
             const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
             const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
             const store = createNativeUsageCaptureStoreFixture({ authority, storage, path: join(directory, 'capture.sealed') });
             const agent = { pluginId: 'happier.agent.codex', localId: 'codex' };
             const refused: NativeUsageSourceDescriptor = { agent, source: { kind: 'codexHome', home: 'user' }, sourceKey: 'default',
-                root: null, rootKind: 'default', supported: false, error: 'plugin_activation_failed' };
+                root: null, rootKind: 'default', supported: false, error };
             const found: NativeUsageSourceDescriptor = { agent, source: { kind: 'codexHome', home: 'user', homePath: directory },
                 sourceKey: directory, root: directory, rootKind: 'default', supported: true };
             let descriptor = refused;
@@ -88,12 +88,12 @@ describe('native Usage discovery activation', () => {
             const roots = async () => (await collector.discover()).map(source => [source.root.path, source.errorCode]);
             const saved = async () => (await store.load()).sources.map(source => source.root);
             try {
-                expect(await roots()).toEqual([[null, 'plugin_activation_failed']]);
+                expect(await roots()).toEqual([[null, error]]);
                 descriptor = found;
                 expect(await roots()).toEqual([[directory, undefined]]);
                 expect(await saved()).toEqual([directory]);
                 descriptor = refused;
-                expect(await roots()).toEqual([[directory, undefined], [null, 'plugin_activation_failed']]);
+                expect(await roots()).toEqual([[directory, undefined], [null, error]]);
                 // The folder was already known: a removal on its own is saved too.
                 descriptor = found;
                 expect(await roots()).toEqual([[directory, undefined]]);

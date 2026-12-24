@@ -797,9 +797,9 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }, life.controller.signal);
                 if (!isActive(life)) await subscription.dispose();
                 else life.subscription = subscription;
-            } catch {
+            } catch (cause) {
                 // Pending custody must still replay when its original vendor input is gone.
-                if (isActive(life)) await error(life, 'source_unavailable');
+                if (isActive(life)) await error(life, 'source_unavailable', cause instanceof Error ? ('code' in cause ? String(cause.code) : cause.name) : undefined);
             }
         })();
         await life.setup;
@@ -920,8 +920,8 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 const changedConsented = sources.filter(source => source.consented
                     && (updates.has(source.sourceId) || active.get(source.sourceId)?.subscription?.retirementSignal?.aborted))
                     .map(source => source.sourceId);
-                // A refused start names no folder. Once discovery stops reporting it, it is not a source with custody.
-                const settledRefusals = new Set(sources.filter(source => source.error === 'plugin_activation_failed' && source.root === null
+                // A failed look names no folder. Once discovery stops reporting it, it is not a source with custody.
+                const settledRefusals = new Set(sources.filter(source => source.error !== undefined && source.root === null
                     && !source.consented && !source.pendingCount && source.coverageSequence === undefined && !fileCounts.has(source.sourceId)).map(source => source.sourceId));
                 if (updates.size || settledRefusals.size) await commit(next => {
                     const kept = next.filter(source => !settledRefusals.has(source.sourceId));

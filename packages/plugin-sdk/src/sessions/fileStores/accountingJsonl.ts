@@ -91,7 +91,12 @@ export async function discoverAgentAccountingJsonlSource(roots: readonly string[
   }
   async function walk(path: string): Promise<void> {
     signal.throwIfAborted();
-    const directory = await opendir(path);
+    // Agents remove their own folders at any time: one gone since it was listed holds nothing, and is no failure.
+    const directory = await opendir(path).catch((error: unknown) => {
+      if (record(error) && error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!directory) return;
     directories.add(path);
     for await (const entry of directory) {
       signal.throwIfAborted();

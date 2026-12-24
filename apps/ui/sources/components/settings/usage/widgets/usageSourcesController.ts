@@ -337,10 +337,12 @@ function createUsageSourcesOwner(options: UsageSourcesControllerOptions) {
             discover: callerContext => runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target, callerContext),
             refresh: sourceId => {
                 const source = sourceId === undefined ? undefined : snapshot.sources.find(source => source.sourceId === sourceId);
-                // Retry restarts the Machine's consented capture; passive reads never grant consent.
-                return source?.consent === 'enabled' && (source.status === 'unavailable' || source.status === 'error')
+                // Retry restarts the Machine's consented capture; passive reads never grant consent. A failed folder
+                // nobody counts was only ever looked for, so Retry looks again: its saved record cannot change.
+                if (source && (source.status === 'unavailable' || source.status === 'error')) return source.consent === 'enabled'
                     ? runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId: source.sourceId, enabled: true })
-                    : runMounted(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
+                    : runMounted(USAGE_SOURCE_DISCOVER_ACTION_ID, target);
+                return runMounted(USAGE_SOURCE_GET_ACTION_ID, { ...target, ...(sourceId === undefined ? {} : { sourceId }) });
             },
             setConsent: (sourceId, enabled) => runMounted(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { ...target, sourceId, enabled }),
             notNow: sourceId => runMounted(USAGE_SOURCE_DISMISS_ACTION_ID, { ...target, sourceId }),

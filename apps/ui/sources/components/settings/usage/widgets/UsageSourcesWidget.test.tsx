@@ -25,6 +25,7 @@ import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
 import { UsageBodySettledReportContext } from './usageBodyHeightMemory';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { act } from 'react-test-renderer';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -405,6 +406,24 @@ describe('Usage Sources body', () => {
     boundary.failDiscovery(false);
     const retried = await invoke();
     expect(retried, JSON.stringify({ retried, machineReads: boundary.calls })).toMatchObject({ ok: true, result: { value: { status: 'refreshed' } } });
+    expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
+    await screen.unmount();
+  });
+  it('says why a folder could not be read, and lets Retry read it again and say what came out', async () => {
+    const unread = { ...found, sourceId: 'claude-unread', root: { kind: 'default', path: null }, status: 'error', errorCode: 'agent_error' } satisfies UsageSourceV1;
+    const boundary = machineBoundary(found, [unread, found]);
+    const screen = await mount(boundary.executor);
+    const row = 'sources.machine.mac.source.claude-unread';
+    const line = () => screen.findAllByType(SurfaceFreshnessLine).find(node => node.props.testID === `${row}.failed`);
+    await vi.waitFor(() => expect(line()?.props.reason).toBe(t('usage.board.sources.readerFailed')));
+    const reads = boundary.calls.length;
+    await act(async () => { await line()!.props.action.onPress(); });
+    // A folder nobody counts yet is only read by looking for it again; its saved record answers nothing new.
+    expect(boundary.calls.slice(reads)).toEqual(['usage.sources.discover']);
+    expect(line()?.props).toMatchObject({ busy: false, reason: expect.stringContaining('triedAgain') });
+    boundary.setDiscovery([found]);
+    await act(async () => { await line()!.props.action.onPress(); });
+    expect(line()).toBeUndefined();
     expect(screen.findByTestId('sources.machine.mac.source.claude-default')).toBeTruthy();
     await screen.unmount();
   });

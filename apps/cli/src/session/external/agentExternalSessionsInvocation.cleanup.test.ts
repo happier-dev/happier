@@ -53,10 +53,10 @@ it.each([false, true])('reports cleanup failure without replacing the operation 
         expect(result).toEqual(fail
             ? { status: 'rejected', reason: 'operation_range_error' }
             : { status: 'fulfilled', value: 'history' });
-        expect(log.mock.calls).toEqual([[
-            expect.stringContaining('cleanup'),
-            { failedCount: 2 },
-        ]]);
+        expect(log.mock.calls).toEqual([
+            [expect.stringContaining('cleanup'), { failedCount: 2 }],
+            ...(fail ? [[expect.stringContaining('rejected'), { fault: 'RangeError' }]] : []),
+        ]);
         expect(JSON.stringify(log.mock.calls)).not.toContain('Private');
     } finally {
         log.mockRestore();

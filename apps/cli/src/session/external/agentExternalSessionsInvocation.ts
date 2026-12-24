@@ -1158,15 +1158,19 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
         })
         .then(
             (value) => ({ status: 'fulfilled' as const, value }),
-            (error: unknown) => isRetryableIsolationNotReady(error)
+            (error: unknown) => {
                 // Machine isolation that has not read its policy yet is the
                 // isolation owner's typed retryable refusal, not a leaf fault.
-                ? { status: 'rejected' as const, reason: error.code, retryable: true as const }
-                : ({ status: 'rejected' as const,
+                if (isRetryableIsolationNotReady(error)) return { status: 'rejected' as const, reason: error.code, retryable: true as const };
+                // Callers get the class of the fault; its system code stays in this log, never its words or paths.
+                if (terminal === null) logger.warnLocalFile('[ExternalSessions] operation rejected', {
+                    fault: !(error instanceof Error) ? typeof error : 'code' in error ? String(error.code) : error.name });
+                return { status: 'rejected' as const,
                     reason: error instanceof TypeError ? 'operation_type_error'
                         : error instanceof RangeError ? 'operation_range_error'
                             : error instanceof SyntaxError ? 'operation_syntax_error'
-                                : isFilePermissionError(error) ? 'operation_file_permission_denied' : 'operation_rejected' }),
+                                : isFilePermissionError(error) ? 'operation_file_permission_denied' : 'operation_rejected' };
+            },
         );
     try {
         const outcome = await Promise.race([

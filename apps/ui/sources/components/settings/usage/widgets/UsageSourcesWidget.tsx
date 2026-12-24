@@ -345,6 +345,8 @@ function usageSourceFailureLabel(errorCode: string | undefined, fallback: 'faile
     case 'source_invalid': return t('usage.board.sources.invalidSource');
     case 'source_unreachable':
     case 'source_unavailable': return t('usage.board.sources.folderUnavailable');
+    case 'agent_error': return t('usage.board.sources.readerFailed');
+    case 'timeout': return t('usage.board.sources.readTimedOut');
     case 'format_unsupported': return t('usage.board.sources.formatUnsupported');
     case 'native_ingest_unavailable': return t('usage.board.sources.importHomeUnavailable');
     case 'cancelled': return t('usage.board.sources.importCancelled');
@@ -845,9 +847,18 @@ function TrackedSourceRow(props: SourceRowProps & Readonly<{ status: UsageSource
   ];
   // In its Agent's group a shared status is the group's to say; the records this root has not counted stay its own.
   const statusText = usageSourceStatusText(props.grouped?.statusSaid ? null : status.label, status.notCounted);
+  // Retry says that it runs and, when the same failure comes back, when it last tried.
+  const [retry, setRetry] = React.useState<Readonly<{ running: boolean; triedAtMs: number | null }>>({ running: false, triedAtMs: null });
+  const retryRead = async () => {
+    setRetry(current => ({ ...current, running: true }));
+    const answered = (await controller.refresh(source.sourceId)).ok;
+    setRetry(current => ({ running: false, triedAtMs: answered ? Date.now() : current.triedAtMs }));
+  };
   const stateLine = status.kind === 'failed' ? (
-    <SurfaceFreshnessLine testID={`${props.testID}.failed`} tone="warning" asOf={source.asOfMs} reason={statusText}
-      action={{ label: t('common.retry'), onPress: () => controller.refresh(source.sourceId) }} />
+    <SurfaceFreshnessLine testID={`${props.testID}.failed`} tone="warning" asOf={source.asOfMs} busy={retry.running}
+      reason={[statusText, retry.triedAtMs === null ? null : t('usage.board.sources.triedAgain', { time: formatUsageObservedAt(retry.triedAtMs) })]
+        .filter(Boolean).join(' · ')}
+      action={{ label: t('common.retry'), busy: retry.running, onPress: retryRead }} />
   ) : (
     <View style={[styles.stateLine, props.wide && styles.stateColumn]}>
       {status.kind === 'reading' ? <ActivitySpinner size={ICON_SIZE.xs} color={theme.colors.text.link} /> : null}

@@ -1,9 +1,10 @@
+import { rmSync } from 'node:fs';
 import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { readAgentAccountingJsonlSource } from './accountingJsonl.js';
+import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from './accountingJsonl.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
@@ -53,6 +54,19 @@ async function setup(failProjection?: () => boolean) {
   };
   return { root, file, read };
 }
+
+it('lists the source when one of its folders is removed while it is being listed', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-accounting-inventory-')); roots.push(root);
+  const projects = ['one', 'two'].map(name => join(root, name));
+  for (const project of projects) { await mkdir(project); await writeFile(join(project, 'native.jsonl'), line('first', 10)); }
+  const inventory = await discoverAgentAccountingJsonlSource([root], new AbortController().signal, path => {
+    // The other folder is already in the listing when its owner removes it.
+    for (const project of projects) if (!path.startsWith(project)) rmSync(project, { recursive: true, force: true });
+    return path;
+  });
+  expect(inventory).toMatchObject({ available: true, files: [expect.stringMatching(/native\.jsonl$/)] });
+  expect(inventory.topologyDirectories).toHaveLength(2);
+});
 
 it('rereads the whole source once when its projection changes, without reporting a gap', async () => {
   const { root, file, read } = await setup();
