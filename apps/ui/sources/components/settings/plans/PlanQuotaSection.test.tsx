@@ -5,6 +5,8 @@ import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountP
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 
+import { buildPlanQuotaGroups } from '@/components/plans/planQuotaRows';
+import { t } from '@/text';
 import { PlanQuotaSection } from './PlanQuotaSection';
 
 type Meter = NonNullable<AccountPlanResponseV1['quota']>['meters'][number];
@@ -42,6 +44,15 @@ const text = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => {
 
 describe('PlanQuotaSection', () => {
   afterEach(async () => { await standardCleanup(); });
+
+  it('says that a running cloud computer holds hours, only while one runs', () => {
+    const data = pro({ period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z', meters: [], live: { connectedMachines: 1, concurrentAgents: 0,
+      workflowRuns: 0, activeVoiceSessions: 0, extraAlwaysOnServers: 0, sandboxAvailableMillicredits: 3_500 } });
+    const note = (cloudComputerRunning: boolean) => buildPlanQuotaGroups({ ...data, limits: { ...data.limits, cloudComputerHoursPerMonth: 5 } }, 'en', cloudComputerRunning)
+      .flatMap(group => group.rows).find(row => row.id === 'cloudComputerHours')?.note;
+    expect(note(true)).toBe(t('cloudComputers.heldWhileOn'));
+    expect(note(false)).toBeUndefined();
+  });
 
   it('reads an applied reset against the plan limit, with its mark and the plan-limit tick', async () => {
     const screen = await renderScreen(<PlanQuotaSection data={pro({

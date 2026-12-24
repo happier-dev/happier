@@ -314,16 +314,16 @@ export function buildQuotaMonthRows(
  * The cloud computer hours a person has left: what the plan still includes this month and what was credited on top, which
  * the Home reports as one number. `null` where the Home doesn't count them, or there are none.
  */
-function cloudComputerHoursRow(available: number | null | undefined, includedHours: number): PlanLimitRowModel | null {
+function cloudComputerHoursRow(available: number | null | undefined, includedHours: number, held: boolean): PlanLimitRowModel | null {
   if (available == null || (includedHours <= 0 && available <= 0)) return null;
   const left = formatCloudComputerHours(available);
   const row = { id: 'cloudComputerHours', label: t('cloudComputers.titlePlural'), sub: t('cloudComputers.preview'),
-    value: t('cloudComputers.hoursLeft', { hours: left }), tail: '' };
+    value: t('cloudComputers.hoursLeft', { hours: left }), tail: '', ...(held ? { note: t('cloudComputers.heldWhileOn') } : {}) };
   if (includedHours <= 0) return { ...row, fillPct: 0, state: 'ok' };
   const included = includedHours * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
   const used = Math.max(0, included - available);
   const state = resolvePlanLimitState(used, included, 'near');
-  return { ...row, fillPct: share(used, included), state, ...(used >= included ? { note: t('planSurface.quota.atLimit') } : {}) };
+  return { ...row, fillPct: share(used, included), state, ...(used >= included && !held ? { note: t('planSurface.quota.atLimit') } : {}) };
 }
 
 /** The Backup Vault's last measured size: an estimate, never a live balance. */
@@ -466,6 +466,8 @@ export function buildPlanQuotaNote(
 export function buildPlanQuotaGroups(
   data: AccountPlanResponseV1,
   locale = getPreferredLanguage(),
+  /** One of the person's cloud computers runs, so some of their hours are set aside. */
+  cloudComputerRunning = false,
 ): PlanQuotaGroupModel[] {
   const { limits, usage, quota } = data;
   const live = quota?.live;
@@ -606,7 +608,7 @@ export function buildPlanQuotaGroups(
       ),
     }));
   });
-  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0);
+  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0, cloudComputerRunning);
   if (cloudHours) month.push(cloudHours);
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {

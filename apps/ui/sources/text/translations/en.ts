@@ -10809,7 +10809,7 @@ const enSession = {
       intent_changed: "The requested operation is no longer current. Review the machine state before retrying.",
       managed_not_found: "The managed machine could not be found. Review the selected machine.",
       enrollment_retired: "The machine enrollment is no longer active. Review the machine setup.",
-      acquisition_disabled: "This Home can’t provide this cloud computer. Either it doesn’t offer any, or your Account is encrypted, which it can’t support yet.",
+      acquisition_disabled: "This Home doesn’t start cloud computers for you right now. Ask its admin, or use another machine.",
       preset_unavailable: "This preset is no longer available. Choose another one.",
       account_mode_mismatch: "This preset doesn’t match your account’s encryption. Save it again, then retry.",
       no_trusted_machine_online: "None of your own computers was online to approve this cloud computer. Open Happier on one, then try again.",

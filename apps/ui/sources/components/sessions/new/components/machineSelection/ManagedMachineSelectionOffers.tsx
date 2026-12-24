@@ -34,6 +34,7 @@ import { invalidateMachinePresets } from '@/sync/engine/machines/machinePresetsR
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { cloudComputerSizeFacts, type CloudComputerFunding } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import { useCloudComputerOffer } from '@/components/settings/machines/managed/useCloudComputerOffer';
+import { useRunningCloudComputers } from '@/components/settings/machines/managed/useRunningCloudComputers';
 import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
 import { MACHINE_PICKER_METRICS } from './MachineSelectionRowColumns';
 import { buildCloudComputerOffers, buildCloudComputerReadRow, cloudComputerName } from './cloudComputerOffers';
@@ -228,6 +229,13 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     const { binding, homeId, presets, serverId } = input;
     const phone = useDeviceType() === 'phone';
     const { offer, loading: offerLoading, failed, retry } = useCloudComputerOffer(binding);
+    const running = useRunningCloudComputers(offer?.sources.length ? serverId : null, binding.accountId);
+    const router = useRouter();
+    const openRunning = useEventCallback((managedIds: readonly string[]) => {
+        input.onConfigure?.();
+        const query = `?serverId=${encodeURIComponent(serverId)}`;
+        router.push((managedIds.length === 1 ? `/settings/machines/managed/${encodeURIComponent(managedIds[0]!)}${query}` : '/settings/machines') as never);
+    });
     // One source needs no order; with several the entries wait for the Project's Team instead of moving under the pointer.
     const project = useWorkProjectTeam(input.project, binding.scope, (offer?.sources.length ?? 0) > 1);
     const loading = offerLoading || project.loading;
@@ -266,14 +274,14 @@ function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
     const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
     const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer, compact: phone, presets: presets ?? [],
         homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,
-        projectTeamId: project.teamId, nowMs: Date.now(),
+        projectTeamId: project.teamId, running, onStopRunning: openRunning, nowMs: Date.now(),
         partsFor: size => ({
             mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
             columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
                 : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
         }),
         onChoose: (funding, preset) => fireAndForget(choose(funding, preset), { tag: 'ManagedMachineSelectionOffers.cloudComputer' }),
-    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choose]);
+    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choose, running, openRunning]);
     return { offers, loading };
 }
 

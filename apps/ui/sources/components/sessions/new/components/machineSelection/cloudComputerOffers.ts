@@ -1,6 +1,6 @@
 import type { HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
-import { cloudComputerHoursUsedUp, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { cloudComputerHoursUsedUp, formatCloudComputerHours, formatCloudComputerHoursReset, type CloudComputerFunding, type CloudComputerSource, type RunningCloudComputer } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
 import { isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { t } from '@/text';
@@ -40,6 +40,9 @@ export function buildCloudComputerOffers(params: Readonly<{
     compact?: boolean;
     presets: readonly ManagedMachinePresetListEntryV1[];
     projectTeamId: string | null;
+    /** The person's computers that run now: each has set hours of its source aside until it stops. */
+    running?: readonly RunningCloudComputer[];
+    onStopRunning?: (managedIds: readonly string[]) => void;
     nowMs: number;
     partsFor?: (size: HomeComputeSizeV1) => Pick<ManagedMachineSelectionOffer, 'mark' | 'columns'>;
     onChoose: (funding: CloudComputerFunding, preset: OpenedManagedMachinePresetV1 | null) => void;
@@ -52,24 +55,30 @@ export function buildCloudComputerOffers(params: Readonly<{
     if (offer.encrypted) return [{ ...base, columns: undefined, id: `managed-machine:${homeId}:cloud`, title: t('cloudComputers.title'),
         disabled: true, unavailableText: t('cloudComputers.encrypted', { home: homeName }) }];
     const only = offer.sources.length === 1;
+    const runningOn = (source: CloudComputerSource) => (params.running ?? []).filter(computer => computer.teamId === source.team?.id);
     // Said once for the group, and only where a number of hours stands.
     const note = [t(only ? 'cloudComputers.operatorNote' : 'cloudComputers.operatorNoteMany', { home: homeName }),
-        ...(offer.sources.some(source => source.availableMillicredits !== null) ? [t('cloudComputers.hoursNote')] : [])].join(' ');
+        ...(offer.sources.some(source => source.availableMillicredits !== null) ? [t('cloudComputers.hoursNote')] : []),
+        ...(offer.sources.some(source => source.availableMillicredits !== null && !cloudComputerHoursUsedUp(source) && runningOn(source).length > 0) ? [t('cloudComputers.heldWhileOn')] : [])].join(' ');
     const ofProject = (source: CloudComputerSource) => source.team !== undefined && source.team.id === params.projectTeamId;
-    return [...offer.sources.filter(ofProject), ...offer.sources.filter(source => !ofProject(source))].map(source => {
+    return [...offer.sources.filter(ofProject), ...offer.sources.filter(source => !ofProject(source))].flatMap((source): readonly ManagedMachineSelectionOffer[] => {
         const funding: CloudComputerFunding = { kind: 'home', size, ...(source.team ? { teamId: source.team.id } : {}) };
         const preset = findCloudComputerPreset(params.presets, params.accountId, funding);
         const whose = only || source.team ? null : t('cloudComputers.yourHours');
         const left = source.availableMillicredits === null ? null
             : t(params.compact ? 'cloudComputers.hoursLeftShort' : 'cloudComputers.hoursLeft', { hours: formatCloudComputerHours(source.availableMillicredits) });
-        return { ...base, title: cloudComputerName(source, only),
+        const usedUp = cloudComputerHoursUsedUp(source);
+        const stoppable = usedUp ? runningOn(source).map(computer => computer.managedId) : [];
+        return [{ ...base, title: cloudComputerName(source, only),
             id: preset ? managedMachineSelectionOptionId({ kind: 'preset', homeId, id: preset.id, revision: preset.revision })
                 : `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}`,
             ...(preset ? { presetId: preset.id } : {}),
             subtitle: [whose, left].filter(Boolean).join(' · ') || undefined,
             sectionNote: note,
-            ...(cloudComputerHoursUsedUp(source)
+            ...(usedUp
                 ? { disabled: true, unavailableText: [whose, t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(params.nowMs) })].filter(Boolean).join(' · ') }
-                : { onSelect: () => params.onChoose(funding, preset) }) };
+                : { onSelect: () => params.onChoose(funding, preset) }) },
+        ...(stoppable.length > 0 ? [{ homeId, kind: 'cloud' as const, provisionerKind: 'cloud' as const, id: `managed-machine:${homeId}:cloud:${source.team?.id ?? 'own'}:stop`,
+            title: t('cloudComputers.stopRunning'), subtitle: t('cloudComputers.stopRunningHint'), onSelect: () => params.onStopRunning?.(stoppable) }] : [])];
     });
 }

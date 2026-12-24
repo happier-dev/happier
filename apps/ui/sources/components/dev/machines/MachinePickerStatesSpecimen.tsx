@@ -195,6 +195,7 @@ export function MachinePickerStatesSpecimen(
             ...buildCloudComputerOffers({
               compact: phone, homeId: serverId, homeName: SERVER_NAME, accountId: 'account', presets: [], nowMs: NOW,
               offer: CLOUD_SOURCES[props.scene] ?? null, projectTeamId: props.scene === 'cloud-4' ? 'northwind' : null,
+              running: props.scene === 'cloud-1' || props.scene === 'cloud-none' ? [{ managedId: 'running' }] : [],
               partsFor: (size) => ({
                 mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
                 columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />

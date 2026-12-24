@@ -51,6 +51,19 @@ describe('cloud computer offers', () => {
         expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small' }, null);
     });
 
+    it('says that a running computer holds hours, and leads to it where none are left', () => {
+        const onStopRunning = vi.fn();
+        const running = [{ managedId: 'mine' }, { managedId: 'acme-1', teamId: 'acme' }];
+        expect(build([own])[0]?.sectionNote).not.toContain(t('cloudComputers.heldWhileOn'));
+        const offers = build([own, acme], { running, onStopRunning });
+        expect(offers[0]?.sectionNote).toContain(t('cloudComputers.heldWhileOn'));
+        // Only the source without hours needs the way out, and only its own computers give hours back to it.
+        expect(offers.map(offer => offer.title)).toEqual([t('cloudComputers.title'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.stopRunning')]);
+        offers[2]?.onSelect?.();
+        expect(onStopRunning).toHaveBeenCalledExactlyOnceWith(['acme-1']);
+        expect(build([own, acme], { running: running.slice(0, 1), onStopRunning })).toHaveLength(2);
+    });
+
     it('uses the preset already made for exactly this source, whatever it is called', () => {
         const onChoose = vi.fn();
         const mine = preset('mine', { kind: 'home', size: 'small' });

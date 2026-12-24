@@ -8520,7 +8520,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               intent_changed: "請求的操作已不再是最新狀態。請在重試前檢查機器狀態。",
               managed_not_found: "找不到受管機器。請檢查所選機器。",
               enrollment_retired: "機器註冊已不再有效。請檢查機器設定。",
-              acquisition_disabled: "此 Home 無法提供這台雲端電腦。可能是它不提供雲端電腦，也可能是你的帳戶已加密，目前還不支援。",
+              acquisition_disabled: "此 Home 目前不為你啟動雲端電腦。請聯絡管理員，或使用其他機器。",
               preset_unavailable: "此預設已無法使用。請選擇其他預設。",
               account_mode_mismatch: "此預設與你帳戶的加密方式不符。請重新儲存後再試一次。",
               no_trusted_machine_online: "你的機器當時都不在線上，無法核准此雲端機器。請在其中一台上開啟 Happier，然後再試一次。",

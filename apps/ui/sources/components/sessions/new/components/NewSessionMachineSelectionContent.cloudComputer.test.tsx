@@ -117,3 +117,22 @@ it('holds the place of the first read, offers Retry when it fails, and shows the
     await waitForHomeGovernance(() => expect(again.getTextContent()).toContain(t('cloudComputers.hoursLeft', { hours: '12' })));
     await again.unmount();
 });
+
+it('leads from no hours to the computer that holds them', async () => {
+    const serverId = await harness.addHome({ name: 'Works', serverUrl: 'https://works.example', serverIdentityId: 'srv_works', accountId: 'maker', currentAccount: true });
+    const { answerHomeProvidedComputer } = await import('@/dev/testkit/fixtures/homeProvidedComputerFixture');
+    harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+    harness.answer(serverId, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small'], sources: [{ includedMillicredits: 5_000, availableMillicredits: 0 }] } });
+    harness.answer(serverId, 'POST /v1/machines/managed/actions/list', { body: { machines: [answerHomeProvidedComputer({ id: 'on', homeId: 'srv_works', custodianAccountId: 'maker', enrollmentAccountId: 'maker' })] } });
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applyMachines([], true, { sourceServerId: serverId, sourceAccountId: 'maker' });
+    storage.getState().markMachineListSettled(serverId);
+    const { ModalProvider } = await import('@/modal');
+    const { t } = await import('@/text');
+    const screen = await renderScreen(<ModalProvider><NewSessionMachineSelectionContent groups={[]} selectedMachine={null}
+        selectedServerId={serverId} recentMachines={[]} favoriteMachines={[]} onSelectMachine={vi.fn()}
+        onSelectScopedMachine={vi.fn()} onSelectManagedMachine={vi.fn()} testIdPrefix="pick" showSearch={false} /></ModalProvider>);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('pick-managed-machine:srv_works:cloud:own:stop')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('cloudComputers.stopRunning'));
+    await screen.unmount();
+});

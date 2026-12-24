@@ -14,6 +14,7 @@ import {
 } from '@/components/plans/planQuotaRows';
 import { PlanResetsRow, type PlanReset } from '@/components/plans/PlanResetsRow';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { useCloudComputerHoldsHours } from '@/components/settings/machines/managed/useRunningCloudComputers';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -23,8 +24,10 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { redeemPlanReset, type PlanResetRedeemOutcome } from '@/sync/ops/plans/planResetRedeem';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+const OWN_HOURS = Object.freeze({});
 const NO_RESETS: readonly PlanReset[] = Object.freeze([]);
 
 /** Uses one reset on the active Home's Account. */
@@ -47,7 +50,9 @@ export function PlanQuotaSection(
 ) {
   const router = useRouter();
   const { data } = props;
-  const groups = React.useMemo(() => buildPlanQuotaGroups(data), [data]);
+  const scope = useActiveServerAccountScope();
+  const cloudComputerRunning = useCloudComputerHoldsHours(scope?.serverId ?? null, scope?.accountId, data.quota?.live?.sandboxAvailableMillicredits == null ? null : OWN_HOURS);
+  const groups = React.useMemo(() => buildPlanQuotaGroups(data, undefined, cloudComputerRunning), [data, cloudComputerRunning]);
   const upcomingChange = data.upcomingChange;
   const note = React.useMemo(
     () => buildPlanQuotaNote(upcomingChange),

@@ -12,6 +12,9 @@ import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/dat
 export type CloudComputerSource = CloudComputerOfferV1['sources'][number];
 export type CloudComputerFunding = Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>;
 
+/** A cloud computer that runs, and the Team whose hours it holds; without one, the person's own. */
+export type RunningCloudComputer = Readonly<{ managedId: string; teamId?: string }>;
+
 /** Hours as the plan counts them. Rounded down, so nobody is told of an hour they don't have. */
 export function formatCloudComputerHours(millicredits: number): string {
     return formatWithCachedNumberFormatter(Math.floor(millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10, getPreferredLanguage(),
@@ -48,8 +51,11 @@ export function readCloudComputerAsleepHours(funding: ManagedMachineIncludedHour
     return source === null ? 'gone' : cloudComputerHoursUsedUp(source) ? 'usedUp' : null;
 }
 
-/** The receipt's facts for a computer that hours pay for: whose they are, and what is left of them this month. */
-export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV1, read: Readonly<{ offer: CloudComputerOfferV1 | null; loading: boolean }>): readonly ManagedReceiptFact[] {
+/**
+ * The receipt's facts for a computer that hours pay for: whose they are, and what is left of them this month. `held`: a
+ * computer that runs has set hours of this source aside, so the number is lower than what was used.
+ */
+export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV1, read: Readonly<{ offer: CloudComputerOfferV1 | null; loading: boolean }>, held: boolean): readonly ManagedReceiptFact[] {
     const paidBy = { id: 'paid-by', label: t('managedMachines.receipt.paidBy') };
     if (!funding.kind) return [{ ...paidBy, value: t('managedMachines.receipt.paidByIncludedHours') }];
     const source = read.offer ? findCloudComputerSource(read.offer, funding) : null;
@@ -64,7 +70,7 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
         value: t('cloudComputers.hoursLeftOf', { left: formatCloudComputerHours(source.availableMillicredits!), total: formatCloudComputerHours(source.includedMillicredits!) }),
         note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
             : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, getPreferredLanguage(), { maximumFractionDigits: 2 }) })]),
-            t('cloudComputers.preview')].join(' · ') }] : [])];
+            t('cloudComputers.preview')].join(' · ') + (held ? `\n${t('cloudComputers.heldWhileOn')}` : '') }] : [])];
 }
 
 /** Whose hours pay, in the words of the computer's receipt. */

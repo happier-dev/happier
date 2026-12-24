@@ -85,7 +85,7 @@ function CloudComputerPresetPage() {
     receipt: { caption: t('managedMachines.receipt.eachOne', { revision: 1 }), name: t('cloudComputers.forTeam', { team: 'Fathom' }),
       mark: mark(MANAGED_PROVISIONER_MARK_SIZE.receipt), spec: managedSizeDimensions(cloudComputerSizeFacts('small')).join(' · '), cost: null,
       facts: describeCloudComputerHours(CLOUD_FUNDING, { loading: false, offer: { sizes: ['small'],
-        sources: [{ team: { id: 'fathom', name: 'Fathom' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] } }) },
+        sources: [{ team: { id: 'fathom', name: 'Fathom' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] } }, true) },
     archiveHelp: t('machinePresets.archiveHelp'),
   }} />;
 }

@@ -48,6 +48,7 @@ import { describeControllerPresence, managedFromField } from './managedFromField
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
+import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
@@ -265,6 +266,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     // A cloud computer of the Home: the App made this preset for one source of hours, and there is nothing in it to choose.
     const cloudFunding = visiblePreset?.funding?.kind === 'home' ? visiblePreset.funding : null;
     const cloudComputerOffer = useCloudComputerOffer(catalog.binding, { enabled: cloudFunding !== null && visiblePreset?.archivedAt === undefined });
+    const hoursHeld = useCloudComputerHoldsHours(props.serverId, catalog.binding?.accountId, visiblePreset?.archivedAt === undefined ? cloudFunding : null);
     const rowMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const navigate = (href: string) => {
@@ -462,7 +464,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         receipt: { caption: cloudFunding ? t('managedMachines.receipt.eachOne', { revision: visiblePreset.revision }) : t('machinePresets.setup.title'), name: visiblePreset.name,
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
             spec: cloudFunding ? managedSizeDimensions(cloudComputerSizeFacts(cloudFunding.size)).join(' · ') : '',
-            facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
+            facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer, hoursHeld) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
             ...(canManage && !cloudFunding && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
                 onPress: () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`),

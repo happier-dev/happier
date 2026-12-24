@@ -9824,7 +9824,7 @@ export const zhHans: TranslationStructure = {
         intent_changed: "请求的操作已不再是最新状态。请在重试前检查机器状态。",
         managed_not_found: "找不到受管机器。请检查所选机器。",
         enrollment_retired: "机器注册已不再有效。请检查机器设置。",
-        acquisition_disabled: "此 Home 无法提供这台云电脑。可能是它不提供云电脑，也可能是你的账户已加密，目前还不支持。",
+        acquisition_disabled: "此 Home 目前不为你启动云电脑。请联系管理员，或使用其他机器。",
         preset_unavailable: "此预设已不可用。请选择其他预设。",
         account_mode_mismatch: "此预设与你账户的加密方式不匹配。请重新保存后重试。",
         no_trusted_machine_online: "你的机器当时都不在线，无法批准此云机器。请在其中一台上打开 Happier，然后重试。",

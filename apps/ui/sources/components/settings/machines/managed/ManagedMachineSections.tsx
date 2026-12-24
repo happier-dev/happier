@@ -87,6 +87,7 @@ import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
 import { cloudComputerSizeFacts, describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
+import { useCloudComputerHoldsHours } from './useRunningCloudComputers';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { useManagedEnrolledMachine, type ManagedEnrolledMachine } from './useManagedEnrolledMachine';
 export { useManagedEnrolledMachine, type ManagedEnrolledMachine };
@@ -599,6 +600,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const includedHours = readManagedMachineIncludedHours(machine);
     const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
         readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
+    const hoursHeld = useCloudComputerHoldsHours(props.serverId, props.binding?.accountId, includedHours?.kind === 'home' && machine.archivedAt === undefined ? includedHours : null);
     const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
     const canMove = canMutate && movable;
     const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
@@ -811,7 +813,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
         // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
         ...(resourceConfirmedAbsent ? { absent: true } : {}),
-        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer) } : {}),
+        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer, hoursHeld) } : {}),
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
         // An Account-created machine has no controller: no Managed from row (58d U4/U7).
