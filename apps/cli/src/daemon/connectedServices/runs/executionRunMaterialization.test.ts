@@ -915,8 +915,16 @@ describe('createExecutionRunConnectedServicesBridge', () => {
     it('reports unreadable retained Run state as unavailable before materializing credentials', async () => {
         const directory = await mkdtemp(join(tmpdir(), 'happier-run-state-unavailable-'));
         const originalKey = Object.getOwnPropertyDescriptor(configuration, 'deviceLocalSecretKeyFile')!;
-        Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: directory });
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: directory });
+        Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: join(directory, 'key.json') });
         try {
+            await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId: 'session-a', depth: 0,
+                intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Review',
+                permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+                status: 'running', startedAtMs: 1 });
+            // The saved state is still there, but the key that opens it can no longer be read.
+            Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', { ...originalKey, value: directory });
             const { bridge, registerRunTargets } = createBridge({
                 captureRunnerIdentity: createExecutionRunConnectedServicesRunnerIdentityCapture({
                     machineId: 'machine-test', trackedSessionsByKey: new Map(), getApiMachineForSessions: () => null,
@@ -943,6 +951,7 @@ describe('createExecutionRunConnectedServicesBridge', () => {
             } finally { await app.close(); }
         } finally {
             Object.defineProperty(configuration, 'deviceLocalSecretKeyFile', originalKey);
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
             await rm(directory, { recursive: true, force: true });
         }
     });
