@@ -506,7 +506,6 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
      * retains its own route policy. Never serialized.
      */
     machineAdmission: z.optional(z.enum(['requester_own_work', 'requester_use', 'requester_manage', 'custodian_only'])),
-    selectedProviderConnectionInputKey: z.optional(z.enum(['connectionId', 'sourceConnectionId'])),
   })),
   /** Explicit host-stamped caller authority for a Plugin Action. */
   pluginCallerPolicy: z.optional(ActionPluginCallerPolicySchema),

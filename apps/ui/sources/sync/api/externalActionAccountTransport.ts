@@ -67,7 +67,8 @@ import { deriveAccountScopedArtifactIdV1 } from '@happier-dev/protocol/artifacts
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
@@ -903,13 +904,10 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const retainedRoot = params.workflowPlacement?.retainedRoot;
     const savedProviderDescribe = savedProviderDescribeTargetV1({ actionId: binding.actionId, target: binding.target, input });
     const readLocalProviderDescribe = savedProviderDescribe && !params.invocation?.requesterPolicy;
-    const operand = selectedProviderConnectionInputKeyV1(binding.actionId);
-    const projection = operand && foreignGuest
-        ? readRecord(input) : null;
-    const selectedId = operand && projection?.[operand];
-    const sourceConnectionId = typeof selectedId === 'string' ? selectedId : undefined;
-    // An unsaved draft brings its own values and names no saved connection.
-    if (projection && !sourceConnectionId && projection.kind !== 'draft' && projection.connectedAccountTarget === undefined && projection.connectedServices === undefined) {
+    const sourceConnectionId = foreignGuest ? requesterProviderConnectionReaderV1(binding.actionId)?.(input) : undefined;
+    // Without a source the computer would list its owner's models. Other Actions need no connection for what stays with the owner.
+    if (foreignGuest && !sourceConnectionId && binding.actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1
+        && readRecord(input).connectedAccountTarget === undefined && readRecord(input).connectedServices === undefined) {
         return failure('provider_authorization_changed');
     }
     if (sourceConnectionId && !receivingMachineId) return failure('provider_catalog_unavailable');

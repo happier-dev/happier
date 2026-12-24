@@ -25,6 +25,7 @@ import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/exe
 import { createPlatformFailureEnrollmentForHost } from '@/deployments/platformFailureEnrollment';
 import { AccountSelfProfileV1Schema } from '@happier-dev/protocol/account/profile';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
+import { sealSavedSecretResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PROFILE_ROWS_ROUTE_V1, ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, sealProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -881,6 +882,107 @@ it.each([
   expect(JSON.stringify(policy)).not.toContain('pc_other');
 });
 
+const savedModel = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_saved', modelId: 'model-a' };
+const batchJob = { status: 'success', batch: { id: 'batch-1', state: 'in_progress', model: 'model-a', endpoint: '/v1/responses',
+  requestCounts: { total: 1, completed: 0, failed: 0 } } };
+const requesterProviderActions = [
+  { name: 'usage refresh', actionId: 'providers.usage.refresh', input: {}, result: { status: 'success', sources: [] } },
+  { name: 'binding status', actionId: 'providers.binding.status', input: { agentTargetKey: savedModel.agentTargetKey,
+    selection: { v: 1, updatedAt: 1, ref: savedModel }, launchBinding: { v: 1, connectionId: 'pc_saved',
+      contributionKey: null, connectionRevision: 1, protocol: 'openai-responses', materialization: 'spawnEnv', compatibilityFingerprint: 'compatible',
+      bindingSecurityFingerprint: 'binding', displaySnapshot: { providerName: 'DeepSeek',
+        connectionName: 'Requester connection', connectionRole: 'named', connectionDisplayNameMode: 'custom' } } }, result: { status: 'current' } },
+  { name: 'Batch submit', actionId: 'providers.batch.submit', result: batchJob,
+    input: { batch: { operation: 'submit', endpoint: '/v1/responses', model: 'model-a', requests: [{ customId: 'one', body: { input: 'hi' } }] } } },
+  { name: 'Batch status', actionId: 'providers.batch.status', input: { batch: { operation: 'status', batchId: 'batch-1' } }, result: batchJob },
+  { name: 'Batch results', actionId: 'providers.batch.results', input: { batch: { operation: 'results', batchId: 'batch-1' } },
+    result: { status: 'success', results: { rows: [], nextCursor: null } } },
+  { name: 'Batch cancel', actionId: 'providers.batch.cancel', input: { batch: { operation: 'cancel', batchId: 'batch-1' } }, result: batchJob },
+  { name: 'enabling', actionId: 'providers.connections.enabled.set',
+    result: { status: 'error', error: { v: 1, code: 'provider_endpoint_unavailable', connectionId: 'pc_saved', machineId: 'alice-machine' } },
+    input: { action: 'setEnabled', scope: 'machine', enabled: true } },
+  { name: 'model list', actionId: 'providers.models.list', input: {},
+    result: { status: 'success', connectionId: 'pc_saved', catalogObserved: false, models: [] } },
+  { name: 'model load', actionId: 'providers.models.load', input: { action: 'load', modelId: 'model-a' }, result: { status: 'loaded', source: 'requested' } },
+  { name: 'Probe', actionId: 'providers.probe', input: {}, result: { status: 'not_supported' } },
+] as const;
+
+it.each(requesterProviderActions.flatMap(action => (['before enabling', 'enabled', 'enabled with an unreadable key', 'plain Account'] as const)
+  .map(state => ({ ...action, state }))))('brings the guest’s own connection for $name on another person’s computer: $state', async ({ actionId, input: operand, result, state }) => {
+  const keyValue = 'guest-only-provider-key';
+  const mode = state === 'plain Account' ? 'plain' as const : 'e2ee' as const;
+  const { default: nacl } = await import('tweetnacl');
+  const { computeAccountEncryptionMigrateKeyFingerprintV1 } = await import('@happier-dev/protocol/account/encryptionKeyFingerprintV1');
+  const secret = new Uint8Array(32).fill(23);
+  const recipientContentPublicKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey;
+  const randomBytes = (size: number) => crypto.getRandomValues(new Uint8Array(size));
+  const connection = { v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+    role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 };
+  const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+    connections: [connection, { ...connection, id: 'pc_other', displayName: 'Unrelated connection' }],
+    // "All my computers" is not consent for another person's computer.
+    accountGrants: [{ v: 1, connectionId: 'pc_saved', connectionSecurityFingerprint: 'connection', confirmedAt: 1 }],
+    machineGrants: state === 'before enabling' ? [] : [{ v: 1, connectionId: 'pc_saved', machineId: 'alice-machine',
+      connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 }],
+    secretBindingsByConnectionId: { pc_saved: { account: { apiKey: formatSharedSavedSecretRefV1('guest-key') } },
+      pc_other: { account: { apiKey: formatSharedSavedSecretRefV1('unrelated-key') } } },
+  });
+  const requesterSavedSecrets = { resources: state === 'enabled with an unreadable key' ? [] : ['guest-key', 'unrelated-key'].map(resourceId => {
+    const resourceDataKey = randomBytes(32);
+    return { resourceId, encryptionMode: 'e2ee' as const,
+      recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey, randomBytes }),
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
+        content: { v: 1, kind: 'apiKey', name: resourceId, value: resourceId === 'guest-key' ? keyValue : 'unrelated-value' } }),
+      entry: { ref: formatSharedSavedSecretRefV1(resourceId), name: resourceId, source: 'shared_resource' as const, relationship: 'owner' as const,
+        kind: 'apiKey' as const, ownerAccountId: 'bob', revision: 1, materialStatus: 'ready' as const,
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } };
+  }) };
+  const input = { machineId: 'alice-machine', ...(actionId === 'providers.binding.status' ? {} : { connectionId: 'pc_saved' }), ...operand };
+  const events: string[] = [];
+  const logs = [vi.spyOn(logger, 'warnLocalFile'), vi.spyOn(logger, 'debug'), vi.spyOn(logger, 'warn')];
+  const target = await home(mode, events, { originalOwnAction: actionId, switchedRequesterInput: input,
+    ...(mode === 'e2ee' ? { requesterAccountScopedWriteV2At: 1, requesterSavedSecrets,
+      switchedRequesterFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(recipientContentPublicKey),
+      requesterProviderCatalog: sealProviderConnectionsContentV1({ mode: 'e2ee', catalog,
+        material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(secret) },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }) }) } : { requesterProviderCatalog: 'absent' as const }),
+    ownExecution: { ok: true, result },
+    onProviderRequest: () => { events.push('provider-read'); },
+    onSavedSecretRequest: ids => { events.push(`key-read:${ids.join(',')}`); },
+  });
+  const dispatched = await dispatchOriginalAccountAction({ actionId, input, requestId: 'request-1',
+    target: { kind: 'machine', machineId: 'alice-machine' }, foreignTargetOnly: true,
+    credentials: { token: token(), credentialProvenance: 'stored_session', encryption: mode === 'e2ee' ? { type: 'legacy', secret } : null },
+    serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
+  const logged = JSON.stringify(logs.map(log => log.mock.calls));
+  logs.forEach(log => log.mockRestore());
+  expect(dispatched).toEqual({ ok: true, result });
+  const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
+  const opened = openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization, includeInvocation: true,
+    purpose: { kind: 'external_action' }, machineId: 'alice-machine', installationId: 'alice-installation',
+    installationPrivateKey: target.privateKey, serverIdentityId: homeIdentityId });
+  // What reaches the friend's computer opens neither the guest's Settings nor another key.
+  expect(Object.keys(opened?.credentials ?? {}).sort()).toEqual(mode === 'e2ee' ? ['accountXWingPublicKey', 'token'] : ['token']);
+  const selected = opened?.invocation?.selectedProviderConnection;
+  const reads = events.filter(event => event.startsWith('key-read') || event === 'provider-read' || event === 'home-authorized');
+  if (mode === 'plain') {
+    // A plain Account keeps no secret from its own sign-in: the computer reads the guest's rows with it.
+    expect(selected).toBeUndefined();
+    expect(reads.filter(event => event !== 'home-authorized')).toEqual([]);
+  } else {
+    expect(selected?.catalog.connections.map(({ id }) => id)).toEqual(['pc_saved']);
+    expect(selected?.catalog.accountGrants).toEqual([]);
+    expect(selected?.credentials).toEqual(state === 'before enabling' ? undefined : state === 'enabled'
+      ? [{ ref: formatSharedSavedSecretRefV1('guest-key'), value: keyValue }] : []);
+    expect(reads).toEqual(['home-authorized', 'provider-read', ...(state === 'before enabling' ? [] : ['key-read:guest-key'])]);
+  }
+  // Home relays a sealed packet: the key is in no readable part of it, no result and no log.
+  for (const readable of [JSON.stringify(delivered), JSON.stringify(dispatched), logged]) {
+    expect(readable).not.toContain(keyValue);
+    expect(readable).not.toContain('unrelated-value');
+  }
+});
+
 it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
   const machineId = 'alice-machine';
   const serverId = 'home';
@@ -1473,6 +1575,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   requesterAccountScopedWriteV2At?: number | null;
   switchedRequesterInput?: unknown;
   requesterProviderCatalog?: ReturnType<typeof sealProviderConnectionsContentV1> | 'absent';
+  /** The requester's own keys, as Home stores them. */
+  requesterSavedSecrets?: z.input<typeof SavedSecretResourceMaterialsResponseV1Schema>;
+  onSavedSecretRequest?(resourceIds: readonly string[]): void;
   restrictedProviderTarget?: boolean;
   onProviderRequest?(method: string | undefined, authenticatedRequester: boolean): void;
   requesterSettingsCiphertext?: string;
@@ -1562,6 +1667,12 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     }
     if (request.url === '/v1/features' || request.url === '/v1/features/authenticated') {
       return respond(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }));
+    }
+    if (options.requesterSavedSecrets && request.url?.startsWith('/v1/account/saved-secrets/resources/materials')) {
+      expect(request.headers.authorization).toBe(`Bearer ${token()}`);
+      const ids = new URL(request.url, 'http://fixture').searchParams.getAll('resourceIds');
+      options.onSavedSecretRequest?.(ids);
+      return respond({ resources: options.requesterSavedSecrets.resources.filter(({ resourceId }) => ids.includes(resourceId)) });
     }
     if (request.url === PROVIDER_CONNECTIONS_ROWS_ROUTE_V1 && options.requesterProviderCatalog) {
       const requester = request.headers.authorization === `Bearer ${token()}`;

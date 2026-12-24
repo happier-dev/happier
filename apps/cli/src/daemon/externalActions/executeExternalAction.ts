@@ -1,6 +1,6 @@
 import { isDelegatedPresetStartV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { matchesInstalledRestrictedSpawnScope } from '@/auth/restrictedMachineCredentialScope';
-import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isApiTokenSessionInputInvocationCoveredV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { openInstalledControllerCodec } from '@/daemon/externalActions/openInstalledControllerCodec';
@@ -1037,8 +1037,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   }
   const selectedProviderConnection = invocation?.selectedProviderConnection;
   if (selectedProviderConnection) {
-    const key = selectedProviderConnectionInputKeyV1(actionId.data);
-    if (!key || readRecord(decodedInput)[key] !== selectedProviderConnection.catalog.connections[0]?.id) {
+    const connectionId = requesterProviderConnectionReaderV1(actionId.data)?.(decodedInput);
+    if (!connectionId || connectionId !== selectedProviderConnection.catalog.connections[0]?.id) {
       return prepare({ v: 1, actionId: actionId.data, requestId: envelope.data.requestId,
         execution: { ok: false, errorCode: 'provider_authorization_changed',
           error: 'provider_authorization_changed', effectAttempted: false } });

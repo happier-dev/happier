@@ -3,7 +3,7 @@ import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCus
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
-import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
@@ -1211,7 +1211,7 @@ async function admitRequesterAccountActionContextForAccount(
     const selectedProviderConnection = input.invocation?.selectedProviderConnection;
     const foreignRequester = input.purpose?.kind === 'external_action'
       && invocationRoot.accountId !== invocationRoot.custodianAccountId;
-    if (selectedProviderConnection && (!foreignRequester || !selectedProviderConnectionInputKeyV1(invocationRoot.actionId)
+    if (selectedProviderConnection && (!foreignRequester || !requesterProviderConnectionReaderV1(invocationRoot.actionId)
       || invocationRoot.target.kind !== 'machine' || invocationRoot.target.machineId !== selectedProviderConnection.machineId)) {
       return refused('selected_provider_connection');
     }

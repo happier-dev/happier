@@ -527,6 +527,66 @@ describe('externalActionAccountTransport requester Provider read parallelism and
         expect(openedSelectedConnectionId).toBe('pc_saved');
     });
 
+    const savedModel = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_saved', modelId: 'model-a' };
+    const saved = { machineId: 'shared-own-provider', connectionId: 'pc_saved' };
+    it.each([
+        { name: 'usage refresh', actionId: 'providers.usage.refresh', input: saved, result: { status: 'success', sources: [] } },
+        { name: 'binding status', actionId: 'providers.binding.status', result: { status: 'current' },
+            input: { machineId: saved.machineId, agentTargetKey: savedModel.agentTargetKey, selection: { v: 1, updatedAt: 1, ref: savedModel },
+                launchBinding: { v: 1, connectionId: 'pc_saved', contributionKey: null, connectionRevision: 1, protocol: 'openai-responses',
+                    materialization: 'spawnEnv', compatibilityFingerprint: 'compatible', bindingSecurityFingerprint: 'binding',
+                    displaySnapshot: { providerName: 'DeepSeek', connectionName: 'Mine', connectionRole: 'named', connectionDisplayNameMode: 'custom' } } } },
+        ...(['status', 'results', 'cancel'] as const).map(operation => ({ name: `Batch ${operation}`, actionId: `providers.batch.${operation}` as const,
+            input: { ...saved, batch: { operation, batchId: 'batch-1' } },
+            result: operation === 'results' ? { status: 'success', results: { rows: [], nextCursor: null } }
+                : { status: 'success', batch: { id: 'batch-1', state: 'in_progress', model: 'model-a', endpoint: '/v1/responses',
+                    requestCounts: { total: 1, completed: 0, failed: 0 } } } })),
+        { name: 'Batch submit', actionId: 'providers.batch.submit', input: { ...saved, batch: { operation: 'submit', endpoint: '/v1/responses', model: 'model-a',
+            requests: [{ customId: 'one', body: { input: 'hi' } }] } }, result: { status: 'success', batch: { id: 'batch-1', state: 'validating',
+            model: 'model-a', endpoint: '/v1/responses', requestCounts: { total: 1, completed: 0, failed: 0 } } } },
+        // The computer reads which Provider this Session of the guest uses.
+        { name: 'binding status of a Session', actionId: 'providers.binding.status', result: { status: 'current' },
+            input: { machineId: saved.machineId, sessionId: 'own-session' } },
+        // A connected account's usage belongs to the computer's owner. That computer answers with its own reason.
+        { name: 'connected account usage', actionId: 'providers.usage.refresh', result: { status: 'not_supported' }, input: { machineId: saved.machineId,
+            connectedAccountSource: { target: { kind: 'account', account: { service: { pluginId: 'happier.service.openai', localId: 'openai' }, accountId: 'work' } },
+                providerContributionKey: 'happier.provider.openai/openai', endpointTemplateId: 'usage', usageSourceId: 'usage' } } },
+    ] as const)('sends $name to another person\'s computer with only the connection it names', async ({ actionId, input, result }) => {
+        const { machineId } = saved;
+        const installationId = 'own-provider-installation';
+        const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(44));
+        const path = `/v1/actions/${actionId}`;
+        homes.answer(serverId, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, { body: sealCatalogRow('Mine', 1) });
+        homes.answer(serverId, '/v2/account/settings', { body: sealSettingsBody(9) });
+        homes.answer(serverId, `${path}/execution-authorization`, { select: (body) => {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { body: { v: 1, token: 'own-provider-proof', binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+                actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId }, machineId, installationId,
+                custodianAccountId: custodian.accountId, accountEncryptionMode: 'e2ee', admittedMachineRole: 'use',
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        } });
+        let received: ReturnType<typeof openExternalActionRequesterAccountContextV1> | undefined;
+        homes.answer(serverId, path, { select: (body) => {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const recipient = { authorization: executionAuthorization!, machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey };
+            received = openExternalActionRequesterAccountContextV1({ ...recipient, includeInvocation: true, purpose: { kind: 'external_action' } });
+            return { body: prepareExternalActionResponseV2({ request: ExternalActionRequestEnvelopeV2Schema.parse(envelope),
+                binding: projectExternalActionEncryptionBindingV2(executionAuthorization!.binding), executedMachineId: machineId,
+                material: openExternalActionInvocationTransportKeyV1(recipient)!, randomBytes: getRandomBytes, execution: { ok: true, result } }).response };
+        } });
+        await expect(executeOriginalAccountActionTransport({ account: capturedAccount!, accountMode: 'e2ee', input, authority: 'present_user',
+            binding: { serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 1 }, actionId, requestId: 'own-provider',
+                target: { kind: 'machine', machineId } },
+            machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
+        })).resolves.toEqual({ ok: true, result });
+        const named = !('connectedAccountSource' in input || 'sessionId' in input);
+        expect(received?.invocation?.selectedProviderConnection?.catalog.connections.map(({ id }) => id)).toEqual(named ? ['pc_saved'] : undefined);
+        // Not enabled there yet, so no key travels.
+        expect(received?.invocation?.selectedProviderConnection?.credentials).toBeUndefined();
+        expect(homes.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(named ? 1 : 0);
+        expect(Object.keys(received?.credentials ?? {}).sort()).toEqual(['accountXWingPublicKey', 'token']);
+    });
+
     it('overlaps fresh-authority encryption currentness and settings reads before mint on shared-Machine Describe', async () => {
         const machineId = 'shared-describe-parallel';
         const installationId = 'describe-parallel-installation';

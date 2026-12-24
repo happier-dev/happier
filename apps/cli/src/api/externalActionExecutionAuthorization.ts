@@ -18,8 +18,8 @@ import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
-import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+import { requesterProviderConnectionReaderV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
+import { openSelectedProviderCredentialsV1, selectProviderConnectionForActionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import type { PreparedRestrictedSessionStartV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
@@ -2318,11 +2318,9 @@ async function prepareOriginalAccountAction(
           } else {
             const { binding: root } = authorization;
             const credentials = await encodeRequesterCredentials(input.credentials);
-            const operand = selectedProviderConnectionInputKeyV1(actionId);
-            const providerStorage = operand && !invocation?.selectedProviderConnection
-              ? requesterStorage : undefined;
-            const sourceConnectionId = providerStorage && operand && readRecord(input.input)[operand];
-            if (providerStorage && typeof sourceConnectionId === 'string') {
+            const providerStorage = invocation?.selectedProviderConnection ? undefined : requesterStorage;
+            const sourceConnectionId = providerStorage && requesterProviderConnectionReaderV1(actionId)?.(input.input);
+            if (providerStorage && sourceConnectionId) {
               if (!invocation?.requesterPolicy) return fail('admission_unavailable', 'dispatch.requester_policy');
               const { readCliProviderConnectionsCatalogForInvocation } = await import('@/providers/settings/catalogStore');
               const snapshot = await phase('provider_catalog', () => readCliProviderConnectionsCatalogForInvocation({
@@ -2334,7 +2332,13 @@ async function prepareOriginalAccountAction(
                 snapshot, connectionId: sourceConnectionId, machineId: root.machineId,
               });
               if (!selection.ok) return { ...fail(selection.error.code), failureCause: selection.error.failureCause };
-              invocation = { ...invocation, selectedProviderConnection: selection.selectedProviderConnection };
+              const { readSavedSecretValueForSelectedProvider } = await import('@/providers/settings/selectedProviderCredentials');
+              const selectedProviderConnection = await phase('provider_credentials', () => openSelectedProviderCredentialsV1(
+                selection.selectedProviderConnection, ref => readSavedSecretValueForSelectedProvider(ref, {
+                  credentials: input.credentials, serverHttpBaseUrl: homeUrl, signal })));
+              signal?.throwIfAborted();
+              if (!await isCurrent()) return fail('target_unavailable', 'dispatch.provider_credentials.currentness');
+              invocation = { ...invocation, selectedProviderConnection };
             }
             const executorKeyPin = foreign || !installedPublication ? undefined
               : await readOwnInstalledExecutorKeyPin(installedPublication, input.credentials, mode.mode);

@@ -1273,7 +1273,10 @@ does not prove runtime access or endpoint health.
 On another person's Machine the requester's own device brings the facts, sealed to
 that installation: Describe carries the saved connections (references only; a list leaves out
 model settings, and headers until the connection is on there), and every
-other operation carries the one selected connection (`selectedConnectionV1.ts`). An
+other operation carries the one selected connection (`selectedConnectionV1.ts`).
+`resolveProviderActionOwnershipV1` declares where each Action's input names that
+connection; the App and the terminal both read it there. Usage of a connected
+account, a draft check and a forced refresh name none and stay with the Machine's owner. An
 Account-wide enable covers the requester's own Machines, so another person's Machine
 needs its own Machine grant. That Machine resolves the grant and returns it; the
 requester's device saves it. Only with that grant does the device add the connection's

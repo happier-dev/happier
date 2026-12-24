@@ -4,8 +4,8 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { readRequesterProviderMachineActionRoleV1, isProviderBatchActionRequestV1, isProviderModelLoadActionRequestV1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
-import { resolveProviderActionOwnershipV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
-import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, selectedProviderConnectionInputKeyV1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
+import { requesterProviderConnectionReaderV1, resolveProviderActionOwnershipV1 } from '@happier-dev/protocol/providers/providerActionOwnershipV1';
+import { PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1, PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, resolveProviderActionRpcEffectV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { CliActionDepsParams } from './types';
 import type { StoredCredentials } from '@/persistence';
@@ -115,7 +115,7 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       context.signal?.throwIfAborted();
       if (request.actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.cancel
         && readForeignRequesterRootRole(context) && params.operationContext && params.executeProviderForAccount) return;
-      if (selectedProviderConnectionInputKeyV1(request.actionId) && params.operationContext?.selectedProviderConnection) return;
+      if (requesterProviderConnectionReaderV1(request.actionId) && params.operationContext?.selectedProviderConnection) return;
       if (request.actionId === PROVIDER_CONNECTION_DESCRIBE_ACTION_ID_V1 && readDescribeProjection(context)) return;
       const active = params.operationContext ? params.operationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
       if (params.operationContext && !active || active && active.scopeKey !== scopeKey) throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
@@ -141,11 +141,8 @@ export function createCliProviderActionExecuteV1(params: Readonly<{
       // A requester-role read the Provider owner does not run on the requester's catalog uses the Machine's native credentials.
       const usesNativeCredentialSource = requesterActionRole !== undefined
         && resolveProviderActionOwnershipV1(request).requesterMachineCatalog?.(request.input) === false;
-      const originalCliRequesterAction = requesterActionRole
-        && (method === RPC_METHODS.DAEMON_PROVIDERS_PROBE
-          || method === RPC_METHODS.DAEMON_PROVIDERS_USAGE_REFRESH
-          || method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE
-          || method === RPC_METHODS.DAEMON_PROVIDERS_BATCH || requesterModelLoad)
+      // On another person's Machine these run as the requester's own, like the App sends them.
+      const originalCliRequesterAction = (requesterActionRole || requesterProviderConnectionReaderV1(request.actionId)?.(request.input))
         && !usesNativeCredentialSource
         && params.operationContext
         && !params.executeProviderForAccount

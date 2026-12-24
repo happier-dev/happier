@@ -5,7 +5,7 @@ import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 as inputs, PROVIDER_ACTION_OUTPUT_SCHE
   isProviderActionMachineRequiredV1, resolveProviderActionExecutionPlacementsV1, readRequesterProviderMachineCatalogDemandV1, readProviderMachineActionAdmissionV1, parseProviderActionRequestV1, type ProviderActionIdV1 } from '../../providers/providerActionsV1.js';
 import type { ActionInputFieldHint, PreNormalizedActionSpec } from '../actionSpecs.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction, selectedProviderConnectionInputKeyV1 } from '../../providers/providerActionIdsV1.js';
+import { isProviderBatchActionIdV1, PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1 as batchAction } from '../../providers/providerActionIdsV1.js';
 import { ProviderEndpointUrlSyntaxSchema } from '../../providers/endpointUrlSchema.js';
 import { ProviderPublicHeadersV1Schema } from '../../providers/publicHeadersSchema.js';
 import { ProviderEndpointOverrideV1Schema } from '../../providers/connections/v1.js';
@@ -236,7 +236,6 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   const machineAdmission = readProviderMachineActionAdmissionV1(id);
-  const selectedConnectionInputKey = selectedProviderConnectionInputKeyV1(id);
   return {
     id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
       ...(id === 'providers.models.experimental.confirm' ? { retainUiFieldIntent: true } : {}),
@@ -250,10 +249,7 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
     returnsContent: 'none',
     sideEffectClass: options.external ? 'external' : options.read ? 'read' : 'write', changesAccount: options.changesAccount ?? !options.read,
     // Home, CLI and UI read the generic declaration; the Provider Action owner decides it.
-    ...(machineAdmission || selectedConnectionInputKey ? { originalExecution: {
-      ...(machineAdmission ? { machineAdmission } : {}),
-      ...(selectedConnectionInputKey ? { selectedProviderConnectionInputKey: selectedConnectionInputKey } : {}),
-    } } : {}),
+    ...(machineAdmission ? { originalExecution: { machineAdmission } } : {}),
     requesterAccountContentDemandForInput: (input, context) => {
       const target = context.externalActionTarget;
       return target?.kind === 'machine' && readRequesterProviderMachineCatalogDemandV1(id, input, target.machineId);

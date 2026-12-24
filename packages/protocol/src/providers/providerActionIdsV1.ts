@@ -45,12 +45,6 @@ export const PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 = 'providers.connections.de
 export const PROVIDER_MODEL_PROJECTION_ACTION_ID_V1 = 'providers.models.projection' as const satisfies ProviderActionIdV1;
 export const PROVIDER_MODEL_REFRESH_ACTION_ID_V1 = 'providers.models.refresh' as const satisfies ProviderActionIdV1;
 export const PROVIDER_USAGE_REFRESH_ACTION_ID_V1 = 'providers.usage.refresh' as const satisfies ProviderActionIdV1;
-export function selectedProviderConnectionInputKeyV1(actionId: string): 'connectionId' | 'sourceConnectionId' | undefined {
-  if (actionId === PROVIDER_MODEL_PROJECTION_ACTION_ID_V1) return 'sourceConnectionId';
-  if (actionId === 'providers.models.list' || actionId === PROVIDER_MODEL_LOAD_ACTION_ID_BY_OPERATION_V1.load
-    || actionId === 'providers.connections.enabled.set' || actionId === 'providers.probe') return 'connectionId';
-  return undefined;
-}
 export function isProviderActionIdV1(value: string): value is ProviderActionIdV1 {
   return (PROVIDER_ACTION_IDS_V1 as readonly string[]).includes(value);
 }
