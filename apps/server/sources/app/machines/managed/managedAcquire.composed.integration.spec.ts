@@ -480,7 +480,7 @@ describe("managed acquisition durable authority", () => {
         app.decorate('authenticate', async (request: FastifyRequest) => {
             const signedSetup = request.url !== '/v1/machines/managed/actions/setup.skip';
             Object.assign(request, createAuthenticatedRouteRequest({ userId: account.id,
-                authTokenLegacy: false,
+                authTokenLegacy: false, authMachineId: null,
                 ...(signedSetup ? { externalActionExecutionAuthorized: true, externalActionExecutionMachineId: signer,
                 externalActionEffectActionId: 'machines.setup.apply', externalActionExecutionRequestId: 'apply',
                 externalActionExecutionCustodianAccountId: account.id,
@@ -1236,8 +1236,9 @@ describe("managed acquisition durable authority", () => {
             admittedActionRequestId: crypto.randomUUID(), admittedInput: { enrollmentAccountId: requester.id },
             launch: input.selection.launch, allocation: 'bound', resource, enrolledMachineId: guest.id,
             retention: { kind: 'unused', afterMs: 17, effect: 'stop' }, wakeOnAcceptedMessage: false } });
+        // The requester owns this encrypted computer and hasn't shared its content. Its custodian still manages the resource.
         expect(await inTx(tx => resolveMachineAccessInTx(tx, { actorAccountId: custodian.id, machineId: guest.id })))
-            .toMatchObject({ role: 'manage', accessState: 'key_pending', reason: 'encryption_material_unavailable' });
+            .toMatchObject({ role: 'manage', accessState: 'refused', reason: 'machine_owner_share_required' });
         const context = { actorAccountId: custodian.id, custodianAccountId: requester.id, machineId: guest.id,
             installationId: guest.installationId!, role: 'manage' as const, encryptionMode: 'e2ee' as const };
         const managedTarget = { homeId, managedId: row.id, expectedRevision: 0, controller };
@@ -1392,7 +1393,7 @@ describe("managed acquisition durable authority", () => {
         app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler);
         let actor = account.id;
         app.decorate('authenticate', async (request: FastifyRequest) => {
-            Object.assign(request, createAuthenticatedRouteRequest({ userId: actor, authTokenLegacy: false }),
+            Object.assign(request, createAuthenticatedRouteRequest({ userId: actor, authTokenLegacy: false, authMachineId: null }),
                 { headers: request.headers, params: request.params, query: request.query });
         });
         registerManagedMachineRoutes(app);
@@ -3221,7 +3222,7 @@ describe("managed acquisition durable authority", () => {
         // Only credential authentication and HTTP delivery are substituted.
         // The CLI port, protocol executor, route, stored reader and mutation stay real.
         app.decorate('authenticate', async (request: FastifyRequest) => {
-            Object.assign(request, createAuthenticatedRouteRequest({ userId: manager.id, authTokenLegacy: false }),
+            Object.assign(request, createAuthenticatedRouteRequest({ userId: manager.id, authTokenLegacy: false, authMachineId: null }),
                 { headers: request.headers, params: request.params, query: request.query });
         });
         registerManagedMachineRoutes(app);
