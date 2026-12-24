@@ -387,7 +387,7 @@ describe('resolveSessionViewConnectionStatus', () => {
                 expect(status?.providerBindingAction).toBeUndefined();
             });
 
-            it('yields to resuming, a restart and the guard', () => {
+            it('yields to resuming, a restart and the guard\'s warning, and outranks its stopped line', () => {
                 const pendingQueue = { line: queuedLine, countText: null };
                 expect(resolveSessionViewConnectionStatus({
                     ...baseInput, sessionStatusResuming: true, sessionStatusText: 'resuming', pendingQueue,
@@ -395,15 +395,18 @@ describe('resolveSessionViewConnectionStatus', () => {
                 expect(resolveSessionViewConnectionStatus({
                     ...baseInput, connectedServicesRestartState: restarting, pendingQueue,
                 })?.text).toBe('restarting connected service');
+                const inks = { attentionColor: 'attention-color', quietColor: 'quiet-color' };
                 expect(resolveSessionViewConnectionStatus({
                     ...baseInput,
                     pendingQueue,
-                    guard: {
-                        state: { kind: 'stopped', text: 'Stopped by the machine guard', placeholder: 'Send to wake it' },
-                        attentionColor: 'attention-color',
-                        quietColor: 'quiet-color',
-                    },
-                })?.text).toBe('Stopped by the machine guard');
+                    guard: { state: { kind: 'warning', text: 'Stopping soon', countdownTo: 1_000, action: 'keep_running' }, ...inks },
+                })?.text).toBe('Stopping soon');
+                // The stopped line promises that a message wakes the Session: one that still waits must keep its recovery.
+                expect(resolveSessionViewConnectionStatus({
+                    ...baseInput,
+                    pendingQueue,
+                    guard: { state: { kind: 'stopped', text: 'Stopped by the machine guard', placeholder: 'Send to wake it' }, ...inks },
+                })).toMatchObject({ text: 'Message queued', pendingQueueAction: 'resume' });
             });
 
             it('adds the queue size to an ordinary status instead of a separate header', () => {

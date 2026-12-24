@@ -35,6 +35,7 @@ import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE } from './types';
 import { recordSessionMessageDeliveryDecision } from './sessionMessageDeliveryTelemetry';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListGuardState } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     canSendUserMessageToSession,
     SESSION_MESSAGE_SEND_NOT_RESUMABLE_ERROR_CODE,
@@ -446,6 +447,12 @@ function selectInactiveSessionResumePolicy(
         && !isSessionRuntimeRunning(opts.session)
     ) {
         const policy = opts.sessionInactiveResumePolicy ?? DEFAULT_SESSION_INACTIVE_RESUME_POLICY;
+        // Happier stopped it to free memory and promised that the next message wakes it, so the message
+        // carries its start request even while the Machine is away.
+        if (policy === 'online_only' && !isSendCrossingStopHold(opts)
+            && readSessionListGuardState(readSessionOwnerMetadataView(opts.session)?.sessionGuardStateV1)?.kind === 'stopped') {
+            return 'when_available';
+        }
         return policy === 'when_available' || policy === 'online_only' ? policy : null;
     }
     return null;

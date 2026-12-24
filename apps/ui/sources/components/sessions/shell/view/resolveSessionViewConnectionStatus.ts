@@ -157,7 +157,16 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     const restartActive = input.connectedServicesRestartState?.status === 'restarting'
         || input.connectedServicesRestartState?.status === 'pending_confirmation'
         || input.connectedServicesRestartState?.status === 'failed';
-    if (guard && input.guard && !restartActive) {
+    // The usage-limit card is the one place the limit and its recovery are said while it shows; queued
+    // input blocked behind that limit adds only its count, never a second failure line.
+    // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
+    // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
+    const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
+        && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
+    const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
+    // A message that waits says so, with its recovery: it outranks the promise that a message wakes the Session.
+    const guardYieldsToQueue = guard?.kind === 'stopped' && queueLine !== null;
+    if (guard && input.guard && !restartActive && !guardYieldsToQueue) {
         if (guard.kind === 'warning') {
             return { text: guard.text, color: input.guard.attentionColor, dotColor: input.guard.attentionColor, isPulsing: false,
                 countdownTo: guard.countdownTo, guardAction: guard.action, transitionKey: 'warning' };
@@ -169,13 +178,6 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     }
     const restartPending = input.connectedServicesRestartState?.status === 'restarting'
         || input.connectedServicesRestartState?.status === 'pending_confirmation';
-    // The usage-limit card is the one place the limit and its recovery are said while it shows; queued
-    // input blocked behind that limit adds only its count, never a second failure line.
-    // A refused start's notice says why the Session is not running, with its Retry (the same Resume): a queue line
-    // that only says it is stopped, or offers that Resume again, defers to it. A different cause with its own step speaks.
-    const queueLineStatedByStartFailure = input.composerNotice === 'start_failure'
-        && (input.pendingQueue?.line?.action == null || input.pendingQueue.line.action === 'resume' || input.pendingQueue.line.action === 'retry');
-    const queueLine = input.usageLimitRecoveryCardShown === true || queueLineStatedByStartFailure ? null : input.pendingQueue?.line ?? null;
     if (queueLine && !restartActive && !input.sessionStatusResuming) {
         return {
             text: queueLine.text,

@@ -1717,6 +1717,37 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
+        { policy: 'online_only', starts: true },
+        { policy: 'manual', starts: false },
+    ] as const)('says what happens to a message for an idle-stopped Session whose Machine is away ($policy)', async ({ policy, starts }) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
+        updateSession({ metadataLayoutVersion: 1, active: false, presence: 0, ownerMetadataView: {
+            ...readSessionOwnerMetadataView(currentSession())!,
+            sessionGuardStateV1: { v: 1, kind: 'stopped', at: 100, rule: 'idle_sessions', idleMs: 900_000 },
+        } });
+        setMachineOnline(false);
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            expect(queueLine(screen)?.text).toBe('machineGuard.session.stoppedToFreeMemory');
+            await changeText(screen, 'Go on');
+            await send(screen);
+            await waitForSubmittedDraft(screen);
+            expect(pendingWrites()).toHaveLength(1);
+            expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(starts ? true : undefined);
+            const localId = String(pendingWrites()[0]?.body.localId);
+            await publishDurablePendingState(durablePendingRow(localId, 'enqueue'),
+                starts ? { requestId: localId, requestedAt: 300, status: 'waiting' } : null);
+            expect(queueLine(screen)?.text).toBe(`session.pendingActivation.${starts ? 'waiting_offline' : 'queued_offline'}.title`);
+            if (starts) return;
+            // Nothing starts it by itself, so the line offers the start once the Machine is back.
+            await act(async () => { setMachineOnline(true); });
+            expect(queueLine(screen)).toMatchObject({ text: 'session.pendingActivation.queued.title',
+                action: { label: 'session.pendingActivation.actions.resume' } });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
         { policy: 'when_available', machine: 'on', starts: true },
         { policy: 'when_available', machine: 'off', starts: true },
         { policy: 'online_only', machine: 'on', starts: true },
