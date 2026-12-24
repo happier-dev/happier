@@ -318,7 +318,7 @@ import {
     writeNewSessionInstructionsToRepository,
     writeNewSessionBotFaceToRepository,
 } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
-import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraft';
+import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraftFace';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { sessionInstructionsActions } from '@/sync/ops/promptLibrary/sessionInstructions';
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';

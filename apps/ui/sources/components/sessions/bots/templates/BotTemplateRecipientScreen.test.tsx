@@ -167,16 +167,18 @@ describe('recipient template page', () => {
         await screen.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(screen.findByTestId('bot-template-copy-name')).not.toBeNull());
         expect(screen.findByTestId('bot-template-need:software:git')).toBeNull();
-        expect(createdDrafts()).toHaveLength(1);
-        const draftId = createdDrafts()[0]!.draftId;
-        // The template's suggested Agent is the copy's starting choice (REAL-USER-PASS F5), and the copy's own name and
-        // face lead the setup as "Your copy".
-        expect(readNewSessionDraftFromRepository({ scope, draftId })?.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
+        // Opening the copy keeps no draft until the person changes something in it.
+        expect(createdDrafts()).toHaveLength(0);
+        // The copy's own name and face lead the setup as "Your copy".
         expect(screen.findByTestId('bot-template-your-copy')).not.toBeNull();
         // Making a copy adds the template's Role to the person's Roles (template.instantiate); Your copy says so before Create.
         expect(screen.findByTestId('bot-template-copy-role')).not.toBeNull();
         expect(screen.getTextContent()).toContain('botTemplates.roleAdds(name=Garden)');
         await act(async () => { screen.changeTextByTestId('bot-template-copy-name', 'My herb keeper'); });
+        expect(createdDrafts()).toHaveLength(1);
+        const draftId = createdDrafts()[0]!.draftId;
+        // The template's suggested Agent is the copy's starting choice (REAL-USER-PASS F5).
+        expect(readNewSessionDraftFromRepository({ scope, draftId })?.agentTarget).toMatchObject({ kind: 'agent', identity: { localId: 'codex' } });
         // Create is blocked in this harness (no Agent credentials), so the footer says why instead of what Create would do.
         expect(screen.findByTestId('bot-template-create-reason')).not.toBeNull();
         await screen.pressByTestIdAsync('bot-template-cancel');
@@ -218,7 +220,7 @@ describe('recipient template page', () => {
         await vi.waitFor(() => expect(reopened.findByTestId('bot-template-make-own')).not.toBeNull());
         await reopened.pressByTestIdAsync('bot-template-make-own');
         await vi.waitFor(() => expect(reopened.findByTestId('bot-template-copy-name')).not.toBeNull());
-        expect(createdDrafts()).toHaveLength(1);
+        expect(createdDrafts()).toHaveLength(0);
         await vi.waitFor(() => expect(reopened.findByTestId('bot-template-copy-name')!.props.value).toBe('Garden'));
         expect(getSessionDraftSnapshot(scope, { kind: 'newSession', draftId })?.localSupplement.launchUserAttemptId).toBeUndefined();
         await reopened.unmount();
@@ -339,7 +341,7 @@ describe('recipient template page', () => {
         if (typeof draftId !== 'string') throw new Error('Missing template copy draft id');
         expect(screen.findByType(NewBotDraftFace).props.face).toEqual({ seed: draftId });
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
-        const { withNewBotDraftFaceSeed } = await import('@/components/sessions/bots/newBotDraft');
+        const { withNewBotDraftFaceSeed } = await import('@/components/sessions/bots/newBotDraftFace');
         const copyProps: React.ComponentProps<typeof BotTemplateCopyForm> = screen.findByType<typeof BotTemplateCopyForm>(BotTemplateCopyForm).props;
         const copyScope = copyProps.execution.binding?.scope;
         if (!copyScope) throw new Error('Missing template copy Account scope');

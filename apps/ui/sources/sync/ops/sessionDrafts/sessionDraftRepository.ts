@@ -9,6 +9,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { pluginJsonValuesEqual as areJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { SessionDraftDocumentV1Schema, SessionDraftSessionMessagingValueV1Schema, isMeaningfulSessionDraftRecipientValueV1, type SessionDraftDocumentV1, type SessionDraftExpectedRevisionV1, type SessionDraftSessionMessagingValueV1, type StrictJsonValue } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { DiscussionSelectionSourceV1Schema, type DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -57,7 +58,7 @@ type SessionDraftReplicaErrorReason = typeof SESSION_DRAFT_REPLICA_ERROR_REASONS
 export type SessionDraftErrorReason = 'storage' | SessionDraftReplicaErrorReason;
 /**
  * `seededContext`: an opener's placement/context for a New Session (Machine, folder, checkout, Project, copied
- * setup). It is held as a device-local, unlisted, unsynced replica of this process until the person authors
+ * setup, a Bot's identity, name and guide, the page it was opened from). It is held as a device-local, unlisted, unsynced replica of this process until the person authors
  * content; only then does it become a kept draft and flush. `seeded` remains for real seeded content.
  */
 export type SessionDraftMaterializationIntent = 'passiveHydration' | 'userEdit' | 'seeded' | 'seededContext' | 'launchInterrupted';
@@ -857,6 +858,15 @@ function isUnauthoredNewSessionContext(replica: Pick<PersistedReplica, 'address'
         && replica.baseRevision === 'absent' && !replica.deleteWhenEmpty;
 }
 
+/** The page an opener attached is its context; every other attachment is the person's own. */
+function withoutOpenerPageAttachment(value: StrictJsonValue): StrictJsonValue {
+    return !Array.isArray(value) ? value : value.filter((item) => {
+        const identity = isRecord(item) && isRecord(item.attachment) ? item.attachment : null;
+        return identity?.pluginId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId
+            || identity.localId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.localId;
+    });
+}
+
 function runRecipientValue(runId: string): StrictJsonValue {
     return { mode: 'manual', recipient: { kind: 'execution_run', runId } };
 }
@@ -1607,6 +1617,8 @@ export class SessionDraftRepository {
         let document = existing?.localRawDocument ?? createEmptyDocument(address, this.randomUUID);
         let pending = [...(existing?.pendingFieldMutations ?? [])];
         let changed = false;
+        // What the opener declared is not the person's writing: on its context only these edits decide.
+        let openerEdits = isUnauthoredNewSessionContext(existing) ? createEmptyDocument(address, this.randomUUID) : null;
         for (const write of writes) {
             const previous = getField(document, write.path);
             if (write.value === undefined && !previous) continue;
@@ -1622,6 +1634,7 @@ export class SessionDraftRepository {
                 : appliedField === null;
             if (!didApply) continue;
             document = nextDocument;
+            if (openerEdits && field) openerEdits = setField(openerEdits, write.path, { ...field, value: withoutOpenerPageAttachment(field.value) });
             pending = pending.filter((mutation) => pathKey(mutation.path) !== pathKey(write.path));
             pending.push({
                 path: write.path,
@@ -1637,10 +1650,10 @@ export class SessionDraftRepository {
         const materialized = existing?.materialized === true
             || materializationIntent === 'seeded'
             || materializationIntent === 'launchInterrupted'
-            || ((materializationIntent === 'userEdit' || materializationIntent === 'seededContext') && (address.kind === 'newSession'
+            || (materializationIntent === 'userEdit' && (address.kind === 'newSession'
                 // Opening the composer autosaves resolved configuration; only
                 // authored content turns a New Session into a kept draft.
-                ? hasMeaningfulContent(document, address)
+                ? hasMeaningfulContent(openerEdits ?? document, address)
                 : changed || hasMeaningfulContent(document, address)));
         // An unauthored New Session stays entry context: only an opener's context write (or a later
         // edit of that local context) is kept, unsynced and unlisted, and nothing else is stored.
@@ -1724,8 +1737,10 @@ export class SessionDraftRepository {
         else if (params.patch.legacyNewSessionDraftV1 === true) nextSupplement.legacyNewSessionDraftV1 = true;
         if (params.patch.legacyExistingSessionDraftV1 === null) delete nextSupplement.legacyExistingSessionDraftV1;
         else if (params.patch.legacyExistingSessionDraftV1 === true) nextSupplement.legacyExistingSessionDraftV1 = true;
-        const meaningfulContent = existing.localRawDocument
-            && hasMeaningfulContent(existing.localRawDocument, params.address, { localSupplement: nextSupplement });
+        const meaningfulContent = isUnauthoredNewSessionContext(existing)
+            ? hasLocalInstructionsAuthoring(nextSupplement)
+            : existing.localRawDocument
+                && hasMeaningfulContent(existing.localRawDocument, params.address, { localSupplement: nextSupplement });
         this.writeReplica(params.scope, { ...existing, localSupplement: nextSupplement,
             ...(meaningfulContent ? { materialized: true, deleteWhenEmpty: false } : {}),
         });
@@ -2149,7 +2164,7 @@ export class SessionDraftRepository {
             updatedAt: this.now(),
             status: this.isSyncEnabledForScope(params.scope) ? 'pending' : 'clean',
             conflict: null,
-            materialized: meaningfulContent,
+            materialized: meaningfulContent && !isUnauthoredNewSessionContext(replica),
             deleteWhenEmpty: !meaningfulContent,
         });
         return true;

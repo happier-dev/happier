@@ -9,7 +9,10 @@ import type {
     PluginUiNewSessionSeedOriginV1,
 } from '@happier-dev/protocol/plugins/ui';
 
+import { CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
+import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraftFace';
 import { writeNewSessionDraftToRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { planComposerAttachmentAppend, type ComposerAttachmentInsertionItem } from '@/components/sessions/composer/composerAttachmentAppend';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
@@ -285,16 +288,20 @@ export function seedNewSessionDraftV1(input: Readonly<{
         updatedAt: input.nowMs?.() ?? Date.now(),
     });
     // A prompt, attachments and composer media are real content. Everything else an opener declares
-    // (Machine, folder, checkout, Project, Agent, copied setup) is context: the repository keeps it locally
+    // (Machine, folder, checkout, Project, Agent, copied setup, Bot identity, the page it opened from) is context: the repository keeps it locally
     // until the person writes, and its authored-content rule decides when the draft is kept.
     const seedsContent = normalizedNonEmpty(input.seed.prompt?.text) !== null
-        || (input.attachmentSeeds?.length ?? 0) > 0 || hasComposerContent;
+        || input.attachmentSeeds?.some(seed => seed.pluginId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.pluginId
+            || seed.attachmentLocalId !== CURRENT_UI_CONTEXT_ATTACHMENT_IDENTITY_V1.localId) === true
+        || hasComposerContent;
     (input.writeDraft ?? writeNewSessionDraftToRepository)({
         scope,
         draftId,
         materializationIntent: seedsContent ? 'seeded' : 'seededContext',
         draft: {
             ...draft,
+            // The face the composer resolves, so its first autosave changes nothing.
+            ...(draft.initialSessionFacts ? { initialSessionFacts: withNewBotDraftFaceSeed(draft.initialSessionFacts, draftId) } : {}),
             openedSetup: {
                 agentTarget: draft.agentTarget, modelSelection: draft.modelSelection, permissionMode: draft.permissionMode,
                 approvalProfileId: draft.approvalProfileId, acpSessionModeId: draft.acpSessionModeId,

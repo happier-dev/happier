@@ -22,6 +22,8 @@ import type {
 import {
     getSessionDraftSnapshot,
     flushSessionDraft,
+    isNewSessionDraftListed,
+    listNewSessionDraftProjections,
     resetSessionDraftRepositoryForTests,
     writeNewSessionDraft,
     writeSessionDraftLocalSupplement,
@@ -40,7 +42,8 @@ import {
     writeNewSessionDraftToRepository,
     writeNewSessionBotFaceToRepository,
 } from './newSessionDraftRepositoryAdapter';
-import { NEW_BOT_SEED, withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraft';
+import { NEW_BOT_SEED } from '@/components/sessions/bots/newBotDraft';
+import { withNewBotDraftFaceSeed } from '@/components/sessions/bots/newBotDraftFace';
 import { buildNewSessionConfigurationDraft, buildNewSessionTempDataFromSessionConfiguration } from '@/components/sessions/authoring/draft/sessionConfigurationSeed';
 
 const scope = { serverId: 'server-a', accountId: 'account-a' } as const;
@@ -130,6 +133,35 @@ describe('newSessionDraftRepositoryAdapter', () => {
             creationKey: 'manual:same-setup-profile-reset', permissionMode: 'default', configurationUpdatedAtMs: 10,
         });
         expect(clearedSpawn).not.toHaveProperty('approvalProfileId');
+    });
+    it.each(['Ask Happier', 'New bot'] as const)('lists a draft opened by %s only once the person writes in it', opener => {
+        const draftId = opener === 'New bot' ? '00000000-0000-4000-8000-00000000ab01' : '00000000-0000-4000-8000-00000000ab02';
+        const listed = () => listNewSessionDraftProjections(scope).filter(isNewSessionDraftListed).map(draft => draft.draftId);
+        const guide = opener === 'Ask Happier';
+        expect(seedAndOpenNewSession({
+            scope, createDraftId: () => draftId, isCurrent: () => true, navigateToNewSession: () => {},
+            seed: guide ? {
+                ...NEW_BOT_SEED, sessionName: 'Happier',
+                promptStack: [{ id: 'session.instructions', ref: { kind: 'doc', serverId: scope.serverId, artifactId: 'guide-doc' },
+                    enabled: true, required: true, placement: 'system_append' }],
+                currentUiContext: { navigation: { area: 'home', screen: 'home', title: 'Home' }, commands: [] },
+            } : NEW_BOT_SEED,
+        }).kind).toBe('opened');
+        expect(listed()).toEqual([]);
+        // The mounted composer admits the page chip and autosaves the setup it resolved.
+        if (guide) writeNewSessionDraft({ scope, draftId, materializationIntent: 'userEdit', patch: { attachments: [{
+            v: 1, instanceId: 'page', attachment: { pluginId: 'happier.app-context', localId: 'current-screen' }, key: 'current-screen',
+            value: { screen: 'home' }, presentation: { typeLabel: 'Page', label: 'Home' } }] } });
+        const opened = readNewSessionDraftFromRepository({ scope, draftId });
+        if (!opened) throw new Error('Expected the opened draft');
+        writeNewSessionAuthoringDraftToRepository({ scope, draftId, draft: { ...opened, permissionMode: 'safe-yolo',
+            initialSessionFacts: withNewBotDraftFaceSeed(opened.initialSessionFacts, draftId) } });
+        expect(listed()).toEqual([]);
+
+        writeNewSessionDraft({ scope, draftId, patch: { text: 'Look after the garden' }, materializationIntent: 'userEdit' });
+        expect(listed()).toEqual([draftId]);
+        expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+            permissionMode: 'safe-yolo', initialSessionFacts: { createdAsBot: true }, ...(guide ? { sessionName: 'Happier' } : {}) });
     });
     it('carries a New Bot draft face into Session birth: the previewed seed, then reset to the draft seed', () => {
         const requests = vi.spyOn(globalThis, 'fetch');

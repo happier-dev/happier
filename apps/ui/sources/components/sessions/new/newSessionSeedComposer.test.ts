@@ -11,6 +11,7 @@ import {
 import {
     getSessionDraftSnapshot,
     resetSessionDraftRepositoryForTests,
+    writeNewSessionDraft,
 } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 
 import { t } from '@/text';
@@ -303,6 +304,7 @@ describe('seedAndOpenNewSession', () => {
         } });
         expect(outcome.kind).toBe('opened');
         expect(navigate.mock.results[0]?.value).toMatchObject({ input: '', sessionName: 'Happier', promptStack });
+        writeNewSessionDraft({ scope, draftId, patch: { text: 'Look after the garden' }, materializationIntent: 'userEdit' });
         resetSessionDraftRepositoryForTests();
         expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({ promptStack });
         expect(readPluginNewSessionSeedV1({ promptStack: [{ ...promptStack[0], instructions: 'inline fallback' }] })).toBeNull();
