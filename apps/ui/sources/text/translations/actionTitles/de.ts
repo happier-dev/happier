@@ -1452,6 +1452,7 @@ export const de = {
     browser_extensions_openOptions: "Optionen der Browsererweiterung öffnen",
     browser_bridge_status: "Verbindungsstatus der Browsererweiterung abrufen",
     browser_bridge_installHost: "Nativen Host für Browsererweiterung installieren",
+    browser_bridge_removeHost: "Nativen Host der Browsererweiterung entfernen",
     browser_bridge_attachTab: "Vorhandenen Browser-Tab mit Session-Gruppe verknüpfen",
     browser_bridge_detachAll: "Alle Tabs der Browsererweiterung lösen",
     browser_profile_logins_import: "Anmeldedaten aus dem Browser importieren",

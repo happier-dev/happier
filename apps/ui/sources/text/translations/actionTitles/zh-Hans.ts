@@ -1452,6 +1452,7 @@ export const zhHans = {
     browser_extensions_openOptions: "打开扩展选项",
     browser_bridge_status: "获取浏览器扩展桥接状态",
     browser_bridge_installHost: "安装浏览器扩展的原生宿主程序",
+    browser_bridge_removeHost: "移除浏览器扩展的原生宿主程序",
     browser_bridge_attachTab: "将现有浏览器标签页关联到会话组",
     browser_bridge_detachAll: "解除所有浏览器扩展标签页的关联",
     browser_profile_logins_import: "导入浏览器登录信息",

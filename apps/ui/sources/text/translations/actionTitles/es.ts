@@ -1452,6 +1452,7 @@ export const es = {
     browser_extensions_openOptions: "Abrir las opciones de la extensión",
     browser_bridge_status: "Consultar el estado de la conexión con la extensión del navegador",
     browser_bridge_installHost: "Instalar el host nativo de la extensión del navegador",
+    browser_bridge_removeHost: "Quitar el host nativo de la extensión del navegador",
     browser_bridge_attachTab: "Vincular una pestaña abierta del navegador al grupo de la sesión",
     browser_bridge_detachAll: "Desvincular todas las pestañas de la extensión del navegador",
     browser_profile_logins_import: "Importar inicios de sesión del navegador",

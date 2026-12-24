@@ -1452,6 +1452,7 @@ export const pt = {
     browser_extensions_openOptions: "Abrir opções da extensão",
     browser_bridge_status: "Consultar status da ponte da extensão do navegador",
     browser_bridge_installHost: "Instalar host nativo da extensão do navegador",
+    browser_bridge_removeHost: "Remover host nativo da extensão do navegador",
     browser_bridge_attachTab: "Vincular aba existente do navegador ao grupo da sessão",
     browser_bridge_detachAll: "Desvincular todas as abas da extensão do navegador",
     browser_profile_logins_import: "Importar credenciais salvas do navegador",

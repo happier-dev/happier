@@ -11,6 +11,7 @@ export const RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS: ReadonlySet<RuntimeActionIdV
   ...BROWSER_EXTENSION_MUTATION_ACTION_IDS,
   ...BROWSER_PROFILE_MUTATION_ACTION_IDS,
   'browser.bridge.installHost',
+  'browser.bridge.removeHost',
   'browser.profile.logins.import',
   'projects.service.relocate',
   'browser.sandbox.install',

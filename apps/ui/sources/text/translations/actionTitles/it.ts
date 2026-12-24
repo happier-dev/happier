@@ -1452,6 +1452,7 @@ export const it = {
     browser_extensions_openOptions: "Apri le opzioni dell’estensione",
     browser_bridge_status: "Controlla la connessione con l’estensione del browser",
     browser_bridge_installHost: "Installa l’host nativo dell’estensione del browser",
+    browser_bridge_removeHost: "Rimuovi l’host nativo dell’estensione del browser",
     browser_bridge_attachTab: "Collega una scheda del browser al gruppo della sessione",
     browser_bridge_detachAll: "Scollega tutte le schede dell’estensione del browser",
     browser_profile_logins_import: "Importa i dati di accesso del browser",

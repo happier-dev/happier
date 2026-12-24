@@ -1452,6 +1452,7 @@ export const zhHant = {
     browser_extensions_openOptions: "開啟擴充功能選項",
     browser_bridge_status: "取得瀏覽器擴充功能橋接狀態",
     browser_bridge_installHost: "安裝瀏覽器擴充功能的原生主機",
+    browser_bridge_removeHost: "移除瀏覽器擴充功能的原生主機",
     browser_bridge_attachTab: "將現有瀏覽器分頁加入工作階段群組",
     browser_bridge_detachAll: "解除所有瀏覽器擴充功能分頁的連結",
     browser_profile_logins_import: "匯入瀏覽器登入資訊",

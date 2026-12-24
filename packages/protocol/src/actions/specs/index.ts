@@ -56,7 +56,7 @@ import {
 const RUNTIME_ACCOUNT_CHANGING_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set<RuntimeActionIdV1>([
   'browser.profile.create', 'browser.profile.delete', 'browser.profile.logins.import',
   'browser.extensions.install', 'browser.extensions.update', 'browser.extensions.enable', 'browser.extensions.disable', 'browser.extensions.remove',
-  'browser.bridge.installHost', 'browser.sandbox.install', 'localServices.publicPreview.create',
+  'browser.bridge.installHost', 'browser.bridge.removeHost', 'browser.sandbox.install', 'localServices.publicPreview.create',
 ]);
 
 const RUNTIME_ACTION_SPEC_FAMILIES: readonly RuntimeActionSpecFamily[] = Object.freeze([
@@ -161,6 +161,7 @@ type RuntimeActionSpecFor<
 const BROWSER_BRIDGE_CLI_VERBS: Readonly<Record<BrowserBridgeActionIdV1, string>> = {
   'browser.bridge.status': 'status',
   'browser.bridge.installHost': 'install',
+  'browser.bridge.removeHost': 'remove',
   'browser.bridge.attachTab': 'attach',
   'browser.bridge.detachAll': 'detach-all',
   'browser.bridge.captureToTarget': 'capture',

@@ -36,10 +36,11 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
     expect(BrowserDaemonViewV1Schema.shape.adapterKind.safeParse('userBrowserExtension').success).toBe(true);
   });
 
-  it('exposes all 5 browser.bridge.* actions across Spec, SDK, CLI, Internal MCP, External MCP, and HTTP', () => {
+  it('exposes every browser.bridge.* actions across Spec, SDK, CLI, Internal MCP, External MCP, and HTTP', () => {
     expect(BROWSER_BRIDGE_ACTION_IDS).toEqual([
       'browser.bridge.status',
       'browser.bridge.installHost',
+      'browser.bridge.removeHost',
       'browser.bridge.attachTab',
       'browser.bridge.detachAll',
       'browser.bridge.captureToTarget',
@@ -64,6 +65,7 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
 
     expect(ACTION_ID_FAMILIES_V1.browser_control).toContain('browser.bridge.status');
     expect(ACTION_ID_FAMILIES_V1.browser_control).toContain('browser.bridge.installHost');
+    expect(ACTION_ID_FAMILIES_V1.browser_control).toContain('browser.bridge.removeHost');
     expect(ACTION_ID_FAMILIES_V1.browser_control).toContain('browser.bridge.attachTab');
     expect(ACTION_ID_FAMILIES_V1.browser_control).toContain('browser.bridge.detachAll');
     expect(ACTION_ID_FAMILIES_V1.browser_context).toContain('browser.bridge.captureToTarget');
@@ -104,6 +106,18 @@ describe('browser.bridge.* Action specs and 6-surface parity', () => {
       },
     });
     expect(overriddenAgentDecision.required).toBe(false);
+  });
+
+  it('asks before removing the native host exactly where it asks before installing it', () => {
+    const install = getActionSpec('browser.bridge.installHost');
+    const remove = getActionSpec('browser.bridge.removeHost');
+    expect({ safety: remove.safety, sideEffectClass: remove.sideEffectClass, approvalPolicy: remove.approvalPolicy })
+      .toEqual({ safety: install.safety, sideEffectClass: install.sideEffectClass, approvalPolicy: install.approvalPolicy });
+    expect(remove.cli?.commands?.map(command => command.path)).toEqual([['browser', 'bridge', 'remove']]);
+    for (const surface of ['agent', 'mcp', 'cli', 'api', 'ui'] as const) {
+      expect(resolveActionApprovalRouting({ actionId: 'browser.bridge.removeHost', spec: remove, context: { surface } }).required, surface)
+        .toBe(resolveActionApprovalRouting({ actionId: 'browser.bridge.installHost', spec: install, context: { surface } }).required);
+    }
   });
 
   it('keeps browser.bridge.status and browser.bridge.detachAll allowed by default without prompting', () => {

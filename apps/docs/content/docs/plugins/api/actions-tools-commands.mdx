@@ -933,6 +933,8 @@ return { status: bridge.status, attachedTabCount: bridge.attachedTabCount };
 Keep the status distinctions so a person can reconnect or complete setup. The
 status read grants no control over tabs. Attaching an existing tab uses the
 host's separate Action and carries its custody and approval requirements.
+`happier browser bridge remove` undoes what `happier browser bridge install` set
+up on a Machine; the extension stays in the browser.
 [Browser bridge status](/plugins/api/host-actions#browserbridgestatus) ·
 [Attach an existing tab](/plugins/api/host-actions#browserbridgeattachtab)
 

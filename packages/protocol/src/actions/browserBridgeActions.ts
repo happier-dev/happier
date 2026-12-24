@@ -84,6 +84,24 @@ export const BrowserBridgeInstallHostResultV1Schema = lazyZodSchema(() => z.disc
   }),
 ]));
 
+/** Undoes the installation for every supported browser on the Machine; they share one launcher. */
+export const BrowserBridgeRemoveHostInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: z.optional(Id),
+}));
+
+export const BrowserBridgeRemoveHostResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('removed'),
+    /** Empty when nothing was installed. */
+    removedPaths: z.array(z.string().check(z.minLength(1))),
+  }),
+  z.strictObject({
+    status: z.literal('unavailable'),
+    code: z.enum(['permission_denied', 'remove_failed']),
+    message: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  }),
+]));
+
 export const BrowserBridgeAttachTabInputV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: z.optional(Id),
   browserSessionId: Id,
@@ -189,6 +207,7 @@ export function evaluateBrowserBridgeAttachTabCustody(input: Readonly<{
 export const BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS = {
   'browser.bridge.status': BrowserBridgeStatusInputV1Schema,
   'browser.bridge.installHost': BrowserBridgeInstallHostInputV1Schema,
+  'browser.bridge.removeHost': BrowserBridgeRemoveHostInputV1Schema,
   'browser.bridge.attachTab': BrowserBridgeAttachTabInputV1Schema,
   'browser.bridge.detachAll': BrowserBridgeDetachAllInputV1Schema,
   'browser.bridge.captureToTarget': BrowserBridgeCaptureToTargetInputV1Schema,
@@ -197,6 +216,7 @@ export const BROWSER_BRIDGE_ACTION_INPUT_SCHEMAS = {
 export const BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS = {
   'browser.bridge.status': BrowserBridgeStatusResultV1Schema,
   'browser.bridge.installHost': BrowserBridgeInstallHostResultV1Schema,
+  'browser.bridge.removeHost': BrowserBridgeRemoveHostResultV1Schema,
   'browser.bridge.attachTab': BrowserBridgeAttachTabResultV1Schema,
   'browser.bridge.detachAll': BrowserBridgeDetachAllResultV1Schema,
   'browser.bridge.captureToTarget': BrowserBridgeCaptureToTargetResultV1Schema,

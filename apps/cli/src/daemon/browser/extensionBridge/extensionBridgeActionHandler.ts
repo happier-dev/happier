@@ -6,6 +6,7 @@ import {
   BrowserBridgeCaptureToTargetInputV1Schema,
   BrowserBridgeDetachAllInputV1Schema,
   BrowserBridgeInstallHostInputV1Schema,
+  BrowserBridgeRemoveHostInputV1Schema,
   BrowserBridgeStatusInputV1Schema,
   BrowserBridgeStatusResultV1Schema,
   type BrowserBridgeStatusResultV1,
@@ -34,6 +35,7 @@ import {
   resolveDefaultNativeHostExecutablePath,
   resolveDefaultNativeHostExtensionIds,
   SUPPORTED_NATIVE_HOST_BROWSERS,
+  uninstallNativeHostManifests,
   type NativeHostPlatform,
   type SupportedNativeHostBrowser,
 } from './installNativeHost';
@@ -252,6 +254,23 @@ export function createExtensionBridgeActionHandler(
             status: 'unavailable',
             code: 'install_failed',
             message: error instanceof Error ? error.message : 'Failed to install native messaging host.',
+          };
+        }
+      }
+
+      if (actionId === 'browser.bridge.removeHost') {
+        BrowserBridgeRemoveHostInputV1Schema.parse(rawInput ?? {});
+        if (!decision.allowed) {
+          return { status: 'unavailable', code: 'permission_denied', message: decision.message };
+        }
+        try {
+          const { removed } = await uninstallNativeHostManifests({ homeDir: options.homeDir, platform: options.platform });
+          return { status: 'removed', removedPaths: removed.map((target) => target.manifestPath) };
+        } catch (error) {
+          return {
+            status: 'unavailable',
+            code: 'remove_failed',
+            message: error instanceof Error ? error.message : 'Failed to remove native messaging host.',
           };
         }
       }

@@ -1452,6 +1452,7 @@ export const ja = {
     browser_extensions_openOptions: "拡張機能の設定を開く",
     browser_bridge_status: "ブラウザー拡張機能ブリッジの状態を確認",
     browser_bridge_installHost: "ブラウザー拡張機能のネイティブホストをインストール",
+    browser_bridge_removeHost: "ブラウザー拡張機能のネイティブホストを削除",
     browser_bridge_attachTab: "開いているブラウザータブをセッショングループに接続",
     browser_bridge_detachAll: "ブラウザー拡張機能のタブをすべて切断",
     browser_profile_logins_import: "ブラウザーのログイン情報をインポート",

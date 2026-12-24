@@ -1452,6 +1452,7 @@ export const ru = {
     browser_extensions_openOptions: "Открыть настройки расширения",
     browser_bridge_status: "Проверить состояние связи с расширением браузера",
     browser_bridge_installHost: "Установить нативный компонент расширения браузера",
+    browser_bridge_removeHost: "Удалить нативный компонент расширения браузера",
     browser_bridge_attachTab: "Прикрепить открытую вкладку браузера к группе сессии",
     browser_bridge_detachAll: "Открепить все вкладки расширения браузера",
     browser_profile_logins_import: "Импортировать данные для входа из браузера",

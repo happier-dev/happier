@@ -38,6 +38,7 @@ export const BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID = 'browser.bridge.attachTab';
 export const BROWSER_BRIDGE_CONTROL_ACTION_IDS = [
   'browser.bridge.status',
   'browser.bridge.installHost',
+  'browser.bridge.removeHost',
   BROWSER_BRIDGE_ATTACH_TAB_ACTION_ID,
   'browser.bridge.detachAll',
 ] as const;

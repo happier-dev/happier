@@ -1452,6 +1452,7 @@ export const ca = {
     browser_extensions_openOptions: "Obre les opcions de l’extensió",
     browser_bridge_status: "Consulta l’estat del pont de l’extensió del navegador",
     browser_bridge_installHost: "Instal·la l’amfitrió natiu de l’extensió del navegador",
+    browser_bridge_removeHost: "Elimina l’amfitrió natiu de l’extensió del navegador",
     browser_bridge_attachTab: "Vincula una pestanya oberta del navegador al grup de la sessió",
     browser_bridge_detachAll: "Desvincula totes les pestanyes de l’extensió del navegador",
     browser_profile_logins_import: "Importa les credencials d’inici de sessió del navegador",

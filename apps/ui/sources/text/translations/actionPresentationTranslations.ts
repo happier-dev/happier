@@ -1465,6 +1465,7 @@ const en = {
         browser_extensions_openOptions: "Open extension options",
         browser_bridge_status: "Get browser extension bridge status",
         browser_bridge_installHost: "Install browser extension native host",
+        browser_bridge_removeHost: "Remove browser extension native host",
         browser_bridge_attachTab: "Attach existing browser tab to Session group",
         browser_bridge_detachAll: "Detach all browser extension tabs",
         browser_profile_logins_import: "Import browser logins",

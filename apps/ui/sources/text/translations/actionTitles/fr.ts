@@ -1452,6 +1452,7 @@ export const fr = {
     browser_extensions_openOptions: "Ouvrir les options de l’extension",
     browser_bridge_status: "Consulter l’état de la passerelle de l’extension du navigateur",
     browser_bridge_installHost: "Installer l’hôte natif de l’extension du navigateur",
+    browser_bridge_removeHost: "Supprimer l’hôte natif de l’extension du navigateur",
     browser_bridge_attachTab: "Rattacher un onglet existant au groupe de la session",
     browser_bridge_detachAll: "Détacher tous les onglets reliés à l’extension du navigateur",
     browser_profile_logins_import: "Importer les identifiants de connexion du navigateur",

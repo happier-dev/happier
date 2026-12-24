@@ -1452,6 +1452,7 @@ export const pl = {
     browser_extensions_openOptions: "Otwórz ustawienia rozszerzenia",
     browser_bridge_status: "Sprawdź stan połączenia z rozszerzeniem przeglądarki",
     browser_bridge_installHost: "Zainstaluj hosta natywnego rozszerzenia przeglądarki",
+    browser_bridge_removeHost: "Usuń hosta natywnego rozszerzenia przeglądarki",
     browser_bridge_attachTab: "Dołącz otwartą kartę przeglądarki do grupy sesji",
     browser_bridge_detachAll: "Odłącz wszystkie karty rozszerzenia przeglądarki",
     browser_profile_logins_import: "Zaimportuj dane logowania przeglądarki",

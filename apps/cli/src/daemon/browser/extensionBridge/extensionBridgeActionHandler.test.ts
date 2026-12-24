@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -177,7 +177,42 @@ describe('browser.bridge.* daemon action handler & runtimeActionExecutor wiring'
     }
   });
 
-  it('executes all 5 browser.bridge.* actions end-to-end through runtimeActionExecutor with strict custody and capture redaction', async () => {
+  it('removes the native host for the custodian only, and a later install puts it back', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-bridge-remove-'));
+    tempDirs.push(homeDir);
+    const custodianAccountId = 'acct-custodian-remove';
+    const handler = createExtensionBridgeActionHandler({ bridge: createExtensionCdpControlTransport({ custodianAccountId }),
+      custodianAccountId, hostExecutablePath: '/usr/local/bin/happier', homeDir, platform: 'linux' });
+    const run = createBrowserDaemonRuntimeActionExecutor({ bridge: handler,
+      featureGate: { isEnabled: () => true, refresh: async () => {} } });
+    const as = (actorAccountId: string) => createBrowserRuntimeActionContext({ actorAccountId, custodianAccountId, sessionId: 'sess-remove' });
+    const execute = (actionId: 'browser.bridge.installHost' | 'browser.bridge.removeHost' | 'browser.bridge.status', actor = custodianAccountId) =>
+      run({ actionId, input: {}, context: as(actor) });
+    const targets = resolveNativeHostManifestTargets({ platform: 'linux', homeDir });
+    try {
+      expect(await execute('browser.bridge.removeHost')).toEqual({ status: 'removed', removedPaths: [] });
+      expect(await execute('browser.bridge.installHost')).toMatchObject({ status: 'installed' });
+      const { path: wrapperPath } = JSON.parse(await readFile(targets[0]!.manifestPath, 'utf8')) as { path: string };
+
+      expect(await execute('browser.bridge.removeHost', 'acct-guest')).toMatchObject({ status: 'unavailable', code: 'permission_denied' });
+      expect(await execute('browser.bridge.status')).toMatchObject({ status: 'disconnected' });
+
+      expect(await execute('browser.bridge.removeHost')).toEqual({ status: 'removed', removedPaths: targets.map(target => target.manifestPath) });
+      expect(await execute('browser.bridge.status')).toMatchObject({ status: 'not_installed' });
+      for (const path of [wrapperPath, ...targets.map(target => target.manifestPath)]) {
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+      }
+
+      expect(await execute('browser.bridge.installHost')).toMatchObject({ status: 'installed' });
+      await rm(targets[0]!.manifestPath);
+      await mkdir(targets[0]!.manifestPath); // A folder the clean-up cannot delete as a file.
+      expect(await execute('browser.bridge.removeHost')).toMatchObject({ status: 'unavailable', code: 'remove_failed' });
+    } finally {
+      handler.dispose();
+    }
+  });
+
+  it('executes the browser.bridge.* actions end-to-end through runtimeActionExecutor with strict custody and capture redaction', async () => {
     const tempHome = await mkdtemp(join(tmpdir(), 'happier-bridge-actions-'));
     tempDirs.push(tempHome);
 
