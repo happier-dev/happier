@@ -154,6 +154,50 @@ describe('consented native accounting collector', () => {
         }
     });
 
+    it('rests between two reads of a history that never stops changing, and reads its last change', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-busy-history-'));
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const authority = { serverId: 'home', accountId: 'account', machineId: 'machine' };
+        const store = createNativeUsageCaptureStore({ path: join(directory, 'capture.sealed'), authority, storage });
+        await store.seed({ v: 1, authority, sources: [{ sourceId: 'busy', sourceKey: 'busy', consented: true,
+            agent: { pluginId: 'happier.agent.codex', localId: 'codex' },
+            source: { kind: 'codexHome', home: 'user', homePath: directory }, root: directory, supported: true,
+            cursor: 'saved', coverage: { complete: true }, coverageSequence: 1, pending: [] }] });
+        let historyChanged = () => {};
+        let written = 0;
+        let read = 0;
+        let reading = 0;
+        const collector = createNativeUsageCollector({
+            authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [], resolveRoot: async () => { throw new Error('No root edit'); },
+            readAccounting: async () => {
+                const startedAt = performance.now();
+                read = written;
+                await new Promise(resolve => setTimeout(resolve, 30));
+                reading += performance.now() - startedAt;
+                return { ok: true, value: { outcome: 'unchanged' } };
+            },
+            subscribeSource: async (_source, changed) => { historyChanged = () => changed(); return { dispose() {} }; },
+            publishNativeBatch: async () => ({ acknowledgedCount: 0 }),
+            deleteHistory: async () => ({ success: true, deletedEventCount: 0 }),
+        });
+        try {
+            await collector.initialize();
+            const startedAt = performance.now();
+            while (performance.now() - startedAt < 1_000) {
+                written++;
+                historyChanged();
+                await new Promise(resolve => setTimeout(resolve, 5));
+            }
+            expect(reading / (performance.now() - startedAt)).toBeLessThan(0.25);
+            await collector.flushPending();
+            expect(read).toBe(written);
+        } finally {
+            await collector.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('keeps already indexed Session answers when the next Home lookup fails', async () => {
         const limit = SESSION_LOOKUP_BY_TAGS_MAX_EXTERNAL_IDENTITY_TAGS_V2;
         const tags = Array.from({ length: limit + 1 }, (_, index) => `fixture-tag-${index}`);

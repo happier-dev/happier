@@ -14,7 +14,7 @@ import { logger } from '@/ui/logger';
 import { createNativeUsageAccountingIdentityCache, nativeUsageLinkCandidates as linkCandidates, nativeUsageLinkKey as linkKeyOf } from './nativeUsageAccountingIdentity';
 import type { NativeUsageSourceDescriptor } from './nativeUsageSourceDiscovery';
 import type { createNativeUsageProjectResolver } from './nativeUsageProjectResolver';
-import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
+import { setImmediate as yieldToEventLoop, setTimeout as wait } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
@@ -94,6 +94,10 @@ function coverageStatus(source: NativeUsageCaptureSource): UsageNativeSourceCove
         ? 'complete' : 'partial';
 }
 
+/** Each change costs a walk over the source's saved position, which grows with its history. While
+ * Agents keep writing, reading rests this many times as long as it took, so it uses a tenth of a core at most. */
+const READ_REST_FACTOR = 9;
+
 export function createNativeUsageCollector(input: NativeUsageCollectorDependencies) {
     let sources: NativeUsageCaptureSource[] = [];
     const stateLock = new AsyncLock();
@@ -114,6 +118,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
         unwrittenCheckpoint?: { rows: ReadonlySet<number>; drainConfirmed: boolean; invalidatedSequence?: number; failure?: string };
         importRun?: ImportRun;
         subscription?: Awaited<ReturnType<NativeUsageCollectorDependencies['subscribeSource']>>; setup?: Promise<void>; task?: Promise<void>;
+        /** When a changed history may be read again. */ readableAt?: number;
         /** Set while the task reads. */ releaseWork?: () => void;
     };
     const active = new Map<string, Lifetime>();
@@ -712,6 +717,12 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 // Only an external wake can change a claim omitted from an earlier lookup.
                 if (life.publish) heldSessionLinks.clear();
                 capturedPublish = false;
+                if (life.dirty && !continuation && life.readableAt !== undefined) {
+                    const rest = life.readableAt - performance.now();
+                    // Changes that arrive meanwhile join this read. Stop ends the rest.
+                    if (rest > 0) await wait(rest, undefined, { signal: life.controller.signal }).catch(() => {});
+                    if (!isActive(life)) break;
+                }
                 const readNow = life.dirty;
                 const sourceError = requireSource(life.sourceId).error;
                 const reconcile = continuation || Boolean(sourceError && !isNativeIngestError(sourceError));
@@ -741,8 +752,11 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 }
                 if (!isActive(life)) break;
                 if (readNow) {
+                    const startedAt = performance.now();
                     const progress = await capture(life, changes, reconcile, heldSessionLinks);
                     continuation = progress?.reading === true;
+                    const readAt = performance.now();
+                    life.readableAt = continuation ? undefined : readAt + READ_REST_FACTOR * (readAt - startedAt);
                     life.dirty ||= continuation;
                     if (continuation && !requireSource(life.sourceId).pendingCount) await publishCoverage(life);
                     capturedPublish = progress?.publishableRows === true && !publicationStopped();
