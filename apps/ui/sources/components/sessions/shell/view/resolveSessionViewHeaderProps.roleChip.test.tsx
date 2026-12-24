@@ -162,6 +162,21 @@ describe('session header role chip', () => {
         expect(catalogReads()).toBe(0);
     });
 
+    it('names the Crew a lead runs before its folder, once, and leaves it off a member', () => {
+        const base = input('crew-header', null);
+        const withCrew = (crewName: string, branchRowId?: string) => resolveSessionViewHeaderProps({ ...base, session: { ...base.session, metadata: {
+            ...base.session.metadata!, work: { sessionRolesV1: { overrides: {}, notes: '', sessionRoles: {}, crew: {
+                source: { kind: 'crew', crewId: 'crew', crewName, revision: { headerVersion: 1, bodyVersion: 1 } },
+                rows: [{ rowId: 'build', as: 'session', label: 'Builder', job: '' }], ...(branchRowId ? { branchRowId } : {}),
+            } } },
+        } } }).subtitle;
+        const place = resolveSessionViewHeaderProps(base).subtitle;
+        expect(place).toBeTruthy();
+        expect(withCrew('Release crew')).toBe(`Release crew · ${place}`);
+        expect(withCrew(place!)).toBe(place);
+        expect(withCrew('Release crew', 'build')).toBe(place);
+    });
+
     it('omits the role on a blocked surface or when none is selected', () => {
         expect(resolveSessionViewHeaderProps(input('role-chip-none', null)).titleAccessory).toBeUndefined();
         const current = input('role-chip-visible');

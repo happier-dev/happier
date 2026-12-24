@@ -34,7 +34,8 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { writeClipboardStringFromUi } from '@/utils/ui/clipboard';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
-import { readSessionRoleIdV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { sessionCrewName } from '@/utils/sessions/sessionCrewNames';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -281,7 +282,11 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     const machinePower = voiceConversation ? null : input.machinePower ?? null;
     const machineName = machinePower?.machineName;
     const controllerName = cloudUi ? machineName ?? ownerMetadata?.host : undefined;
+    // A Crew's lead says which Crew it runs before where it runs (lab agentsPanel); a member's line names its lead.
+    const roles = readSessionRolesV1(ownerMetadata);
+    const crewName = roles?.crew?.branchRowId === undefined ? sessionCrewName(roles) : undefined;
     const placeParts = [
+        crewName === title || crewName === placeSubtitle ? undefined : crewName,
         cloudUi ? locationSubtitle : placeSubtitle,
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
@@ -336,7 +341,7 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
     }
     // The leaf subscribes to its selected role; catalog/snapshot edits do not invalidate the shell.
     // The role stays on every width; a tight title row takes its compact mark (SessionPaneHeader).
-    const roleId = readSessionRoleIdV1(ownerMetadata);
+    const roleId = roles?.roleId ?? null;
     // SessionView owns mounted identity with useMemo. Global retention would keep
     // pane callbacks and their component trees alive after navigation.
 
