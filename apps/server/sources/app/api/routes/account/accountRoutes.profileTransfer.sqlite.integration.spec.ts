@@ -8,13 +8,13 @@ import { buildProfilePhysicalKey, encodeAccountScopedKvJson, PROFILE_TRANSFER_AC
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, formatSharedSavedSecretRefV1,
     promotePersonalSavedSecretReference, buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
-import { signAccountContentKeyBindingV1, createAccountEncryptionMigrateProofSigningInputV1, attachAccountEncryptionMigrateProofSignatureV1,
+import {
     type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
 import { sealProfileTransferContentV1, openProfileTransferContentV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { sealProfileRecordContentV1, type ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createSignedAccountContentBinding, createAccountPqMigrationRecipient, signAccountPqModeConversion } from '@/testkit/accountEncryption';
 import tweetnacl from 'tweetnacl';
 import { inTx } from '@/storage/inTx';
 import { createSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -23,7 +23,7 @@ import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifi
 const record = {
     v: 1, id: 'profile-a', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
     definition: { kind: 'inline', profile: {
-        v: 2, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
+        v: 3, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
         compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
     } },
@@ -455,18 +455,12 @@ describe('Account Profile transfer (SQLite)', () => {
     });
 
     it('preserves a prepared proof through real mode conversion and requires fresh preparation of advanced row revisions', async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const generatedSigning = tweetnacl.sign.keyPair();
-        const signing = { publicKey: new Uint8Array(generatedSigning.publicKey), secretKey: new Uint8Array(generatedSigning.secretKey) };
-        const generatedKeys = tweetnacl.box.keyPair();
-        const keys = { publicKey: new Uint8Array(generatedKeys.publicKey), secretKey: new Uint8Array(generatedKeys.secretKey) };
-        const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
-        const binding = { contentPublicKey: privacyKit.encodeBase64(keys.publicKey),
-            contentPublicKeySig: privacyKit.encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: keys.publicKey })) };
+        const material = { type: 'dataKey' as const, machineKey: new Uint8Array(tweetnacl.box.keyPair().secretKey) };
         const source = { profiles: [record.definition.profile] };
-        const account = await db.account.create({ data: { encryptionMode: 'plain', publicKey: privacyKit.encodeHex(signing.publicKey),
-            contentPublicKey: keys.publicKey, contentPublicKeySig: new Uint8Array(privacyKit.decodeBase64(binding.contentPublicKeySig)), settings: JSON.stringify({ t: 'plain', v: source }) } });
+        const owner = await createAccountPqMigrationRecipient('plain', 71);
+        const account = await db.account.update({ where: { id: owner.id }, data: { settings: JSON.stringify({ t: 'plain', v: source }) } });
         const inventory = [{ kind: 'account_row' as const, id: record.id, revision: 0 }];
         const prepared = { v: 1 as const, phase: 'prepared' as const, sourceSettingsVersion: 0, migratedLogicalRevision: 0, inventory };
         const app = createAuthenticatedTestApp() as Fastify;
@@ -484,16 +478,13 @@ describe('Account Profile transfer (SQLite)', () => {
                 toMode: 'e2ee', expectedAccountVersion: captured.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
                 expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: captured.settingsVersion,
                 settingsContent: { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: source, randomBytes: tweetnacl.randomBytes }) },
-                keyProof: { v: 1, publicKey: privacyKit.encodeBase64(signing.publicKey), ...binding },
                 connectedServices: { action: 'assert_empty' }, automations: { action: 'assert_empty' }, machines: { action: 'assert_empty' },
                 todos: { action: 'assert_empty' }, artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
                 reviewComments: { action: 'assert_empty' }, sessionOrganization: { action: 'assert_empty' }, pets: { action: 'assert_empty' },
                 profileRows: { items: [{ id: record.id, expectedRevision: 0, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) }],
                     expectedReferenceGuardRevision: 0, transferControl: { expectedRevision: 0, content: sealProfileTransferContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record: prepared }) } },
             };
-            const signingInput = createAccountEncryptionMigrateProofSigningInputV1({ request: unsigned, accountId: account.id, sourceMode: 'plain' });
-            const request = attachAccountEncryptionMigrateProofSignatureV1({ request: unsigned,
-                signature: privacyKit.encodeBase64(new Uint8Array(tweetnacl.sign.detached(signingInput, signing.secretKey))) });
+            const request = await signAccountPqModeConversion(unsigned, owner);
             // Observe the real database boundary without replacing the transaction or its domain logic.
             // The route's catch otherwise hides the originating exception behind { error: 'internal' }.
             const migrationErrors: string[] = [];
