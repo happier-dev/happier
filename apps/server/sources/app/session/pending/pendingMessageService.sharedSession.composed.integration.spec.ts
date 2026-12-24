@@ -9695,7 +9695,7 @@ describe("pendingMessageService (shared sessions)", () => {
             const body = { ...(recipient ? { v: 1 } : {}), localId, targetMachineId: machineId, messageRole: "user", content };
             let expectedAccountId = accountId;
             const signedRestricted = sender === "signed-automation" || sender === "signed-other-person";
-            const restricted = sender === "api-token" || sender === "session-runtime" || sender === "share-link" || signedRestricted;
+            const restricted = sender === "session-runtime" || sender === "share-link" || signedRestricted;
             const { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } = await import("@happier-dev/protocol/actions/invocationAuthority");
             const automationCeiling = { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
             let token = fixture.accountToken;
@@ -9920,7 +9920,7 @@ describe("pendingMessageService (shared sessions)", () => {
                         return;
                     }
                     if (restricted) {
-                        // This exact route grants neither credential Run submission.
+                        // This exact route doesn't grant a hosted Session runtime Run submission.
                         expect(response.statusCode, response.body).toBe(403);
                         expect(response.json()).toMatchObject({ error: "present_user_required" });
                         return;

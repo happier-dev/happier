@@ -11,7 +11,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createDaemonControlApp, type startDaemonControlServer } from '@/daemon/controlServer';
-import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
+import { readRetainedExecutionRunRecords, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { writeDaemonState } from '@/persistence';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
@@ -67,7 +67,7 @@ async function fixture() {
   const nativeFetch = globalThis.fetch;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, {
     manifest: createPluginManifestV2Fixture({ id: pluginId, contributes: { agents: [{ id: 'agent', title: 'Token Agent',
-      runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true,
+      runtime: { kind: 'custom' }, primary: 'sessions', capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true,
         executionRunContext: { versions: [1] } } } }] } }),
     files: { 'daemon.mjs': `import { factory } from './agent.mjs'; export function activate(api) {
       api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } }); }`,
@@ -149,9 +149,13 @@ async function fixture() {
   const request = { sessionId: null, cwd: h.cwd, intent: 'task', instructions: 'Say it',
     backendTarget: { kind: 'agent', identity: { pluginId, localId: 'agent' } }, permissionMode: 'read_only',
     retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
-  const start = (token: string) => call(token, 'execution.run.start', request);
+  const start = (token: string, options?: Readonly<Record<string, unknown>>) => call(token, 'execution.run.start', { ...request, ...options });
   const ensureOrStart = (token: string) => call(token, 'execution.run.ensure_or_start', { sessionId: null, start: request });
-  return { createToken, start, ensureOrStart };
+  /** The same request from the person's own app: Home names them to the computer, and no token is involved. */
+  const asPerson = (accountId: string, method: string, input: Readonly<Record<string, unknown>>) => manager.invokeLocal(method, input, {
+    rpcContext: { callerAuthority: 'present_user', machineAdmission: { kind: 'admitted', actorAccountId: accountId, custodianAccountId: 'owner',
+      machineId: 'machine', installationId: h.f.installation.installationId, role: 'manage' } } } as Parameters<typeof manager.invokeLocal>[2]);
+  return { createToken, start, ensureOrStart, call, asPerson, installationId: h.f.installation.installationId };
 }
 
 it('starts a Run without a Session from the person\'s own full API token, and finishes it after the token ends', async () => {
@@ -187,4 +191,82 @@ it.each([
   const refused = await f.start(token.token);
   expect(JSON.stringify(refused)).toContain(reason);
   expect(await readRetainedExecutionRunRecords()).toEqual([]);
+}, 180_000);
+
+const running = { intent: 'agent', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming' };
+const readExecution = (answer: Readonly<{ body: Record<string, unknown> }>) =>
+  (answer.body as { execution?: { ok: boolean; result?: Record<string, unknown> } }).execution;
+
+it('reads, continues and stops the person\'s own background Run with a full API token', async () => {
+  const f = await fixture();
+  const token = (await f.createToken('owner')).token;
+  const started = await f.start(token, running);
+  const runId = readExecution(started)?.result?.runId;
+  expect(runId, JSON.stringify(started)).toEqual(expect.any(String));
+  const call = async (actionId: string, input: Readonly<Record<string, unknown>> = {}) => {
+    const answer = await f.call(token, actionId, { sessionId: null, ...input });
+    expect(answer, `${actionId} ${JSON.stringify(answer)}`).toMatchObject({ status: 200, body: { execution: { ok: true } } });
+    return readExecution(answer)!.result!;
+  };
+  expect(await call('execution.run.get', { runId })).toMatchObject({ run: { runId } });
+  expect(await call('execution.run.list')).toMatchObject({ runs: [{ runId }] });
+  await call('execution.run.ensure', { runId });
+  await call('execution.run.send', { runId, message: 'Once more' });
+  // A permission request is the person's to answer, also for a token that may decide approvals.
+  for (const approve of [false, true]) {
+    const answered = await f.call((await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, approve })).token,
+      'execution.run.permission.respond', { runId, requestId: 'any-request', approved: true });
+    expect(JSON.stringify(answered)).toContain('present_user_required');
+  }
+  await call('execution.run.stop', { runId });
+  await expect.poll(async () => (await readRetainedExecutionRunRecords()).map(({ state }) => state.status), { timeout: 60_000 })
+    .toEqual(['cancelled']);
+}, 180_000);
+
+it('refuses to read or stop a background Run with a token revoked after the start', async () => {
+  const f = await fixture();
+  const token = await f.createToken('owner');
+  const runId = readExecution(await f.start(token.token, running))?.result?.runId;
+  expect(runId).toEqual(expect.any(String));
+  await auth.revokeApiToken({ accountId: 'owner', tokenId: token.tokenId });
+  for (const actionId of ['execution.run.get', 'execution.run.stop']) {
+    expect((await f.call(token.token, actionId, { sessionId: null, runId })).status, actionId).toBe(401);
+  }
+  expect((await readRetainedExecutionRunRecords()).map(({ state }) => state.status)).toEqual(['running']);
+}, 180_000);
+
+it('says why a limited token can\'t read, continue or stop a background Run', async () => {
+  const f = await fixture();
+  const started = await f.start((await f.createToken('owner')).token, running);
+  const runId = readExecution(started)?.result?.runId;
+  const limited = (await f.createToken('owner', { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'], approve: false })).token;
+  for (const [actionId, input] of [['get', { runId }], ['list', {}], ['wait', { runId }], ['ensure', { runId }],
+    ['send', { runId, message: 'Once more' }], ['stop', { runId }]] as const) {
+    const refused = await f.call(limited, `execution.run.${actionId}`, { sessionId: null, ...input });
+    expect(JSON.stringify(refused), actionId).toContain('credential_scope_denied');
+    expect(JSON.stringify(refused), actionId).toContain('Use a full-access token');
+    expect(JSON.stringify(refused), actionId).not.toContain('noRunCreated');
+  }
+  expect((await readRetainedExecutionRunRecords()).map(({ state }) => state.status)).toEqual(['running']);
+}, 180_000);
+
+it('gives a full API token the same answer about another person\'s background Run as that person\'s own app', async () => {
+  const f = await fixture();
+  const token = (await f.createToken('owner')).token;
+  const started = await f.start(token);
+  const runId = readExecution(started)?.result?.runId as string;
+  await expect.poll(async () => (await readRetainedExecutionRunRecords()).map(({ state }) => state.status), { timeout: 60_000 }).toEqual(['succeeded']);
+  const own = (await readRetainedExecutionRunRecords())[0]!.state;
+  const theirs = { ...own, runId: `run_${randomUUID()}`, admittedAccountId: 'guest', personStarterAccountId: undefined };
+  await retainExecutionRunState(theirs, undefined, { serverId: homeId, accountId: 'guest', machineId: 'machine', installationId: f.installationId });
+
+  // The computer decides whose Run it is: the guest sees it, the computer's owner doesn't.
+  expect(await f.asPerson('guest', 'execution.run.get', { sessionId: null, runId: theirs.runId })).toMatchObject({ run: { runId: theirs.runId } });
+  expect(await f.asPerson('owner', 'execution.run.get', { sessionId: null, runId: theirs.runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
+  for (const [actionId, input] of [['get', {}], ['wait', {}], ['ensure', {}], ['send', { message: 'Once more' }], ['stop', {}]] as const) {
+    const refused = await f.call(token, `execution.run.${actionId}`, { sessionId: null, runId: theirs.runId, ...input });
+    expect(refused.body, actionId).toMatchObject({ execution: { ok: false, errorCode: 'execution_run_not_found' } });
+  }
+  const listed = readExecution(await f.call(token, 'execution.run.list', { sessionId: null }))?.result?.runs as Array<{ runId: string }>;
+  expect(listed.map(run => run.runId)).toEqual([runId]);
 }, 180_000);

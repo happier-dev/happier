@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { refuseSharedSessionRunStartV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isSideQuestionAsker } from '@/agent/executionRuns/profiles/sideQuestion/SideQuestionProfile';
 import { bindRequesterReviewRunPorts } from '@/agent/executionRuns/profiles/review/reviewComments';
+import { refuseExecutionRunOutsideCallerLimits, type ExecutionRunCallerLimits } from '@/agent/runtime/bridges/executionRun/callerLimits';
 import type { ExecutionRunRequestedBy, ExecutionRunReviewRoundCustody, ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import { projectExecutionRunGetResponse } from '@/agent/runtime/bridges/executionRun/publicState';
 import { resolveExecutionRunLaunchAuthority } from '@/agent/runtime/bridges/executionRun/requesterScope';
@@ -11,7 +12,6 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { refuseExecutionRunStartOutsideCallerGrantV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
@@ -134,22 +134,6 @@ function executionRunSetupFailure(error: unknown, providerFallback?: string): Ex
     error: error instanceof Error ? error.message : providerCode.success ? providerFallback ?? providerCode.data : 'Execution setup failed',
     ...(provider.success && provider.data.failureCause ? { failureCause: provider.data.failureCause } : {}),
   };
-}
-
-type ExistingRun = NonNullable<ReturnType<ExecutionRunHostBridgeContract['get']>>;
-type ExecutionRunCallerLimits = Parameters<typeof refuseExecutionRunStartOutsideCallerGrantV1>[1];
-
-/** A caller may continue an existing Run only when its limits would also let it start that Run. */
-function refuseExecutionRunOutsideCallerLimits(
-  run: Pick<ExistingRun, 'backendTarget' | 'intent' | 'intentInput' | 'launch' | 'permissionMode'>,
-  caller: ExecutionRunCallerLimits | undefined,
-): ExecutionRunRpcFailure | null {
-  const { modelId, modelSelection, teamCredentialModel, runnerAgentTarget } = run.launch ?? {};
-  const refusal = refuseExecutionRunStartOutsideCallerGrantV1({ intent: run.intent, intentInput: run.intentInput,
-    backendTarget: run.backendTarget, runnerAgentTarget, modelId, modelSelection, teamCredentialModel,
-    permissionMode: run.permissionMode }, caller ?? {});
-  // The refusal names a Start, and its details say that no Run was created. This Run exists.
-  return refusal && { ok: false, errorCode: refusal.errorCode, error: refusal.error };
 }
 
 /** A caller's own turn: Voice belongs to the present user, not its opener, and any Run to a caller whose limits cover it. */

@@ -929,6 +929,12 @@ export async function enqueuePendingMessage(
         } : {}),
     });
     if (decision.status !== "allowed") return projectPendingInputAccessFailure(decision.status);
+    const limits = params.authentication.callerInputConstraints ?? params.authentication.apiTokenGrant;
+    if (params.targetExecutionRunId && decision.access.level !== "owner" && (limits?.models || limits?.permissionModes)) {
+        // The Run compares a token's limits with its own mode and model. In a collaborator's receipt
+        // they can't be told from what sharing allows, so the Run could not.
+        return { ok: false, error: "forbidden", admissionRejectionCode: "session_input_unauthorized" };
+    }
     let executionRunFrontier: ExecutionRunFollowFrontierWitness | undefined;
     const original = params.followDeliveryV1?.original;
     if (original && isRunFollowOriginalV1(original) && original.source.kind === 'execution_run') {

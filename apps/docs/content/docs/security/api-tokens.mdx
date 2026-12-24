@@ -86,11 +86,12 @@ token can select App calls from any Environment its Account can read.
 In 0.3 development builds, a full-access token can start agents on your own
 computer, directly or from a Workflow: in a Session, or as a background Run
 without one. The agent then works as you, with your sign-ins on that computer.
-A token can't yet read, continue or stop a background Run it has started; use the
-app or the CLI while signed in for that. On someone else's computer, a token can't
-start a background Run. Happier checks that the token is still valid right before
-each start. Revoking the token stops later starts; work that has already started
-finishes. Encrypted accounts aren't supported yet: the start returns
+It can also list, read, continue and stop your background Runs there, including
+those you started in the app. It doesn't see background Runs other people started
+on that computer. On someone else's computer, a token can't use background Runs.
+Happier checks that the token is still valid right before each of these calls.
+Revoking the token stops later calls; work that has already started finishes.
+Encrypted accounts aren't supported yet: these calls return
 `credential_scope_denied` with reason `encrypted_account_not_supported`.
 
 A Session you start this way on your own computer can use the connected accounts
@@ -105,7 +106,11 @@ created. It can't read or change Review comments, or accept or dismiss a finding
 decide on each finding yourself, in the app or with the CLI while signed in.
 With an encrypted account, a token can't start a Review on a computer yet.
 
-A limited token can start a Run only in one of your Sessions.
+A limited token can start or continue a Run only in one of your Sessions, and only
+if the Run's model and permission mode are within the token's limits. A message to
+any other Run isn't delivered: it's blocked with `model_not_granted` or
+`permission_mode_not_granted`, and the Run goes on without it. Background Runs need
+a full-access token.
 
 A limited token can't start a Workflow Run on your own computer if one of its steps
 starts an Agent. The start returns `run_access_denied` with reason

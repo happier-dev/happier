@@ -122,6 +122,48 @@ it.each(['authenticatedAccount', 'authenticatedMachine'] as const)(
     } });
 });
 
+it.each([
+    { sender: 'unverified owner', modes: ['read-only'], models: null, refused: 'permission_mode_not_granted' },
+    { sender: 'unverified owner', modes: null, models: [{ agentTargetKey: 'agent:other:agent', providerConnectionId: null, modelId: 'other-model' }], refused: 'model_not_granted' },
+    { sender: 'unverified owner', modes: ['read-only', 'safe-yolo'], models: null, refused: null },
+    // A collaborator's receipt carries what sharing allows, which has never been compared with the Run.
+    { sender: 'shared editor', modes: ['read-only'], models: null, refused: null },
+] as const)('takes a message with limits (%j) only within them, and keeps the Run open', { timeout: 75_000 }, async limits => {
+    await withAdmittedSessionRun({ parentRuntime: true, directOwner: true, resume: true, runPendingSender: limits.sender,
+        runPendingLimits: { models: limits.models && [...limits.models], permissionModes: limits.modes && [...limits.modes] },
+        run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const { actions, bridge, runtimeAccountId } = admittedRunActions(fixture);
+            const sessionId = fixture.session.sessionId;
+            const launchOrigin = { kind: 'session' as const, sessionId, draftCorrelationId: 'owner-draft' };
+            const result = await actions.execute('execution.run.start', {
+                sessionId, intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+                permissionMode: 'workspace_write', retentionPolicy: 'resumable', runClass: 'long_lived',
+                ioMode: 'streaming', launchOrigin, modelSelection: null, connectedServices: null,
+            }, { surface: 'rpc', authority: 'present_user', runtimeAccountId, executionRunLaunchOrigin: launchOrigin,
+                rpcSessionAuthorization: { kind: 'session.write', authority: 'sessionOwner', sessionId } });
+            if (!result.ok) throw new Error(JSON.stringify(result));
+            const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
+            try {
+                await enqueuePersonMessage(fixture, runId, 'limited-input');
+                if (limits.refused) {
+                    const pendingUrl = `${fixture.serverHttpBaseUrl}/v2/sessions/${sessionId}/execution-runs/${runId}/pending`;
+                    await vi.waitFor(async () => expect(await (await fetch(pendingUrl, {
+                        headers: { authorization: `Bearer ${fixture.credentials.token}` } })).json()).toMatchObject({ pending: [
+                        { localId: 'limited-input', deliveryStatus: { status: 'blocked', runtimeIssueV1: { code: limits.refused } } }] }), { timeout: 30_000 });
+                    expect(native.inputs).toEqual([]);
+                } else {
+                    await vi.waitFor(() => expect(native.inputs).toMatchObject([{ inputIds: ['limited-input'] }]), { timeout: 30_000 });
+                    native.complete('Done');
+                }
+                await vi.waitFor(() => expect(bridge.getPublic(runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+            } finally {
+                await bridge.stop(runId);
+            }
+        } });
+});
+
 it.each(['shared editor', 'unverified owner', 'plugin caller'] as const)(
     'settles a non-starter (%s) at the current Session ceiling on a person-started Run',
     { timeout: 75_000 },

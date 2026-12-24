@@ -1527,6 +1527,16 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   hosted_data_views: HOSTED_DATA_VIEW_ACTION_IDS_V1,
 } as const);
 
+/**
+ * Starting or controlling a Run first asks its computer what it supports. Reading one, answering its permission
+ * request and its intent's own actions don't.
+ */
+export function isExecutionRunPreflightActionIdV1(actionId: string): boolean {
+  return (ACTION_ID_FAMILIES_V1.execution_run_control as readonly string[]).includes(actionId)
+    && !isExecutionRunObservationActionIdV1(actionId)
+    && actionId !== EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 && actionId !== 'execution.run.action';
+}
+
 type ActionFamilyId = (typeof ACTION_ID_FAMILIES_V1)[keyof typeof ACTION_ID_FAMILIES_V1][number];
 
 const FILE_CONTENT_ACTION_IDS: ReadonlySet<string> = new Set([

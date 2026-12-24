@@ -140,6 +140,8 @@ import {
 } from './runOccurrenceWitness';
 import { readExecutionRunStartLimits } from './rolePolicy';
 import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
+import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
 import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
@@ -1296,6 +1298,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           && controller.backend.interaction?.capabilities.delivery.includes('steer') === true,
       }),
       isCurrent,
+      refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
       onInputRejectedBeforeEffect: async (outcome) => {
         // A one-shot Run's loop settles its own turns.
         if (bounded) return;
@@ -4371,6 +4374,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  private refuseInputOutsideTokenLimits(runId: string, input: ExecutionRunAdmittedPendingInputV1) {
+    const run = this.runs.get(runId);
+    return run ? refuseExecutionRunInputOutsideTokenLimits(run, input.inputAdmissionReceipt) : null;
+  }
+
   /** Only the Run's verified starter uses its permission for direct input. */
   private readRunStarterPermissionCeiling(
     runId: string,
@@ -4406,6 +4414,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       getMetadataSnapshot: () => session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({ turnInFlight: false, supportsSteer: false }),
+      refuseInput: (input) => this.refuseInputOutsideTokenLimits(runId, input),
       delivery: {
         subscribeProviderInputOutcomes: handler => { observe = handler; return () => { observe = () => {}; }; },
         deliver: async input => {

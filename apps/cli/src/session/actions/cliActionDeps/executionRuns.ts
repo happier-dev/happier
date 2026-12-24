@@ -280,24 +280,26 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
     if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
     const direct = params.machineActionDirectTargetTransport;
+    let ownAdmission: ActionExecutorContext['machineAdmission'];
     let ownRequester: Awaited<ReturnType<NonNullable<NonNullable<typeof direct>['acquireInstalledRequester']>>> = null;
-    if (isStart && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
+    if (opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
       try {
-        const started = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
+        const carried = await resolveTokenStartContext(opts.runtimeAccountContext, { machineId: target.machineId,
           installation: params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey ? {
             installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey } : undefined,
           serverHttpBaseUrl: resolveServerHttpBaseUrl(), credentials: params.credentials, ...(opts.signal ? { signal: opts.signal } : {}) });
-        if (!started.ok) {
-          return { ok: false as const, code: started.errorCode, message: started.error,
-            details: withExecutionRunStartFailureDetails(started.details, 'noRunCreated') };
+        if (!carried.ok) {
+          return { ok: false as const, code: carried.errorCode, message: carried.error,
+            details: isStart ? withExecutionRunStartFailureDetails(carried.details, 'noRunCreated') : carried.details };
         }
-        if (started.context !== opts.runtimeAccountContext) {
+        if (carried.context !== opts.runtimeAccountContext) {
           const { externalActionExecutionAuthorization: _root, externalActionCredential: _token, externalActionTarget: _target,
             reviewedChildActionContext: _reviewed, ...own } = opts;
-          opts = { ...own, actionCaller: started.context.actionCaller, runtimeAccountContext: started.context };
-          // No Session's sign-in stands behind a background Run, so this computer's own Account is prepared for it.
-          const admission = started.context.machineAdmission;
-          if (sessionId === null && admission) ownRequester = await direct.acquireInstalledRequester?.(admission) ?? null;
+          opts = { ...own, actionCaller: carried.context.actionCaller, runtimeAccountContext: carried.context };
+          // The computer decides whose background Run this is, as it does for the person's own app.
+          ownAdmission = sessionId === null ? carried.context.machineAdmission : undefined;
+          // No Session's sign-in stands behind a background Run, so this computer's own Account is prepared for its work.
+          if (ownAdmission && !isPassiveRead) ownRequester = await direct.acquireInstalledRequester?.(ownAdmission) ?? null;
         }
       } catch (error) {
         // Home couldn't say whether the token is still valid, so nothing started.
@@ -327,9 +329,10 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ? normalizeStringValue(opts.originSessionId) : null;
         if (!localActionContext) {
           const token = opts?.externalActionCredential;
-          return isStart && token && token.accountId === readAccountIdFromToken(params.token) && isApiTokenGrantRestrictedV1(token.grant)
+          return token && token.accountId === readAccountIdFromToken(params.token) && isApiTokenGrantRestrictedV1(token.grant)
             ? failure('credential_scope_denied', 'noRunCreated',
-              "A limited API token can't start an Agent on your own computer. Use a full-access token.", undefined, 'run_agent_start_not_granted')
+              isStart ? "A limited API token can't start an Agent on your own computer. Use a full-access token."
+                : "A limited API token can't use background Runs on your own computer. Use a full-access token.", undefined, 'run_agent_start_not_granted')
             : failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'local_account_admission_unavailable');
         }
         const actionAutomationPort = host.readActionAutomationPort?.();
@@ -338,9 +341,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
           ?? (grant && { models: grant.models, permissionModes: grant.permissionModes });
         result = await direct.invoke(method, withoutInheritedProfile(request, opts), {
           ...(opts?.signal ? { signal: opts.signal } : {}),
-          ...(ownRequester ? { rpcContext: { requesterSessionBootstrap: ownRequester.bootstrap, callerAuthority: 'account_automation',
-            machineAdmission: opts?.runtimeAccountContext?.machineAdmission,
-            verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } } : params.requesterSessionBootstrap
+          ...(ownAdmission ? { rpcContext: { callerAuthority: 'account_automation', machineAdmission: ownAdmission,
+            ...(ownRequester ? { requesterSessionBootstrap: ownRequester.bootstrap,
+              verifyMachineAdmissionCurrent: ownRequester.bootstrap.isCurrent } : {}) } } : params.requesterSessionBootstrap
             ? { rpcContext: { requesterSessionBootstrap: params.requesterSessionBootstrap } }
             : {}),
           localActionContext: {

@@ -146,6 +146,8 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(methods['projects.manifest.update'], binding)).toBeNull();
   });
   it.each(['execution.run.start', 'execution.run.ensure', 'execution.run.ensure_or_start',
+    'execution.run.send', 'execution.run.stream.start', 'execution.run.stream.cancel', 'execution.run.cancel_turn', 'execution.run.stop',
+    'workflow.run.start',
     'subagents.delegate.start', 'subagents.plan.start', 'voice_agent.start', REVIEW_START_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1] as const)(
     'retains %s only for passive preflight on its installed Machine', async actionId => {
       const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
@@ -163,6 +165,16 @@ describe('MachineRpcRoutePolicyV1', () => {
         { machineId: 'machine', installationId: 'other' })).toBeNull();
       expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding)).not.toBe(actionId);
     });
+  it.each(['execution.run.get', 'execution.run.list', 'execution.run.wait', 'execution.run.permission.respond', 'execution.run.action'])(
+    'gives %s, which neither starts nor steers a Run, no preflight', async actionId => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-root', binding: {
+      accountId: 'owner', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: 'machine', installationId: 'installation', actionId,
+      requestId: 'read', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+    } }).binding;
+    expect(resolve(RPC_METHODS.CAPABILITIES_DESCRIBE, binding, { machineId: 'machine', installationId: 'installation' })).not.toBe(actionId);
+  });
   it('retains the exact model-list requester on selected-account catalog discovery', async () => {
     const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'models-root', binding: {

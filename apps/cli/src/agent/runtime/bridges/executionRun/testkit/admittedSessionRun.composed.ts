@@ -177,6 +177,8 @@ type AdmittedSessionRunOptions = Readonly<{
   verifiedRunPendingSender?: 'authenticatedAccount' | 'authenticatedMachine';
   /** Home's admitted receipt and author for a different sender in the same Run. */
   runPendingSender?: 'shared editor' | 'unverified owner' | 'plugin caller';
+  /** The limits Home keeps in the receipt: an API token's, or what sharing allows a collaborator. */
+  runPendingLimits?: import('@happier-dev/protocol/auth/apiTokenGrant').CallerInputConstraintsV1;
   /** External executable lookup/process environment; native host composition stays real. */
   nativeToolEnvironment?: Readonly<Record<string, string>>;
   nativeSandboxAvailable?: boolean;
@@ -410,7 +412,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
         : options?.verifiedRunPendingSender ?? 'authenticatedAccount',
       ...(options?.verifiedRunPendingSender || runPendingSender === 'shared editor' || runPendingSender === 'plugin caller'
         ? { verifiedPresentUser: true } : {}),
-      actorAccountId: pendingAuthor, sessionRelationship: runPendingSender === 'shared editor' ? 'sharedEditor' : 'owner', admittedTarget: {
+      actorAccountId: pendingAuthor, sessionRelationship: runPendingSender === 'shared editor' ? 'sharedEditor' : 'owner',
+      ...(options?.runPendingLimits ? { callerInputConstraints: options.runPendingLimits } : {}), admittedTarget: {
         homeId: 'srv_admitted_home', accountId, sessionId: 'admitted-session',
         machineId: attribution.machineId, installationId: attribution.installationId } }),
     onEnqueued: (runId, pendingVersion) => socketHome?.emit('update', { id: randomUUID(), seq: pendingVersion, createdAt: 1,

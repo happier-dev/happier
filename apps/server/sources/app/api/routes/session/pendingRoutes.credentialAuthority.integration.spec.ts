@@ -237,6 +237,53 @@ describe("Pending HTTP credential authority (integration)", () => {
         } finally { await app.close(); }
     });
 
+    it("admits a limited token's message to a Run for the Session owner and keeps its limits in the receipt", async () => {
+        const fixture = await createMaterializedEphemeralRunnerFixture();
+        const sessionId = fixture.sessionId;
+        await db.machine.update({ where: { id: fixture.machineId }, data: {
+            operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted" } });
+        const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        await db.sessionGrant.create({ data: { principalKind: "account", sessionId, createdByAccountId: fixture.accountId,
+            accountId: editor.id, accessLevel: "edit", canApprovePermissions: true } });
+        const mint = async (accountId: string, grant: Partial<typeof API_TOKEN_FULL_GRANT_V1>) => (await auth.createApiToken({
+            accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, "Run input"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, ...grant }),
+        })).token;
+        const readOnly = { permissionModes: ["read-only" as const] };
+        const app = createApp();
+        const base = `/v2/sessions/${sessionId}/execution-runs/run-a/pending`;
+        const send = async (token: string, localId = randomUUID()) => ({ localId, response: await app.inject({ method: "POST", url: base,
+            headers: headers(token), payload: { v: 1, localId, targetMachineId: fixture.machineId, messageRole: "user",
+                content: { t: "plain", v: { role: "user", content: { type: "text", text: "Run input" },
+                    meta: { happier: { kind: "participant_message.v1", payload: { recipient: { kind: "execution_run", runId: "run-a" } } } } } } } }) });
+        const receiptOf = async (localId: string) => (await db.sessionPendingMessage.findUniqueOrThrow({
+            where: { sessionId_localId: { sessionId, localId } } }));
+        try {
+            const limited = await send(await mint(fixture.accountId, readOnly));
+            expect(limited.response.statusCode, limited.response.body).toBe(200);
+            expect(await receiptOf(limited.localId)).toMatchObject({ targetExecutionRunId: "run-a", inputAdmissionReceipt: {
+                issuer: "authenticatedAccount", sessionRelationship: "owner",
+                callerInputConstraints: { models: null, permissionModes: ["read-only"] },
+            } });
+
+            // In a collaborator's receipt a token's limits can't be told from what sharing allows.
+            const collaborator = await send(await mint(editor.id, readOnly));
+            expect(collaborator.response.statusCode, collaborator.response.body).toBe(403);
+            const withoutSend = await send(await mint(fixture.accountId, { actions: { families: [], ids: ["session.transcript.get"] } }));
+            expect(withoutSend.response.statusCode, withoutSend.response.body).toBe(403);
+            const runner = await send(fixture.token);
+            expect(runner.response.statusCode, runner.response.body).toBe(403);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(1);
+
+            const person = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+            const editorInput = await send(person);
+            expect(editorInput.response.statusCode, editorInput.response.body).toBe(200);
+        } finally { await app.close(); }
+    });
+
     it("enforces PAT Action and target grants independently of Runner admission and rechecks revocation", async () => {
         const fixture = await createMaterializedEphemeralRunnerFixture();
         const base = `/v2/sessions/${fixture.sessionId}/pending`;

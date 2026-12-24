@@ -71,6 +71,8 @@ export type ExecutionRunPendingInputConsumerOptions = Readonly<{
     isCurrent: () => boolean;
     getMetadataSnapshot?: () => ReturnType<ExecutionRunPendingInputBinding['getMetadataSnapshot']>;
     readPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
+    /** A message its sender may not give this Run. It is refused alone; the Run goes on. */
+    refuseInput?: (input: ExecutionRunAdmittedPendingInputV1) => SessionProviderInputRejectedBeforeEffectReason | null;
     delivery: ExecutionRunPendingInputDelivery;
     /** The Run lifecycle owner observes a proven refusal; unknown effects never enter this path. */
     onInputRejectedBeforeEffect?: (outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }>) => Promise<void>;
@@ -171,6 +173,7 @@ export function createExecutionRunPendingInputConsumer(
     const settleAcceptance = async (
         localId: string,
         outcome: SessionProviderInputOutcome | null,
+        concernsRun = true,
     ): Promise<void> => {
         const entry = admitted.get(localId);
         const pendingAdmission = entry?.admission ?? pendingAdmissions.get(localId);
@@ -192,7 +195,7 @@ export function createExecutionRunPendingInputConsumer(
             // Pending publication can be unavailable, but a positively observed
             // pre-effect refusal still belongs to this exact Run's lifecycle.
             // A refused steer never decides about the Run: that turn was not its own.
-            if (entry?.input.pendingProviderAction !== 'steer' && outcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
+            if (concernsRun && entry?.input.pendingProviderAction !== 'steer' && outcome?.kind === 'rejected_before_effect' && !disposed && options.isCurrent()) {
                 await options.onInputRejectedBeforeEffect?.(outcome);
             }
         }
@@ -214,6 +217,12 @@ export function createExecutionRunPendingInputConsumer(
                 reason: 'provider_unavailable_before_acceptance',
                 diagnostic: { code: 'execution_run_not_provisioned', severity: 'error' }, retryable: true,
             });
+            return;
+        }
+        const refused = options.refuseInput?.(input);
+        if (refused) {
+            await settleAcceptance(localId, { kind: 'rejected_before_effect', localId, userMessageSeq: null, reason: refused,
+                diagnostic: { code: refused, severity: 'error' }, retryable: false }, false);
             return;
         }
         let outcome: ExecutionRunRuntimeDeliveryOutcome;

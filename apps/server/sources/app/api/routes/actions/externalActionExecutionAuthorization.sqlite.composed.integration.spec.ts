@@ -22211,6 +22211,41 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it.each([null, ["read-only" as const]])("takes a token's signed message to a Run in its Session with its permission modes (%j)", async (permissionModes) => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        await db.machine.update({ where: { accountId_id: { accountId: fixture.account.id, id: fixture.machine.id } },
+            data: { operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } }, operationProtocolCapabilitiesRevision: 1 } });
+        const [session, other] = await Promise.all(["named", "other"].map(async () => {
+            const created = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: "{}", encryptionMode: "plain" } });
+            await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: created.id, data: "key" } });
+            return created;
+        }));
+        const { sessionPendingRoutes } = await import("@/app/api/routes/session/pendingRoutes");
+        const { app } = await createApp(fixture.team.id, false, async () => fixture.machine.id, undefined, false, routes => sessionPendingRoutes(routes));
+        try {
+            const token = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
+                label: await preparePlainAccountApiTokenLabel(fixture.account.id, "run input"), grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes } });
+            const target = { kind: "session" as const, sessionId: session!.id };
+            const authorization = await mint(app, fixture, "session.message.send",
+                { ...fixture.envelope, target, input: { sessionId: session!.id, message: "Run input" } }, token.token);
+            const send = async (sessionId: string) => {
+                const url = `/v2/sessions/${sessionId}/execution-runs/run-a/pending`;
+                const payload = { v: 1, localId: "run-input", targetMachineId: fixture.machine.id, messageRole: "user",
+                    content: { t: "plain", v: { role: "user", content: { type: "text", text: "Run input" } } } };
+                return await app.inject({ method: "POST", url, payload, headers: createExternalActionAuthorizedRequestHeaders({
+                    authorization, effectActionId: "session.message.send", target, installationId: fixture.machine.installationId!,
+                    method: "POST", path: url, body: payload, privateKey: fixture.keyPair.secretKey }) });
+            };
+            if (permissionModes) expect((await send(other!.id)).statusCode).toBe(401);
+            const accepted = await send(session!.id);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const stored = await db.sessionPendingMessage.findFirst({ where: { sessionId: session!.id, targetExecutionRunId: "run-a" } });
+            expect(stored).toMatchObject({ inputAdmissionReceipt: { issuer: "authenticatedAccount", sessionRelationship: "owner" } });
+            expect((stored!.inputAdmissionReceipt as { callerInputConstraints?: unknown }).callerInputConstraints)
+                .toEqual(permissionModes === null ? undefined : { models: null, permissionModes });
+        } finally { await app.close(); }
+    });
+
     it("binds protected input to the exact payload and persists the invocation's original constraints", async () => {
         const fixture = await createFixture({ qualifiedPat: true });
         const session = await db.session.create({ data: {

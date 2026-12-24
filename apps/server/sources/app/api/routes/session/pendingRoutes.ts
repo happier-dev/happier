@@ -671,8 +671,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             },
             config: {
                 rateLimit: resolveApiHotEndpointRateLimit(process.env, "session.pending"),
-                ...(!executionRunTarget ? { apiTokenSessionAction: "session.message.send" as const,
-                    restrictedCredentialBinding: { scope: "session" as const, session: "params.sessionId" } } : {}),
+                apiTokenSessionAction: "session.message.send" as const,
+                // A hosted Session runtime doesn't write to its own Runs through Home.
+                restrictedCredentialBinding: { scope: "session" as const, session: "params.sessionId",
+                    ...(executionRunTarget ? { allowSessionRuntime: false as const } : {}) },
             },
         },
         async (request, reply) => {

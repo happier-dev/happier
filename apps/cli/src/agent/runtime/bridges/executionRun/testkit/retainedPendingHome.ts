@@ -16,6 +16,7 @@ import {
   SessionPendingExecutionRunMaterializeNextResponseV2Schema,
   SessionPendingExecutionRunAcceptedRequestV2Schema,
   SessionPendingExecutionRunAcceptedResponseV2Schema,
+  type SessionPendingExecutionRunBlockRequestV2,
   type SessionPendingExecutionRunMaterializeNextRequestV2,
 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import {
@@ -39,8 +40,8 @@ type PendingInput = {
   requestedAction?: PendingRequestedActionV1;
   reply?: SessionMessageReplyAdmissionV1;
 };
-/** `blocked` is the reason the person reads beside an input nobody can take. */
-type TargetInput = PendingInput & { blocked?: string };
+/** `blocked` is what the person reads beside an input nobody can take: the reason and its cause. */
+type TargetInput = PendingInput & { blocked?: Pick<SessionPendingExecutionRunBlockRequestV2, 'reason' | 'runtimeIssueV1'> };
 type CommittedInput = PendingInput & { id: string; seq: number; createdAt: number; updatedAt: number;
   deliveryResolution?: SessionMessageDeliveryResolutionV1 };
 
@@ -97,7 +98,7 @@ export function createRetainedPendingHome(options: Readonly<{
     readPending: (runId: string): PendingInput | undefined => target(runId).claimed ?? waiting(runId)[0],
     /** Every input Home still shows for this Run, with the state the App renders. */
     readRows: (runId: string) => target(runId).rows.map(({ blocked, ...row }) => ({ ...row, status: 'queued' as const,
-      deliveryStatus: blocked ? { status: 'blocked' as const, reason: blocked }
+      deliveryStatus: blocked ? { status: 'blocked' as const, ...blocked }
         : { status: row.localId === target(runId).claimed?.localId ? 'delivering' as const : 'queued' as const } })),
     readClaimed: (runId: string) => target(runId).claimed,
     readClaimCount: (runId: string) => target(runId).claimCount,
@@ -190,7 +191,7 @@ export function createRetainedPendingHome(options: Readonly<{
           }
           row.requestedAction = { v: 1, kind: 'enqueue' };
           state.version += 1;
-        } else if (row) row.blocked = request.reason;
+        } else if (row) row.blocked = { reason: request.reason, ...(request.runtimeIssueV1 ? { runtimeIssueV1: request.runtimeIssueV1 } : {}) };
         if (state.claimed === row) state.claimed = undefined;
         return SessionPendingExecutionRunBlockResponseV2Schema.parse({ v: 2, recipient: request.recipient, localId: request.localId,
           result: { ok: true, didUpdate: Boolean(row), pendingCount: 0, pendingBlockedCount: 0, pendingVersion: state.version } });

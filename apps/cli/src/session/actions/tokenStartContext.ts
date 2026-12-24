@@ -55,7 +55,7 @@ export async function resolveTokenStartContext(
   if (await readAccountEncryptionModeFromCurrentness({ token: credentials.token, credentials, serverBaseUrl: serverHttpBaseUrl,
     ...(signal ? { signal } : {}) }) !== 'plain') {
     return { ok: false, errorCode: 'credential_scope_denied', effectAttempted: false,
-      error: "API tokens can't start work on an encrypted Account yet. Start it in Happier.",
+      error: "API tokens can't work on an encrypted Account yet. Use Happier while signed in.",
       details: { reason: 'encrypted_account_not_supported' satisfies ApiTokenGrantDenialReasonV1 } };
   }
   const current = await verifyExternalActionExecutionAuthorizationCurrent({
