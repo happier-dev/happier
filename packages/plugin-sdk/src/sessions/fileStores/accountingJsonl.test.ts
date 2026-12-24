@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 
+import { AgentExternalSessionAccountingSourceSchema } from '@happier-dev/protocol/sessions/external/accounting';
 import { discoverAgentAccountingJsonlSource, readAgentAccountingJsonlSource } from './accountingJsonl.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
@@ -54,6 +55,15 @@ async function setup(failProjection?: () => boolean) {
   };
   return { root, file, read };
 }
+
+it.skipIf(process.platform === 'win32')('lists the source beside a file whose name no observation can carry', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-accounting-names-')); roots.push(root);
+  for (const name of ['native.jsonl', 'padded-session\n  .jsonl']) await writeFile(join(root, name), line('first', 10));
+  const inventory = await discoverAgentAccountingJsonlSource([root], new AbortController().signal);
+  expect(AgentExternalSessionAccountingSourceSchema.safeParse({ resourceKey: 'claude:accounting:root', rootPath: root,
+    changeObservation: 'watch_file_changes', watchFileChanges: { files: [...inventory.files], topologyDirectories: [...inventory.topologyDirectories] } }).success).toBe(true);
+  expect(inventory.files).toEqual([join(root, 'native.jsonl')]);
+});
 
 it('lists the source when one of its folders is removed while it is being listed', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-accounting-inventory-')); roots.push(root);

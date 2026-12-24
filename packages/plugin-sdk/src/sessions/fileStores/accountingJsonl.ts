@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream, type Stats } from 'node:fs';
 import { lstat, opendir, realpath, stat } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { isCanonicalAbsoluteObservationFilePath } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from './paths.js';
 
 import type {
@@ -101,6 +102,8 @@ export async function discoverAgentAccountingJsonlSource(roots: readonly string[
     for await (const entry of directory) {
       signal.throwIfAborted();
       const child = join(path, entry.name);
+      // The observation refuses a name with a line break, and with it every other file of the source.
+      if (!isCanonicalAbsoluteObservationFilePath(child)) continue;
       if (entry.isDirectory()) await walk(child);
       else if (entry.isFile()) addFile(child);
     }

@@ -1056,7 +1056,10 @@ function parseAndBoundResult<T>(
         if (error instanceof ExternalSessionsResultAdmissionError) return agentError(error.message);
         throw error;
     }
-    if (parsedValue === null) return agentError('result_value');
+    if (parsedValue === null) {
+        logger.warnLocalFile('[ExternalSessions] operation rejected', { fault: 'result_value' });
+        return agentError('result_value');
+    }
     const result = Object.freeze({ ok: true as const, value: parsedValue });
     return maxSerializedBytes === undefined || serializedValidatedResultBytes(result, maxSerializedBytes) <= maxSerializedBytes ? result : agentError('result_byte_budget');
 }
