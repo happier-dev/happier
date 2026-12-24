@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalRequestSchema, ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { StrictJsonValueSchema} from '@happier-dev/protocol/json/strictJsonValue';
@@ -1406,10 +1407,16 @@ describe('ApprovalPromptCard', () => {
                 diagnostics: [{ code: 'native_service_output', severity: 'info', message: 'Unable to bind listener' }],
             }] },
         });
-        const approval = ApprovalRequestSchema.parse({ ...failedWriteFile(),
+        // A stored receipt has passed the settlement owner, which drops the approved input.
+        const { execution: _execution, ...request } = failedWriteFile();
+        const settled = settleApprovalRequestReplayInputs(ApprovalRequestV2Schema.parse({ ...request, v: 2, status: 'executing',
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+                serverId: homeId, serverIdentityId: 'srv_stable-home-a', sessionId: 'session-1',
+                actionId: 'localServices.launcher.start', requestId: 'start-1' },
             actionId: 'localServices.launcher.start', summary: 'Start Lumen web',
             actionArgs: { machineId: 'machine', targetId: 'declared:lumen',
-                declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Lumen web' } } },
+                declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'Lumen web' } } } }));
+        const approval = ApprovalRequestSchema.parse({ ...settled, status: 'executed',
             execution: { executedAtMs: 3, ok: true, result } });
         const screen = await renderCard(approval, { chrome: 'inline' });
         expect(screen.getTextContent()).toContain('localServices.actions.failure.namedStartFailed');
