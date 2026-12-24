@@ -21,7 +21,7 @@ import {
 import { isPidAlive, readStackRuntimeStateFile } from '../stack/runtime_state.mjs';
 import { resolveHappyCliRuntimeInputGroups } from '../proc/cli_runtime_inputs.mjs';
 import { readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
-import { isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 
 const inFlightDevDaemonStarts = new Map();
 
@@ -56,7 +56,8 @@ export async function prepareDevDaemonSourceRuntime({
 } = {}) {
   if (isDirectSourceRuntimeMode(env)) {
     logger.log('[local] daemon: running checkout source directly (no bundle)');
-    return resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'daemon' });
+    return resolveDirectSourceRuntimeLaunch({ repoDir: sourceRuntimeOptions.repoDir, component: 'daemon',
+      stackBaseDir: sourceRuntimeOptions.stackBaseDir });
   }
   if (!preparedSourceIdentity) logger.log(`[local] daemon: preparing ${reuseSelected ? 'retained' : 'current'} source generation`);
   const { committed, stackBaseDir, signal, requireRetainedRecovery } = sourceRuntimeOptions ?? {};
@@ -345,6 +346,8 @@ export function createHappyCliReloadExecutor({
   logger = console,
 } = {}) {
   let successor = null;
+  // The generation this owner last put into service; a daemon started elsewhere is unknown to it.
+  let running = null;
   const readLoadedIdentity = async () => {
     if (!runtimeStatePath) return null;
     try {
@@ -368,9 +371,14 @@ export function createHappyCliReloadExecutor({
   });
   return {
     target: 'daemon',
-    async build({ sourceRevision } = {}) {
+    async build({ sourceRevision, forced, readChangedFiles } = {}) {
       if (!startDaemon) return { skipped: true, reason: 'daemon-disabled' };
       successor = null;
+      if (running && !forced && !await directSourceEditsReach(running.launch, readChangedFiles)
+        && (await pingDaemonImpl({ cliHomeDir, serverUrl: internalServerUrl, internalServerUrl, env, stackName }))?.ok === true) {
+        logger.log('[local] watch: the daemon does not run the changed source; skipping restart.');
+        return { ok: true, skipped: true, reason: 'daemon-does-not-run-changed-source' };
+      }
       await workspacePreparation?.build();
       logger.log('[local] watch: happier-cli changed → preparing the daemon source generation...');
       successor = await prepareDevDaemonSourceRuntimeImpl({
@@ -410,6 +418,7 @@ export function createHappyCliReloadExecutor({
       }) : [];
     const settleReplacement = async result => {
       if (result.restarted) {
+        running = successor;
         await successor.activate?.().catch(error => {
           logger.warn(`[local] daemon replaced; source selection publication failed (${error.code ?? error.name})`);
         });

@@ -69,6 +69,17 @@ export function createWatchSourceObserver(paths) {
       }
     },
     hasObservations: () => observations.size > 0,
+    /** Observed files whose bytes or name changed at or after `sinceMs`; null before anything was read. */
+    async readChangedFiles(sinceMs) {
+      if (observations.size === 0) return null;
+      const since = BigInt(Math.floor(sinceMs)) * 1_000_000n;
+      const changed = [];
+      for (const [path, pending] of [...observations]) {
+        const stats = (await pending)?.stats;
+        if (stats && !stats.isDirectory() && stats.ctimeNs >= since) changed.push(path);
+      }
+      return changed;
+    },
     read(path) {
       let observation = observations.get(path);
       if (!observation) {

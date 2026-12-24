@@ -676,6 +676,8 @@ export function startDevReloadCoordinator(
     const contextForTarget = (target) => ({
       ...context,
       ...(tracksServingRef(target) ? { sourceRevision: { rev: nextSignatures.get(servingDescriptor.id) } } : {}),
+      forced: forcedTargetsForCycle.has(target),
+      readChangedFiles: sinceMs => sourceObserver.readChangedFiles(sinceMs),
       revalidateGeneration: () => revalidateGeneration(target),
     });
 

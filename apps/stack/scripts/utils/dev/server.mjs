@@ -45,7 +45,7 @@ import { pickMetroPort, resolveStablePortStart } from '../expo/metro_ports.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
-import { assertDirectSourceServerParses, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
+import { assertDirectSourceServerParses, directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
 import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
@@ -2387,6 +2387,12 @@ export function createDevServerReloadExecutor({
     },
     async build(context = {}) {
       if (!enabled || isShuttingDown?.()) return { skipped: true };
+      const running = serverProcRef?.current;
+      if (running && !hasChildExited(running) && !context.forced && !context.changedDescriptors?.includes('server:prisma')
+        && !await directSourceEditsReach(priorRuntimeServerLaunchSpec, context.readChangedFiles)) {
+        logger.log('[local] watch: the running server does not run the changed source; skipping restart.');
+        return { ok: true, skipped: true, reason: 'server-does-not-run-changed-source' };
+      }
       const reloadPlan = createReloadPlanForContext(context);
       const transition = {
         generation: reloadPlan.generation,

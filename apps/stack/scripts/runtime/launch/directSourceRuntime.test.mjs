@@ -6,12 +6,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { assertDirectSourceServerParses, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
+import { assertDirectSourceServerParses, directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from './directSourceRuntime.mjs';
 import { resolveCliRuntimeLaunchSpec } from './resolveCliRuntimeLaunchSpec.mjs';
 import { resolveServerRuntimeLaunchSpec } from './resolveServerRuntimeLaunchSpec.mjs';
 import { resolveStackRuntimeLaunchContext } from './resolveStackRuntimeLaunchContext.mjs';
-import { prepareDevDaemonSourceRuntime } from '../../utils/dev/daemon.mjs';
-import { preflightDevServerRestart } from '../../utils/dev/server.mjs';
+import { createHappyCliReloadExecutor, prepareDevDaemonSourceRuntime } from '../../utils/dev/daemon.mjs';
+import { createDevServerReloadExecutor, preflightDevServerRestart } from '../../utils/dev/server.mjs';
 import { resolveDaemonCommandSpec } from '../../daemon.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { resolveSourceRevisionCliRuntimeFlags } from '../../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
@@ -77,16 +77,17 @@ test('stack daemon commands that carry only the CLI entry still preload the chec
   }
 });
 
-test('a direct Home runs the checkout server entry through the source loader with a retained transform cache', () => {
-  const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir, component: 'server', stackBaseDir: '/stacks/live',
+test('a direct Home runs the checkout server entry through the source loader with a retained transform cache', async t => {
+  const stackBaseDir = (await createTempFixture(t, { prefix: 'hstack-direct-server-' })).root;
+  const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir, component: 'server', stackBaseDir,
     serverComponent: 'happier-server-light', dbProvider: 'sqlite' });
   const spec = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: launch, env: {} });
   assert.equal(spec.command, process.execPath);
   assert.deepEqual(spec.args, [...loaderArgs, join(repoDir, 'apps/server/sources/main.light.ts')]);
   assert.equal(spec.serverDir, join(repoDir, 'apps/server'));
   assert.deepEqual(spec.migration, { mode: 'in-process' });
-  assert.equal(spec.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, join('/stacks/live', 'cache', 'direct-source-tsx'));
-  const full = resolveDirectSourceRuntimeLaunch({ repoDir, component: 'server', stackBaseDir: '/stacks/live',
+  assert.equal(spec.env.HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR, join(stackBaseDir, 'cache', 'direct-source-tsx'));
+  const full = resolveDirectSourceRuntimeLaunch({ repoDir, component: 'server', stackBaseDir,
     serverComponent: 'happier-server', dbProvider: 'postgres' });
   assert.equal(full.launch.entrypoint, join(repoDir, 'apps/server/sources/main.ts'));
 });
@@ -194,4 +195,64 @@ test('a direct Home start deploys committed SQLite migrations and refreshes the 
   await prepare();
   assert.deepEqual(deployed.at(-1), ['20260101000000_base', '20260103000000_pools']);
   assert.equal(generated.length, 2);
+});
+
+test('only an edit to a file the running process loaded, or to a file no loader names, reaches it', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-loaded-');
+  const { launch } = resolveDirectSourceRuntimeLaunch({ repoDir: fixture.root, component: 'server',
+    stackBaseDir: fixture.path('stack'), serverComponent: 'happier-server-light', dbProvider: 'sqlite' });
+  const loaded = fixture.path('packages/shared/src/committed.mjs');
+  const other = fixture.path('packages/shared/src/daemonOnly.ts');
+  const reaches = (...changed) => directSourceEditsReach(launch, async since => {
+    assert.equal(since, launch.loadedSource.preparedAtMs);
+    return changed;
+  });
+  assert.equal(await reaches(other), true, 'a process that has not reported its files is restarted');
+  await writeFile(launch.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES, `${loaded}\n`);
+  assert.equal(await reaches(other), false);
+  assert.equal(await reaches(other, loaded), true);
+  assert.equal(await reaches(fixture.path('packages/shared/manifest.json')), true, 'read through the file system, so not in the list');
+  assert.equal(await directSourceEditsReach(launch, async () => null), true, 'unknown changes restart');
+});
+
+test('a direct reload leaves the Home and the daemon alone when neither runs the edited file', async t => {
+  const fixture = await createCheckout(t, 'hstack-direct-skip-');
+  const sourceRuntimeOptions = { repoDir: fixture.root, stackBaseDir: fixture.path('stack'), logger: { log() {} } };
+  const edited = fixture.path('packages/shared/src/committed.mjs');
+  const other = fixture.path('packages/shared/src/other.ts');
+  const server = resolveDirectSourceRuntimeLaunch({ repoDir: fixture.root, component: 'server',
+    stackBaseDir: fixture.path('stack'), serverComponent: 'happier-server-light', dbProvider: 'sqlite' }).launch;
+  await writeFile(server.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES, `${edited}\n`);
+  const serverProcRef = { current: { pid: process.pid, exitCode: null } };
+  const preflights = [];
+  const home = createDevServerReloadExecutor({ enabled: true, stackMode: true, serverComponentName: 'happier-server-light',
+    serverDir: fixture.path('apps/server'), serverPort: 4101, serverEnv: {}, stackName: 'direct', children: [],
+    serverProcRef, isShuttingDown: () => false, sourceRuntimeOptions, sourceRuntimeLaunchSpec: server }, {
+    preflightDevServerRestartImpl: async () => { preflights.push(1); return {}; }, logger: { log() {}, error() {} } });
+  const context = (changed, more = {}) => ({ generation: 1, changedDescriptors: ['shared:shared'],
+    readChangedFiles: async () => changed, ...more });
+  assert.equal((await home.build(context([other]))).reason, 'server-does-not-run-changed-source');
+  assert.equal(preflights.length, 0);
+  for (const wanted of [context([edited]), context([other], { forced: true }),
+    context([other], { changedDescriptors: ['server:prisma'] })]) {
+    assert.notEqual((await home.build(wanted)).skipped, true);
+  }
+  serverProcRef.current = { pid: process.pid, exitCode: 1 };
+  assert.notEqual((await home.build(context([other]))).skipped, true, 'a stopped Home always starts again');
+
+  let ping = { ok: true };
+  const launches = [];
+  const daemon = createHappyCliReloadExecutor({ startDaemon: true, cliBin: 'happier', cliHomeDir: fixture.path('cli-home'),
+    internalServerUrl: 'http://127.0.0.1:4101', publicServerUrl: 'http://localhost:4101', stackName: 'direct',
+    isShuttingDown: () => false, env: { HAPPIER_STACK_RUNTIME_MODE: 'direct' }, sourceRuntimeOptions }, {
+    pingDaemonImpl: async () => ping, startLocalDaemonWithAuthImpl: async args => { launches.push(args); },
+    logger: { log() {}, warn() {} } });
+  assert.notEqual((await daemon.build(context([other]))).skipped, true, 'the files of a daemon started elsewhere are unknown');
+  await daemon.restart();
+  const list = launches[0].sourceRuntimeLaunchUpdate.launch.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES;
+  await writeFile(list, `${edited}\n`);
+  assert.equal((await daemon.build(context([other]))).reason, 'daemon-does-not-run-changed-source');
+  assert.notEqual((await daemon.build(context([edited]))).skipped, true);
+  ping = { ok: false, reason: 'daemon_not_running' };
+  assert.notEqual((await daemon.build(context([other]))).skipped, true, 'an absent daemon is started');
 });

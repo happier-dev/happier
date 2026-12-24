@@ -1,6 +1,6 @@
 import * as nodeModule from 'node:module';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, openSync, realpathSync, rmSync, writeSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as workers from 'node:worker_threads';
@@ -226,3 +226,26 @@ if (typeof nodeModule.registerHooks === 'function') {
   nodeModule.register('./sourceRuntimeEntries.mjs', import.meta.url, { data: repoDir });
 }
 toolingPin?.registerResolution();
+
+// Stack direct mode restarts its Home or daemon only for edits to files that process runs, and
+// only the loader knows them. Workers do not see this process's entrypoint, so it hands them the
+// list. An agent's own commands inherit the variable from the daemon and must not add to its list.
+const loadedFilesKey = 'happier.source-runtime.loaded-files';
+const loadedFiles = workers.isMainThread
+  ? ((isDaemonHostedCli || entrypoint?.startsWith(join(repoDir, 'apps', 'server', 'sources') + sep))
+    && process.env.HAPPIER_SOURCE_RUNTIME_LOADED_FILES) || null
+  : workers.getEnvironmentData(loadedFilesKey);
+if (loadedFiles && nodeModule.registerHooks) {
+  workers.setEnvironmentData(loadedFilesKey, loadedFiles);
+  let list;
+  nodeModule.registerHooks({
+    load(url, context, nextLoad) {
+      if (url.startsWith('file:') && !url.includes('/node_modules/')) {
+        // No list makes the reload owner restart for every edit; an incomplete one would hide edits.
+        try { writeSync(list ??= openSync(loadedFiles, 'a'), `${fileURLToPath(new URL(url))}\n`); }
+        catch { rmSync(loadedFiles, { force: true }); }
+      }
+      return nextLoad(url, context);
+    },
+  });
+}

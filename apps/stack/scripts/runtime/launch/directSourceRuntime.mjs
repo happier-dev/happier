@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { cp, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -11,16 +12,44 @@ export { isDirectSourceRuntimeMode } from '../shared/runtime_mode.mjs';
 
 let directGeneration = 0;
 
+/** Where the source loader (cli-common registerSourceRuntime) lists the checkout files one
+ * generation loads. A replacement overlaps its predecessor, so the last few lists stay. */
+function prepareLoadedSource({ stackBaseDir, component, identity }) {
+  const directory = join(stackBaseDir, 'cache', 'direct-source-loaded', component);
+  mkdirSync(directory, { recursive: true });
+  const retired = readdirSync(directory).filter(name => name !== `${identity}.txt`).sort().slice(0, -3);
+  for (const name of retired) rmSync(join(directory, name), { force: true });
+  return { path: join(directory, `${identity}.txt`), preparedAtMs: Date.now() };
+}
+
+/** Whether an edit since `launch` was prepared can change what its process runs. The process
+ * loads a module only through the source loader, so a module it never listed (a test, a file of
+ * types, another component's code) cannot. Other files can be read without the loader. */
+export async function directSourceEditsReach(launch, readChangedFiles) {
+  if (!launch?.loadedSource || !readChangedFiles) return true;
+  const [changed, loaded] = await Promise.all([readChangedFiles(launch.loadedSource.preparedAtMs),
+    readFile(launch.loadedSource.path, 'utf8').catch(() => null)]);
+  if (!changed || !loaded) return true;
+  const files = new Set(loaded.split('\n'));
+  return changed.some(path => {
+    if (!SOURCE_FILE.test(path)) return true;
+    try { return files.has(realpathSync(path)); } catch { return files.has(path); }
+  });
+}
+
 /** The launch record a bundled source runtime would supply, pointing at the checkout. Each
  * preparation is a new generation: the reload owner must restart for every admitted change. */
 export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBaseDir, serverComponent, dbProvider }) {
   const nodeArgs = ['--conditions=happier-source', '--import',
     pathToFileURL(join(repoDir, 'packages/cli-common/registerSourceRuntime.mjs')).href];
   const identity = `direct-${Date.now().toString(36)}-${(directGeneration += 1)}`;
+  const loadedSource = stackBaseDir ? prepareLoadedSource({ stackBaseDir, component, identity }) : undefined;
+  const loadedSourceEnv = loadedSource ? { HAPPIER_SOURCE_RUNTIME_LOADED_FILES: loadedSource.path } : {};
   if (component === 'daemon') {
     // resolveSourceRevisionCliRuntimeFlags (cli-common) owns the CLI loader flags for every
     // launcher, including the CLI's own detached daemon relaunch.
-    return { identity, launch: { entrypoint: join(repoDir, 'apps/cli/src/index.ts'), cliDir: join(repoDir, 'apps/cli'), env: {} } };
+    return { identity, launch: { entrypoint: join(repoDir, 'apps/cli/src/index.ts'), cliDir: join(repoDir, 'apps/cli'),
+      env: loadedSourceEnv, ...(loadedSource ? { loadedSource } : {}) } };
   }
   if (component !== 'server') throw new Error(`[direct-source] unsupported component: ${component}`);
   const serverDir = join(repoDir, 'apps/server');
@@ -28,7 +57,8 @@ export function resolveDirectSourceRuntimeLaunch({ repoDir, component, stackBase
     entrypoint: join(serverDir, 'sources', serverComponent === 'happier-server' ? 'main.ts' : 'main.light.ts'),
     // The loader's existing retained-transform contract (as for revision-tree Homes):
     // a restart re-transforms only the files that changed.
-    env: { HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
+    ...(loadedSource ? { loadedSource } : {}),
+    env: { ...loadedSourceEnv, HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1',
       HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: join(stackBaseDir, 'cache', 'direct-source-tsx') } } };
 }
 

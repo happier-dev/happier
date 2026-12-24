@@ -240,3 +240,18 @@ test('sync and async signatures ignore an identical replacement with different f
   assert.equal(afterSync, beforeSync);
   assert.equal(afterAsync, beforeAsync);
 });
+
+test('the source observer names the files changed since a process started, without the directories around them', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-changed-since-' });
+  const sourceDir = fixture.path('src');
+  await mkdir(sourceDir, { recursive: true });
+  await writeFile(join(sourceDir, 'old.ts'), 'export const old = 0;');
+  const observer = createWatchSourceObserver([sourceDir]);
+  t.after(() => observer.close());
+  assert.equal(await observer.readChangedFiles(0), null, 'an observer that has read nothing cannot name changes');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const startedAt = Date.now();
+  await writeFile(join(sourceDir, 'edited.ts'), 'export const edited = 1;');
+  await readDevReloadWatchChangeSignatureAsync([sourceDir]);
+  assert.deepEqual(await observer.readChangedFiles(startedAt), [join(sourceDir, 'edited.ts')]);
+});
