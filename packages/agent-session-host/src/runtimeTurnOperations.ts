@@ -135,7 +135,7 @@ export type RuntimeTurnMessage = AgentSessionRuntimeEvent;
 
 export type RuntimeTurnMessageHandler = (message: RuntimeTurnMessage) => void;
 
-/** A refusal proved by the send result when the Agent delivered no rejection event. */
+/** A refusal proved by the send result. For a new turn, only when the Agent delivered no rejection event. */
 export class RuntimeInputRejectionError extends Error {
   constructor(readonly rejection: Omit<Extract<AgentSessionRuntimeEvent, { kind: 'input-rejected' }>, 'sequence'>) {
     super(rejection.diagnostic.code);

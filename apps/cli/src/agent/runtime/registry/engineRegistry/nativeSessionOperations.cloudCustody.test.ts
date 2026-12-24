@@ -107,3 +107,58 @@ it('holds the wait for the dispatched turn or the autonomous turn that preempted
         await runtime.resetOrDisposeRuntime('runtime_recovery');
     }
 });
+
+it.each(['reads', 'never reads because of Stop'] as const)('settles a message written into a turn that ended before the Agent %s it', async (what) => {
+    let observe: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    const emit = (event: Readonly<Record<string, unknown>>) => observe?.({
+        ...event, sessionId: 'session', sequence: ++sequence, emittedAtMs: Date.now(),
+    } as AgentSessionRuntimeEvent);
+    let settle!: () => void;
+    const diagnostic = { code: 'input_stopped_before_read', severity: 'error' } as const;
+    const { operations: runtime } = createNativeAgentSessionOperations({
+        host: {
+            logger: { debug() {}, warn() {}, infoFile() {} },
+            classifyRuntimeIssue() { throw new Error('Unexpected runtime exit'); },
+        },
+        session: {
+            watch(listener) {
+                observe = listener;
+                return { dispose() { observe = undefined; } };
+            },
+            dispose() {},
+            async send(input) {
+                if (input.delivery.kind === 'steer') await new Promise<void>(resolve => { settle = resolve; });
+                if (input.delivery.kind === 'steer' && what !== 'reads') {
+                    publishAgentSessionInputCustody(input, { kind: 'rejected', diagnostic, retryable: false }, emit);
+                    return { status: 'rejected', diagnostic, retryable: false };
+                }
+                publishAgentSessionInputCustody(input, { kind: 'accepted' }, emit);
+                if (input.delivery.kind === 'newTurn') emit({ kind: 'turn-start', startedBy: 'host', turnId: input.delivery.turnId });
+                return { status: 'admitted' };
+            },
+        } satisfies AgentSessionRuntime,
+        expectedSessionId: 'session',
+        directFacets: {
+            context: { session: { services: {} }, signal: new AbortController().signal } as AgentSessionRuntimeContext,
+            cwd: '/', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: false },
+            cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+        },
+    });
+    const outcomes = vi.fn();
+    runtime.setOnPromptDeliveryOutcome?.(outcomes);
+    try {
+        await runtime.sendTurnPrompt('work', { localId: 'work', turnId: 'work' });
+        const steered = runtime.steerInFlightTurn('also this', { localId: 'steer' }).then(() => 'sent', (error: unknown) => error);
+        emit({ kind: 'turn-complete', turnId: 'work' });
+        emit({ kind: 'turn-start', startedBy: 'provider', turnId: 'own' });
+        if (what !== 'reads') emit({ kind: 'turn-cancelled', turnId: 'own' });
+        settle();
+        await expect(steered).resolves.toEqual(what === 'reads' ? 'sent' : expect.objectContaining({ rejection: expect.objectContaining({ diagnostic }) }));
+        expect(outcomes).toHaveBeenLastCalledWith(expect.objectContaining(what === 'reads'
+            ? { type: 'input-accepted', localId: 'steer', delivery: { kind: 'steer', turnId: 'work' } }
+            : { type: 'input-rejected', localId: 'steer', retryable: false, diagnostic }));
+    } finally {
+        await runtime.resetOrDisposeRuntime('runtime_recovery');
+    }
+});

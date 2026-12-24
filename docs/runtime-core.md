@@ -3796,7 +3796,9 @@ published with the Session's other runtime capabilities.
 The Claude SDK runtime keeps its process while background work runs. When a command
 ends, Claude answers by itself in that process, and the runtime reports the answer as
 a turn that names the turn which started the command. A message sent meanwhile goes to
-the same process, and its turn begins when Claude reaches it. Commands of different
+the same process, and its turn begins when Claude reaches it. A message written into a
+turn that ends before Claude reads it keeps its receipt open until Claude reads it or
+Stop drops it, and the host accepts that receipt after the turn. Commands of different
 turns that Claude answers together, commands started by a Claude subagent, and
 commands from before a runner restart have no named cause. A changed launch setting
 still replaces the process; the old one closes after its work ends, without an answer.

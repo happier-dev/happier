@@ -261,12 +261,8 @@ export function createAgentSessionTurnInvariant<TProviderContext extends object 
 
             if (event.kind === 'input-accepted') {
                 const turnId = event.delivery.turnId;
-                if (event.delivery.kind === 'steer') {
-                    if (activeTurnId !== turnId) {
-                        return reject('agent_runtime_delivery_turn_conflict', event);
-                    }
-                    return accept(event);
-                }
+                // An Agent may read a steer only after the turn it was written into has ended.
+                if (event.delivery.kind === 'steer') return accept(event);
                 if (
                     turns.has(turnId)
                     || pendingAcceptedTurns.has(turnId)

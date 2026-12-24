@@ -35,6 +35,8 @@ import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import type { ClaudeUsageObservation } from '../usage/types.js';
 import type { ClaudeEffectiveModelEvidence } from './effectiveModelEvidence.js';
 import type { ClaudeProviderEvent } from './providerEvents.js';
+import type { ClaudeRuntimePromptSubmissionOutcome } from './providerOperations.js';
+import { createDeferred } from '../../../../../../apps/cli/src/testkit/async/deferred.js';
 import { claudeHandoffSurface } from '../surfaces/sessions/handoff/providerOps.js';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createSessionHooksFixture, createTerminalHostFixture } from './engine.testkit.js';
@@ -2912,6 +2914,38 @@ describe('createClaudeNativeRuntime', () => {
     expect(events.filter(event => event.kind === 'input-custody-unknown' || event.kind === 'turn-complete')).toEqual([
       expect.objectContaining({ kind: 'input-custody-unknown', inputIds: ['steer'] }),
       expect.objectContaining({ kind: 'turn-complete', turnId: 'turn-1' }),
+    ]);
+  });
+
+  it('keeps the events of the next message in order when an unread steer is refused only then', async () => {
+    const native = createNativeOperations('session-late-steer');
+    const publish = (event: Readonly<Record<string, unknown>>) =>
+      native.publish({ sessionId: 'session-late-steer', emittedAtMs: 10, ...event } as Parameters<typeof native.publish>[0]);
+    const steer = createDeferred<ClaudeRuntimePromptSubmissionOutcome>();
+    const next = createDeferred<ClaudeRuntimePromptSubmissionOutcome>();
+    let prompts = 0;
+    const runtime = createTestClaudeNativeRuntime({ openSession: () => ({
+      ...native.runtime,
+      sendProviderTurnPrompt: async () => ++prompts === 1 ? { kind: 'accepted' } : await next.promise,
+      steerProviderTurn: async () => await steer.promise,
+    }) });
+    const session = await runtime.sessions.open({ kind: 'create', sessionId: 'session-late-steer', cwd: '/repo' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    session.watch((event) => events.push(event));
+    await session.send({ inputIds: ['original'], input: { text: 'Start working' }, delivery: { kind: 'newTurn', turnId: 'turn-1' } });
+    events.length = 0;
+
+    const steered = session.send({ inputIds: ['steer'], input: { text: 'Also this' }, delivery: { kind: 'steer', turnId: 'turn-1' } });
+    publish({ kind: 'turn-cancelled', turnId: 'turn-1' });
+    const sent = session.send({ inputIds: ['next'], input: { text: 'Next' }, delivery: { kind: 'newTurn', turnId: 'turn-2' } });
+    publish({ kind: 'turn-start', turnId: 'turn-2', startedBy: 'host' });
+    steer.resolve({ kind: 'rejected_before_effect', error: new Error('Stopped'), retryable: false });
+    await expect(steered).resolves.toMatchObject({ status: 'rejected' });
+    next.resolve({ kind: 'accepted' });
+    await expect(sent).resolves.toEqual({ status: 'admitted' });
+
+    expect(events.map(event => [event.kind, 'turnId' in event ? event.turnId : 'inputIds' in event ? event.inputIds[0] : null])).toEqual([
+      ['turn-cancelled', 'turn-1'], ['input-rejected', 'steer'], ['input-accepted', 'next'], ['turn-start', 'turn-2'],
     ]);
   });
 

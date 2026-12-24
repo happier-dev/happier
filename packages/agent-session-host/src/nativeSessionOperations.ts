@@ -2210,6 +2210,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         retryable: result.retryable,
                     });
                 }
+                if (result.status === 'rejected') {
+                    throw new RuntimeInputRejectionError({
+                        kind: 'input-rejected', sessionId: expectedSessionId, emittedAtMs: Date.now(),
+                        inputIds: [correlation.inputId], diagnostic: result.diagnostic, retryable: result.retryable,
+                    });
+                }
                 throw new Error(
                     `Native Agent runtime rejected steer with status '${result.status}': ${
                         diagnosticMessage(result.diagnostic)

@@ -83,9 +83,9 @@ function openClaude(options: Readonly<{ enableSessionWorkState?: boolean }> = {}
         },
         commandEnds: (taskId: string, status = 'completed') => emit({ type: 'system', subtype: 'task_notification', task_id: taskId, tool_use_id: `toolu_${taskId}`, status }),
         /** Claude reaches the newest message it was sent. */
-        reachesMessage: async () => {
+        reachesMessage: async (state: 'started' | 'cancelled' = 'started') => {
             const sent = exec.written.filter(value => (value as { type?: string }).type === 'user').at(-1) as { uuid: string };
-            await emit({ type: 'command_lifecycle', state: 'started', command_uuid: sent.uuid });
+            await emit({ type: 'command_lifecycle', state, command_uuid: sent.uuid });
         },
         hasSent: (messages: number) => vi.waitFor(() => expect(exec.written.filter(value => (value as { type?: string }).type === 'user')).toHaveLength(messages)),
         turnStarts: () => events.filter(event => event.kind === 'turn-start'),
@@ -273,7 +273,7 @@ describe('Claude answers the end of its own background work', () => {
         } finally { await claude.dispose(); }
     });
 
-    it('ends a turn kept open for an Agent before the turn of other work, also while a message goes into it', async () => {
+    it.each(['reads', 'never reads because of Stop'] as const)('ends a turn kept open for an Agent before the turn of other work, also while a message goes into it that Claude %s', async (what) => {
         const claude = openClaude({ enableSessionWorkState: true });
         try {
             await runTurnWithCommand(claude, 'turn-a', 'command-a');
@@ -291,12 +291,19 @@ describe('Claude answers the end of its own background work', () => {
             await claude.says('The command finished.');
             // The host knows whose turn runs before Claude reaches the message.
             await vi.waitFor(() => expect(claude.turnStarts()).toHaveLength(3));
-            await expect(steered).resolves.toEqual({ status: 'admitted' });
+            const own = claude.turnStarts()[2] as { turnId: string };
+            if (what === 'never reads because of Stop') {
+                await claude.operations.cancelProviderTurn(own.turnId);
+                await claude.reachesMessage('cancelled');
+                await expect(steered).resolves.toMatchObject({ status: 'rejected', retryable: false, diagnostic: { code: 'input_stopped_before_read' } });
+                expect(claude.events.filter(event => event.kind === 'input-accepted' && event.inputIds[0] === 'turn-b-steer')).toEqual([]);
+                return;
+            }
             await claude.reachesMessage();
+            await expect(steered).resolves.toEqual({ status: 'admitted' });
             const kinds = claude.events.filter(event => 'turnId' in event && (event.kind === 'turn-start' || event.kind === 'turn-complete')).map(event => event.kind);
             expect(kinds).toEqual(['turn-start', 'turn-complete', 'turn-start', 'turn-complete', 'turn-start']);
             await claude.says('The answer to both.');
-            const own = claude.turnStarts()[2] as { turnId: string };
             await vi.waitFor(() => expect(claude.story().slice(-2)).toEqual([`${own.turnId}: The command finished.`, `${own.turnId}: The answer to both.`]));
         } finally { await claude.dispose(); }
     });

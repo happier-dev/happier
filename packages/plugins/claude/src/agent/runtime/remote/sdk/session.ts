@@ -1018,8 +1018,6 @@ export function createClaudeAgentSdkTurnOperations(
     let pendingSubmission: { cancelled: boolean } | null = null;
     /** The turn Claude opened itself, to answer background work. */
     let selfStartedTurn: Readonly<{ turnId: string; completion: DeferredCompletion }> | null = null;
-    /** Messages written into the running turn that Claude hasn't read yet. */
-    const unreadSteers = new Set<() => void>();
     /** A person's message written to an attended process. Its turn begins when Claude reaches the message. */
     let waitingTurn: Readonly<{
         query: ClaudeSdkQuery; uuid: string; turnId: string | null; hostTurnId: string | null;
@@ -2257,8 +2255,6 @@ export function createClaudeAgentSdkTurnOperations(
         };
         const completeOpenTurn = (): void => {
             if (foregroundCompleted) return;
-            // Claude reads these later, in the turn that begins now. The host must learn of that turn before then.
-            for (const acceptSteer of unreadSteers) acceptSteer();
             publishSkillUsage(readForegroundTurnId());
             publishMcpUsage(readForegroundTurnId(), false);
             releaseActiveTurn(completion);
@@ -3435,12 +3431,7 @@ export function createClaudeAgentSdkTurnOperations(
             if (readSteerQuery() !== turnQuery || activeCompletion !== completion) {
                 return { kind: 'rejected_before_effect', reason: 'Claude Agent SDK turn settled before steer submission.' };
             }
-            let acceptSteer = (): void => undefined;
-            const turnEnded = new Promise<ClaudeRuntimePromptSubmissionOutcome>(resolve => { acceptSteer = () => resolve({ kind: 'accepted' }); });
-            unreadSteers.add(acceptSteer);
-            try {
-                return await Promise.race([turnQuery.sendUserMessage(content, uuid).then(projectPromptTransportOutcome), turnEnded]);
-            } finally { unreadSteers.delete(acceptSteer); }
+            return projectPromptTransportOutcome(await turnQuery.sendUserMessage(content, uuid));
         },
         async waitForProviderTurnCompletion(opts) {
             const timeoutMs = readTimeoutMs(opts);

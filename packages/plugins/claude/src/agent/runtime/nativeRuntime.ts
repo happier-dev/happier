@@ -706,6 +706,13 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       markTerminalPromptCustodyUnknown(outcome, outcome.reason);
     }
   });
+  const releaseBufferedEvents = (sendEvents = bufferedEvents): (() => void) => {
+    // A steer settled only after the next message was sent holds nothing back any more.
+    if (sendEvents !== bufferedEvents) return () => undefined;
+    const replay = prepareReplay(bufferedEvents, emit);
+    bufferedEvents = null;
+    return () => { withheldActivity = false; replay(); };
+  };
   const enqueueOrEmit = (event: NativeSessionEventInput, emittedAtMs: number): void => {
     // Claude can still be finishing a turn it started itself when it receives the next message.
     // Nothing of that turn may be lost when the message is refused.
@@ -713,6 +720,12 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const isOtherTurn = !unifiedPromptAcceptanceOperations && bufferedTurnId !== null && (eventTurnId === undefined
       ? event.kind === 'provider-continuation-released' : eventTurnId !== bufferedTurnId);
     if (!bufferedEvents || isOtherTurn) {
+      emit(event, emittedAtMs);
+      return;
+    }
+    // Claude may read a steer only in a later turn, or never. The host learns of that turn when it starts.
+    if (bufferedTurnId === null && event.kind === 'turn-start') {
+      releaseBufferedEvents()();
       emit(event, emittedAtMs);
       return;
     }
@@ -981,8 +994,9 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     },
     async send(nativeRequest, options) {
       if (disposed) return sendFailure('unavailable', 'Claude runtime is disposed.');
+      if (bufferedEvents) releaseBufferedEvents()();
       bufferedTurnId = nativeRequest.delivery.kind === 'steer' ? null : nativeRequest.delivery.turnId;
-      bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
+      const sendEvents = bufferedEvents = createAgentSessionPreAdmissionBuffer<NativeSessionEventInput>({
         turnId: nativeRequest.delivery.turnId,
         readEvent: event => event,
       });
@@ -1003,11 +1017,6 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         }
       }
       let submissionOutcome: ClaudeRuntimePromptSubmissionOutcome;
-      const releaseBufferedEvents = (): (() => void) => {
-        const replay = prepareReplay(bufferedEvents, emit);
-        bufferedEvents = null;
-        return () => { withheldActivity = false; replay(); };
-      };
       // A refused message takes its buffered events with it, but not the state of the process.
       const publishWithheldActivity = (): void => {
         if (!withheldActivity || !currentActivity) return;
@@ -1018,7 +1027,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
       try {
         submissionOutcome = await submitClaudeProviderInput(operations, nativeRequest, context.session.services.inputFiles, options);
       } catch (error) {
-        const replay = releaseBufferedEvents();
+        const replay = releaseBufferedEvents(sendEvents);
         if (terminalPromptDelivery?.decision) {
           if (terminalPromptDelivery.replayAllowed) replay();
           return terminalPromptDelivery.decision.kind === 'accepted'
@@ -1035,7 +1044,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         publishWithheldActivity();
         return failure;
       }
-      const replay = releaseBufferedEvents();
+      const replay = releaseBufferedEvents(sendEvents);
       if (terminalPromptDelivery?.decision) {
         if (terminalPromptDelivery.replayAllowed) replay();
         return terminalPromptDelivery.decision.kind === 'accepted'
@@ -1299,18 +1308,30 @@ function createClaudeExecutionRunConversationFromOperations(
   const listeners = new Set<Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0]>();
   let disposed = false;
   let bufferedEvents: AgentSessionPreAdmissionBuffer<AgentExecutionRunConversationEventV1> | null = null;
+  let steering = false;
   const { emit, prepareReplay } = createAgentSessionPreAdmissionOutput((event, emittedAtMs = Date.now()) => {
     const observed = Object.freeze({ ...event, emittedAtMs });
     for (const listener of listeners) listener(observed);
   });
+  const releaseBufferedEvents = () => {
+    const replay = prepareReplay(bufferedEvents, event => emit(event, event.emittedAtMs));
+    bufferedEvents = null;
+    return replay;
+  };
   const unsubscribe = operations.subscribeProviderEvents((providerEvent) => {
     if (disposed) return;
     const mapped = mapEvent(providerEvent, runtimeAuthServiceId, providerEvent.kind === 'turn-failed'
       ? operations.runtimeAuthIdentity?.readFailure(providerEvent.issue.occurredAt, operations.readProviderIdentity().sessionId)
       : undefined);
     if (!mapped) return;
-    if (bufferedEvents) bufferedEvents.admit({ ...mapped, emittedAtMs: providerEvent.emittedAtMs });
-    else emit(mapped, providerEvent.emittedAtMs);
+    if (bufferedEvents) {
+      if (!steering || mapped.kind !== 'turn-start') {
+        bufferedEvents.admit({ ...mapped, emittedAtMs: providerEvent.emittedAtMs });
+        return;
+      }
+      releaseBufferedEvents()();
+    }
+    emit(mapped, providerEvent.emittedAtMs);
   });
   return {
     async send(request, options) {
@@ -1332,11 +1353,7 @@ function createClaudeExecutionRunConversationFromOperations(
         turnId: request.delivery.turnId,
         readEvent: event => event,
       });
-      const releaseBufferedEvents = () => {
-        const replay = prepareReplay(bufferedEvents, event => emit(event, event.emittedAtMs));
-        bufferedEvents = null;
-        return replay;
-      };
+      steering = request.delivery.kind === 'steer';
       let outcome: ClaudeRuntimePromptSubmissionOutcome;
       try {
         outcome = await submitClaudeProviderInput(operations, request);

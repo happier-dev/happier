@@ -5,6 +5,7 @@ import { configuration } from '@/configuration';
 import type { Metadata, PermissionMode, UserMessage } from '@/api/types';
 import { registerPermissionModeMessageQueueBinding } from './bindModeQueue';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { RuntimeInputRejectionError } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createManualCompactionQueue } from '@/agent/runtime/queueSpecialCommands';
 import type {
   PermissionModeQueuedPrompt,
@@ -1300,6 +1301,29 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         localId: 'local-steer-1',
       },
     ]);
+  });
+
+  it.each([
+    ['input_stopped_before_read', []],
+    ['native_steer_requires_turn_admission', ['steered']],
+  ] as const)('sends a steer refused with %s again only when Stop did not drop it', async (code, queuedAgain) => {
+    const harness = createSessionHarness();
+    const queue = new MessageQueue2<{ permissionMode: PermissionMode }, PermissionModeQueuedPrompt>(() => 'mode');
+    const steerText = vi.fn(async (text: string) => {
+      if (text.includes('also this')) {
+        throw new RuntimeInputRejectionError({ kind: 'input-rejected', sessionId: 'session', emittedAtMs: 1, inputIds: ['steered'],
+          diagnostic: { code, severity: 'error' }, retryable: false });
+      }
+    });
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      inFlightSteer: { supportsInFlightSteer: () => true, isTurnInFlight: () => true, steerText, registerProviderAcceptedEffect: () => undefined },
+    });
+    for (const [text, localId] of [['also this', 'steered'], ['and this', 'after']]) {
+      harness.emit({ role: 'user', content: { type: 'text', text }, localId, meta: {} } as UserMessage);
+    }
+    await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(2));
+    expect(queue.queue.map(entry => entry.message.localId)).toEqual(queuedAgain);
   });
 
   it('fits an in-flight replay against the actual typed Forge evidence frame', async () => {
