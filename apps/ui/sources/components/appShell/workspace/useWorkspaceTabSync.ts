@@ -17,7 +17,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import type { CompactAppDestination } from '../destinations/compactAppDestinationCatalog';
 import type { useWorkspaceState } from './useWorkspaceState';
 import type { WorkspaceAction, WorkspaceTab } from './workspaceState';
-import { findWorkspaceRestoredSessionTab, readWorkspaceColdSessionPreview, workspaceRestoredSessionKey } from './workspaceNavigationAdapter';
+import { findWorkspaceRestoredTab, readWorkspaceColdPreview, workspaceRestoredResourceKey } from './workspaceNavigationAdapter';
 import { collectWorkspaceTabIntents, projectWorkspaceSharedTabs, type SharedWorkspaceTabs, type WorkspaceTabIntent } from './workspaceSyncedTabs';
 import { createWorkspaceTabsSync, type WorkspaceTabsSyncSnapshot } from './workspaceTabsSync';
 import { createWorkspaceTabsHandoffPublisher, WorkspaceTabsHandoffSourceUnavailableError, type WorkspaceTabsHandoffSource, type WorkspaceTabsHandoffPublisher } from './workspaceTabsHandoff';
@@ -129,16 +129,16 @@ export function useWorkspaceTabSync(input: Readonly<{
                 }),
             }),
             shouldContinue, normalizeRecord,
-            destinationIdentity: target => workspaceRestoredSessionKey(target, scope)
+            destinationIdentity: target => workspaceRestoredResourceKey(target, scope)
                 ?? workspaceDestinationAdmissionIdentity(target, latest.current.catalog),
             findRestoreAlias: record => {
-                const { initialTab, local } = latest.current;
+                const { initialTab, local, catalog } = latest.current;
                 if (!initialTab) return undefined;
                 const state = local.getState();
-                const current = readWorkspaceColdSessionPreview(state, initialTab.target, initialTab.id, scope);
+                const current = readWorkspaceColdPreview(state, initialTab.target, initialTab.id, catalog, scope);
                 if (!current || record.tabsById[current.id]) return undefined;
-                const restored = findWorkspaceRestoredSessionTab(current.target,
-                    record.order.map(id => record.tabsById[id]), scope);
+                const restored = findWorkspaceRestoredTab(current.target,
+                    record.order.map(id => record.tabsById[id]), catalog, scope);
                 return restored && !state.tabs[restored.id] ? { id: current.id, restoredId: restored.id } : undefined;
             },
             getLocalRecord: () => projectWorkspaceSharedTabs(latest.current.local.getState()),

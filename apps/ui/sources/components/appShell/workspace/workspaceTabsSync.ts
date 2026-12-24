@@ -28,7 +28,7 @@ export function createWorkspaceTabsSync(input: Readonly<{
     transport: WorkspaceTabsTransport;
     onRecord: (record: SharedWorkspaceTabs, localRecord: SharedWorkspaceTabs) => void;
     getLocalRecord?: () => SharedWorkspaceTabs;
-    /** A cold Session preview has drawn but does not yet belong to the portable record. */
+    /** The page of a cold address has drawn but does not yet belong to the portable record. */
     findRestoreAlias?: (record: SharedWorkspaceTabs) => Readonly<{ id: string; restoredId: string }> | undefined;
     shouldContinue?: () => boolean;
     onStatus?: (snapshot: WorkspaceTabsSyncSnapshot) => void;

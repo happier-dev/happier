@@ -124,6 +124,45 @@ describe('workspace navigation delivery of shared tab records', () => {
         expect(published).toHaveLength(settledCommits);
     });
 
+    it.each([
+        { name: 'the same Project page', pathname: '/projects/shop', params: { workspaceRefId: 'shop' },
+            saved: { kind: 'project', params: { workspaceRefId: 'shop' } } },
+        { name: 'the same Project on another page', pathname: '/projects/shop', params: { workspaceRefId: 'shop' },
+            saved: { kind: 'project', params: { workspaceRefId: 'shop', pageId: 'code' } } },
+        { name: 'the same Settings page', pathname: '/settings/account', params: {},
+            saved: { kind: 'settings', params: { pageId: 'account' } } },
+    ])('keeps one tab when a cold address meets a late shared tab with $name', async ({ pathname, params, saved }) => {
+        route.pathname = pathname;
+        route.params = params as typeof route.params;
+        const other = { id: 'other', target: { kind: 'project', params: { workspaceRefId: 'other-project' } }, pinned: false };
+        const record: SharedWorkspaceTabs = { v: 1, tabsById: { saved: { id: 'saved', target: saved as typeof other.target, pinned: true }, other },
+            order: ['saved', 'other'], pairs: [] };
+        const pending = createDeferred<void>();
+        homes.setResponder(async (input, init) => {
+            if (new URL(String(input)).pathname !== '/v1/kv/bulk') return null;
+            const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+            if (!keys.includes('workspace:tabs:v1')) return Response.json({ values: [] });
+            await pending.promise;
+            return Response.json({ values: [{ key: 'workspace:tabs:v1', value: encodeBase64StoredJsonContentEnvelope({ t: 'plain', v: record }), version: 1 }] });
+        });
+        await renderScreen(<InjectedAuthProvider credentials={{ token: homes.homeA.token }}>
+            <WorkspaceProvider enabled catalog={catalog}><NavigationConsumer /></WorkspaceProvider>
+        </InjectedAuthProvider>);
+        const latest = () => published.at(-1)!;
+        const active = () => latest().state.groups[latest().state.focusedGroupId].activeTabId;
+        await vi.waitFor(() => expect(latest()?.active).toBe(true));
+        const first = active();
+        const shown = latest().state.tabs[first].target;
+        expect(shown.kind).toBe(saved.kind);
+
+        await act(async () => pending.resolve());
+        await vi.waitFor(() => expect(latest().state.tabs.other).toBeDefined());
+
+        expect(latest().state.groups[latest().state.focusedGroupId].tabIds).toEqual([first, 'other']);
+        expect(active()).toBe(first);
+        expect(latest().state.tabs[first]).toMatchObject({ target: shown, pinned: true, preview: false });
+    });
+
     it('keeps the cold Session cockpit through delayed Account tab restore at 390 px', async () => {
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
         await prepareSessionDraftPersistenceStorage();

@@ -93,21 +93,41 @@ export function workspaceRestoredSessionKey(ref: DestinationRef, scope?: ServerA
     return address && JSON.stringify([address.id, resolveServerProfileScopeIdForIdentifier(address.serverId), address.accountId]);
 }
 
-export function readWorkspaceColdSessionPreview(
-    state: WorkspaceState, address: DestinationRef, initialTabId: string | undefined, scope?: ServerAccountScope | null,
+/**
+ * Which restored tab a cold address belongs to: the same Session, Project or declared resource, else the same page.
+ * A blank tab and a singleton (admitted by its own policy) have none.
+ */
+function workspaceRestoredTabKey(ref: DestinationRef, catalog: readonly CompactAppDestination[], scope?: ServerAccountScope | null): string | null {
+    const resource = workspaceRestoredResourceKey(ref, scope);
+    if (resource !== null) return resource;
+    if (ref.kind === 'newTab' || isWorkspaceSingletonDestination(catalog, ref)) return null;
+    const declared = workspaceDestinationNavigationIdentity(ref, catalog, scope);
+    if (declared !== null) return declared;
+    const page = normalizedTabTarget(catalog, ref);
+    return page && JSON.stringify([page.kind, Object.keys(page.params).sort().map(key => [key, page.params[key]])]);
+}
+
+/** A Session or a Project keeps one tab per Home, whatever page of it the tab shows. */
+export function workspaceRestoredResourceKey(ref: DestinationRef, scope?: ServerAccountScope | null): string | null {
+    if (ref.kind !== 'project' || !ref.params.workspaceRefId) return workspaceRestoredSessionKey(ref, scope);
+    return JSON.stringify([ref.kind, ref.params.workspaceRefId, resolveServerProfileScopeIdForIdentifier(ref.params.serverId ?? scope?.serverId)]);
+}
+
+export function readWorkspaceColdPreview(state: WorkspaceState, address: DestinationRef, initialTabId: string | undefined,
+    catalog: readonly CompactAppDestination[], scope?: ServerAccountScope | null,
 ): WorkspaceTab | undefined {
     const id = state.groups[state.focusedGroupId].activeTabId;
     if (id !== initialTabId) return undefined;
     const tab = state.tabs[id];
-    const key = workspaceRestoredSessionKey(address, scope);
-    return tab.preview && key !== null && workspaceRestoredSessionKey(tab.target, scope) === key ? tab : undefined;
+    const key = tab.preview ? workspaceRestoredTabKey(address, catalog, scope) : null;
+    return key !== null && workspaceRestoredTabKey(tab.target, catalog, scope) === key ? tab : undefined;
 }
 
-export function findWorkspaceRestoredSessionTab<T extends Pick<WorkspaceTab, 'target'>>(
-    target: DestinationRef, candidates: readonly T[], scope?: ServerAccountScope | null,
+export function findWorkspaceRestoredTab<T extends Pick<WorkspaceTab, 'target'>>(target: DestinationRef, candidates: readonly T[],
+    catalog: readonly CompactAppDestination[], scope?: ServerAccountScope | null,
 ): T | undefined {
-    const key = workspaceRestoredSessionKey(target, scope);
-    return key === null ? undefined : candidates.find(tab => workspaceRestoredSessionKey(tab.target, scope) === key);
+    const key = workspaceRestoredTabKey(target, catalog, scope);
+    return key === null ? undefined : candidates.find(tab => workspaceRestoredTabKey(tab.target, catalog, scope) === key);
 }
 
 export function createWorkspaceNavigationAdapter(input: Readonly<{
@@ -331,14 +351,14 @@ export function createWorkspaceNavigationAdapter(input: Readonly<{
             const focusedTarget = focusedHref ? resolveOpenTarget(focusedHref) : null;
             const state = input.getState();
             const scope = input.getScope?.();
-            const provisional = target && readWorkspaceColdSessionPreview(state, target, options?.presentedTabId, scope);
+            const provisional = target && readWorkspaceColdPreview(state, target, options?.presentedTabId, input.getCatalog(), scope);
             if (provisional && target) {
-                const saved = findWorkspaceRestoredSessionTab(target,
-                    Object.values(state.tabs).filter(tab => !tab.preview && !tab.presentation), scope);
+                const saved = findWorkspaceRestoredTab(target,
+                    Object.values(state.tabs).filter(tab => !tab.preview && !tab.presentation), input.getCatalog(), scope);
                 if (saved) {
-                    // Restoration takes over the saved slot without replacing the mounted Session.
+                    // Restoration takes over the saved slot without replacing the mounted page.
                     input.dispatch({ type: 'adoptRestoredTab', tabId: provisional.id, restoredTabId: saved.id,
-                        target: adoptSessionTarget(provisional.target, target) });
+                        target: sessionIdentity(target) ? adoptSessionTarget(provisional.target, target) : target });
                     visit(true, false, true);
                     return;
                 }
