@@ -18,7 +18,7 @@ beforeAll(async () => {
     const source = new URL(`../../../../../../../packages/plugins/${plugin}/src/manifest.ts`, import.meta.url).href;
     const { PLUGIN_MANIFEST: manifest } = await import(source) as { PLUGIN_MANIFEST: PluginManifest };
     const keepsAccountData = JSON.stringify(manifest.hostAccess ?? {}).includes('"storage.account"');
-    for (const target of manifest.contributes?.deploymentTargets ?? []) deploymentRoles.push({ plugin, actions: { ...target.actions } });
+    for (const target of manifest.contributes?.deploymentTargets ?? []) if (target.role === 'runtime') deploymentRoles.push({ plugin, actions: { ...target.actions } });
     for (const declared of manifest.contributes?.actions ?? []) {
       const action = PluginActionContributionV2Schema.parse(declared);
       actions.set(`${plugin} ${action.id}`, action);
