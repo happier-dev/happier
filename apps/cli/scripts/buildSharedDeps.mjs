@@ -319,7 +319,7 @@ export async function runCanonicalBundledPluginArtifactPublisher({
       reject(error);
     });
   });
-  return true;
+  return { pluginFailures };
 }
 
 /**
@@ -498,7 +498,8 @@ export async function publishBundledPluginArtifactsAfterWorkspaceBuild(opts = {}
   }
   if (mode === 'write' && opts.bundledPluginArtifactPublication?.aggregateOnly !== true) {
     const { prepareSourceCliPluginUiArtifacts } = await import('./prepareSourcePluginUiArtifacts.mjs');
-    const result = await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames, pluginFailures });
+    const result = await prepareSourceCliPluginUiArtifacts({ repoRoot, workspaceNames: sourcePluginUiWorkspaceNames,
+      pluginFailures: published?.pluginFailures ?? pluginFailures });
     if (result?.pluginFailures.length > 0) {
       // A required CLI build retries unavailable graphs before declaring ready.
       throw Object.assign(new Error('Source Plugin UI artifact preparation failed'), {
@@ -2850,7 +2851,8 @@ export async function main(options = {}) {
         '[build-shared] excluded failed bundled plugin packages after a partial plugin refresh'
         + (failedWorkspaceNames.length > 0
           ? `: ${failedWorkspaceNames.join(', ')}`
-          : ''),
+          : '')
+        + (bundledPluginPublicationError ? `\n${bundledPluginPublicationError.message}` : ''),
       );
     }
     publishSourceDevReadinessAfterRuntimeBuild({

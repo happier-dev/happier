@@ -522,7 +522,7 @@ describe('buildSharedDeps', () => {
         env: process.env,
         quiet: true,
         mode: 'check',
-      })).resolves.toBe(true);
+      })).resolves.toEqual({ pluginFailures: [] });
       const progress: string[] = [];
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
         progress.push(String(chunk));
@@ -643,6 +643,21 @@ describe('buildSharedDeps', () => {
         },
       })).resolves.toBe(true);
       expect(publications).toEqual([['plugins-pi']]);
+
+      // The Plugin's UI has no manifest here, so building it would fail. A Plugin the publisher left out isn't built again.
+      writeFileSync(resolve(repoRoot, 'packages/plugins/pi/package.json'), JSON.stringify({
+        name: '@happier-dev/plugins-pi', exports: { './happier-plugin-ui/manifest.json': './dist/happier-plugin-ui/manifest.json' },
+      }));
+      await expect(publishBundledPluginArtifactsAfterWorkspaceBuild({
+        repoRoot,
+        workspaceNames: ['plugins-pi'],
+        env: {},
+        bundledPluginArtifactPublication: { mode: 'write' },
+        publishBundledPluginArtifactsImpl: async () => ({ pluginFailures: [{
+          packageName: '@happier-dev/plugins-pi', pluginId: 'happier.pi',
+          diagnostic: { code: 'plugin_package_build_failed', message: 'fixture' },
+        }] }),
+      })).resolves.toBe(true);
 
       await expect(publishBundledPluginArtifactsAfterWorkspaceBuild({
         repoRoot,
@@ -1597,6 +1612,7 @@ describe('buildSharedDeps', () => {
 
       const syncedWorkspaceNames: string[] = [];
       const publishReadiness = vi.fn(() => ({ stamped: false, reason: 'stale-plugin-source' }));
+      const reportFallback = vi.fn();
       const publishBundledPluginArtifacts = vi.fn(async () => {
         // The scoped publisher commits healthy plugin projections before reporting
         // the requested failed plugin. Runtime publication must keep that progress.
@@ -1633,10 +1649,11 @@ describe('buildSharedDeps', () => {
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
         syncCliRuntimeDependenciesImpl: () => undefined,
         publishSourceDevReadinessFromRuntimeClosureImpl: publishReadiness,
-        reportBundledPluginRuntimeFallback: () => undefined,
+        reportBundledPluginRuntimeFallback: reportFallback,
       });
 
       expect(publishBundledPluginArtifacts).toHaveBeenCalledTimes(1);
+      expect(String(reportFallback.mock.calls[0])).toContain('bundled plugin failures: plugins-failed');
       expect(syncedWorkspaceNames).toEqual([]);
       expect(readFileSync(resolve(installedRoot, 'plugins-healthy', 'dist', 'index.js'), 'utf8'))
         .toBe(healthyOldBytes);

@@ -73,6 +73,9 @@ it.each(['attention', 'plugins-attention'])('stages fresh %s exports and reuses 
   await prepareCanonicalRuntimeWorkspacePackages(root, bundles, buildOptions);
   assert.equal(await stage('unchanged', freshRoots), 2);
   assert.equal(builds.length, 2, 'unchanged workspace outputs must remain reusable');
+  await writeFile(join(workspace, 'src/index.ts'), 'export const added = 3;\n');
+  await prepareCanonicalRuntimeWorkspacePackages(root, bundles.slice(0, 1), buildOptions, new Set([packageName]));
+  assert.equal(builds.length, 2, 'a package this build already failed to compile is not compiled again');
 });
 
 it('bundles a producer plugin public declaration export into its runtime consumer', async () => {

@@ -5018,6 +5018,7 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
     return;
   }
   try {
+    const failures = readInheritedBundledPluginFailures(options.inheritedFailuresStdin, options.rootDir);
     if (options.packageArtifacts && resolvePluginAuthorRuntimeLoadScope(options) === 'full') {
       // Direct artifact publication needs the same fresh workspace outputs as
       // buildSharedDeps callers. Prepare before taking publication custody so
@@ -5032,7 +5033,8 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
           repoRoot: options.rootDir,
           hostPackageDir: resolve(options.rootDir, 'apps', 'cli'),
         }).filter(bundle => !selectedPackageNames || !bundledPackageNames.has(bundle.packageName)
-          || selectedPackageNames.has(bundle.packageName)));
+          || selectedPackageNames.has(bundle.packageName)),
+        undefined, new Set(failures.map(failure => failure.packageName)));
       timing.phase('runtime-workspaces-ready');
     }
     const generate = async (lease?: WorkspaceBundleLockContext) => {
@@ -5045,7 +5047,6 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
         await publishGeneratedCompilerInputs(options, lease);
         return;
       }
-      const failures = readInheritedBundledPluginFailures(options.inheritedFailuresStdin, options.rootDir);
       return await publishBundledPluginEntries(options, lease, failures);
     };
     // Checks validate current source and projections without publishing. Only
