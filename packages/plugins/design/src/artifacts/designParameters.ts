@@ -71,6 +71,13 @@ export function designParameterDefaultValue(parameter: DesignParameterV1): strin
     return parameter.kind === 'mode' ? parameter.defaultModeId : parameter.defaultValue;
 }
 
+/** Declare a value a row has already been checked against as the field's default. */
+function withDefaultValue(parameter: DesignParameterV1, value: unknown): DesignParameterV1 {
+    if (parameter.kind === 'image') return { ...parameter, defaultAssetId: value as string };
+    if (parameter.kind === 'mode') return { ...parameter, defaultModeId: value as string };
+    return { ...parameter, defaultValue: value } as DesignParameterV1;
+}
+
 function resolveBinding(parameter: Exclude<DesignParameterV1, { kind: 'mode' }>, value: unknown,
     existingAssets: DesignParameterAssets | undefined, added: Map<string, DesignPackageAssetV1>, rowIndex: number): Binding {
     const { key } = parameter;
@@ -129,6 +136,7 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
     parameters: ReadonlyMap<string, DesignParameterV1>, applicable: readonly DesignParameterV1[], modes: ReadonlySet<string>) {
     const bindings = new Map<string, Binding>();
     const added = new Map<string, DesignPackageAssetV1>();
+    const filled = new Map<string, DesignParameterV1>();
     for (const key of Object.keys(row.values)) {
         if (!parameters.has(key)) invalidValue(rowIndex, key, 'The parameter is undeclared.');
     }
@@ -147,15 +155,17 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
         if (parameter.kind === 'mode') {
             if (typeof value !== 'string' || !modes.has(value)) invalidValue(rowIndex, key, 'The theme mode is missing.');
             modeId = value;
+            filled.set(key, withDefaultValue(parameter, value));
         } else {
             const binding = resolveBinding(parameter, value, existingAssets, added, rowIndex);
             if (binding.kind === 'image' && !added.has(binding.assetId) && !workAssets.has(binding.assetId)) {
                 invalidValue(rowIndex, key, 'The raster image is absent from the template assets.');
             }
             bindings.set(key, binding);
+            filled.set(key, withDefaultValue(parameter, binding.kind === 'image' ? binding.assetId : value));
         }
     }
-    return { bindings, modeId, added };
+    return { bindings, modeId, added, filled };
 }
 
 type DesignElement = Extract<DesignLayerTreeV1['nodes'][string], { kind: 'element' }>;
@@ -577,6 +587,10 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     for (const [rowIndex, row] of rows.entries()) {
         const resolved = resolveRow(workAssets, existingAssets, row, rowIndex, parameters, applicable, modes);
         const result = combined ?? newWork(row.title);
+        // Reopened, a Work made from one row shows its own values in Fill, not the template's.
+        if (!group && work.parameters) {
+            result.work.parameters = work.parameters.map(parameter => resolved.filled.get(parameter.key) ?? parameter);
+        }
         if (resolved.added.size > 0) {
             const assets = new Map(result.media?.assets);
             for (const [id, asset] of resolved.added) assets.set(id, asset);

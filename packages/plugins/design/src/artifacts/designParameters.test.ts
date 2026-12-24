@@ -44,6 +44,22 @@ function template() {
 }
 
 describe('applyDesignParameters', () => {
+    it('keeps the filled values as the defaults of a new Work made from one row', () => {
+        const added = Uint8Array.from([...png, 1]);
+        const values = { headline: 'Ship faster', hero: { kind: 'base64', mime: 'image/png', data: encodeBase64(added) }, visible: false,
+            accent: 'green', spacing: 0.3, density: 'comfortable', mode: 'light' };
+        const [{ work }] = applyDesignParameters(template(), media, { rows: [{ values }] });
+        expect(DesignWorkV1Schema.safeParse(work).success).toBe(true);
+        const { hero: _, mode: __, ...plain } = values;
+        const defaults = Object.fromEntries(work.parameters!.map(field => [field.key, field]));
+        for (const [key, defaultValue] of Object.entries(plain)) expect(defaults[key]).toMatchObject({ defaultValue });
+        expect(defaults.hero).toMatchObject({ defaultAssetId: createDesignPackageAssetV1('image/png', added).assetId });
+        expect(defaults.mode).toMatchObject({ defaultModeId: 'light' });
+        // Several rows in one Work share one declaration, so it keeps the template's own defaults.
+        const [{ work: slides }] = applyDesignParameters(template(), media, { rows: [{ values }, { values }] });
+        expect(slides.parameters).toEqual(template().parameters);
+    });
+
     it('creates one variant per row across every viewport and preserves locked content and Play links', () => {
         const source = template();
         const before = structuredClone(source);
