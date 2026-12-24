@@ -402,8 +402,8 @@ describe("Automation schedule trigger firing (integration)", () => {
         const unsigned = { v: 1 as const, brokerId: 'broker', homeId, accountId: account.id,
             fundingGrantId: 'funding', armId: armingGrantId, automationId: automation.id, templateVersion: 1,
             runId: pinnedRunId, operationId: randomUUID(), managedId: randomUUID(), presetId: preset.id, triggerId, trigger,
-            provider: { pluginId: 'happier.machine.e2b' as const, localId: 'e2b' as const },
-            launchDigest: `sha256:${'a'.repeat(64)}`, issuedAt: dueAt.getTime() - 1_000,
+            funding: { kind: 'home' as const, size: 'small' as const }, maxLeaseSeconds: 300,
+            setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: dueAt.getTime() - 1_000,
             armingDelegation, envelope: { keyId: 'test-wrap', ciphertext: 'AA' } };
         if (!armingDelegation) throw new Error('Expected the signed standing delegation');
         const signature = await signInitialAccountMlDsa65Proof(createPrivateProvisionBrokerArmSigningInputV1({ ...unsigned, armingDelegation }),

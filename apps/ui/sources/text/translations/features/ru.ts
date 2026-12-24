@@ -24524,7 +24524,8 @@ const ru: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Новое расписание',
-        fundedProvisioning: 'Подготовить облачную машину за кредиты',
+        fundedProvisioning: 'Использовать облачный компьютер Home',
+        fundedProvisioningProvider: 'Провайдера выбирает Home.',
         view: 'Представление данных',
         noViews: 'У вас пока нет собственных представлений данных',
         consent: ({ title }) => `Разрешите Happier Cloud читать сохранённый запрос и данные для входа в базу для «${title}» и запускать это представление по расписанию.`,

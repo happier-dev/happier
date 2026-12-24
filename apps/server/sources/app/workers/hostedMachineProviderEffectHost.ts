@@ -26,6 +26,7 @@ import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/man
 import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 import { buildKeepUserServicesRunningCommand, buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
     installRemoteCli, prepareDedicatedDaemonBootstrap, probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
+    resolveRemoteInstalledFirstPartyBinaryPath,
     SystemTaskExecutionError, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
@@ -232,6 +233,8 @@ type HostedGuest = Readonly<{
     preset: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
     guestCli: GuestCliIdentityV1;
     readHomeUrl(): Promise<string>;
+    /** Happier answered on this computer before, so it isn't installed again. */
+    installed?: true;
     /** Present for a rented server, which the Home reaches over SSH with the keys it was made with. */
     server?: Readonly<{
         keys: HostedServerSshKeys;
@@ -344,7 +347,9 @@ async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGue
             throw error;
         }
     };
-    const binaryPath = execution && !execution.updateCli ? execution.binaryPath : await install();
+    const binaryPath = execution && !execution.updateCli ? execution.binaryPath : guest.installed
+        ? resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: guestCli.channel, remoteHomeDir: startup.home?.happyHomeDir })
+        : await install();
     // Without a process start of its own, only the computer's enabled services come back after a stop.
     const service = startup.home ? undefined : true;
     if (service && (await exec({ command: buildKeepUserServicesRunningCommand(), signal })).status !== 0) throw new PluginError({ code: 'provider_unavailable' });
@@ -471,8 +476,7 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
             // The provider may have created the resource, so a repeated acquire could create a second billable one. Only a
-            // provider that continues the same acquire is asked again, or a Home that stopped before the create waits for
-            // ever. The Broker (no guest) only looks: its paid time runs from its first request.
+            // provider that continues the same acquire is asked again, or whoever stopped before the create waits for ever.
             const continues = guest && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;
             await context.services.machineProvisioners.waitForNativeObservation();
             result = continues ? await acquire() : await recoverByCorrelation(result);

@@ -581,7 +581,8 @@ export const en = {
     },
     hosted: {
         newSchedule: 'New schedule',
-        fundedProvisioning: 'Provision a funded Cloud machine',
+        fundedProvisioning: 'Use a cloud computer from the Home',
+        fundedProvisioningProvider: 'The Home chooses the provider.',
         moveSearchConsoleToBroker: 'Move Search Console to the private Broker',
         resumeSearchConsole: 'Re-authorize and resume Search Console',
         view: 'Data View',

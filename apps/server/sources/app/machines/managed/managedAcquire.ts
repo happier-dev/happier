@@ -348,7 +348,7 @@ Promise<ManagedAcquireAdmissionResult> {
                 const homeProvided = !privateAllocationId && hostedPresetFacts?.funding?.kind === 'home' ? hostedPresetFacts.funding : undefined;
                 if (homeProvided && hostedContent?.t !== 'plain') throw new ManagedMachineError('acquisition_disabled');
                 const homeProvider = homeProvided ? await selectHomeComputeProviderInTx(tx, homeCompute!, {
-                    name: hostedPresetFacts!.name, size: homeProvided.size, now: new Date() }) : undefined;
+                    size: homeProvided.size, now: new Date() }) : undefined;
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,

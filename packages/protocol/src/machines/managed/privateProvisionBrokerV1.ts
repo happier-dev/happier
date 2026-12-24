@@ -19,12 +19,12 @@ import { MachineInstallationBindingV2Schema } from '../identity/machineInstallat
 import { MachineInstallationPublicFactsV1Schema } from '../identity/installationKeySchemas.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../peer/mediation/strictBase64Url.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
+import { HomeComputeSizeV1Schema } from './homeComputeV1.js';
 import { AcquireResultV1Schema } from './providerFactsV1.js';
 
 export const PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 = '/v1/private/managed-machines/arm';
 export const PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1 = '/v1/private/managed-machines/provision';
 export const PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1 = '/v3/automations/private-provision-arm/withdraw';
-export const PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 = Object.freeze({ pluginId: 'happier.machine.e2b', localId: 'e2b' } as const);
 
 const canonicalKey = (length: number) => z.string().check(z.refine(value =>
   decodeCanonicalBase64UrlFixedLength(value, length) !== null));
@@ -44,6 +44,8 @@ export const PrivateProvisionBrokerEnrollmentPackageV1Schema = lazyZodSchema(() 
     publicKey: canonicalKey(XWING_DRAFT11_PUBLIC_KEY_BYTES),
   }),
   accountSigningPublicKey: canonicalKey(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES),
+  /** The longest time the operator lets one computer run; the person signs it with each Workflow. */
+  maxLeaseSeconds: DeploymentRevisionV1Schema,
 }));
 export type PrivateProvisionBrokerEnrollmentPackageV1 = z.infer<typeof PrivateProvisionBrokerEnrollmentPackageV1Schema>;
 
@@ -60,11 +62,10 @@ const armScope = () => ({
   triggerId: AutomationTriggerIdSchema,
   trigger: AutomationScheduleTriggerInputSchema.check(z.refine(trigger =>
     trigger.enabled && trigger.schedule.kind === 'once')),
-  provider: z.strictObject({
-    pluginId: z.literal(PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId),
-    localId: z.literal(PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.localId),
-  }),
-  launchDigest: DeploymentDigestV1Schema,
+  /** The computer the person allows, readable by the Home: one it provides, its size, and who pays (a Team, or the person's own plan). */
+  funding: z.strictObject({ kind: z.literal('home'), size: HomeComputeSizeV1Schema, teamId: z.optional(DeploymentIdentifierV1Schema) }),
+  maxLeaseSeconds: DeploymentRevisionV1Schema,
+  setupDigest: DeploymentDigestV1Schema,
   issuedAt: DeploymentTimestampV1Schema,
   armingDelegation: RestrictedArmingDelegationV1Schema,
 });
@@ -171,8 +172,11 @@ export async function verifyPrivateProvisionBrokerArmWithdrawalReceiptV1(
   );
 }
 
-export function digestPrivateProvisionBrokerLaunchV1(launch: unknown): string {
-  return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput(launch))}`;
+/** Covers the sealed setup with its random copy key, so the Home can't tell which setup a digest belongs to. */
+export function digestPrivateProvisionBrokerSetupV1(
+  scopedPreset: NonNullable<z.infer<typeof ArmedWorkflowRunMaterialV1Schema>['scopedPreset']>,
+): string {
+  return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput(scopedPreset))}`;
 }
 
 export async function sealPrivateProvisionBrokerArmV1(
@@ -223,18 +227,10 @@ const operationCorrelation = () => ({
   managedId: DeploymentIdentifierV1Schema,
 });
 
-export const PrivateProvisionBrokerFundingRequestV1Schema = lazyZodSchema(() => z.strictObject({
-  ...operationCorrelation(), operation: z.literal('managed.provision.funding'),
-}));
-export type PrivateProvisionBrokerFundingRequestV1 = z.infer<typeof PrivateProvisionBrokerFundingRequestV1Schema>;
-
-export const PrivateProvisionBrokerFundingTermsV1Schema = lazyZodSchema(() => z.strictObject({
-  resourceTier: z.string().check(z.minLength(1)),
-  maxLeaseSeconds: z.number().check(z.int(), z.positive()),
-}));
-
 export const PrivateProvisionBrokerOperationRequestV1Schema = lazyZodSchema(() => z.strictObject({
   ...operationCorrelation(), operation: z.literal('managed.provision'),
+  /** An entry of the Home's provider list, by name only: the Broker takes everything else from its own list. */
+  provider: DeploymentIdentifierV1Schema,
   leaseExpiresAt: z.number().check(z.int(), z.positive()),
 }));
 export type PrivateProvisionBrokerOperationRequestV1 = z.infer<typeof PrivateProvisionBrokerOperationRequestV1Schema>;
@@ -305,6 +301,12 @@ export const PrivateProvisionBrokerOperationReceiptV1Schema = lazyZodSchema(() =
   receiptSignature: RestrictedArmingDelegationV1Schema.shape.accountSignature,
 }));
 export type PrivateProvisionBrokerOperationReceiptV1 = z.infer<typeof PrivateProvisionBrokerOperationReceiptV1Schema>;
+
+/** Only the Broker says that a provider certainly made nothing; the Home then names the next entry for the same operation. */
+export const PrivateProvisionBrokerOperationResultV1Schema = lazyZodSchema(() => z.union([
+  PrivateProvisionBrokerOperationReceiptV1Schema,
+  z.strictObject({ state: z.literal('nothing_made'), code: z.string().check(z.minLength(1)) }),
+]));
 
 export function createPrivateProvisionBrokerReceiptSigningInputV1(
   receipt: Omit<PrivateProvisionBrokerOperationReceiptV1, 'receiptSignature'>,

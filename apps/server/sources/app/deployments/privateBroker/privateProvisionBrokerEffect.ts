@@ -1,3 +1,4 @@
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { randomBytes } from 'node:crypto';
 
@@ -7,7 +8,6 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computeSha256HexDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import type { PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { sealMachineSecretGrantBoxV1, signHostedRestrictedRunGrantOriginV2 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -15,7 +15,6 @@ import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/mac
 import {
     createPrivateProvisionBrokerReceiptSigningInputV1,
     openPrivateProvisionBrokerArmV1,
-    PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
     PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerLifecycleResultV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
@@ -30,65 +29,57 @@ import {
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { AcquireResultV1Schema, MANAGED_NATIVE_NO_MATCH_V1, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { MachineProvisionerDestroyResultV1Schema, MachineProvisionerObservationV1Schema, MachineProvisionerPowerResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { isJsonObject, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
+import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
+import type { HomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
+import { readHomeComputeProviderKeys } from '@/app/sandboxes/homeComputeSettings';
 import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from '@/app/workers/hostedMachineProvisionerTargets';
 import { openManagedMachineProviderEffectHost, runHostedGuestBootstrap, runManagedMachineProviderSandboxProvision } from '@/app/workers/hostedMachineProviderEffectHost';
 
-import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
-import type { PrivateProvisionFundingGrant, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
+import type { PrivateProvisionFundingGrant, PrivateProvisionHomeConnection, PrivateProvisionPersistedOperation } from './privateProvisionBrokerStore';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 
 type PrivateProvisionBrokerStore = Awaited<ReturnType<typeof connectPrivateProvisionBrokerStore>>;
-export type PrivateProvisionBrokerEffectKey = PrivateBrokerPublicKeyV1 & Readonly<{ privateKey: Uint8Array }>;
 
 const random = (length: number) => new Uint8Array(randomBytes(length));
 
-function remainingSeconds(expiresAt: number, now: number): number | undefined {
-    const remaining = Math.floor((expiresAt - now) / 1_000);
-    return Number.isSafeInteger(remaining) && remaining > 0 ? remaining : undefined;
-}
-
-async function openCurrentE2bPoolCredential(input: Readonly<{
-    store: PrivateProvisionBrokerStore;
-    key: PrivateProvisionBrokerEffectKey;
-    brokerId: string;
-    fundingGrant: PrivateProvisionFundingGrant;
-}>): Promise<string | null> {
-    if (input.fundingGrant.providerId !== 'e2b') return null;
-    const credential = await input.store.readProviderCredential(input.brokerId, 'e2b');
-    return openPrivateProvisionBrokerE2bPoolCredential(input.key, input.brokerId, credential);
-}
-
-async function openE2bEffectHost(poolToken: string | null) {
-    if (!poolToken) return null;
-    const targetKey = readHostedMachineProvisionerTargetKey(
-        PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId,
-        PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.localId,
-    );
-    if (!targetKey) return null;
+/** The entry a computer is at, opened with the Broker's own key for it, whatever the operator's order or its state is now. */
+async function openRecordedProvider({ env, provider, launch }: Readonly<{ env: NodeJS.ProcessEnv; provider: string; launch: HomeComputerLaunch }>) {
+    const { pluginId, localId } = launch.provider;
+    const targetKey = readHostedMachineProvisionerTargetKey(pluginId, localId);
+    const keys = readHomeComputeProviderKeys(env);
+    if (!targetKey || !Object.hasOwn(keys, provider)) throw new ManagedMachineNativeRefusal('credential_unavailable');
     const target = hostedMachineProvisionerTargets[targetKey];
-    const provider = await target.load();
-    if (provider.PLUGIN.manifest.id !== PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId || target.localId !== 'e2b') return null;
-    const policy = readHostedMachineNetworkPolicy(target, provider.PLUGIN);
+    const loaded = await target.load();
     return {
-        target,
-        provider,
-        policy,
+        ...readHostedMachineNetworkPolicy(target, loaded.PLUGIN), plugin: loaded.PLUGIN, pluginId, localId,
         bindMaterializer: (context: Parameters<typeof createHostedMachineMaterializer>[3]) => createHostedMachineMaterializer(
-            target,
-            provider,
-            poolToken,
-            context,
-            { resourceId: 'private-provision-broker:e2b-pool', resourceRevision: 1 },
+            target, loaded, keys[provider]!, context, { resourceId: provider, resourceRevision: 1 },
         ),
+    };
+}
+
+/** The image holds no Happier, so the computer gets it from its Home. The setup itself travels sealed and is no part of this. */
+function describeGuest(arm: PrivateProvisionBrokerArmV1, launch: HomeComputerLaunch, home: PrivateProvisionHomeConnection) {
+    return {
+        preset: { v: 1 as const, name: launch.provider.localId, funding: arm.funding, launch: { ...launch, name: launch.provider.localId } },
+        guestCli: readServerGuestCliIdentity(),
+        async readHomeUrl() {
+            const url = resolveDescriptorApplicationOrigin(home.descriptor, 'remote');
+            if (!url) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
+            return url;
+        },
     };
 }
 
 function allocationCorrelationDigest(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     fundingGrant: PrivateProvisionFundingGrant;
+    request: Pick<PrivateProvisionBrokerOperationRequestV1, 'provider'>;
+    launch: HomeComputerLaunch;
     expiresAt: number;
     nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
 }>): string {
@@ -97,10 +88,10 @@ function allocationCorrelationDigest(input: Readonly<{
         runId: input.arm.runId,
         operationId: input.arm.operationId,
         managedId: input.arm.managedId,
-        providerLaunchDigest: input.arm.launchDigest,
+        setupDigest: input.arm.setupDigest,
+        provider: input.request.provider,
+        launch: input.launch,
         reservation: {
-            providerId: input.fundingGrant.providerId,
-            e2bTemplateId: input.fundingGrant.e2bTemplateId,
             resourceTier: input.fundingGrant.resourceTier,
             rateMicrosPerHour: input.fundingGrant.rateMicrosPerHour,
             maxLeaseSeconds: input.fundingGrant.maxLeaseSeconds,
@@ -116,6 +107,7 @@ async function createReceipt(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     request: PrivateProvisionBrokerOperationRequestV1;
     fundingGrant: PrivateProvisionFundingGrant;
+    launch: HomeComputerLaunch;
     expiresAt: number;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
     nativeResult: Extract<AcquireResultV1, { kind: 'bound' }>;
@@ -196,7 +188,7 @@ async function createReceipt(input: Readonly<{
 }
 
 /**
- * Acquires exactly the broker-pinned E2B sandbox and returns a receipt whose
+ * Makes the computer at the recorded entry and returns a receipt whose
  * native correlation, guest keys, delivery, and finite deadline are all signed
  * by the Account delegate retained inside the broker envelope.
  */
@@ -204,34 +196,28 @@ export async function provisionPrivateProvisionBrokerOperation(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     fundingGrant: PrivateProvisionFundingGrant;
     material: NonNullable<Awaited<ReturnType<typeof openPrivateProvisionBrokerArmV1>>>;
-    poolToken: string;
+    env: NodeJS.ProcessEnv;
+    home: PrivateProvisionHomeConnection;
+    launch: HomeComputerLaunch;
     expiresAt: number;
     request: PrivateProvisionBrokerOperationRequestV1;
-    recoverUnreportedSubmission?: boolean;
     retainedResult?: AcquireResultV1;
     reportResult(result: AcquireResultV1): Promise<void>;
     signal: AbortSignal;
     fetchProvider: typeof fetch;
 }>): Promise<PrivateProvisionBrokerOperationReceiptV1 | null> {
-    const host = await openE2bEffectHost(input.poolToken);
-    if (!host) return null;
-    const timeoutSeconds = remainingSeconds(input.expiresAt, Date.now());
-    if (!timeoutSeconds) return null;
+    if (Date.now() >= input.expiresAt) return null;
     let nativeResult = input.retainedResult;
     const provisioned = await runManagedMachineProviderSandboxProvision({
-        ...host.policy,
-        plugin: host.provider.PLUGIN,
-        pluginId: host.provider.PLUGIN.manifest.id,
-        localId: host.target.localId,
-        bindMaterializer: host.bindMaterializer,
-        choices: { templateId: input.fundingGrant.e2bTemplateId, timeoutSeconds, onTimeout: 'kill' },
+        ...await openRecordedProvider({ env: input.env, provider: input.request.provider, launch: input.launch }),
+        choices: input.launch.choices,
+        guest: describeGuest(input.arm, input.launch, input.home),
         managedId: input.arm.managedId,
         retention: { kind: 'deadline', at: input.expiresAt, effect: 'delete' },
         signal: input.signal,
         fetch: input.fetchProvider,
         requestId: input.arm.operationId,
         ...(input.retainedResult ? { retainedResult: input.retainedResult } : {}),
-        ...(input.recoverUnreportedSubmission ? { recoverUnreportedSubmission: true } : {}),
         reportResult: async result => {
             await input.reportResult(result);
             nativeResult = result;
@@ -281,11 +267,6 @@ function receiptResource(receipt: PrivateProvisionBrokerOperationReceiptV1): Rec
         : null;
 }
 
-function resourceWithRemainingTimeout(receipt: PrivateProvisionBrokerOperationReceiptV1, timeoutSeconds: number): Record<string, unknown> | null {
-    const resource = receiptResource(receipt);
-    return resource ? { ...resource, timeoutSeconds } : null;
-}
-
 function requireUnexpiredReceipt(receipt: PrivateProvisionBrokerOperationReceiptV1): void {
     if (Date.now() >= receipt.expiresAt) throw new Error('Private broker allocation has expired');
 }
@@ -293,7 +274,7 @@ function requireUnexpiredReceipt(receipt: PrivateProvisionBrokerOperationReceipt
 /** Deliver the Home-issued bearer only to the exact receipt-bound guest through the broker's fixed native executor. */
 export async function completePrivateProvisionBrokerOperation(input: Readonly<{
     store: PrivateProvisionBrokerStore;
-    key: PrivateProvisionBrokerEffectKey;
+    env: NodeJS.ProcessEnv;
     brokerId: string;
     operation: PrivateProvisionPersistedOperation;
     request: PrivateProvisionBrokerOperationCompletionV1;
@@ -306,20 +287,13 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
     const home = await input.store.readHomeConnectionDescriptor({ brokerId: input.brokerId, fundingGrantId: verified.arm.fundingGrantId });
     if (!enrollment || enrollment.homeId !== verified.arm.homeId || enrollment.accountId !== verified.arm.accountId
         || !home || home.homeId !== verified.arm.homeId) return null;
-    const host = await openE2bEffectHost(await openCurrentE2bPoolCredential({
-        ...input,
-        fundingGrant: input.operation.fundingGrant,
-    }));
-    if (!host) return null;
-    const timeoutSeconds = remainingSeconds(verified.receipt.expiresAt, Date.now());
-    if (!timeoutSeconds) return null;
+    if (Date.now() >= verified.receipt.expiresAt) return null;
+    const { provider, launch } = input.operation;
     const provisioned = await runManagedMachineProviderSandboxProvision({
-        ...host.policy,
-        plugin: host.provider.PLUGIN,
-        pluginId: host.provider.PLUGIN.manifest.id,
-        localId: host.target.localId,
-        bindMaterializer: host.bindMaterializer,
-        choices: { templateId: input.operation.fundingGrant.e2bTemplateId, timeoutSeconds, onTimeout: 'kill' },
+        ...await openRecordedProvider({ env: input.env, provider, launch }),
+        choices: launch.choices,
+        // It answered with its installation key before the receipt was signed.
+        guest: { ...describeGuest(verified.arm, launch, home), installed: true },
         managedId: verified.arm.managedId,
         retention: { kind: 'deadline', at: verified.receipt.expiresAt, effect: 'delete' },
         signal: input.signal,
@@ -333,7 +307,7 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
         return null;
     }
     await runHostedGuestBootstrap({
-        executor: provisioned.nativeExecutor,
+        executor: provisioned.nativeExecutor, service: provisioned.service,
         homeTargetInput: { kind: 'descriptor', descriptor: home.descriptor, authority: 'trusted_enrollment' },
         managedEnrollment: {
             homeId: verified.arm.homeId,
@@ -356,8 +330,7 @@ export async function completePrivateProvisionBrokerOperation(input: Readonly<{
 /** Reclaim an admitted native allocation even when guest bootstrap never produced a receipt. */
 export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     store: PrivateProvisionBrokerStore;
-    key: PrivateProvisionBrokerEffectKey;
-    brokerId: string;
+    env: NodeJS.ProcessEnv;
     operation: PrivateProvisionPersistedOperation;
     arm: PrivateProvisionBrokerArmV1;
     request: PrivateProvisionBrokerLifecycleRequestV1;
@@ -370,32 +343,24 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
     const verified = cleanup && (interim?.success || input.operation.result == null)
         ? null : await readPrivateProvisionBrokerReceipt({ operation: input.operation });
     if (!verified && (!cleanup || (!interim?.success && input.operation.result != null))) return null;
-    const host = await openE2bEffectHost(await openCurrentE2bPoolCredential({
-        ...input,
-        fundingGrant: input.operation.fundingGrant,
-    }));
-    if (!host) return null;
+    const { provider, launch } = input.operation;
     const { provisioner, invoke } = openManagedMachineProviderEffectHost({
-        ...host.policy,
-        plugin: host.provider.PLUGIN,
-        pluginId: host.provider.PLUGIN.manifest.id,
-        localId: host.target.localId,
-        bindMaterializer: host.bindMaterializer,
+        ...await openRecordedProvider({ env: input.env, provider, launch }),
         signal: input.signal,
         fetch: input.fetchProvider,
     });
     if (!cleanup && verified) {
         const stopping = input.request.intent === 'stop';
-        const timeoutSeconds = remainingSeconds(verified.receipt.expiresAt, Date.now());
-        const boundedResource = stopping ? receiptResource(verified.receipt)
-            : timeoutSeconds === undefined ? null : resourceWithRemainingTimeout(verified.receipt, timeoutSeconds);
-        if (!boundedResource) return null;
+        const resource = stopping || Date.now() < verified.receipt.expiresAt ? receiptResource(verified.receipt) : null;
+        if (!resource) return null;
         const power = provisioner.actions?.power;
         if (!power) return null;
-        const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(power, {
-            resource: boundedResource,
-            intent: stopping ? 'suspend' : 'resume',
-        }));
+        // A provider that only pauses its computers declares suspend and resume instead of stop and start.
+        const supportedIntents = provisioner.retention?.supportedIntents ?? [];
+        const stop = resolveMachineRetentionNativeIntentV1('stop', supportedIntents);
+        const intent = stopping ? stop : resolveMachineWakeNativeIntentV1(stop === 'suspend' ? 'suspended' : 'stopped', supportedIntents);
+        if (!intent) return null;
+        const result = MachineProvisionerPowerResultV1Schema.parse(await invoke(power, { resource, intent }));
         if (result.kind === 'confirmed') {
             return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: stopping ? 'stopped' : 'started' });
         }
@@ -409,16 +374,13 @@ export async function runPrivateProvisionBrokerLifecycle(input: Readonly<{
         if (!reconcile) return null;
         native = AcquireResultV1Schema.parse(await invoke(reconcile, native?.kind === 'pending'
             ? { nativeOperation: native.nativeOperationRef.value }
-            : { correlation: { managedId: input.arm.managedId, requestId: input.arm.operationId, launch: {
-                templateId: input.operation.fundingGrant.e2bTemplateId, timeoutSeconds: input.operation.fundingGrant.maxLeaseSeconds,
-                onTimeout: 'kill',
-            } } }));
-        if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, native);
+            : { correlation: { managedId: input.arm.managedId, requestId: input.arm.operationId, launch: launch.choices } }));
+        if (native.kind === 'bound') await input.store.recordNativeProvisionResult(input.arm.operationId, provider, native);
     }
-    // This is the Broker's finite kill-on-timeout allocation. An empty, successful
-    // exact lookup only closes an unbound occurrence after its admitted expiry.
-    if (native.kind === 'rejected' || (cleanup && native.kind === 'unknown'
-        && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= input.operation.expiresAt)) {
+    // Nothing is made for this operation after its admitted expiry, so only then does an empty, successful
+    // exact lookup close an unbound occurrence.
+    if (cleanup && native.kind === 'unknown'
+        && native.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1 && Date.now() >= input.operation.expiresAt) {
         return PrivateProvisionBrokerLifecycleResultV1Schema.parse({ state: 'cleaned' });
     }
     if (native.kind !== 'bound' || !isJsonObject(native.resource.value)) throw new Error('Private broker native availability is unknown');

@@ -24421,7 +24421,8 @@ const ja: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: '新しいスケジュール',
-        fundedProvisioning: 'クレジットでクラウドマシンを作成',
+        fundedProvisioning: 'Home のクラウドコンピューターを使う',
+        fundedProvisioningProvider: 'プロバイダーは Home が選びます。',
         view: 'データビュー',
         noViews: '所有しているデータビューはまだありません',
         consent: ({ title }) => `Happier Cloud が「${title}」の保存済みクエリとデータベースの認証情報を読み取り、スケジュールに従ってこのデータビューを実行することを許可します。`,

@@ -53,12 +53,12 @@ require no migration.
 
 ## Broker-funded Workflow Machines (unreleased 0.3)
 
-Load matching Home, Broker, app and CLI builds for the private E2B pilot. The
-Home reads the pinned funding terms before reserving credits and carries the
-reservation expiry on provision. An earlier Broker refuses the terms read with
-`broker_operation_unavailable`. The updated Home creates no allocation on that
-path. Signed arms issued before the update can still be used with a matching
-Broker. No saved-arm or ledger migration is required.
+Load matching Home, Broker, app and CLI builds. The signed arm covers the size,
+payer, longest time and setup, and names no provider. Provision requests carry
+the name of an entry of the Broker's own provider list. There is no reader for
+the earlier arm, which named a fixed provider and launch: its Run ends with
+`automation_rearm_required`, and the person saves the Workflow again. An earlier
+Broker refuses the new arm and request. No database migration is required.
 
 The Home's opaque Machine projection can carry `homeStop` for a Broker-backed
 Machine. Updated clients send Stop to Home without opening the provider or

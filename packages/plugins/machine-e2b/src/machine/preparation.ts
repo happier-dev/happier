@@ -1,7 +1,7 @@
 import { isMachineProvisionerCreateRefusal, readMachineProvisionerCredentialRefusal, buildMachineProvisionerPreparationInstallScript, projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote, type MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, encodeBase64, type ProtocolSchemaOutput } from '@happier-dev/plugin-sdk/protocol';
 import { HOSTED_COMPUTE_SIZES, createManagedMachinePresetPreparationBuildInputV1Schema, defineMachineProvisionerPreparationSchemas } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
@@ -36,8 +36,6 @@ const buildFailureSchema = defineProtocolObject({
 }, open);
 const uploadSchema = defineProtocolObject({ present: boolean, url: text.optional(),
   headers: defineProtocolObject({}, { policy: 'additive-open/preserve', additionalProperties: defineProtocolString() }).optional() }, open);
-const sizedTemplatesSchema = defineProtocolArray(defineProtocolObject({ templateID: text, names: defineProtocolArray(text).optional(),
-  cpuCount: defineProtocolNumber({ integer: true, minimum: 1 }), memoryMB: defineProtocolNumber({ integer: true, minimum: 1 }) }, open));
 const named = (names: readonly string[], name: string) => names.some(value => value === name || value.split('/').length === 2 && value.split('/')[1] === name);
 class PreparationError extends E2bNativeError {
   constructor(code: string, readonly status?: number, readonly nativeCause?: MachineProvisionerNativeCauseV1) { super({ code }); }
@@ -275,15 +273,4 @@ export function createE2bPreparationClient(request: typeof fetch, storage: Pick<
     } catch (error) { return failure(error, operation, 'e2b_template_delete_unconfirmed'); }
   }
   return { build, inspect, destroy, resolveLaunchTemplate };
-}
-
-/** The team template's built size, read with the pool key; a sandbox inherits its template's size. */
-export async function readE2bTemplateSize(input: Readonly<{ token: string; templateId: string; fetch: typeof fetch; signal?: AbortSignal }>) {
-  const response = await input.fetch(E2B_API_ORIGIN + '/templates', { method: 'GET', redirect: 'error', signal: input.signal,
-    headers: { 'x-api-key': input.token } });
-  if (!response.ok) throw new PreparationError('e2b_http_' + response.status, response.status);
-  const listed = sizedTemplatesSchema.safeParse(await response.json() as unknown);
-  if (!listed.success) throw new PreparationError('e2b_template_invalid_response');
-  const template = listed.data.find(value => value.templateID === input.templateId || named(value.names ?? [], input.templateId));
-  return template ? { cpuCount: template.cpuCount, memoryMB: template.memoryMB } : null;
 }

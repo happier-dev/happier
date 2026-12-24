@@ -30,7 +30,7 @@ import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
 import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
-import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerLaunchV1, PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
+import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1,
   PrivateProvisionBrokerEnrollmentPackageV1Schema, sealPrivateProvisionBrokerArmV1,
   type PrivateProvisionBrokerArmV1 } from '../machines/managed/privateProvisionBrokerV1.js';
 import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipientV1,
@@ -265,8 +265,6 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
     if (!material.scopedPreset?.copyDataKey) return null;
     const enrollment = PrivateProvisionBrokerEnrollmentPackageV1Schema.safeParse(broker?.enrollment);
     const presetContent = material.scopedPreset?.content;
-    const launch = presetContent?.launch;
-    const provider = PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1;
     const seed = input.randomBytes(32);
     try {
       if (seed.length !== 32) return null;
@@ -279,11 +277,10 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       }
       if (!enrollment.success || enrollment.data.homeId !== homeId || enrollment.data.accountId !== accountId
         || enrollment.data.accountSigningPublicKey !== requesterBinding.binding.mlDsa65Pk
-        || presetContent?.funding?.kind !== 'home' || !launch
-        || launch.provider.pluginId !== provider.pluginId || launch.provider.localId !== provider.localId
+        || presetContent?.funding?.kind !== 'home'
         || presetContent.hostedProviderSecretRef || material.hostedWakeCredential || broker.trigger.schedule.kind !== 'once'
         || !broker.trigger.enabled) return null;
-      const { brokerId, fundingGrantId, wrappingKey, accountSigningPublicKey } = enrollment.data;
+      const { brokerId, fundingGrantId, wrappingKey, accountSigningPublicKey, maxLeaseSeconds } = enrollment.data;
       const publicKey = decodeCanonicalBase64UrlFixedLength(wrappingKey.publicKey, XWING_DRAFT11_PUBLIC_KEY_BYTES);
       if (!publicKey) return null;
       const issuedAt = input.now();
@@ -291,7 +288,8 @@ export async function prepareAutomationArmingGrantV1(input: PrepareAutomationArm
       const scope = { v: 1 as const, brokerId, fundingGrantId, homeId, accountId, automationId, templateVersion,
         presetId: material.scope.presetId, armId: armingGrantId, triggerId: broker.triggerId, trigger: broker.trigger,
         runId: input.createOperationId(), operationId: input.createOperationId(), managedId: input.createOperationId(),
-        provider, launchDigest: digestPrivateProvisionBrokerLaunchV1(launch),
+        funding: presetContent.funding, maxLeaseSeconds,
+        setupDigest: digestPrivateProvisionBrokerSetupV1(material.scopedPreset),
         issuedAt, armingDelegation };
       const envelope = await sealPrivateProvisionBrokerArmV1({ keyId: wrappingKey.keyId, publicKey }, scope,
         { material, delegateSigningSeed: encodeBase64(seed, 'base64url') }, input.randomBytes);

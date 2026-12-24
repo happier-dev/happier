@@ -157,8 +157,12 @@ export function hydrateManagedOpaquePresetMachineV1(params: Readonly<{
     machine: ManagedOpaquePresetMachineV1;
     opened: ManagedMachinePresetContentV1;
 }>): ManagedMachineFullV1 | null {
-    if (!params.opened.launch) return null;
     const execution = params.opened.preparationExecution;
+    const { resource } = params.machine;
+    // The Home chose the provider, so its preset names none; the computer it got does.
+    const launch = execution?.launch ?? params.opened.launch ?? (params.opened.funding?.kind === 'home' && resource
+        ? { provider: resource.contributionRef, schemaVersion: resource.schemaVersion, name: params.opened.name, choices: {} } : undefined);
+    if (!launch) return null;
     const setup = execution === undefined ? params.opened.setup : execution.deferredSetup ?? {};
     // Home cannot read a sealed recipe, so it records no Setup at admission and
     // treats an unrecorded creation Setup as pending. The keyholder applies the
@@ -178,7 +182,7 @@ export function hydrateManagedOpaquePresetMachineV1(params: Readonly<{
     const sealed = params.opened.observation;
     const observation = sealed && params.machine.observation && params.machine.observation.observedAt > sealed.observedAt
         ? { ...sealed, ...params.machine.observation } : sealed ?? params.machine.observation;
-    const full = ManagedMachineFullV1Schema.safeParse({ ...params.machine, ...nativeProjection, launch: execution?.launch ?? params.opened.launch,
+    const full = ManagedMachineFullV1Schema.safeParse({ ...params.machine, ...nativeProjection, launch,
         ...(params.opened.enrollmentIdentity === undefined ? {} : { enrollmentIdentity: params.opened.enrollmentIdentity }),
         ...(params.opened.reviewedFacts === undefined ? {} : { reviewedFacts: params.opened.reviewedFacts }),
         ...(observation === undefined ? {} : { observation }),

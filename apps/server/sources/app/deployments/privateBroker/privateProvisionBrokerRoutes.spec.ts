@@ -3,26 +3,19 @@ import fastify from 'fastify';
 import { Pool } from 'pg';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { deriveAccountMlDsa65PublicKey, signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { signInitialAccountMlDsa65Proof } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
-import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { sealPrivateBrokerCredentialV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { ACCOUNT_ERASURE_CONFIRMATION_V1, ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
-import { ArmedWorkflowRunMaterialV1Schema, projectWorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { deriveManagedRestrictedMachineIdV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import {
     createPrivateProvisionBrokerArmSigningInputV1, createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
-    PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1, PrivateProvisionBrokerArmV1Schema,
-    PrivateProvisionBrokerOperationReceiptV1Schema, digestPrivateProvisionBrokerLaunchV1,
-    openPrivateProvisionBrokerArmV1, sealPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
+    PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+    PrivateProvisionBrokerOperationReceiptV1Schema, verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -41,6 +34,8 @@ import { auth } from '@/app/auth/auth';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
+import { homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { answerPlatformProbe } from '@/app/workers/hostedPlainGuest.testkit';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -49,7 +44,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
-import { privateProvisionBrokerE2bPoolCredentialBinding } from './privateProvisionBrokerPoolCredential';
+import { computeProviderSettings, createSignedArm } from './privateProvisionBroker.testFixture';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { registerPrivateProvisionBrokerRoutes } from './privateProvisionBrokerRoutes';
 
@@ -69,7 +64,7 @@ function frame(value: unknown, flag = 0): Uint8Array {
     bytes.set(json, 5);
     return bytes;
 }
-function nativeCommandOutput(stdout: string): Uint8Array {
+function nativeCommandOutput(stdout: string): Uint8Array<ArrayBuffer> {
     const chunks = [
         frame({ event: { start: { pid: 42 } } }),
         frame({ event: { data: { stdout, stderr: '' } } }),
@@ -79,98 +74,15 @@ function nativeCommandOutput(stdout: string): Uint8Array {
     return new Uint8Array(Buffer.concat(chunks.map(chunk => Buffer.from(chunk))));
 }
 
-async function createSignedArm(input: Readonly<{
-    brokerId: string;
-    homeId: string;
-    accountId: string;
-    fundingGrantId: string;
-    keyId: string;
-    publicKey: Uint8Array;
-    privateKey: Uint8Array;
-    recoverySecret: Uint8Array;
-    invalidEscrow?: boolean;
-    scheduledAt?: number;
-}>) {
-    const signingSeed = deriveAccountSigningSeedV2(input.recoverySecret);
-    const armId = randomUUID();
-    const accountSigningPublicKey = encodeBase64(await deriveAccountMlDsa65PublicKey(signingSeed), 'base64url');
-    const delegateSeed = random(32);
-    try {
-        const delegation = await signRestrictedArmingDelegationV1({
-            scope: {
-                v: 1, homeId: input.homeId, accountId: input.accountId, automationId: 'automation-a', templateVersion: 4,
-                armingGrantId: armId, presetId: 'preset-a', resources: [], capability: 'restrictedEnrollmentAndFirstRun',
-                delegate: { kind: 'home', keyId: armId,
-                    mlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(delegateSeed), 'base64url') },
-            },
-            accountMlDsa65Pk: accountSigningPublicKey, recoverySecret: input.recoverySecret, randomBytes: random,
-        });
-        if (!delegation) throw new Error('Expected a signed arm delegation');
-        const launch = { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1,
-            name: 'Funded preset', choices: { templateId: 'broker-funded-template', timeoutSeconds: 300 } } as const;
-        const scope = {
-            v: 1 as const, brokerId: input.brokerId, homeId: input.homeId, accountId: input.accountId,
-            fundingGrantId: input.fundingGrantId, armId, automationId: 'automation-a', templateVersion: 4,
-            presetId: 'preset-a', runId: randomUUID(), operationId: randomUUID(), managedId: randomUUID(), triggerId: 'once-trigger',
-            trigger: { kind: 'schedule' as const, enabled: true,
-                schedule: { kind: 'once' as const, scheduledAt: input.scheduledAt ?? Date.now() + 60_000 } },
-            provider: launch.provider,
-            launchDigest: digestPrivateProvisionBrokerLaunchV1(launch), issuedAt: Date.now(), armingDelegation: delegation,
-        };
-        const ownerRecipient = await createXWingDraft11Recipient(random(32));
-        let envelope;
-        try {
-            const material = {
-                v: 1,
-                scope: { homeId: input.homeId, accountId: input.accountId, automationId: scope.automationId,
-                    templateVersion: scope.templateVersion, armingGrantId: armId, presetId: scope.presetId },
-                definition: { workspace: { directory: '/test' }, executionTarget: { kind: 'session' },
-                    inlineDefinition: { version: 1, blocks: [{ kind: 'wait', id: 'wait',
-                        document: { text: 'Wait', references: [], attachments: [] } }] } },
-                launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
-                runKeyCensus: { ownerAccountId: input.accountId,
-                    ownerAccountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'test-content-key' },
-                    ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(ownerRecipient.publicKey),
-                        bindingFingerprint: computeContentPublicKeyFingerprint(ownerRecipient.publicKey) } },
-                scopedPreset: { homeId: input.homeId, id: scope.presetId, revision: 1, setupRevision: 1,
-                    copyDataKey: encodeBase64(randomBytes(32)),
-                    content: { v: 1, name: 'Funded preset', setup: { scripts: [] },
-                        funding: { kind: 'home', size: 'small' }, launch } },
-            };
-            const parsedMaterial = ArmedWorkflowRunMaterialV1Schema.safeParse(material);
-            if (!parsedMaterial.success) throw new Error(`Invalid signed-arm material fixture: ${parsedMaterial.error.message}`);
-            envelope = input.invalidEscrow ? { keyId: input.keyId, ciphertext: 'AA' }
-                : await sealPrivateProvisionBrokerArmV1({ keyId: input.keyId, publicKey: input.publicKey }, scope, {
-                    material: parsedMaterial.data,
-                    delegateSigningSeed: encodeBase64(delegateSeed, 'base64url'),
-                }, random);
-        } finally {
-            ownerRecipient.secretKey.fill(0);
-        }
-        const unsigned = { ...scope, envelope };
-        const accountSignature = encodeBase64(await signInitialAccountMlDsa65Proof(
-            createPrivateProvisionBrokerArmSigningInputV1(unsigned), input.recoverySecret, random,
-        ), 'base64url');
-        const arm = PrivateProvisionBrokerArmV1Schema.parse({ ...unsigned, accountSignature });
-        if (!input.invalidEscrow && !await openPrivateProvisionBrokerArmV1({
-            keyId: input.keyId, publicKey: input.publicKey, privateKey: input.privateKey,
-        }, arm)) throw new Error('Expected the signed test arm to contain readable escrow');
-        // The parsed contract admits every schedule kind; this fixture always signs a once trigger.
-        return { arm: { ...arm, trigger: scope.trigger }, accountSigningPublicKey };
-    } finally {
-        signingSeed.fill(0);
-        delegateSeed.fill(0);
-    }
-}
-
 describe('private provision broker arm route', () => {
     // The first Home database of a file migrates its template; the cases below then only copy it.
     beforeAll(async () => {
+        Object.assign(process.env, homeGuestCliEnv());
         const warm = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-template-' });
         await warm.close();
     }, 120_000);
 
-    it('rejects a foreign Account signature before pinning the exact arm', async () => {
+    it('pins only an arm whose signature, sealed setup and grant all say the same', async () => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
         const brokerKey = await createXWingDraft11Recipient(random(32));
@@ -182,17 +94,18 @@ describe('private provision broker arm route', () => {
         const foreignSecret = random(32);
         const store = await connectPrivateProvisionBrokerStore(pool);
         const app = fastify();
+        const signArm = (overrides: Partial<Parameters<typeof createSignedArm>[0]> = {}) => createSignedArm({
+            brokerId, homeId, accountId, fundingGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret, ...overrides,
+        });
         try {
-            const { arm, accountSigningPublicKey } = await createSignedArm({
-                brokerId, homeId, accountId, fundingGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey, recoverySecret,
-            });
+            const { arm, accountSigningPublicKey } = await signArm();
             await store.pinVerifiedEnrollment({
                 brokerId, homeId, accountId, fundingGrantId, wrappingKeyId: 'private-provision-key',
                 wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'), accountSigningPublicKey,
             });
             await store.pinOperatorFundingGrant({
-                brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-a', providerId: 'e2b',
-                e2bTemplateId: 'broker-funded-template', resourceTier: 'standard_2vcpu_4gb', rateMicrosPerHour: 400_000, maxLeaseSeconds: 3_600,
+                brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-a',
+                resourceTier: 'large_4vcpu_8gb', rateMicrosPerHour: 400_000, maxLeaseSeconds: 300,
                 reservedCredits: 1_000, maxSpendMicros: 400_000,
             });
             registerPrivateProvisionBrokerRoutes(app, {
@@ -217,27 +130,28 @@ describe('private provision broker arm route', () => {
             expect(forged.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             await expect(store.readPinnedArm({ brokerId, armId: arm.armId })).resolves.toBeUndefined();
 
-            const { arm: unreadableArm } = await createSignedArm({
-                brokerId, homeId, accountId, fundingGrantId, keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey,
-                recoverySecret, invalidEscrow: true,
-            });
-            const unreadable = await post({ arm: unreadableArm });
-            expect(unreadable.statusCode).toBe(400);
-            await expect(store.readPinnedArm({ brokerId, armId: unreadableArm.armId })).resolves.toBeUndefined();
-
-            const absentPoolCredential = await post({ arm });
-            expect(absentPoolCredential.statusCode).toBe(400);
-            await expect(store.readPinnedArm({ brokerId, armId: arm.armId })).resolves.toBeUndefined();
-            await store.pinProviderCredential({
-                brokerId,
-                providerId: 'e2b',
-                envelope: await sealPrivateBrokerCredentialV1(
-                    { keyId: 'private-provision-key', publicKey: brokerKey.publicKey },
-                    privateProvisionBrokerE2bPoolCredentialBinding(brokerId),
-                    'synthetic-e2b-pool-token',
-                    random,
-                ),
-            });
+            const { funding: _funding, maxLeaseSeconds: _time, setupDigest: _setup, ...rest } = arm;
+            const refused = {
+                unreadable: (await signArm({ invalidEscrow: true })).arm,
+                // The person signed something else than they sealed.
+                otherPayer: (await signArm({ change: { funding: { ...arm.funding, teamId: 'team-a' } } })).arm,
+                otherSize: (await signArm({ change: { funding: { kind: 'home', size: 'small' } } })).arm,
+                otherSetup: (await signArm({ change: { setupDigest: arm.setupDigest } })).arm,
+                // More than the operator's grant covers.
+                largerThanGrant: (await signArm({ funding: { kind: 'home', size: 'large' } })).arm,
+                longerThanGrant: (await signArm({ maxLeaseSeconds: 301 })).arm,
+                // Saved before the Home chose the provider.
+                oldForm: { ...rest, provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, launchDigest: `sha256:${'0'.repeat(64)}` },
+            };
+            for (const [why, value] of Object.entries(refused)) {
+                const response = await post({ arm: value });
+                expect(response.statusCode, `${why}: ${response.body}`).toBe(400);
+                await expect(store.readPinnedArm({ brokerId, armId: value.armId })).resolves.toBeUndefined();
+            }
+            for (const changed of [{ funding: { ...arm.funding, teamId: 'team-a' } }, { funding: { kind: 'home', size: 'small' } },
+                { maxLeaseSeconds: 299 }, { setupDigest: `sha256:${'0'.repeat(64)}` }]) {
+                expect((await post({ arm: { ...arm, ...changed } })).statusCode, 'a change after the signature').toBe(403);
+            }
             const accepted = await post({ arm });
             expect(accepted.statusCode).toBe(200);
             expect(accepted.json()).toEqual({ state: 'armed' });
@@ -253,7 +167,7 @@ describe('private provision broker arm route', () => {
         }
     });
 
-    it('authenticates the Home and exact operation before returning the pinned arm funding terms', async () => {
+    it('makes a computer only for the authenticated Home, the exact operation and an entry of its own list', async () => {
         const storage = await createBrokerTestDatabase();
         const brokerKey = await createXWingDraft11Recipient(random(32));
         const brokerId = 'private-broker';
@@ -265,6 +179,7 @@ describe('private provision broker arm route', () => {
         const accountBRecoverySecret = random(32);
         const submissionToken = randomBytes(32).toString('base64url');
         const otherSubmissionToken = randomBytes(32).toString('base64url');
+        const providerFetch = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called'); });
         const bootstrapPool = new Pool({ connectionString: storage.url });
         const bootstrapStore = await connectPrivateProvisionBrokerStore(bootstrapPool);
         let closeBroker: (() => Promise<void>) | undefined;
@@ -285,23 +200,17 @@ describe('private provision broker arm route', () => {
                 wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'), accountSigningPublicKey,
             });
             await bootstrapStore.pinOperatorFundingGrant({
-                brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-a', providerId: 'e2b',
-                e2bTemplateId: 'broker-funded-template', resourceTier: 'standard_2vcpu_4gb', rateMicrosPerHour: 400_000, maxLeaseSeconds: 3_600,
+                brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-a',
+                resourceTier: 'large_4vcpu_8gb', rateMicrosPerHour: 400_000, maxLeaseSeconds: 300,
                 reservedCredits: 1_000, maxSpendMicros: 400_000,
             });
-            await bootstrapStore.pinProviderCredential({
-                brokerId,
-                providerId: 'e2b',
-                envelope: await sealPrivateBrokerCredentialV1(
-                    { keyId: 'private-provision-key', publicKey: brokerKey.publicKey },
-                    privateProvisionBrokerE2bPoolCredentialBinding(brokerId),
-                    'synthetic-e2b-pool-token',
-                    random,
-                ),
-            });
+            await bootstrapStore.pinHomeConnectionDescriptor({ brokerId, fundingGrantId, homeId, descriptor: {
+                v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
+                endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
+            } });
             await bootstrapPool.end();
             const broker = await createPrivateDeploymentBroker({
-                databaseUrl: storage.url, brokerId,
+                databaseUrl: storage.url, brokerId, computeEnv: computeProviderSettings(['first'], 'e2b'), fetchProvider: providerFetch,
                 submissionTokens: [{ homeId, token: submissionToken }, { homeId: otherHomeId, token: otherSubmissionToken }],
                 key: { keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
             });
@@ -316,11 +225,11 @@ describe('private provision broker arm route', () => {
             const accepted = await submit(submissionToken, arm);
             expect(accepted.statusCode).toBe(200);
             expect(accepted.json()).toEqual({ state: 'armed' });
-            const readTerms = (token: string, operationId: string) => broker.app.inject({
+            const provision = (token: string, operationId: string) => broker.app.inject({
                 method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { authorization: `Bearer ${token}` },
                 payload: {
-                    v: 1, brokerId, operation: 'managed.provision.funding', armId: arm.armId, operationId,
+                    v: 1, brokerId, operation: 'managed.provision', provider: 'elsewhere', leaseExpiresAt: Date.now() + 60_000, armId: arm.armId, operationId,
                     triggerId: arm.triggerId, occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt },
                     runId: arm.runId, managedId: arm.managedId,
                 },
@@ -329,13 +238,14 @@ describe('private provision broker arm route', () => {
                 [otherSubmissionToken, arm.operationId],
                 [submissionToken, randomUUID()],
             ] as const) {
-                const rejected = await readTerms(token, operationId);
+                const rejected = await provision(token, operationId);
                 expect(rejected.statusCode).toBe(403);
                 expect(rejected.json()).toMatchObject({ errorCode: 'broker_operation_unavailable' });
             }
-            const terms = await readTerms(submissionToken, arm.operationId);
-            expect(terms.statusCode).toBe(200);
-            expect(terms.json()).toEqual({ resourceTier: 'standard_2vcpu_4gb', maxLeaseSeconds: 3_600 });
+            const unknownEntry = await provision(submissionToken, arm.operationId);
+            expect(unknownEntry.statusCode, unknownEntry.body).toBe(409);
+            expect(unknownEntry.json()).toMatchObject({ errorCode: 'provider_unavailable' });
+            expect(providerFetch).not.toHaveBeenCalled();
             await closeBroker();
             closeBroker = undefined;
             const inspectPool = new Pool({ connectionString: storage.url });
@@ -356,7 +266,7 @@ describe('private provision broker arm route', () => {
         }
     });
 
-    it('answers Account-erasure cleanup of a provider-refused create from its record after Account close', async () => {
+    it('ends a provider-refused create at its cleanup, also after Account close', async () => {
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
         const brokerKey = await createXWingDraft11Recipient(random(32));
@@ -365,7 +275,7 @@ describe('private provision broker arm route', () => {
         const accountId = 'account-refused';
         const fundingGrantId = 'funding-refused';
         const recoverySecret = random(32);
-        const reservation = { providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'large_4vcpu_8gb',
+        const reservation = { resourceTier: 'large_4vcpu_8gb',
             rateMicrosPerHour: 400_000, maxLeaseSeconds: 300, reservedCredits: 1_000, maxSpendMicros: 400_000 } as const;
         // Nothing exists at the provider, so answering this cleanup must not reach it.
         const providerFetch = vi.fn<typeof fetch>(async () => { throw new Error('provider must not be called'); });
@@ -379,29 +289,32 @@ describe('private provision broker arm route', () => {
             await store.pinVerifiedEnrollment({ brokerId, homeId, accountId, fundingGrantId, wrappingKeyId: 'private-provision-key',
                 wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'), accountSigningPublicKey });
             await store.pinOperatorFundingGrant({ brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-refused', ...reservation });
-            await store.pinProviderCredential({ brokerId, providerId: 'e2b', envelope: await sealPrivateBrokerCredentialV1(
-                { keyId: 'private-provision-key', publicKey: brokerKey.publicKey },
-                privateProvisionBrokerE2bPoolCredentialBinding(brokerId), 'synthetic-e2b-pool-token', random,
-            ) });
             registerPrivateProvisionBrokerRoutes(app, {
                 brokerId, key: { keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
                 store, authenticatedHome: request => request.headers['x-private-home'] === homeId ? homeId : undefined,
-                fetchProvider: providerFetch,
+                fetchProvider: providerFetch, computeEnv: computeProviderSettings(['first', 'second'], 'e2b'),
             });
             const armed = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: { arm } });
             expect(armed.statusCode, armed.body).toBe(200);
             const selector = { brokerId, homeId, accountId, fundingGrantId, armId: arm.armId, automationId: arm.automationId,
                 templateVersion: arm.templateVersion, triggerId: arm.triggerId } as const;
-            await expect(store.consumeProvision({ ...selector, scheduledFor: arm.trigger.schedule.scheduledAt, operationId: arm.operationId,
-                digest: 'refused-create', leaseExpiresAt: Date.now() + 300_000, reservation })).resolves.toMatchObject({ kind: 'consumed' });
-            await store.recordNativeProvisionResult(arm.operationId, { kind: 'rejected', code: 'credential_unavailable' });
+            const consume = (provider: string) => store.consumeProvision({ ...selector, scheduledFor: arm.trigger.schedule.scheduledAt,
+                operationId: arm.operationId, digest: 'refused-create', leaseExpiresAt: Date.now() + 300_000, reservation, provider,
+                launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, choices: {} } });
+            await expect(consume('first')).resolves.toMatchObject({ kind: 'admitted' });
+            await store.recordNativeProvisionResult(arm.operationId, 'first', { kind: 'rejected', code: 'credential_unavailable' });
+
+            const cleanup = (erasureAccountId?: string) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
+                headers: { 'x-private-home': homeId }, payload: { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
+                    operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId, intent: 'cleanup',
+                    ...(erasureAccountId ? { erasureAccountId } : {}) } });
+            // The Home was told that nothing is there, so from here on no entry makes anything for this operation.
+            expect((await cleanup()).json()).toEqual({ state: 'cleaned' });
+            await expect(consume('second')).resolves.toBeNull();
 
             await store.closeAccountArms(homeId, accountId);
 
-            const cleanup = (erasureAccountId: string) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-                headers: { 'x-private-home': homeId }, payload: { v: 1, operation: 'managed.lifecycle', brokerId, armId: arm.armId,
-                    operationId: arm.operationId, runId: arm.runId, managedId: arm.managedId, intent: 'cleanup', erasureAccountId } });
             for (let attempt = 0; attempt < 2; attempt += 1) {
                 const answered = await cleanup(accountId);
                 expect(answered.statusCode, answered.body).toBe(200);
@@ -422,12 +335,11 @@ describe('private provision broker arm route', () => {
         'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal',
         'erasure across incomplete Broker configuration', 'expired allocation never found',
         'expired allocation with provider error',
-        'empty wallet', 'Home Stop', 'Broker without funding read', 'uncertain Home create', 'Home plan lapse'] as const)(
+        'empty wallet', 'Home Stop', 'uncertain Home create', 'Home plan lapse'] as const)(
         'reconciles the exact funded E2B allocation after %s', async scenario => {
         const homeStop = scenario === 'Home Stop';
         const homeLapse = scenario === 'Home plan lapse';
         const emptyWallet = scenario === 'empty wallet';
-        const oldBroker = scenario === 'Broker without funding read';
         const uncertainHomeCreate = scenario === 'uncertain Home create';
         const storage = await createBrokerTestDatabase();
         const pool = new Pool({ connectionString: storage.url });
@@ -446,7 +358,7 @@ describe('private provision broker arm route', () => {
             installationXWingPk: encodeBase64(installationRecipient.publicKey, 'base64url'),
         };
         const native = {
-            sandboxID: 'sandbox-private-broker', templateID: 'broker-funded-template', clientID: 'funded-project', envdVersion: '0.5.3',
+            sandboxID: 'sandbox-private-broker', templateID: 'happier-base', clientID: 'funded-project', envdVersion: '0.5.3',
             envdAccessToken: 'guest-access-token', state: 'running', endAt: '2027-01-01T00:00:00.000Z',
             metadata: { 'happier-managed-id': 'placeholder' }, lifecycle: { onTimeout: 'kill', autoResume: false },
         };
@@ -463,12 +375,19 @@ describe('private provision broker arm route', () => {
         const bootstrapEnded = deferredSignal();
         let guestSawCancellation = false;
         const requests: Request[] = [];
-        const guestCommands: string[][] = [];
+        const guestCommands: string[] = [];
+        let archiveDownloads = 0;
         const missingAllocation = scenario === 'expired allocation never found' || scenario === 'expired allocation with provider error';
         const providerFetch = vi.fn<typeof fetch>(async (input, init) => {
             const request = new Request(input, init);
             requests.push(request);
             const url = new URL(request.url);
+            // What a new computer needs before its first command: the image in this size, and Happier from its Home.
+            const template = /^\/templates\/(?:aliases\/)?(happier-base-[\w-]+)$/.exec(url.pathname)?.[1];
+            if (template) return Response.json({ templateID: template, buildID: 'build-1', public: false, names: [template], aliases: [template],
+                builds: [{ buildID: 'build-1', status: 'ready', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' }] });
+            if (url.pathname.startsWith('/v1/runtime/guest-cli/payloads/')) { archiveDownloads += 1; return new Response('archive'); }
+            if (url.pathname === '/files') return Response.json([{ path: url.searchParams.get('path') }]);
             if (url.pathname === '/v2/sandboxes' && request.method === 'POST') {
                 const body = await request.clone().json() as { metadata?: { 'happier-managed-id'?: string } };
                 createdManagedId = body.metadata?.['happier-managed-id'];
@@ -526,8 +445,16 @@ describe('private provision broker arm route', () => {
                 const process = JSON.parse(new TextDecoder().decode(bytes.subarray(5, 5 + size))) as {
                     process?: { cmd?: string; args?: string[] };
                 };
-                guestCommands.push([process.process?.cmd ?? '', ...(process.process?.args ?? [])]);
-                const output = process.process?.cmd === 'sh' && process.process.args?.[1]?.includes("'auth' 'enroll-remote'")
+                const command = [process.process?.cmd ?? '', ...(process.process?.args ?? [])].join(' ');
+                guestCommands.push(command);
+                if (!/installation-public-key|enroll-remote|\bdaemon\b.*\bstart\b/s.test(command)) {
+                    // Putting Happier on the computer: the unpacking itself has its own tests.
+                    return new Response(nativeCommandOutput(Buffer.from(answerPlatformProbe(command)
+                        ?? (command.includes('mktemp -d') && !command.includes('sha256') ? '/root/.happier/bootstrap-upload.one\n' : '')).toString('base64')), {
+                        headers: { 'content-type': 'application/connect+json' },
+                    });
+                }
+                const output = command.includes('enroll-remote')
                     ? { kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true,
                         homeServerIdentityId: homeId, machineId: expectedMachineId,
                         encryptionType: 'tokenOnly', pairingAuthentication: 'restrictedBootstrap', remoteProfileId: 'private-broker-profile' }
@@ -548,9 +475,9 @@ describe('private provision broker arm route', () => {
             || leaveBrokerIncompleteAfterErasure;
         let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
         try {
-            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || oldBroker || uncertainHomeCreate) {
+            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || uncertainHomeCreate) {
                 home = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-worker-', initAuth: true, initEncrypt: true,
-                    env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
+                    env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
                 // The fixture rotates the recovery seed by twelve before publishing its current key.
                 recoverySecret.fill(94);
             }
@@ -563,26 +490,22 @@ describe('private provision broker arm route', () => {
             await store.pinVerifiedEnrollment({ brokerId, homeId, accountId, fundingGrantId,
                 wrappingKeyId: 'private-provision-key', wrappingPublicKey: encodeBase64(brokerKey.publicKey, 'base64url'), accountSigningPublicKey });
             await store.pinOperatorFundingGrant({ brokerId, homeId, accountId, fundingGrantId, billingAdjustmentKey: 'operator-grant-a',
-                providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'large_4vcpu_8gb',
+                resourceTier: 'large_4vcpu_8gb',
                 rateMicrosPerHour: 400_000, maxLeaseSeconds: 300, reservedCredits: 1_000, maxSpendMicros: 400_000 });
             await store.pinHomeConnectionDescriptor({ brokerId, fundingGrantId, homeId, descriptor: {
                 v: 1, homeServerIdentityId: homeId, canonicalServerUrl: 'https://home.example.test', revision: 1,
                 endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
             } });
-            await store.pinProviderCredential({ brokerId, providerId: 'e2b', envelope: await sealPrivateBrokerCredentialV1(
-                { keyId: 'private-provision-key', publicKey: brokerKey.publicKey },
-                privateProvisionBrokerE2bPoolCredentialBinding(brokerId), 'synthetic-e2b-pool-token', random,
-            ) });
             registerPrivateProvisionBrokerRoutes(app, {
                 brokerId, key: { keyId: 'private-provision-key', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
                 store, authenticatedHome: request => request.headers['x-private-home'] === homeId ? homeId : undefined,
-                fetchProvider: providerFetch,
+                fetchProvider: providerFetch, computeEnv: computeProviderSettings(['first'], 'e2b'),
             });
             const post = (payload: object) => app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload });
             const beforeArm = sql.mock.calls.length;
             expect((await post({ arm })).statusCode).toBe(200);
-            expect.soft(sql.mock.calls.length - beforeArm, 'arm reads enrollment, funding grant, and pool credential in one joined query before pinning').toBe(2);
+            expect.soft(sql.mock.calls.length - beforeArm, 'arm reads enrollment and funding grant in one joined query before pinning').toBe(2);
             const withdrawalScope = {
                 v: 1, brokerId, homeId, accountId, armId: arm.armId, automationId: arm.automationId,
                 templateVersion: arm.templateVersion, triggerId: arm.triggerId,
@@ -597,7 +520,7 @@ describe('private provision broker arm route', () => {
             const request = {
                 v: 1, operation: 'managed.provision', brokerId, armId: arm.armId, operationId: arm.operationId,
                 triggerId: arm.triggerId, occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt },
-                runId: arm.runId, managedId: arm.managedId, leaseExpiresAt: Date.now() + 600_000,
+                runId: arm.runId, managedId: arm.managedId, provider: 'first', leaseExpiresAt: Date.now() + 600_000,
             } as const;
             expectedOperationId = request.operationId;
             expectedMachineId = deriveManagedRestrictedMachineIdV1({
@@ -659,8 +582,7 @@ describe('private provision broker arm route', () => {
                 }
                 return;
             }
-            const fundedPresetContent = { v: 1, name: 'Funded sandbox', funding: { kind: 'home', size: 'small' },
-                launch: { provider: arm.provider, schemaVersion: 1, name: 'Sandbox', choices: {} } } as const;
+            const fundedPresetContent = { v: 1, name: 'Funded sandbox', funding: { kind: 'home', size: 'standard' } } as const;
             if (owner) {
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                     ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
@@ -690,8 +612,6 @@ describe('private provision broker arm route', () => {
                         accountId, kind: 'purchased', credits: 10_000, key: 'funded-broker-test-credit',
                     }));
                 }
-                const { leaseExpiresAt: _deadline, ...requestCorrelation } = request;
-                const fundingRequest = { ...requestCorrelation, operation: 'managed.provision.funding' };
                 const run = () => db.automationRun.findUniqueOrThrow({ where: { id: arm.runId } });
                 const lease = () => db.hostedSandboxLease.findUnique({ where: { managedMachineId: arm.managedId } });
                 vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
@@ -725,9 +645,6 @@ describe('private provision broker arm route', () => {
                     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer synthetic-home-submission');
                     const payload = JSON.parse(String(init?.body));
                     homeRequests.push(payload);
-                    if (oldBroker && payload.operation === fundingRequest.operation) {
-                        return Response.json({ ok: false, errorCode: 'broker_operation_unavailable', error: 'broker_operation_unavailable' }, { status: 400 });
-                    }
                     if (!brokerAvailable) {
                         outsideAttempts.push('broker');
                         return Response.json({}, { status: 503 });
@@ -756,13 +673,16 @@ describe('private provision broker arm route', () => {
                         try { await worker.settled(); } finally { await worker.stop(); }
                     };
                     await drainWorker();
-                    if (emptyWallet || oldBroker || armWithdrawnBeforeAdmission) {
+                    if (emptyWallet || armWithdrawnBeforeAdmission) {
                         expect(createdManagedId).toBeUndefined();
-                        expect(await lease()).toBeNull();
                         expect(await run()).toMatchObject({ state: 'failed',
                             errorCode: emptyWallet ? 'insufficient_credits' : 'broker_operation_unavailable' });
-                        expect(homeRequests).toEqual([fundingRequest]);
-                        if (armWithdrawnBeforeAdmission) expect(brokerResponses).toEqual([403]);
+                        // The Home asks its own hours first. The Broker's refusal frees them again.
+                        const asked = emptyWallet ? [] : [{ ...request, leaseExpiresAt: expect.any(Number) }, { ...lifecycle, intent: 'cleanup' }];
+                        expect(homeRequests).toEqual(asked);
+                        if (emptyWallet) expect(await lease()).toBeNull();
+                        else expect(await lease()).toMatchObject({ status: 'failed', settledCredits: 0 });
+                        if (armWithdrawnBeforeAdmission) expect(brokerResponses).toEqual([403, 200]);
                         await expect(store.readOutcome(arm.operationId)).resolves.toBeUndefined();
                         if (armWithdrawnBeforeAdmission) {
                             await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
@@ -771,7 +691,7 @@ describe('private provision broker arm route', () => {
                             expect(accountCloses).toEqual([true]);
                             await expect(store.readPinnedArm(arm)).resolves.toMatchObject({ withdrawn: true, arm: { serializedArm: '' } });
                             expect(await db.managedMachine.findUnique({ where: { id: arm.managedId } })).toBeNull();
-                            expect(homeRequests).toEqual([fundingRequest]);
+                            expect(homeRequests).toEqual(asked);
                             await expect(store.readOutcome(arm.operationId)).resolves.toBeUndefined();
                             expect(requests).toEqual([]);
                         }
@@ -782,7 +702,7 @@ describe('private provision broker arm route', () => {
                     const provisionRequest = { ...request, leaseExpiresAt: held?.expiresAt.getTime() };
                     const allocation = await store.readProvisionOperation({ brokerId, operationId: arm.operationId });
                     expect(allocation?.expiresAt).toBe(provisionRequest.leaseExpiresAt);
-                    expect(homeRequests.slice(0, 2)).toEqual([fundingRequest, provisionRequest]);
+                    expect(homeRequests[0]).toEqual(provisionRequest);
                     if (homeLapse) {
                         expect(errors).toEqual([]);
                         expect(held).toMatchObject({ status: 'running' });
@@ -802,10 +722,9 @@ describe('private provision broker arm route', () => {
                         expect(errors).toEqual([]);
                         expect(held).toMatchObject({ status: 'running', accountId });
                         // The funded guest's daemon starts after its Home registration, as on the Home-native path.
-                        // Registration carries stdin (`sh -c '… auth enroll-remote …'`); daemon start runs as plain argv.
-                        const enrolledAt = guestCommands.findIndex(argv => argv[0] === 'sh' && argv[2]?.includes("'auth' 'enroll-remote'"));
+                        const enrolledAt = guestCommands.findIndex(command => command.includes('enroll-remote'));
                         expect(enrolledAt).toBeGreaterThanOrEqual(0);
-                        expect(guestCommands.slice(enrolledAt + 1).map(argv => argv.slice(1))).toContainEqual(['daemon', 'start', '--json']);
+                        expect(guestCommands.slice(enrolledAt + 1)).toEqual([expect.stringMatching(/\bdaemon\b.*\bstart\b/s)]);
                         const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } });
                         expect(machine).toMatchObject({ allocation: 'bound', desired: 'start', controllerMachineId: null });
                         const startWorker = () => startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error), });
@@ -832,7 +751,8 @@ describe('private provision broker arm route', () => {
                                 const structural = unwrapManagedMachineReadV1(ManagedGetOutputV1Schema.parse(read.json()));
                                 if (!isManagedOpaquePresetMachineV1(structural)) throw new Error('A funded row is an opaque preset row');
                                 expect(hydrateManagedOpaquePresetMachineV1({ machine: structural, opened: fundedPresetContent }))
-                                    .toMatchObject({ allocation: 'bound', resource: { value: { sandboxId: native.sandboxID } } });
+                                    .toMatchObject({ allocation: 'bound', resource: { value: { sandboxId: native.sandboxID } },
+                                        launch: { name: 'Funded sandbox', provider: { localId: 'e2b' } } });
                                 const stop = async (actor: string) => power('stop', machine.intentRevision, await auth.createToken(actor, undefined, {
                                     signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
                                 }));
@@ -921,7 +841,7 @@ describe('private provision broker arm route', () => {
                     expect(JSON.stringify(durableBeforeBootstrap)).toContain(native.sandboxID);
                     if (scenario === 'failed bootstrap') {
                         expect(await run()).toMatchObject({ state: 'failed', errorCode: 'provider_unavailable' });
-                        expect(homeRequests).toEqual([fundingRequest, provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
+                        expect(homeRequests).toEqual([provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
                         // A failed creation has no Broker receipt; Home still owns its Delete and Cancel.
                         expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: arm.managedId } })))
                             .toMatchObject({ homeStop: true });
@@ -936,12 +856,12 @@ describe('private provision broker arm route', () => {
                     }
                     expect(await run()).toMatchObject({ state: 'queued' });
                     expect(await lease()).toMatchObject({ status: 'reserved' });
-                    expect(homeRequests).toEqual([fundingRequest, provisionRequest]);
+                    expect(homeRequests).toEqual([provisionRequest]);
                     // Erasure keeps a live allocation only because the Broker is unreachable.
                     if (eraseDuringBrokerOutage) brokerAvailable = false;
                     await expect(cancelAutomationRun({ accountId, runId: arm.runId })).resolves.toMatchObject({ state: 'cancelled' });
                     await drainWorker();
-                    expect(homeRequests).toEqual([fundingRequest, provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
+                    expect(homeRequests).toEqual([provisionRequest, { ...lifecycle, intent: 'cleanup' }]);
                     if (eraseDuringBrokerOutage) {
                         expect(await row()).toMatchObject({ allocation: 'may-exist' });
                         outsideAttempts.length = 0;
@@ -993,7 +913,7 @@ describe('private provision broker arm route', () => {
                             accountSigningPublicKey: other.accountSigningPublicKey });
                         await store.pinOperatorFundingGrant({ brokerId, homeId, accountId: otherAccount.accountId,
                             fundingGrantId: otherGrantId, billingAdjustmentKey: 'operator-grant-foreign',
-                            providerId: 'e2b', e2bTemplateId: 'broker-funded-template', resourceTier: 'large_4vcpu_8gb',
+                            resourceTier: 'large_4vcpu_8gb',
                             rateMicrosPerHour: 400_000, maxLeaseSeconds: 300, reservedCredits: 1_000, maxSpendMicros: 400_000 });
                         expect((await post({ arm: other.arm })).statusCode).toBe(200);
                         await expect(store.readPinnedArm(arm)).resolves.toMatchObject({
@@ -1111,7 +1031,7 @@ describe('private provision broker arm route', () => {
             }
             expect(provisioned.statusCode, requests.map(request => `${request.method} ${new URL(request.url).pathname}`).join(', '))
                 .toBe(200);
-            expect.soft(sql.mock.calls.length - beforeProvision, 'fresh provision records native acquisition and settles without reading back its signed receipt').toBe(4);
+            expect.soft(sql.mock.calls.length - beforeProvision, 'fresh provision reads the arm and the Home address, records the native result and settles without reading back its receipt').toBe(5);
             const receipt = PrivateProvisionBrokerOperationReceiptV1Schema.parse(provisioned.json());
             expect(receipt).toMatchObject({ armId: arm.armId, runId: arm.runId, managedId: arm.managedId,
                 installation, nativeResult: { kind: 'bound' } });
@@ -1120,9 +1040,9 @@ describe('private provision broker arm route', () => {
             const create = requests.find(candidate => candidate.method === 'POST' && new URL(candidate.url).pathname === '/v2/sandboxes');
             expect(create).toBeDefined();
             const createBody = await create!.json() as Record<string, unknown>;
-            expect(createBody).toMatchObject({ templateID: 'broker-funded-template', autoPause: false });
-            expect(createBody).not.toHaveProperty('autoPauseMemory');
-            expect(JSON.stringify(receipt)).not.toContain('synthetic-e2b-pool-token');
+            expect(createBody).toMatchObject({ templateID: expect.stringMatching(/^happier-base-/) });
+            expect(create!.headers.get('x-api-key')).toBe('key-of-first');
+            expect(JSON.stringify(receipt)).not.toContain('key-of-first');
             const replay = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: request });
             expect(replay.statusCode).toBe(200);
@@ -1146,6 +1066,7 @@ describe('private provision broker arm route', () => {
                 } });
             expect(completed.statusCode).toBe(200);
             expect(completed.json()).toEqual({ state: 'completed' });
+            expect(archiveDownloads, 'the sign-in goes to the Happier that is there already').toBe(1);
 
             const cleaned = await app.inject({ method: 'POST', url: PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
                 headers: { 'x-private-home': homeId }, payload: { ...lifecycle, intent: 'cleanup' } });

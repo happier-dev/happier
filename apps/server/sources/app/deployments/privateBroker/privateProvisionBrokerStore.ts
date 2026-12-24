@@ -3,10 +3,10 @@ import { z } from 'zod/mini';
 
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import type { PrivateBrokerCredentialEnvelopeV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
-import { PrivateBrokerCredentialEnvelopeV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentIdentifierV1Schema } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+
+import type { HomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 
 const install = `
     CREATE TABLE IF NOT EXISTS broker_provision_enrollment (
@@ -109,8 +109,6 @@ const install = `
     );`;
 
 export type PrivateProvisionReservation = Readonly<{
-    providerId: string;
-    e2bTemplateId: string;
     resourceTier: string;
     rateMicrosPerHour: number;
     maxLeaseSeconds: number;
@@ -151,22 +149,23 @@ export type PrivateProvisionArm = Readonly<{
     serializedArm: string;
 }>;
 export type PrivateProvisionArmSelector = Omit<PrivateProvisionArm, 'serializedArm'>;
-export type PrivateProvisionProviderCredential = Readonly<{
-    brokerId: string;
-    providerId: 'e2b';
-    envelope: PrivateBrokerCredentialEnvelopeV1;
-}>;
 export type PrivateProvisionConsumeInput = PrivateProvisionArmSelector & Readonly<{
     scheduledFor: number;
     operationId: string;
     digest: string;
     leaseExpiresAt: number;
     reservation: PrivateProvisionReservation;
+    /** The provider entry the Home named, and what the Broker's own list makes with it; null when it makes nothing new there. */
+    provider: string;
+    launch: HomeComputerLaunch | null;
 }>;
 export type PrivateProvisionPersistedOperation = Readonly<{
     operationId: string;
     arm: PrivateProvisionArm;
     fundingGrant: PrivateProvisionFundingGrant;
+    /** The entry this computer is at, whatever the operator's list says now. */
+    provider: string;
+    launch: HomeComputerLaunch;
     expiresAt: number;
     result: unknown;
     completion: unknown;
@@ -190,7 +189,7 @@ type EnrollmentRow = {
 };
 type FundingRow = {
     broker_id: string; home_id: string; account_id: string; funding_grant_id: string; billing_adjustment_key: string;
-    provider_id: string; e2b_template_id: string; resource_tier: string; rate_micros_per_hour: string; max_lease_seconds: string;
+    resource_tier: string; rate_micros_per_hour: string; max_lease_seconds: string;
     reserved_credits: string; max_spend_micros: string; withdrawn: boolean;
 };
 type HomeDescriptorRow = { broker_id: string; funding_grant_id: string; home_id: string; descriptor: unknown };
@@ -207,15 +206,12 @@ type OperationRow = {
 };
 type OutcomeRow = { digest: string; result: unknown };
 type WithdrawalOutcomeRow = { result: unknown };
-type ProviderCredentialRow = { broker_id: string; provider_id: string; envelope: unknown };
 type ProvisionAdmissionRow = ArmRow & {
     enrollment: EnrollmentRow | null;
     funding: FundingRow | null;
-    credential: ProviderCredentialRow | null;
 };
 type FundingAdmissionRow = EnrollmentRow & {
     funding: FundingRow | null;
-    credential: ProviderCredentialRow | null;
 };
 
 /**
@@ -228,10 +224,17 @@ const operationKeepsArm = `EXISTS (SELECT 1 FROM broker_provision_operation oper
         AND operation.result ->> 'kind' IS DISTINCT FROM 'rejected')`;
 
 const fundedGrantRows = `SELECT f.broker_id, f.home_id, f.account_id, f.funding_grant_id,
-    f.billing_adjustment_key, f.provider_id, p.e2b_template_id, f.resource_tier,
+    f.billing_adjustment_key, f.resource_tier,
     f.rate_micros_per_hour::text, f.max_lease_seconds::text, f.reserved_credits::text, f.max_spend_micros::text, f.withdrawn
-    FROM broker_provision_funding_grant f
-    JOIN broker_provision_funded_provider p ON p.broker_id = f.broker_id AND p.funding_grant_id = f.funding_grant_id`;
+    FROM broker_provision_funding_grant f`;
+
+/** The arm and grant that may still start something, locked against a withdrawal in between. */
+const activeArm = `SELECT a.broker_id, a.home_id, a.account_id, a.funding_grant_id, a.arm_id, a.automation_id,
+        a.template_version, a.trigger_id, a.serialized_arm, a.withdrawn, f.billing_adjustment_key,
+        f.resource_tier, f.rate_micros_per_hour, f.max_lease_seconds, f.reserved_credits, f.max_spend_micros
+    FROM broker_provision_arm a JOIN broker_provision_funding_grant f
+        ON f.broker_id = a.broker_id AND f.funding_grant_id = a.funding_grant_id
+    WHERE a.broker_id = $1 AND a.arm_id = $2 AND NOT a.withdrawn AND NOT f.withdrawn`;
 
 function wholePositive(value: number, field: string): void {
     if (!Number.isSafeInteger(value) || value <= 0) throw new TypeError(`${field} must be a positive safe integer`);
@@ -246,7 +249,6 @@ function allocationExpiresAt(now: number, maxLeaseSeconds: number): number {
     return now + durationMs;
 }
 function assertReservation(reservation: PrivateProvisionReservation): void {
-    if (!reservation.e2bTemplateId.trim()) throw new TypeError('e2bTemplateId must not be empty');
     wholePositive(reservation.rateMicrosPerHour, 'rateMicrosPerHour');
     wholePositive(reservation.maxLeaseSeconds, 'maxLeaseSeconds');
     wholePositive(reservation.reservedCredits, 'reservedCredits');
@@ -263,7 +265,7 @@ function enrollmentFromRow(row: EnrollmentRow): PrivateProvisionEnrollment {
 }
 function fundingFromRow(row: FundingRow): PrivateProvisionFundingGrant {
     return { brokerId: row.broker_id, homeId: row.home_id, accountId: row.account_id, fundingGrantId: row.funding_grant_id,
-        billingAdjustmentKey: row.billing_adjustment_key, providerId: row.provider_id, e2bTemplateId: row.e2b_template_id,
+        billingAdjustmentKey: row.billing_adjustment_key,
         resourceTier: row.resource_tier,
         rateMicrosPerHour: Number(row.rate_micros_per_hour), maxLeaseSeconds: Number(row.max_lease_seconds),
         reservedCredits: Number(row.reserved_credits), maxSpendMicros: Number(row.max_spend_micros) };
@@ -282,18 +284,12 @@ function armFromRow(row: ArmRow): PrivateProvisionArm {
         armId: row.arm_id, automationId: row.automation_id, templateVersion: Number(row.template_version),
         triggerId: row.trigger_id, serializedArm: row.serialized_arm };
 }
-function providerCredentialFromRow(row: ProviderCredentialRow): PrivateProvisionProviderCredential | undefined {
-    if (row.provider_id !== 'e2b') return undefined;
-    const parsed = PrivateBrokerCredentialEnvelopeV1Schema.safeParse(row.envelope);
-    return parsed.success ? { brokerId: row.broker_id, providerId: 'e2b', envelope: parsed.data } : undefined;
-}
 function sameEnrollment(left: PrivateProvisionEnrollment, right: PrivateProvisionEnrollment): boolean {
     return left.homeId === right.homeId && left.accountId === right.accountId && left.wrappingKeyId === right.wrappingKeyId
         && left.wrappingPublicKey === right.wrappingPublicKey && left.accountSigningPublicKey === right.accountSigningPublicKey;
 }
 function sameFunding(left: PrivateProvisionFundingGrant, right: PrivateProvisionFundingGrant): boolean {
     return left.homeId === right.homeId && left.accountId === right.accountId && left.billingAdjustmentKey === right.billingAdjustmentKey
-        && left.providerId === right.providerId && left.e2bTemplateId === right.e2bTemplateId
         && left.resourceTier === right.resourceTier
         && left.rateMicrosPerHour === right.rateMicrosPerHour && left.maxLeaseSeconds === right.maxLeaseSeconds
         && left.reservedCredits === right.reservedCredits && left.maxSpendMicros === right.maxSpendMicros;
@@ -314,8 +310,7 @@ function sameOperation(row: OperationRow, input: PrivateProvisionConsumeInput): 
         && row.account_id === input.accountId && row.funding_grant_id === input.fundingGrantId && row.arm_id === input.armId
         && row.automation_id === input.automationId && Number(row.template_version) === input.templateVersion
         && row.trigger_id === input.triggerId && Number(row.scheduled_for) === input.scheduledFor && row.digest === input.digest
-        && row.provider_id === input.reservation.providerId && row.resource_tier === input.reservation.resourceTier
-        && row.e2b_template_id === input.reservation.e2bTemplateId
+        && row.resource_tier === input.reservation.resourceTier
         && Number(row.rate_micros_per_hour) === input.reservation.rateMicrosPerHour
         && Number(row.max_lease_seconds) === input.reservation.maxLeaseSeconds
         && Number(row.reserved_credits) === input.reservation.reservedCredits
@@ -329,8 +324,7 @@ function sameOperationArm(row: OperationRow, arm: PrivateProvisionArm): boolean 
 }
 function sameOperationFunding(row: OperationRow, funding: PrivateProvisionFundingGrant): boolean {
     return funding.brokerId === row.broker_id && funding.homeId === row.home_id && funding.accountId === row.account_id
-        && funding.fundingGrantId === row.funding_grant_id && funding.providerId === row.provider_id
-        && funding.e2bTemplateId === row.e2b_template_id
+        && funding.fundingGrantId === row.funding_grant_id
         && funding.resourceTier === row.resource_tier && funding.rateMicrosPerHour === Number(row.rate_micros_per_hour)
         && funding.maxLeaseSeconds === Number(row.max_lease_seconds)
         && funding.reservedCredits === Number(row.reserved_credits)
@@ -368,11 +362,6 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             'SELECT result FROM broker_provision_withdrawal WHERE broker_id = $1 AND arm_id = $2', [brokerId, armId]);
         return rows[0];
     };
-    const readProviderCredential = async (brokerId: string, providerId: 'e2b'): Promise<PrivateProvisionProviderCredential | undefined> => {
-        const { rows } = await pool.query<ProviderCredentialRow>(`SELECT broker_id, provider_id, envelope
-            FROM broker_provision_provider_credential WHERE broker_id = $1 AND provider_id = $2`, [brokerId, providerId]);
-        return rows[0] === undefined ? undefined : providerCredentialFromRow(rows[0]);
-    };
     const readHomeConnectionDescriptor = async (brokerId: string, fundingGrantId: string): Promise<PrivateProvisionHomeConnection | undefined> => {
         const { rows } = await pool.query<HomeDescriptorRow>(`SELECT broker_id, funding_grant_id, home_id, descriptor
             FROM broker_provision_home_descriptor WHERE broker_id = $1 AND funding_grant_id = $2`, [brokerId, fundingGrantId]);
@@ -388,6 +377,8 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
         const fundingGrant = fundingFromRow(currentFunding);
         return sameOperationArm(operation, arm) && sameOperationFunding(operation, fundingGrant)
             ? { operationId: operation.operation_id, arm, fundingGrant, expiresAt,
+                // This column holds the whole launch until the Broker's tables can change.
+                provider: operation.provider_id, launch: JSON.parse(operation.e2b_template_id) as HomeComputerLaunch,
                 result: operation.result, completion: operation.completion }
             : undefined;
     };
@@ -439,30 +430,24 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             const current = await readArm(input.brokerId, input.armId);
             return current === undefined ? undefined : { arm: armFromRow(current), withdrawn: current.withdrawn };
         },
-        async readFundingAdmission(input: Readonly<{
-            brokerId: string; fundingGrantId: string; providerId: 'e2b';
-        }>) {
-            const { rows } = await pool.query<FundingAdmissionRow>(`SELECT e.*,
-                row_to_json(f) AS funding, row_to_json(c) AS credential
+        async readFundingAdmission(input: Pick<PrivateProvisionFundingGrant, 'brokerId' | 'fundingGrantId'>) {
+            const { rows } = await pool.query<FundingAdmissionRow>(`SELECT e.*, row_to_json(f) AS funding
                 FROM broker_provision_enrollment e
                 LEFT JOIN (${fundedGrantRows}) f ON f.broker_id = e.broker_id AND f.funding_grant_id = e.funding_grant_id
-                LEFT JOIN broker_provision_provider_credential c ON c.broker_id = e.broker_id AND c.provider_id = $3
-                WHERE e.broker_id = $1 AND e.funding_grant_id = $2`, [input.brokerId, input.fundingGrantId, input.providerId]);
+                WHERE e.broker_id = $1 AND e.funding_grant_id = $2`, [input.brokerId, input.fundingGrantId]);
             const row = rows[0];
             if (!row) return undefined;
             return {
                 enrollment: enrollmentFromRow(row),
                 fundingGrant: row.funding && !row.funding.withdrawn ? fundingFromRow(row.funding) : undefined,
-                providerCredential: row.credential ? providerCredentialFromRow(row.credential) : undefined,
             };
         },
         async readProvisionAdmission(input: Pick<PrivateProvisionArm, 'brokerId' | 'armId'>) {
             const { rows } = await pool.query<ProvisionAdmissionRow>(`SELECT a.*,
-                row_to_json(e) AS enrollment, row_to_json(f) AS funding, row_to_json(c) AS credential
+                row_to_json(e) AS enrollment, row_to_json(f) AS funding
                 FROM broker_provision_arm a
                 LEFT JOIN broker_provision_enrollment e ON e.broker_id = a.broker_id AND e.funding_grant_id = a.funding_grant_id
                 LEFT JOIN (${fundedGrantRows}) f ON f.broker_id = a.broker_id AND f.funding_grant_id = a.funding_grant_id
-                LEFT JOIN broker_provision_provider_credential c ON c.broker_id = a.broker_id AND c.provider_id = f.provider_id
                 WHERE a.broker_id = $1 AND a.arm_id = $2`, [input.brokerId, input.armId]);
             const row = rows[0];
             if (!row) return undefined;
@@ -471,7 +456,6 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 withdrawn: row.withdrawn,
                 enrollment: row.enrollment ? enrollmentFromRow(row.enrollment) : undefined,
                 fundingGrant: row.funding && !row.funding.withdrawn ? fundingFromRow(row.funding) : undefined,
-                providerCredential: row.credential ? providerCredentialFromRow(row.credential) : undefined,
             };
         },
         async readProvisionOperation(input: Readonly<{ brokerId: string; operationId: string }>): Promise<PrivateProvisionPersistedOperation | undefined> {
@@ -485,30 +469,15 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             await pool.query(`INSERT INTO broker_provision_funding_grant (
                 broker_id, home_id, account_id, funding_grant_id, billing_adjustment_key, provider_id, resource_tier,
                 rate_micros_per_hour, max_lease_seconds, reserved_credits, max_spend_micros
-            ) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 FROM broker_provision_enrollment
+            ) SELECT $1, $2, $3, $4, $5, 'home', $6, $7, $8, $9, $10 FROM broker_provision_enrollment
             WHERE broker_id = $1 AND home_id = $2 AND account_id = $3 AND funding_grant_id = $4 ON CONFLICT DO NOTHING`, [
                 grant.brokerId, grant.homeId, grant.accountId, grant.fundingGrantId, grant.billingAdjustmentKey,
-                grant.providerId, grant.resourceTier, grant.rateMicrosPerHour, grant.maxLeaseSeconds,
+                grant.resourceTier, grant.rateMicrosPerHour, grant.maxLeaseSeconds,
                 grant.reservedCredits, grant.maxSpendMicros,
             ]);
-            await pool.query(`INSERT INTO broker_provision_funded_provider (
-                broker_id, funding_grant_id, e2b_template_id
-            ) SELECT $1, $2, $3 FROM broker_provision_funding_grant
-            WHERE broker_id = $1 AND funding_grant_id = $2 AND provider_id = 'e2b'
-            ON CONFLICT DO NOTHING`, [grant.brokerId, grant.fundingGrantId, grant.e2bTemplateId]);
             const current = await readFunding(grant.brokerId, grant.fundingGrantId);
             return current !== undefined && !current.withdrawn && sameFunding(fundingFromRow(current), grant);
         },
-        async pinProviderCredential(credential: PrivateProvisionProviderCredential): Promise<boolean> {
-            const envelope = PrivateBrokerCredentialEnvelopeV1Schema.parse(credential.envelope);
-            const inserted = await pool.query(`INSERT INTO broker_provision_provider_credential (broker_id, provider_id, envelope)
-                VALUES ($1, $2, $3::jsonb)
-                ON CONFLICT DO NOTHING`, [
-                credential.brokerId, credential.providerId, serializable(envelope),
-            ]);
-            return inserted.rowCount === 1;
-        },
-        readProviderCredential,
         async pinVerifiedArm(arm: PrivateProvisionArm): Promise<boolean> {
             wholePositive(arm.templateVersion, 'templateVersion');
             const inserted = await pool.query(`INSERT INTO broker_provision_arm (
@@ -583,8 +552,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 : { kind: 'withdrawn', arm: armFromRow(current) };
         },
         async consumeProvision(input: PrivateProvisionConsumeInput): Promise<
-            | Readonly<{ kind: 'consumed'; arm: PrivateProvisionArm; fundingGrant: PrivateProvisionFundingGrant; expiresAt: number }>
-            | Readonly<{ kind: 'in_progress'; arm: PrivateProvisionArm; fundingGrant: PrivateProvisionFundingGrant; expiresAt: number;
+            | Readonly<{ kind: 'admitted'; fundingGrant: PrivateProvisionFundingGrant; launch: HomeComputerLaunch; expiresAt: number;
                 nativeResult?: AcquireResultV1 }>
             | Readonly<{ kind: 'replay'; result: unknown }>
             | null
@@ -595,38 +563,47 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             wholePositive(input.leaseExpiresAt, 'leaseExpiresAt');
             const admittedAt = now();
             const expiresAt = Math.min(input.leaseExpiresAt, allocationExpiresAt(admittedAt, input.reservation.maxLeaseSeconds));
-            const { rows } = await pool.query<ArmRow & FundingRow>(`WITH active AS (
-                SELECT a.broker_id, a.home_id, a.account_id, a.funding_grant_id, a.arm_id, a.automation_id,
-                    a.template_version, a.trigger_id, a.serialized_arm, a.withdrawn, f.billing_adjustment_key,
-                    f.provider_id, p.e2b_template_id, f.resource_tier, f.rate_micros_per_hour, f.max_lease_seconds,
-                    f.reserved_credits, f.max_spend_micros
-                FROM broker_provision_arm a JOIN broker_provision_funding_grant f
-                    ON f.broker_id = a.broker_id AND f.funding_grant_id = a.funding_grant_id
-                JOIN broker_provision_funded_provider p
-                    ON p.broker_id = f.broker_id AND p.funding_grant_id = f.funding_grant_id
-                WHERE a.broker_id = $1 AND a.home_id = $2 AND a.account_id = $3 AND a.funding_grant_id = $4
-                    AND a.arm_id = $5 AND a.automation_id = $6 AND a.template_version = $7 AND a.trigger_id = $8
-                    AND NOT a.withdrawn AND NOT f.withdrawn AND f.provider_id = $12 AND f.resource_tier = $13
+            const { launch } = input;
+            const { rows } = launch === null ? { rows: [] } : await pool.query<ArmRow & FundingRow>(`WITH active AS (
+                ${activeArm} AND a.home_id = $3 AND a.account_id = $4 AND a.funding_grant_id = $5
+                    AND a.automation_id = $6 AND a.template_version = $7 AND a.trigger_id = $8 AND f.resource_tier = $13
                     AND f.rate_micros_per_hour = $14 AND f.max_lease_seconds = $15 AND f.reserved_credits = $16 AND f.max_spend_micros = $17
-                    AND p.e2b_template_id = $18 AND $19::bigint > $20::bigint
+                    AND $19::bigint > $20::bigint
                 FOR UPDATE OF a, f
             ), consumed AS (
                 INSERT INTO broker_provision_operation (
                     operation_id, broker_id, home_id, account_id, funding_grant_id, arm_id, automation_id, template_version,
                     trigger_id, scheduled_for, digest, provider_id, resource_tier, rate_micros_per_hour, max_lease_seconds,
                     reserved_credits, max_spend_micros, e2b_template_id, expires_at
-                ) SELECT $10, $1, $2, $3, $4, $5, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $19 FROM active
+                ) SELECT $10, $1, $3, $4, $5, $2, $6, $7, $8, $9, $11, $12, $13, $14, $15, $16, $17, $18, $19 FROM active
                 ON CONFLICT DO NOTHING RETURNING operation_id
             ) SELECT active.* FROM active CROSS JOIN consumed`, [
-                input.brokerId, input.homeId, input.accountId, input.fundingGrantId, input.armId, input.automationId,
+                input.brokerId, input.armId, input.homeId, input.accountId, input.fundingGrantId, input.automationId,
                 input.templateVersion, input.triggerId, input.scheduledFor, input.operationId, input.digest,
-                input.reservation.providerId, input.reservation.resourceTier, input.reservation.rateMicrosPerHour,
+                input.provider, input.reservation.resourceTier, input.reservation.rateMicrosPerHour,
                 input.reservation.maxLeaseSeconds, input.reservation.reservedCredits, input.reservation.maxSpendMicros,
-                input.reservation.e2bTemplateId, expiresAt, admittedAt,
+                serializable(launch), expiresAt, admittedAt,
             ]);
-            if (rows[0]) return { kind: 'consumed', arm: armFromRow(rows[0]), fundingGrant: fundingFromRow(rows[0]), expiresAt };
-            const previous = await readOperation(input.operationId);
+            if (rows[0] && launch) return { kind: 'admitted', fundingGrant: fundingFromRow(rows[0]), launch, expiresAt };
+            let previous = await readOperation(input.operationId);
             if (previous === undefined || !sameOperation(previous, input)) return null;
+            // Only a recorded refusal frees the operation for another entry: that provider certainly made nothing.
+            const moved = previous.provider_id !== input.provider && launch !== null && (await pool.query(`WITH active AS (${activeArm} FOR UPDATE OF a, f)
+                UPDATE broker_provision_operation operation SET provider_id = $4, e2b_template_id = $5, result = NULL
+                FROM active WHERE operation.operation_id = $3 AND operation.broker_id = active.broker_id AND operation.arm_id = active.arm_id
+                    AND operation.result ->> 'kind' = 'rejected' AND operation.expires_at > $6`,
+            [input.brokerId, input.armId, input.operationId, input.provider, serializable(launch), admittedAt])).rowCount === 1;
+            if (moved) previous = { ...previous, provider_id: input.provider, e2b_template_id: serializable(launch), result: null };
+            else if (previous.provider_id !== input.provider) previous = await readOperation(input.operationId);
+            if (previous?.provider_id !== input.provider) return null;
+            if (!moved && previous.result == null) {
+                // An earlier request got no answer, so from now on a refusal no longer says that nothing was made.
+                await pool.query(`UPDATE broker_provision_operation SET result = $3::jsonb
+                    WHERE operation_id = $1 AND provider_id = $2 AND result IS NULL`, [input.operationId, input.provider,
+                    serializable({ kind: 'unknown', recovery: { reference: input.operationId, reason: 'unanswered_request' } } satisfies AcquireResultV1)]);
+                previous = await readOperation(input.operationId);
+                if (previous?.provider_id !== input.provider) return null;
+            }
             const native = AcquireResultV1Schema.safeParse(previous.result);
             if (previous.result != null && !native.success) return { kind: 'replay', result: previous.result };
 
@@ -635,7 +612,7 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
             // managed-id reconciliation boundary with its original private facts.
             const persisted = await pinnedOperationFromRow(previous);
             return persisted !== undefined
-                ? { kind: 'in_progress', arm: persisted.arm, fundingGrant: persisted.fundingGrant, expiresAt: persisted.expiresAt,
+                ? { kind: 'admitted', fundingGrant: persisted.fundingGrant, launch: persisted.launch, expiresAt: persisted.expiresAt,
                     ...(native.success ? { nativeResult: native.data } : {}) }
                 : null;
         },
@@ -678,12 +655,13 @@ export async function connectPrivateProvisionBrokerStore(pool: Pool, input: Read
                 client.release();
             }
         },
-        async recordNativeProvisionResult(operationId: string, result: AcquireResultV1): Promise<void> {
+        async recordNativeProvisionResult(operationId: string, provider: string, result: AcquireResultV1): Promise<void> {
+            // A refusal counts only as the first answer: after an open one the provider may have made the computer.
             // Before guest enrollment this column carries the native acquisition result. Once sealed, it carries the receipt.
             const updated = await pool.query(`UPDATE broker_provision_operation SET result = $2::jsonb
-                WHERE operation_id = $1 AND (result IS NULL OR (result ? 'kind'
-                    AND (result ->> 'kind' IN ('unknown', 'pending') OR result = $2::jsonb)))`,
-            [operationId, serializable(result)]);
+                WHERE operation_id = $1 AND provider_id = $3 AND (result IS NULL OR result = $2::jsonb
+                    OR (result ->> 'kind' IN ('unknown', 'pending') AND $2::jsonb ->> 'kind' <> 'rejected'))`,
+            [operationId, serializable(result), provider]);
             if (updated.rowCount !== 1) throw new Error('Private provision operation already has a different result');
         },
         async settleProvision(operationId: string, result: unknown): Promise<boolean> {

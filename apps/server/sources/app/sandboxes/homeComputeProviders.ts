@@ -12,13 +12,17 @@ import { readHomeComputeAccess, readHomeComputeProviderKeys, readHomeComputeProv
 import { readHomeProviderUsageInTx, reserveHostedSandboxLeaseInTx, resolveSandboxResourceTier, SandboxCreditError } from './sandboxLedger';
 
 type Launch = NonNullable<ManagedMachinePresetContentV1['launch']>;
+/** What a computer is made from, without the name its owner gave it. */
+export type HomeComputerLaunch = Omit<Launch, 'name' | 'choices'> & Readonly<{
+    choices: NonNullable<NonNullable<ReturnType<typeof readHostedMachineProvisionerSizes>>[HomeComputeSizeV1]>;
+}>;
 /** An entry a new computer can be made with: it has a key, and its plugin is loaded. */
 type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1; schemaVersion: number }>;
 export type HomeCompute = Readonly<{ providers: readonly LoadedProvider[] }>;
 
 /** Read before the transaction that chooses: loading a provider plugin must not hold one open. */
-export async function loadHomeCompute(): Promise<HomeCompute> {
-    const env = await readHomeEffectiveEnv();
+export async function loadHomeCompute(settings?: NodeJS.ProcessEnv): Promise<HomeCompute> {
+    const env = settings ?? await readHomeEffectiveEnv();
     const keys = readHomeComputeProviderKeys(env);
     const providers: LoadedProvider[] = [];
     for (const entry of readHomeComputeProviders(env)) {
@@ -32,6 +36,12 @@ export async function loadHomeCompute(): Promise<HomeCompute> {
     return { providers };
 }
 
+/** What an entry makes a computer of this size from; null when its provider doesn't offer the size. */
+export function readHomeComputerLaunch({ entry, schemaVersion }: LoadedProvider, size: HomeComputeSizeV1): HomeComputerLaunch | null {
+    const choices = readHostedMachineProvisionerSizes(entry.provider.pluginId, entry.provider.localId)?.[size];
+    return choices ? { provider: { ...entry.provider }, schemaVersion, choices } : null;
+}
+
 function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number; millicredits: number }>): boolean {
     return (entry.machinesAtOnce === undefined || usage.on < entry.machinesAtOnce)
         && (entry.monthlySpendUsd === undefined || entry.standardHourUsd === undefined
@@ -43,31 +53,29 @@ function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number
  * new ones, offers the size and is within its limits. After a refusal, only those behind the one that refused.
  */
 export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
-    /** What the person calls this kind of computer. */
-    name: string; size: HomeComputeSizeV1; now: Date; after?: string;
-}>): Promise<Readonly<{ id: string; launch: Launch }>> {
+    size: HomeComputeSizeV1; now: Date; after?: string;
+}>): Promise<Readonly<{ id: string; launch: HomeComputerLaunch }>> {
     const { providers } = home;
     if (providers.length === 0) throw new ManagedMachineError('acquisition_disabled');
     const behind = input.after === undefined ? providers : providers.slice(providers.findIndex(({ entry }) => entry.id === input.after) + 1);
     const offers = behind.flatMap(provider => {
-        const choices = readHostedMachineProvisionerSizes(provider.entry.provider.pluginId, provider.entry.provider.localId)?.[input.size];
-        return choices ? [{ ...provider, choices }] : [];
+        const launch = readHomeComputerLaunch(provider, input.size);
+        return launch ? [{ ...provider, launch }] : [];
     });
     if (offers.length === 0) throw new ManagedMachineError('provider_unavailable');
     const usage = await readHomeProviderUsageInTx(tx, offers.map(({ entry }) => entry.id), input.now);
     const chosen = offers.find(({ entry }) => withinLimits(entry, usage.get(entry.id)!));
     if (!chosen) throw new SandboxCreditError('spend_limit_reached');
-    return { id: chosen.entry.id, launch: { provider: { ...chosen.entry.provider }, schemaVersion: chosen.schemaVersion,
-        name: input.name, choices: chosen.choices } };
+    return { id: chosen.entry.id, launch: chosen.launch };
 }
 
 /**
  * What a computer the Home provides takes from a Preset: what its author may write, and the chosen provider's launch.
  * Everything else in there describes a computer or an image somebody else made, and the Home would act on it with its own key.
  */
-export function homeComputerContent(preset: ManagedMachinePresetContentV1, launch: Launch) {
+export function homeComputerContent(preset: ManagedMachinePresetContentV1, launch: HomeComputerLaunch) {
     const { name, funding, setup, projectFiles, credentialBroker } = preset;
-    return ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: { v: 1, name, funding, launch,
+    return ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: { v: 1, name, funding, launch: { ...launch, name },
         ...(setup ? { setup } : {}), ...(projectFiles ? { projectFiles } : {}), ...(credentialBroker === undefined ? {} : { credentialBroker }) } });
 }
 
@@ -81,7 +89,7 @@ async function assertOneMoreForPersonInTx(tx: Tx, accountId: string, env: NodeJS
 
 /** The person's own side of the same admission: their hours, and how many they may have on at once. */
 export async function reserveHomeComputerInTx(tx: Tx, input: Readonly<{
-    accountId: string; teamId?: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date;
+    accountId: string; teamId?: string; managedMachineId: string; provider: string; size: HomeComputeSizeV1; now: Date; maxSeconds?: number;
 }>) {
     const env = await readHomeEffectiveEnv({ tx });
     await assertOneMoreForPersonInTx(tx, input.accountId, env);
@@ -111,6 +119,23 @@ export async function readHomeComputerKeyInTx(tx: Tx, managedMachineId: string):
     return lease && keys && Object.hasOwn(keys, lease.provider) ? { provider: lease.provider, key: keys[lease.provider]! } : null;
 }
 
+/** Gives a hold whose provider certainly made nothing to the next entry that can; null when nobody is left. */
+export async function moveHoldToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
+    managedMachineId: string; size: HomeComputeSizeV1; now: Date;
+}>): Promise<Awaited<ReturnType<typeof selectHomeComputeProviderInTx>> | null> {
+    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: input.managedMachineId } });
+    if (lease?.status !== 'reserved') return null;
+    let next: Awaited<ReturnType<typeof selectHomeComputeProviderInTx>>;
+    try {
+        next = await selectHomeComputeProviderInTx(tx, home, { size: input.size, now: input.now, after: lease.provider });
+    } catch (error) {
+        if (error instanceof ManagedMachineError || error instanceof SandboxCreditError) return null;
+        throw error;
+    }
+    await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.id } });
+    return next;
+}
+
 /** Gives a computer that its provider refused to make to the next one that can; null when it isn't such a computer or nobody is left. */
 export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     managedMachineId: string; now: Date;
@@ -121,17 +146,8 @@ export async function moveToNextHomeProviderInTx(tx: Tx, home: HomeCompute, inpu
     const stored = readStoredOpaquePresetLaunch(row.launch);
     const content = ManagedMachinePresetStoredContentV1Schema.parse(stored.content);
     if (content.t !== 'plain' || content.v.funding?.kind !== 'home') return null;
-    const lease = await tx.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id } });
-    if (lease?.status !== 'reserved') return null;
-    let next: Awaited<ReturnType<typeof selectHomeComputeProviderInTx>>;
-    try {
-        next = await selectHomeComputeProviderInTx(tx, home, { name: content.v.name, size: content.v.funding.size,
-            now: input.now, after: lease.provider });
-    } catch (error) {
-        if (error instanceof ManagedMachineError || error instanceof SandboxCreditError) return null;
-        throw error;
-    }
-    await tx.hostedSandboxLease.update({ where: { id: lease.id }, data: { provider: next.id } });
+    const next = await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: row.id, size: content.v.funding.size, now: input.now });
+    if (!next) return null;
     const moved = await tx.managedMachine.update({ where: { id: row.id }, data: { allocation: 'unsubmitted',
         launch: storeOpaquePresetLaunch({ ...stored, content: homeComputerContent(content.v, next.launch) }) } });
     await invalidateManagedMachineInTx(tx, moved);

@@ -64,6 +64,7 @@ type WorkerBrokerSettings = Readonly<{
     gscOAuth?: PrivateGscOAuthSettings;
     analyticsEnv?: NodeJS.ProcessEnv;
     databaseEnv?: NodeJS.ProcessEnv;
+    computeEnv?: NodeJS.ProcessEnv;
 }>;
 
 const brokerPinFields = {

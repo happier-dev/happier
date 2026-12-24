@@ -24485,7 +24485,8 @@ const it: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Nuova pianificazione',
-        fundedProvisioning: 'Provisiona una macchina cloud con crediti',
+        fundedProvisioning: 'Usa un computer cloud della Home',
+        fundedProvisioningProvider: 'La Home sceglie il fornitore.',
         view: 'Vista dati',
         noViews: 'Non hai ancora viste dati di tua proprietà',
         consent: ({ title }) => `Consenti a Happier Cloud di leggere la query salvata e le credenziali del database di «${title}» e di eseguire questa vista dati secondo la pianificazione.`,

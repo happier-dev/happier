@@ -13,7 +13,6 @@ import {
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1, projectManagedOpaquePresetIntentResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_DELETE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import type { AccountErasureUnconfirmedMachineV1 } from '@happier-dev/protocol/home/governance';
-import { PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { projectManagedOpaquePresetObservationV1, ProviderObservationV1Schema, AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isJsonObject, StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
@@ -453,7 +452,7 @@ function hostedManagedMachineWhere(accountId: string, homeId: string) {
         OR: [
             { bootstrapCredentialRef: jsonPathEquals(['kind'], 'shared_resource') },
             { launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
-            { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
+            { admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home') },
         ],
     };
 }
@@ -481,7 +480,7 @@ export async function readAccountErasureBrokerOperationsInTx(tx: Tx, accountId: 
         where: {
             ...hostedManagedMachineWhere(accountId, homeId),
             allocation: { in: ['may-exist', 'bound'] },
-            admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1),
+            admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home'),
         },
         select: { id: true, homeId: true, custodianAccountId: true, admittedActionRequestId: true, admittedInput: true },
     });

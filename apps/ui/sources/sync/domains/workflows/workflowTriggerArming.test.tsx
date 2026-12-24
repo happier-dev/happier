@@ -21,7 +21,7 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
-    openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, verifyPrivateProvisionBrokerArmV1,
+    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, verifyPrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -139,8 +139,7 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     if (!verified || !currentness.contentKeyFingerprint) throw new Error('Expected the Account recipient fixture');
 
     const content = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }] },
-        funding: { kind: 'home', size: 'small' },
-        launch: { provider: PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1, schemaVersion: 1, name: 'Scoped preset', choices: {} } };
+        funding: { kind: 'home', size: 'small' } };
     const sealed = await sealManagedMachinePresetContentV1({
         homeId, presetId, mode: 'e2ee', content, copyDataKey: sourceKey, randomBytes: getRandomBytes,
         actor: { accountId, readXWingPublicKey: async () => deriveAccountXWingDraft11PublicKey(deriveAccountContentRootV2(recoverySecret)) },
@@ -763,7 +762,7 @@ describe('saving an unattended trigger held by Happier', () => {
                 schedule: { kind: 'once', scheduledAt: Date.now() + 60_000 } } as const;
             prompt.mockResolvedValue(JSON.stringify({ v: 1, homeId, accountId,
                 brokerId: 'broker-test', fundingGrantId: 'funded-test', accountSigningPublicKey: home.accountSigningPublicKey,
-                wrappingKey: { keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') },
+                wrappingKey: { keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') }, maxLeaseSeconds: 600,
             }));
             const request = { target: { kind: 'inline' as const, definition: createWorkflowDefinitionFixture({
                 defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
@@ -783,13 +782,18 @@ describe('saving an unattended trigger held by Happier', () => {
             const grant = AutomationArmingGrantV1Schema.parse(created.restrictedArmingGrant);
             if (grant.issuerMode !== 'private_provision_broker') throw new Error('Expected the broker-signed Run authority');
             expect(grant).toMatchObject({ homeId, automationId: added.set.automationId, templateVersion: 1 });
-            expect(grant.brokerArm).toMatchObject({ homeId, accountId, presetId, trigger, fundingGrantId: 'funded-test' });
+            expect(grant.brokerArm).toMatchObject({ homeId, accountId, presetId, trigger, fundingGrantId: 'funded-test',
+                // What the person signs: whose computer, how large and for how long. Its name and setup stay sealed.
+                funding: home.content.funding, maxLeaseSeconds: 600 });
+            expect(grant.brokerArm).not.toHaveProperty('provider');
+            expect(JSON.stringify(grant.brokerArm)).not.toContain('Scoped preset');
             expect(await verifyPrivateProvisionBrokerArmV1(grant.brokerArm, home.accountSigningPublicKey)).toBe(true);
             const opened = await openPrivateProvisionBrokerArmV1({
                 keyId: 'wrap-test', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey,
             }, grant.brokerArm);
             const material = opened?.material;
             if (!material) throw new Error('Expected a private scoped preset');
+            expect(grant.brokerArm.setupDigest).toBe(digestPrivateProvisionBrokerSetupV1(material.scopedPreset));
             expect(material.scope).toMatchObject({ homeId, presetId, accountId, automationId: added.set.automationId, templateVersion: 1 });
             expect(material.runKeyCensus.ownerWriteRecipient).toEqual(home.ownerWriteRecipient);
             expect(material.scopedPreset).toMatchObject({ homeId, id: presetId, revision: 4, setupRevision: 0, content: home.content });

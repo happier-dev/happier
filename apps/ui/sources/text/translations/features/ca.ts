@@ -24502,7 +24502,8 @@ const ca: WorkflowTriggersCopy = {
     },
     hosted: {
         newSchedule: 'Programació nova',
-        fundedProvisioning: 'Provisiona una màquina al núvol amb crèdits',
+        fundedProvisioning: 'Fes servir un ordinador al núvol de la Home',
+        fundedProvisioningProvider: 'La Home tria el proveïdor.',
         view: 'Vista de dades',
         noViews: 'Encara no tens cap vista de dades',
         consent: ({ title }) => `Permet que Happier Cloud llegeixi la consulta desada i les credencials de la base de dades de «${title}» i executi aquesta vista de dades segons la programació.`,

@@ -2557,21 +2557,21 @@ describe('Account Workflow Library and settings', () => {
             const choose = (target: typeof project) => screen.findByType(TriggerRunsOnRow).props.onChange(target);
             const choices = async (when: typeof once | typeof recurring) => {
                 const rows = await renderAccountScreen(<>{picker().setRows?.(when)}</>);
-                try { return rows.findAllByType(FieldSelect).map(field => field.props.testID); }
+                try { return rows.findAllByType(FieldSelect).map(field => [field.props.testID, field.props.subtitle].filter(Boolean).join(' ')); }
                 finally { await rows.unmount(); }
             };
             const placement = { ...project, sessionPlacement: { kind: 'preset' as const, homeId: 'home-a', presetId: 'preset-a' } };
             await act(async () => choose(placement));
-            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            expect((await choices(once)).join()).not.toContain('funded-provisioning');
             Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
-            expect(await choices(recurring)).not.toContain('workflows-column-new-trigger-funded-provisioning');
-            expect(await choices(once)).toContain('workflows-column-new-trigger-funded-provisioning');
+            expect((await choices(recurring)).join()).not.toContain('funded-provisioning');
+            expect(await choices(once)).toContain('workflows-column-new-trigger-funded-provisioning workflows.triggers.hosted.fundedProvisioningProvider');
             // Released builds don't offer it: the Run would start on the new computer and stop there.
             vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_FEATURES_DENY', 'workflows.hostedEscrow');
-            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            expect((await choices(once)).join()).not.toContain('funded-provisioning');
             vi.unstubAllEnvs();
             await act(async () => choose(project));
-            expect(await choices(once)).not.toContain('workflows-column-new-trigger-funded-provisioning');
+            expect((await choices(once)).join()).not.toContain('funded-provisioning');
         } finally {
             vi.unstubAllEnvs();
             Object.defineProperty(Platform, 'OS', os);

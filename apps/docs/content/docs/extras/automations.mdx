@@ -240,23 +240,29 @@ uses.
 After you save, the Workflow editor shows who keeps that access under
 **Unattended access**.
 
-The funded machine pilot below uses the same **Held by Happier** choice. Allow
-it first, or saving is refused and nothing is sent. Turning it off also
-withdraws the funded Run.
+In unreleased 0.3 development, a one-time schedule of an encrypted Account can
+also run on a cloud computer your Home provides, with all your own computers
+off. This uses the same **Held by Happier** choice: allow it first, or saving is
+refused and nothing is sent. Turning it off also withdraws the waiting Run.
 
-In the unreleased Happier Cloud provisioning pilot, a one-time Workflow
-schedule can start a funded E2B machine while your computers are offline.
-Choose a funded E2B preset under **Runs on**, set a one-time schedule, then
-choose **Provision a funded Cloud machine** in the installed app. You need
-the enrollment package from the pilot operator. The app asks you to accept
-the Happier Cloud Terms before it relays the request.
+Under **Runs on**, choose a preset for a computer your Home provides and set a
+one-time schedule. Then set **Use a cloud computer from the Home** to **Yes** in
+the installed app. It asks for the enrollment package you got from your Home's
+operator.
 
-Your app authorizes the exact Run and seals the launch material for the private
-Broker. Your Home reserves Sandbox credits before the Broker starts the machine.
-If the Wallet cannot cover the hold, the Run fails before a machine starts. You
-can suspend the sandbox with **Stop** in Managed Machines. The Broker confirms
-cleanup when the allocation expires. Turn off or remove the schedule from the
-installed app to withdraw its authorization.
+Your app signs the size of the computer, who pays for it, the longest time it may
+exist and its setup. The setup itself, with its name and files, is sealed so that
+only the operator's private Broker can open it. The Home chooses the provider. If a provider
+can't make the computer, the next one in the operator's order is asked. One Run
+gets one computer.
+
+The hours come from your own plan or from the Team you chose in the preset. If too few
+are left, the Run fails before a computer is made. The computer can open only
+what this Run was given, never your Account key. You can stop it under Managed
+Machines. It is deleted at the end of the longest time. To withdraw the Run
+before it starts, turn off or remove the schedule in the installed app.
+
+If a saved Workflow asks to be saved again, open it and save it once more.
 
 ### Run a workflow once from a session
 

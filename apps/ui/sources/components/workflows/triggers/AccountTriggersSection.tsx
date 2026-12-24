@@ -765,6 +765,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 {canChooseProvisioning() && when.kind === 'schedule' && when.once && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
+                    subtitle={t('workflows.triggers.hosted.fundedProvisioningProvider')}
                     items={[
                         { id: 'existing', title: t('common.no') },
                         { id: 'funded', title: t('common.yes') },

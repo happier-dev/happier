@@ -103,6 +103,10 @@ export async function startPrivateDeploymentBroker(env: NodeJS.ProcessEnv): Prom
                     HAPPIER_ANALYTICS_RETENTION_DAYS: env.HAPPIER_ANALYTICS_RETENTION_DAYS,
                 },
                 databaseEnv: { HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST: env.HAPPIER_HOSTED_DATABASE_PRIVATE_ALLOWLIST },
+                computeEnv: {
+                    HAPPIER_COMPUTE_PROVIDERS: env.HAPPIER_COMPUTE_PROVIDERS,
+                    HAPPIER_COMPUTE_PROVIDER_KEYS: env.HAPPIER_COMPUTE_PROVIDER_KEYS,
+                },
                 gscOAuth,
             });
             try {

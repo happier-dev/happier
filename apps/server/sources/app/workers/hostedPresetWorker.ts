@@ -30,13 +30,12 @@ import {
     extractHostedSandboxProviderResourceId,
     readPendingHostedSandboxReservation,
     recordHostedSandboxResourceInTx,
-    reserveHostedSandboxLease,
-    resolveSandboxResourceTier,
     sandboxReserveTx,
     SandboxCreditError,
     settleHostedSandboxLeaseInTx,
 } from '@/app/sandboxes/sandboxLedger';
-import { loadHomeCompute, moveToNextHomeProviderInTx, reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
+import { loadHomeCompute, moveHoldToNextHomeProviderInTx, moveToNextHomeProviderInTx, reopenHomeComputerInTx, reserveHomeComputerInTx,
+    selectHomeComputeProviderInTx } from '@/app/sandboxes/homeComputeProviders';
 import { AcquireResultV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { HostedTermsOptInRequiredError } from '@/app/legal/termsAcceptance';
 import { isTerminalAutomationRunState } from '@/app/automations/automationTypes';
@@ -49,11 +48,8 @@ import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/home
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-    PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
-    PrivateProvisionBrokerFundingTermsV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
-    PrivateProvisionBrokerOperationReceiptV1Schema,
-    type PrivateProvisionBrokerFundingRequestV1,
+    PrivateProvisionBrokerOperationResultV1Schema,
     type PrivateProvisionBrokerOperationCompletionV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -148,10 +144,6 @@ function isHostedSandboxLeaseUsable(
     return (lease.status === 'reserved' || lease.status === 'running') && lease.expiresAt.getTime() > nowMs;
 }
 
-function resolveHostedSandboxProviderId(pluginId: string): string {
-    return pluginId.startsWith('happier.machine.') ? pluginId.slice('happier.machine.'.length) : pluginId;
-}
-
 function buildStoppedHostedLifecycle(stoppedAt: number, deleteAt = stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS, lapsedAt?: number): ManagedHostedLifecycleV1 {
     return { state: 'stopped', stoppedAt, deleteAt, ...(lapsedAt !== undefined ? { lapsedAt } : {}) };
 }
@@ -165,7 +157,7 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
                     { desired: 'start' },
                     { desired: 'stop', retention: jsonPathEquals(['effect'], 'delete') },
                     { desired: 'stop', launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') },
-                    { desired: 'stop', admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'provider'], PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1) },
+                    { desired: 'stop', admittedInput: jsonPathEquals(['privateProvisionBroker', 'arm', 'funding', 'kind'], 'home') },
                     { desired: 'stop', desiredWhen: 'now', observation: jsonPathEquals(['power'], 'running') },
                     { desired: 'delete', desiredWhen: 'now' },
                 ],
@@ -400,10 +392,8 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
     const held = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: row.id } });
     let lease: Readonly<{ id: string; fenceToken: string }>;
     try {
-        lease = held.status === 'reserved' ? held : isHomeProvidedMachine(row)
-            ? await inTx(tx => reopenHomeComputerInTx(tx, { accountId: row.custodianAccountId, managedMachineId: row.id, now: input.now() }), sandboxReserveTx)
-            : await reserveHostedSandboxLease({ accountId: row.custodianAccountId, managedMachineId: row.id, provider: held.provider,
-                resourceTier: resolveSandboxResourceTier(held.resourceTier), now: input.now(), allowReopenHibernated: true });
+        lease = held.status === 'reserved' ? held
+            : await inTx(tx => reopenHomeComputerInTx(tx, { accountId: row.custodianAccountId, managedMachineId: row.id, now: input.now() }), sandboxReserveTx);
     } catch (error) {
         // A refused hold (no credits, lapsed plan) leaves the Machine stopped instead of retrying the Start.
         if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row, error);
@@ -1165,31 +1155,34 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
     };
 }
 
-function privateHostedProvisionCorrelation(arm: NonNullable<HostedPresetControllerJobCapability['privateProvisionArm']>) {
-    if (arm.trigger.schedule.kind !== 'once') throw new ManagedMachineError('automation_rearm_required');
-    const { brokerId, armId, runId, operationId, managedId, triggerId } = arm;
-    return {
-        v: 1, brokerId, armId, runId, operationId, managedId, triggerId,
-        occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt },
-    } as const;
-}
-
 async function provisionPrivateHostedPreset(
     job: HostedPresetControllerJobCapability,
-    lease: Readonly<{ id: string; fenceToken: string; expiresAt: Date; providerResourceId: string | null }>,
+    lease: Readonly<{ id: string; fenceToken: string; provider: string; expiresAt: Date; providerResourceId: string | null }>,
     clockNow: () => Date,
     signal: AbortSignal,
 ): Promise<void> {
     const arm = job.privateProvisionArm;
-    if (!arm) throw new ManagedMachineError('automation_rearm_required');
-    const { brokerId, armId, runId, operationId, managedId } = arm;
+    if (arm?.trigger.schedule.kind !== 'once') throw new ManagedMachineError('automation_rearm_required');
+    const { brokerId, armId, runId, operationId, managedId, triggerId } = arm;
     const request = {
-        ...privateHostedProvisionCorrelation(arm), operation: 'managed.provision', leaseExpiresAt: lease.expiresAt.getTime(),
+        v: 1, operation: 'managed.provision', brokerId, armId, runId, operationId, managedId, triggerId, provider: lease.provider,
+        occurrence: { v: 1, kind: 'schedule', scheduledFor: arm.trigger.schedule.scheduledAt }, leaseExpiresAt: lease.expiresAt.getTime(),
     } satisfies PrivateProvisionBrokerOperationRequestV1;
     const receipt = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-        request, PrivateProvisionBrokerOperationReceiptV1Schema, signal);
+        request, PrivateProvisionBrokerOperationResultV1Schema, signal);
     if ('ok' in receipt) throwPrivateProvisionRefusal(receipt);
-    if (receipt.nativeResult.kind === 'rejected') throw new ManagedMachineNativeRefusal(receipt.nativeResult.code);
+    if ('state' in receipt) {
+        // The Broker knows that this provider made nothing, so the next one in the operator's order gets the same operation.
+        const home = await loadHomeCompute();
+        const next = await inTx(async tx => {
+            await assertHostedPresetRunStillQueuedInTx(tx, {
+                homeId: job.homeId, runId, requesterAccountId: job.requesterAccountId, presetId: job.presetId,
+            });
+            return await moveHoldToNextHomeProviderInTx(tx, home, { managedMachineId: managedId, size: arm.funding.size, now: clockNow() });
+        }, sandboxReserveTx);
+        if (!next) throw new ManagedMachineNativeRefusal(receipt.code);
+        return await provisionPrivateHostedPreset(job, { ...lease, provider: next.id }, clockNow, signal);
+    }
     if (receipt.nativeResult.kind !== 'bound') throw new ManagedMachineError('provider_unavailable');
     const nativeResource = receipt.nativeResult.resource.value;
     if (!isJsonObject(nativeResource)) throw new ManagedMachineError('automation_rearm_required');
@@ -1813,17 +1806,15 @@ export function startHostedPresetWorker(options: Readonly<{
                 let lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: managedId } });
                 if (!lease) {
                     if (admitted.machine.allocation !== 'unsubmitted') throw new SandboxCreditError('lease_unavailable');
-                    const request = { ...privateHostedProvisionCorrelation(job.privateProvisionArm),
-                        operation: 'managed.provision.funding' } satisfies PrivateProvisionBrokerFundingRequestV1;
-                    const terms = await submitPrivateBrokerRequest(PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
-                        request, PrivateProvisionBrokerFundingTermsV1Schema, signal);
-                    if ('ok' in terms) throwPrivateProvisionRefusal(terms);
-                    lease = await reserveHostedSandboxLease({
-                        accountId: job.requesterAccountId, managedMachineId: managedId,
-                        provider: resolveHostedSandboxProviderId(PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1.pluginId),
-                        resourceTier: resolveSandboxResourceTier(terms.resourceTier),
-                        maxSeconds: terms.maxLeaseSeconds, now: clockNow(),
-                    });
+                    const { funding: { size, teamId }, maxLeaseSeconds: maxSeconds } = job.privateProvisionArm;
+                    const { managedId: managedMachineId } = binding;
+                    const home = await loadHomeCompute();
+                    lease = await inTx(async tx => {
+                        const now = clockNow();
+                        const { id: provider } = await selectHomeComputeProviderInTx(tx, home, { size, now });
+                        return await reserveHomeComputerInTx(tx, { accountId: job.requesterAccountId, managedMachineId, provider, size, maxSeconds, now,
+                            ...(teamId === undefined ? {} : { teamId }) });
+                    }, sandboxReserveTx);
                 }
                 // Until creation begins the hold and records the hosted lifecycle, this Run owns its creation, retries and a
                 // replay's wake. Afterwards the funded lifecycle sweep owns Start, Stop and the hold, and the Run only binds.

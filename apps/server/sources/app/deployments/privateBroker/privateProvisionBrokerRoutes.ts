@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
+import { resolveSandboxResourceTier } from '@/app/sandboxes/sandboxLedger';
+import { loadHomeCompute, readHomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
@@ -12,26 +14,24 @@ import { verifyRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deploy
 import {
     createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1,
     createPrivateProvisionBrokerArmWithdrawalSigningInputV1,
-    digestPrivateProvisionBrokerLaunchV1,
+    digestPrivateProvisionBrokerSetupV1,
     openPrivateProvisionBrokerArmV1,
     PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PrivateProvisionBrokerArmV1Schema,
     PrivateProvisionBrokerArmWithdrawalReceiptV1Schema,
     PrivateProvisionBrokerArmWithdrawalV1Schema,
-    PrivateProvisionBrokerFundingRequestV1Schema,
-    PrivateProvisionBrokerFundingTermsV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionAcceptedV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerOperationReceiptV1Schema,
+    type PrivateProvisionBrokerOperationResultV1Schema,
     verifyPrivateProvisionBrokerOperationReceiptV1,
     PrivateProvisionBrokerOperationRequestV1Schema,
     verifyPrivateProvisionBrokerArmV1,
     verifyPrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
-    type PrivateProvisionBrokerFundingRequestV1,
     type PrivateProvisionBrokerOperationReceiptV1,
     type PrivateProvisionBrokerOperationRequestV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -43,7 +43,6 @@ import {
     provisionPrivateProvisionBrokerOperation,
     runPrivateProvisionBrokerLifecycle,
 } from './privateProvisionBrokerEffect';
-import { openPrivateProvisionBrokerE2bPoolCredential } from './privateProvisionBrokerPoolCredential';
 import { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain } from './runPrivateBrokerOperation';
 
@@ -52,7 +51,6 @@ const withdrawalRequestSchema = z.strictObject({ withdrawal: PrivateProvisionBro
 const requestSchema = z.union([armRequestSchema, withdrawalRequestSchema]);
 const operationRequestSchema = z.union([
     PrivateProvisionBrokerOperationRequestV1Schema,
-    PrivateProvisionBrokerFundingRequestV1Schema,
     PrivateProvisionBrokerOperationCompletionV1Schema,
     PrivateProvisionBrokerLifecycleRequestV1Schema,
 ]);
@@ -87,11 +85,11 @@ async function verifiesArm(arm: PrivateProvisionBrokerArmV1, accountSigningPubli
         && await verifyRestrictedArmingDelegationV1({ delegation: arm.armingDelegation, accountMlDsa65Pk: accountSigningPublicKey });
 }
 
-/** Prove that the Account-signed public arm is backed by the broker-readable funded escrow. */
+/** Prove that what the Account signed in the clear is what it sealed, and that the operator's grant covers it. */
 async function openFundedEscrow(input: Readonly<{
     arm: PrivateProvisionBrokerArmV1;
     key: PrivateProvisionBrokerKey;
-    fundingGrant: Readonly<{ providerId: string; e2bTemplateId: string }>;
+    fundingGrant: Readonly<{ resourceTier: string; maxLeaseSeconds: number }>;
 }>) {
     const { arm, key, fundingGrant } = input;
     const opened = await openPrivateProvisionBrokerArmV1(key, arm);
@@ -103,13 +101,10 @@ async function openFundedEscrow(input: Readonly<{
         || material.scope.automationId !== arm.automationId || material.scope.templateVersion !== arm.templateVersion
         || material.scope.armingGrantId !== arm.armId || material.scope.presetId !== arm.presetId
         || preset.homeId !== arm.homeId || preset.id !== arm.presetId
-        // A grant pays with the person's own hours, so it never stands in for a Team.
-        || preset.content.funding?.kind !== 'home' || preset.content.funding.teamId !== undefined || fundingGrant.providerId !== 'e2b'
-        || preset.content.launch?.provider.pluginId !== arm.provider.pluginId
-        || preset.content.launch?.provider.localId !== arm.provider.localId
-        || !preset.content.launch || digestPrivateProvisionBrokerLaunchV1(preset.content.launch) !== arm.launchDigest
-        || typeof preset.content.launch.choices !== 'object' || preset.content.launch.choices === null
-        || Array.isArray(preset.content.launch.choices) || preset.content.launch.choices.templateId !== fundingGrant.e2bTemplateId) return null;
+        || createCanonicalJsonSigningInput(preset.content.funding ?? null) !== createCanonicalJsonSigningInput(arm.funding)
+        || digestPrivateProvisionBrokerSetupV1(preset) !== arm.setupDigest
+        || resolveSandboxResourceTier(arm.funding.size) !== fundingGrant.resourceTier
+        || arm.maxLeaseSeconds !== fundingGrant.maxLeaseSeconds) return null;
     const seed = decodeCanonicalBase64UrlFixedLength(opened.delegateSigningSeed, 32);
     if (!seed) return null;
     try {
@@ -191,7 +186,7 @@ async function verifyStoredProvisionReceipt(result: unknown, arm: PrivateProvisi
 
 function readExactProvisionSchedule(
     arm: PrivateProvisionBrokerArmV1,
-    request: PrivateProvisionBrokerOperationRequestV1 | PrivateProvisionBrokerFundingRequestV1,
+    request: PrivateProvisionBrokerOperationRequestV1,
 ) {
     const schedule = arm.trigger.schedule;
     if (schedule.kind !== 'once' || request.occurrence.kind !== 'schedule') return null;
@@ -209,7 +204,7 @@ function exactOperationCorrelation(arm: PrivateProvisionBrokerArmV1, input: Read
 
 function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvisionBrokerOperationRequestV1,
     fundingGrant: Readonly<{
-        providerId: string; e2bTemplateId: string; resourceTier: string; rateMicrosPerHour: number;
+        resourceTier: string; rateMicrosPerHour: number;
         maxLeaseSeconds: number; reservedCredits: number; maxSpendMicros: number;
     }>): string {
     return `sha256:${computeSha256HexDigest(createCanonicalJsonSigningInput({
@@ -219,7 +214,7 @@ function operationDigest(arm: PrivateProvisionBrokerArmV1, request: PrivateProvi
         managedId: arm.managedId,
         triggerId: arm.triggerId,
         occurrence: request.occurrence,
-        providerLaunchDigest: arm.launchDigest,
+        setupDigest: arm.setupDigest,
         leaseExpiresAt: request.leaseExpiresAt,
         reservation: fundingGrant,
     }))}`;
@@ -240,7 +235,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
     store: PrivateProvisionBrokerStore;
     authenticatedHome: (request: FastifyRequest) => string | undefined;
     fetchProvider?: typeof fetch;
+    /** The operator's compute providers and their keys, in the form a Home has them. */
+    computeEnv?: NodeJS.ProcessEnv;
 }>) {
+    const env = settings.computeEnv ?? {};
     app.post(PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1, async (request, reply) => {
         const parsed = requestSchema.safeParse(request.body);
         if (!parsed.success) return reply.code(400).send(brokerUnavailable());
@@ -250,7 +248,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             if (arm.brokerId !== settings.brokerId) return reply.code(400).send(brokerUnavailable());
             if (arm.homeId !== settings.authenticatedHome(request)) return reply.code(403).send(brokerUnavailable());
             const fundingAdmission = await settings.store.readFundingAdmission({
-                brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId, providerId: 'e2b',
+                brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId,
             }).catch(() => null);
             if (fundingAdmission === null) return reply.code(503).send(brokerUncertain());
             const enrollment = fundingAdmission?.enrollment;
@@ -265,11 +263,6 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 || !await openFundedEscrow({ arm, key: settings.key, fundingGrant })) {
                 return reply.code(400).send(brokerUnavailable());
             }
-            const poolCredential = await openPrivateProvisionBrokerE2bPoolCredential(
-                settings.key, settings.brokerId, fundingAdmission.providerCredential,
-            ).catch(() => undefined);
-            if (poolCredential === undefined) return reply.code(503).send(brokerUncertain());
-            if (!poolCredential) return reply.code(400).send(brokerUnavailable());
             const pinned = await settings.store.pinVerifiedArm({
                 brokerId: arm.brokerId,
                 homeId: arm.homeId,
@@ -321,7 +314,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         const authenticatedHome = settings.authenticatedHome(request);
         if (!authenticatedHome) return reply.code(403).send(brokerUnavailable());
         const selector = { brokerId: settings.brokerId, armId: operation.armId };
-        const isProvisionAdmission = operation.operation === 'managed.provision' || operation.operation === 'managed.provision.funding';
+        const isProvisionAdmission = operation.operation === 'managed.provision';
         const admission = isProvisionAdmission
             ? await settings.store.readProvisionAdmission(selector).catch(() => null)
             : undefined;
@@ -333,13 +326,14 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (current.arm.homeId !== authenticatedHome) return reply.code(403).send(brokerUnavailable());
         if (isProvisionAdmission && current.withdrawn) return reply.code(403).send(brokerUnavailable());
 
-        if (operation.operation !== 'managed.provision' && operation.operation !== 'managed.provision.funding') {
+        if (operation.operation !== 'managed.provision') {
             const erasureAccountId = operation.operation === 'managed.lifecycle' ? operation.erasureAccountId : undefined;
             if (erasureAccountId !== undefined && current.arm.accountId !== erasureAccountId) {
                 return reply.code(403).send(brokerUnavailable());
             }
-            const persisted = await settings.store.readProvisionOperation({ brokerId: settings.brokerId, operationId: operation.operationId })
-                .catch(() => null);
+            const readPersisted = async () => await settings.store.readProvisionOperation({
+                brokerId: settings.brokerId, operationId: operation.operationId });
+            let persisted = await readPersisted().catch(() => null);
             if (persisted === null) return reply.code(503).send(brokerUncertain());
             if (erasureAccountId !== undefined) {
                 const cleaned = privateProvisionErasureCleanupOutcomeSchema.safeParse(persisted?.result);
@@ -349,10 +343,10 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                         || cleaned.data.managedId !== operation.managedId) return reply.code(403).send(brokerUnavailable());
                     return { state: 'cleaned' };
                 }
-                if (persisted && isProviderRefusedProvisionResult(persisted.result)) {
+                if (persisted && current.withdrawn && isProviderRefusedProvisionResult(persisted.result)) {
                     if (persisted.arm.homeId !== authenticatedHome || persisted.arm.accountId !== erasureAccountId
                         || persisted.arm.armId !== current.arm.armId) return reply.code(403).send(brokerUnavailable());
-                    // The provider refused this create, so nothing exists to clean, and Account close may have shredded the arm.
+                    // The provider refused this create and no other entry gets it any more. Account close may have shredded the arm.
                     return { state: 'cleaned' };
                 }
                 if (!persisted && current.withdrawn && current.arm.serializedArm === '') {
@@ -367,13 +361,14 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             const arm = parsePinnedArm(current.arm.serializedArm);
             if (!arm || !matchesPinnedArm(arm, current.arm)) return reply.code(503).send(brokerUncertain());
             if (!exactOperationCorrelation(arm, operation)) return reply.code(403).send(brokerUnavailable());
-            if (persisted === undefined && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
+            const holdsNothing = () => persisted === undefined || isProviderRefusedProvisionResult(persisted?.result);
+            if (holdsNothing() && operation.operation === 'managed.lifecycle' && operation.intent === 'cleanup') {
                 try {
-                    // Withdrawal shares the provision admission lock, so no late request can allocate after it.
+                    // Withdrawal shares the provision admission lock, so no late request can allocate after it,
+                    // neither at the first entry nor at the next one after a refusal.
                     const withdrawal = await settings.store.consumeWithdrawal(current.arm);
-                    if (withdrawal && await settings.store.readOutcome(operation.operationId) === undefined) {
-                        return { state: 'cleaned' };
-                    }
+                    persisted = await readPersisted();
+                    if (withdrawal && holdsNothing()) return { state: 'cleaned' };
                 } catch {
                     return reply.code(503).send(brokerUncertain());
                 }
@@ -391,7 +386,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                     try {
                         completed = await completePrivateProvisionBrokerOperation({
                             store: settings.store,
-                            key: settings.key,
+                            env,
                             brokerId: settings.brokerId,
                             operation: persisted,
                             request: operation,
@@ -412,8 +407,7 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
                 try {
                     lifecycle = await runPrivateProvisionBrokerLifecycle({
                         store: settings.store,
-                        key: settings.key,
-                        brokerId: settings.brokerId,
+                        env,
                         operation: persisted,
                         arm,
                         request: operation,
@@ -447,10 +441,6 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (!fundingGrant || fundingGrant.homeId !== arm.homeId || fundingGrant.accountId !== arm.accountId) {
             return reply.code(409).send(brokerUnavailable());
         }
-        if (operation.operation === 'managed.provision.funding') {
-            const { resourceTier, maxLeaseSeconds } = fundingGrant;
-            return PrivateProvisionBrokerFundingTermsV1Schema.parse({ resourceTier, maxLeaseSeconds });
-        }
         const enrollment = admission?.enrollment;
         if (!enrollment || enrollment.homeId !== arm.homeId || enrollment.accountId !== arm.accountId
             || !matchesBrokerKey(enrollment, settings.key)
@@ -459,10 +449,13 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         }
         const material = await openFundedEscrow({ arm, key: settings.key, fundingGrant });
         if (!material) return reply.code(409).send(brokerUnavailable());
-        const poolToken = await openPrivateProvisionBrokerE2bPoolCredential(settings.key, settings.brokerId, admission?.providerCredential)
-            .catch(() => undefined);
-        if (poolToken === undefined) return reply.code(503).send(brokerUncertain());
-        if (!poolToken) return reply.code(409).send(brokerUnavailable());
+        const [home, compute] = await Promise.all([
+            settings.store.readHomeConnectionDescriptor({ brokerId: settings.brokerId, fundingGrantId: arm.fundingGrantId }), loadHomeCompute(env),
+        ]).catch(() => []);
+        if (!home || !compute || home.homeId !== arm.homeId) return reply.code(503).send(brokerUncertain());
+        // The Home only names the entry. What it stands for comes from the Broker's own list.
+        const entry = compute.providers.find(item => item.entry.id === operation.provider);
+        const launch = entry ? readHomeComputerLaunch(entry, arm.funding.size) : null;
         const consumed = await settings.store.consumeProvision({
             brokerId: arm.brokerId,
             homeId: arm.homeId,
@@ -477,31 +470,40 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
             digest: operationDigest(arm, operation, fundingGrant),
             leaseExpiresAt: operation.leaseExpiresAt,
             reservation: fundingGrant,
+            provider: operation.provider,
+            launch,
         }).catch(() => undefined);
         if (consumed === undefined) return reply.code(503).send(brokerUncertain());
-        if (!consumed) return reply.code(403).send(brokerUnavailable());
+        if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure('provider_unavailable'));
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, arm) ?? reply.code(503).send(brokerUncertain());
         }
+        const nothingMade = (code: string) => ({ state: 'nothing_made', code }) satisfies z.input<typeof PrivateProvisionBrokerOperationResultV1Schema>;
+        if (consumed.nativeResult?.kind === 'rejected') return nothingMade(consumed.nativeResult.code);
         const abort = createRequestAbortSignal(reply);
         try {
             let receipt: PrivateProvisionBrokerOperationReceiptV1 | null;
+            let refusal: string | undefined;
             try {
                 receipt = await provisionPrivateProvisionBrokerOperation({
                     arm,
                     fundingGrant: consumed.fundingGrant,
                     material,
-                    poolToken,
+                    env,
+                    home,
+                    launch: consumed.launch,
                     expiresAt: consumed.expiresAt,
                     request: operation,
-                    ...(consumed.kind === 'in_progress'
-                        ? consumed.nativeResult ? { retainedResult: consumed.nativeResult } : { recoverUnreportedSubmission: true }
-                        : {}),
-                    reportResult: result => settings.store.recordNativeProvisionResult(arm.operationId, result),
+                    ...(consumed.nativeResult ? { retainedResult: consumed.nativeResult } : {}),
+                    async reportResult(result) {
+                        await settings.store.recordNativeProvisionResult(arm.operationId, operation.provider, result);
+                        if (result.kind === 'rejected') refusal = result.code;
+                    },
                     signal: abort.signal,
                     fetchProvider: settings.fetchProvider ?? globalThis.fetch,
                 });
             } catch (error) {
+                if (refusal) return nothingMade(refusal);
                 if (error instanceof ManagedMachineNativeRefusal) return reply.code(409).send(brokerFailure(error.code));
                 return reply.code(503).send(brokerUncertain());
             }

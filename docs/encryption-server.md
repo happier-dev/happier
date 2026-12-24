@@ -163,6 +163,10 @@ analytics Data Views.
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN` on the corresponding Home.
    Use the private HTTPS origin without a path. Rotate service tokens
    separately from the broker wrapping key and client Account signer.
+   To let the Broker make cloud computers, also set
+   `HAPPIER_COMPUTE_PROVIDERS` and `HAPPIER_COMPUTE_PROVIDER_KEYS` on the worker
+   with the same entry ids as on the Home. All entries must belong to the same
+   operator. The Home sends only an id. The Broker uses its own key for it.
 4. Verify the Account recovery public key, tenant and Project owner with the
    operator channel. Run the same worker in one-shot mode by setting
    `HAPPIER_PRIVATE_DEPLOYMENT_BROKER_PIN_FILE` to a JSON file with `binding`,

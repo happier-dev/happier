@@ -36,9 +36,18 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
     const commands: string[] = [];
     let registered: Readonly<{ machineId: string; token: string }> | undefined;
 
+    const enrolled = (machineId: string, pairingAuthentication: 'hostedPlain' | 'restrictedBootstrap') => JSON.stringify({
+        kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true, homeServerIdentityId: homeId,
+        machineId, encryptionType: 'tokenOnly', pairingAuthentication, remoteProfileId: 'guest-home' });
+
     async function enroll(stdin: string): Promise<string> {
         const input = JSON.parse(stdin);
         const registration = ManagedBootstrapRegistrationV1Schema.parse(input.bootstrapRegistration);
+        if ('kind' in registration && registration.kind === 'hosted') {
+            // An encrypted person's Home enrolled this computer itself, from what the Broker signed.
+            registered = { machineId: registration.installationBinding.machineId, token: registration.token };
+            return enrolled(registered.machineId, 'restrictedBootstrap');
+        }
         if (!('kind' in registration) || registration.kind !== 'hosted-plain') throw new Error('Expected the plain registration');
         const { token, machineId } = registration;
         const accountId = (await auth.verifyTokenForRoute(token))?.userId;
@@ -57,8 +66,7 @@ export function createHostedPlainGuest(homeId: string, keys = tweetnacl.sign.key
             if (response.statusCode !== 200) throw new Error(`Guest registration refused: ${response.statusCode} ${response.body}`);
         }, { authentication: 'real' });
         registered = { machineId, token };
-        return JSON.stringify({ kind: 'remote_home_enrollment_result', protocolVersion: 1, success: true, homeServerIdentityId: homeId,
-            machineId, encryptionType: 'tokenOnly', pairingAuthentication: 'hostedPlain', remoteProfileId: 'guest-home' });
+        return enrolled(machineId, 'hostedPlain');
     }
 
     return {

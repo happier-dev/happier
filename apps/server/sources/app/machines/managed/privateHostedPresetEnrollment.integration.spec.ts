@@ -14,7 +14,6 @@ import { signMachineInstallationBindingV2 } from '@happier-dev/protocol/machines
 import {
     createPrivateProvisionBrokerArmSigningInputV1,
     createPrivateProvisionBrokerReceiptSigningInputV1,
-    PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     type PrivateProvisionBrokerArmV1,
     type PrivateProvisionBrokerOperationReceiptV1,
@@ -25,6 +24,7 @@ import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryp
 import { deleteAccountForErasure, finishPendingAccountErasures } from '@/app/plugins/data/accountDataErase';
 import { recordSandboxCreditEntryInTx, reserveHostedSandboxLease } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from '@/app/workers/hostedPresetWorker';
+import { computeProviderSettings } from '@/app/deployments/privateBroker/privateProvisionBroker.testFixture';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -38,7 +38,7 @@ describe('Private hosted preset enrollment', () => {
     it.each(['new', 'stopped', 'refused'] as const)('uses only the selected Broker to start the scoped Home guest (%s)', async (guestState) => {
         const homeId = `srv_${'r'.repeat(32)}`;
         const harness = await createLightSqliteHarness({ tempDirPrefix: 'private-hosted-enrollment-',
-            initAuth: true, initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
+            initAuth: true, initEncrypt: true, env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
         const recoverySecret = new Uint8Array(32).fill(93);
         const signingSeed = deriveAccountSigningSeedV2(recoverySecret);
         const delegateSigningSeed = randomBytes(32);
@@ -49,14 +49,14 @@ describe('Private hosted preset enrollment', () => {
             const managedId = randomUUID();
             const automationId = randomUUID();
             const armingGrantId = randomUUID();
-            const provider = PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1;
+            const provider = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+            const maxLeaseSeconds = 300;
             const funding = { kind: 'home', size: 'small' } as const;
-            const launch = { provider, schemaVersion: 1, name: 'Sandbox', choices: {} };
             const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                 ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [],
             }));
             const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee',
-                content: { v: 1, name: 'Funded sandbox', funding, launch }, recipientCensus: census.recipients,
+                content: { v: 1, name: 'Funded sandbox', funding }, recipientCensus: census.recipients,
                 randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey } });
             await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: 'Funded sandbox',
                 launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content,
@@ -81,7 +81,7 @@ describe('Private hosted preset enrollment', () => {
                 brokerId: 'private-broker', fundingGrantId: 'paid-funding', armId: armingGrantId,
                 runId, managedId, operationId: randomUUID(), presetId, triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
                 trigger: { kind: 'schedule' as const, enabled: true, schedule: { kind: 'once' as const, scheduledAt } },
-                provider, launchDigest: `sha256:${'a'.repeat(64)}`, issuedAt: scheduledAt - 1000, armingDelegation: delegation,
+                funding, maxLeaseSeconds, setupDigest: `sha256:${'a'.repeat(64)}`, issuedAt: scheduledAt - 1000, armingDelegation: delegation,
                 envelope: { keyId: 'broker-wrap', ciphertext: 'AA' } };
             const arm: PrivateProvisionBrokerArmV1 = { ...unauthenticated, accountSignature: base64(await signAccountMlDsa65(
                 createPrivateProvisionBrokerArmSigningInputV1(unauthenticated), signingSeed, randomBytes)) };
@@ -118,7 +118,6 @@ describe('Private hosted preset enrollment', () => {
             if (!installationBinding || !originProof) throw new Error('Expected the broker-signed guest proofs');
             const { installationId, installationEd25519Pk: _ed, installationXWingPk: _xwing, ...runScope } = scope;
             const nativeResource = { sandboxId: 'exact-native-guest' };
-            const maxLeaseSeconds = 300;
             const expiresAt = scheduledAt + maxLeaseSeconds * 1_000;
             const pool = { providerRates: { e2b: 0.4 }, globalDailyLimitUsd: 50, maxLeaseSeconds, now: () => new Date(scheduledAt) };
             const resourceTier = 'standard_2vcpu_4gb';
@@ -149,7 +148,7 @@ describe('Private hosted preset enrollment', () => {
             if (guestState === 'stopped') {
                 // The replay began before enrollment and already owns its credit hold.
                 await reserveHostedSandboxLease({ now: pool.now(), accountId, managedMachineId: managedId,
-                    provider: 'e2b', resourceTier, maxSeconds: maxLeaseSeconds });
+                    provider: 'first', resourceTier, maxSeconds: maxLeaseSeconds });
                 await enroll();
                 await db.managedMachine.update({ where: { id: managedId }, data: {
                     observation: { availability: 'present', power: 'stopped', observedAt: Date.now() },
@@ -167,7 +166,6 @@ describe('Private hosted preset enrollment', () => {
                     return Response.json({ ok: true });
                 }
                 expect(url.href).toBe(`https://private-broker.test${PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1}`);
-                if (request.operation === 'managed.provision.funding') return Response.json({ resourceTier, maxLeaseSeconds });
                 if (request.operation === 'managed.provision') {
                     if (guestState === 'refused') return Response.json({ ok: false, error: 'provider_unavailable',
                         errorCode: 'provider_unavailable' }, { status: 409 });
@@ -206,8 +204,7 @@ describe('Private hosted preset enrollment', () => {
                 const workerRequests = readBrokerRequests();
                 const exactCleanup = { operation: 'managed.lifecycle', intent: 'cleanup', managedId, operationId: arm.operationId };
                 expect(workerRequests).toEqual([
-                    expect.objectContaining({ operation: 'managed.provision.funding', managedId, operationId: arm.operationId }),
-                    expect.objectContaining({ operation: 'managed.provision', managedId, operationId: arm.operationId, leaseExpiresAt: expiresAt }),
+                    expect.objectContaining({ operation: 'managed.provision', provider: 'first', managedId, operationId: arm.operationId, leaseExpiresAt: expiresAt }),
                     expect.objectContaining(exactCleanup),
                 ]);
                 await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({
@@ -234,9 +231,7 @@ describe('Private hosted preset enrollment', () => {
             const brokerCorrelation = { v: 1, brokerId: arm.brokerId, armId: arm.armId, runId, managedId, operationId: arm.operationId };
             expect(readBrokerRequests()).toEqual([
                 ...(guestState === 'stopped' ? [{ ...brokerCorrelation, operation: 'managed.lifecycle', intent: 'start' }] : []),
-                ...(guestState === 'new' ? [{ ...brokerCorrelation, operation: 'managed.provision.funding',
-                    triggerId: arm.triggerId, occurrence: body.occurrence }] : []),
-                { ...brokerCorrelation, operation: 'managed.provision', triggerId: arm.triggerId, occurrence: body.occurrence, leaseExpiresAt: expiresAt },
+                { ...brokerCorrelation, operation: 'managed.provision', provider: 'first', triggerId: arm.triggerId, occurrence: body.occurrence, leaseExpiresAt: expiresAt },
                 { ...brokerCorrelation, operation: 'managed.provision.complete', token: expect.any(String),
                     intentRevision: registration.nativeRegistrationIntentRevision },
             ]);

@@ -1127,9 +1127,29 @@ app can say who keeps a saved set's access. It holds only the arm's kind
 back as `hosted`. The arming owner derives it from ids; the read returns no
 grant or sealed bytes.
 
-For a funded private provision Run, Home reads the exact armed occurrence's tier
-and maximum duration from the authenticated Broker operation endpoint. Home
-reserves cloud computer hours from its ledger before allocating. The Broker caps the allocation at
+An encrypted Run with every device off gets its computer from the Home's ordered
+provider list. The person's signed arm says in clear that the Home provides the
+computer, its size, who pays and the longest time. `setupDigest` covers the sealed
+setup, including its random copy key, so the Home can't guess the setup from it.
+The arm names no provider and no launch. A stored arm of the earlier form does not
+parse and the Run ends with `automation_rearm_required`.
+
+Home reserves cloud computer hours for the signed size, payer and time, picks an
+entry with the same policy as for a plain Account, and sends the Broker only the
+entry's name. The Broker checks the signature, that the sealed setup, size, payer
+and time say the same, and that they fit the operator's grant. It takes provider,
+key and launch from its own settings and refuses a name it doesn't have there. It
+records the entry it used. It accepts another entry only after it has recorded
+that provider's refusal as the first answer, and tells Home so with
+`nothing_made`. Without an answer it stays at that entry. Start, Stop and cleanup
+use the recorded entry, also when the operator changed the order or stopped using
+that entry for new computers. The key of a removed entry must stay in the
+settings until its computers are gone.
+A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
+`HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` in its own environment, for the
+same Happier files its Home serves, or it makes no computers.
+
+The Broker caps the allocation at
 the earlier of Home's lease expiry and the operator grant's deadline. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
