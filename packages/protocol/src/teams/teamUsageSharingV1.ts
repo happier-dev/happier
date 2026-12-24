@@ -1,0 +1,69 @@
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { UsageAnalyticsBreakdownEntrySchema, UsageAnalyticsCoverageSchema, UsageAnalyticsQueryRequestSchema,
+  UsageAnalyticsSeriesBucketSchema, UsageAnalyticsTotalsSchema, UsageObservationCostSchema } from '../usage/usageAnalyticsContracts.js';
+import { z } from '../zodRuntimePolicy.js';
+import { TeamRefInputV1Schema } from './team.js';
+
+/** What a Team's owners and admins may see of one member's usage. The member alone chooses it, per Team. */
+export const TEAM_USAGE_SHARING_LEVELS_V1 = ['none', 'totals', 'projects', 'sessions'] as const;
+export const TeamUsageSharingLevelV1Schema = lazyZodSchema(() => z.enum(TEAM_USAGE_SHARING_LEVELS_V1));
+export type TeamUsageSharingLevelV1 = z.infer<typeof TeamUsageSharingLevelV1Schema>;
+
+export const TeamUsageSharingV1Schema = lazyZodSchema(() => z.object({
+  level: TeamUsageSharingLevelV1Schema,
+  /** Usage recorded outside Happier, or without proof that it ran in Happier, is shared only when true. */
+  includeOutside: z.boolean(),
+}));
+export type TeamUsageSharingV1 = z.infer<typeof TeamUsageSharingV1Schema>;
+
+/** Always the acting person's own membership; there is no field that names somebody else's. */
+export const TeamUsageSharingSetInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamRefInputV1Schema.shape,
+  // Projects and Session titles are refused until the member's App can seal their names for the Team.
+  level: z.enum(['none', 'totals']),
+  includeOutside: z.boolean(),
+}));
+export type TeamUsageSharingSetInputV1 = z.infer<typeof TeamUsageSharingSetInputV1Schema>;
+
+export const TeamSharedUsageInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...TeamRefInputV1Schema.shape,
+  dateRange: UsageAnalyticsQueryRequestSchema.shape.dateRange,
+  timeZoneOffsetMinutes: UsageAnalyticsQueryRequestSchema.shape.timeZoneOffsetMinutes,
+}));
+export type TeamSharedUsageInputV1 = z.infer<typeof TeamSharedUsageInputV1Schema>;
+
+// Usage values without the parts that name a record, a Session or a computer.
+const TeamSharedUsageCostV1Schema = lazyZodSchema(() => z.omit(UsageObservationCostSchema,
+  { reportedTotalId: true, reportedTotalContributionIds: true, breakdown: true }));
+const TeamSharedUsageTotalsV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(UsageAnalyticsTotalsSchema, { context: true }).shape, cost: TeamSharedUsageCostV1Schema,
+}));
+const TeamSharedUsageDayV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(UsageAnalyticsSeriesBucketSchema, { context: true }).shape, cost: TeamSharedUsageCostV1Schema,
+}));
+const TeamSharedUsageAgentV1Schema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(UsageAnalyticsBreakdownEntrySchema, { context: true, latestContextUsedTokens: true, latestContextWindowTokens: true }).shape,
+  cost: TeamSharedUsageCostV1Schema,
+}));
+
+export const TeamSharedUsageV1Schema = lazyZodSchema(() => z.object({
+  totals: TeamSharedUsageTotalsV1Schema,
+  days: z.array(TeamSharedUsageDayV1Schema),
+  agents: z.array(TeamSharedUsageAgentV1Schema),
+  /** Enough for `readUsageCoverageTotalBound`; the sources behind it name computers and stay with the member. */
+  coverage: z.pick(UsageAnalyticsCoverageSchema, { status: true, reasons: true, range: true }),
+}));
+export type TeamSharedUsageV1 = z.infer<typeof TeamSharedUsageV1Schema>;
+
+export const TeamSharedUsageMemberV1Schema = lazyZodSchema(() => z.object({
+  accountId: z.string().check(z.minLength(1)),
+  sharing: TeamUsageSharingV1Schema,
+  /** Null exactly when `sharing.level` is `none`: say "not shared", never 0. */
+  usage: z.nullable(TeamSharedUsageV1Schema),
+}));
+export type TeamSharedUsageMemberV1 = z.infer<typeof TeamSharedUsageMemberV1Schema>;
+
+export const TeamSharedUsageResponseV1Schema = lazyZodSchema(() => z.object({
+  members: z.array(TeamSharedUsageMemberV1Schema),
+}));
+export type TeamSharedUsageResponseV1 = z.infer<typeof TeamSharedUsageResponseV1Schema>;
