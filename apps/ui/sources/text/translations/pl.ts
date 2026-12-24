@@ -20304,14 +20304,6 @@ settingsSession: {
       recipientFinishSharing: "Dokończ udostępnianie",
       allowTeamAutomations: 'Zezwól na automatyzacje zespołu',
       recipientReadinessUnavailable: "Nie udało się sprawdzić, kto może otworzyć ten sekret. Spróbuj ponownie.",
-      shareDisclosureTitle: "Udostępnić ten sekret?",
-      shareDisclosureTargetCount: ({ count }: { count: number }) =>
-        count === 1
-          ? "1 odbiorca"
-          : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14)
-            ? `${count} odbiorcy`
-            : `${count} odbiorców`,
-      shareDisclosureConfirm: ({ target }: { target: string }) => `Udostępnij: ${target}`,
       convertToPlainTitle: 'Przekazać ten sekret pod zarząd Home?',
       convertToPlainBody: 'Jego wartość przestanie być szyfrowana end-to-end. Ten Home ją przechowuje i może ją odczytać, a wszyscy, którym go udostępniasz, zachowują dostęp.',
       convertToPlainConfirm: 'Przekaż Home',

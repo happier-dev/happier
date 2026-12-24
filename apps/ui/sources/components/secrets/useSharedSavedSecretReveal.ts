@@ -30,8 +30,6 @@ function foreground() {
 /** One transient data owner for the shared visual leaf; no catalog, cache, timer or display persistence. */
 export function useSharedSavedSecretReveal(input: Readonly<{
     scope: ServerAccountScope; entry: SavedSecretCatalogEntryV1;
-    /** The shared visual owner supplies its designed exact-resource disclosure confirmation. */
-    confirmDisclosure: (entry: SavedSecretCatalogEntryV1) => Promise<boolean>;
 }>) {
     const writeClipboard = useClipboardWrite(input.scope);
     const [state, setState] = React.useState<SharedSavedSecretRevealState>(hiddenState);
@@ -125,6 +123,7 @@ export function useSharedSavedSecretReveal(input: Readonly<{
         if (custody.current?.controller !== controller) controller.abort();
     }, []);
 
+    /** The person's press is the wish; an Ask they saved for this Action still asks first. */
     const reveal = React.useCallback(async () => {
         hide();
         const selection = select();
@@ -133,9 +132,8 @@ export function useSharedSavedSecretReveal(input: Readonly<{
         if (!selection.eligible || revision === null) return;
         pending.current = controller;
         try {
-            if (!await selected.confirmDisclosure(selected.entry) || !exact()) return;
             const outcome = await runTeamAction({ scope: selected.scope, actionId: 'secrets.shared.reveal',
-                input: { ref: selected.entry.ref, expectedRevision: revision }, approval: 'surface_confirmed', signal: controller.signal,
+                input: { ref: selected.entry.ref, expectedRevision: revision }, signal: controller.signal,
                 parse: value => SharedSavedSecretRevealOutputV1Schema.parse(value), executorOptions: {
                     savedSecretRevealAction: async ({ input: admitted }) => await display(selection, admitted),
                 } });

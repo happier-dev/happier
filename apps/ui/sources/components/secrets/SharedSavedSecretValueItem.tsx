@@ -23,13 +23,13 @@ const MASKED_VALUE = '••••••••••••';
 /**
  * A shared Saved Secret's value as one row, and the one person-only Reveal/Copy leaf every surface
  * that shows a shared Saved Secret reuses. Masked by default; a qualified recipient can
- * reveal it after confirming, then copy it with an explicit gesture that is recorded on the same
+ * reveal it with one press, then copy it with an explicit gesture that is recorded on the same
  * history entry. Hiding, collapsing, leaving or any change to the secret forgets the value (the
  * data owner, {@link useSharedSavedSecretReveal}, clears it on every lifecycle edge). Where the
  * device cannot read it, the row says so and offers no Reveal. Recipients can see and copy the
  * value; only the owner can change the resource or its audience.
  * An Agent or MCP reveal the person allowed arrives as `approvedReveal`: the row opens it once on
- * mount without a second confirmation, then behaves like any revealed row.
+ * mount without another press, then behaves like any revealed row.
  */
 export const SharedSavedSecretValueItem = React.memo(
   function SharedSavedSecretValueItem(
@@ -54,24 +54,9 @@ export const SharedSavedSecretValueItem = React.memo(
   ) {
     const { entry } = props;
     const name = entry.name ?? t('secrets.catalog.unavailableName');
-    const confirmDisclosure = React.useCallback(
-      (selected: SavedSecretCatalogEntryV1) =>
-        Modal.confirm(
-          t('secretsSettings.revealConfirmTitle', {
-            name: selected.name ?? t('secrets.catalog.unavailableName'),
-          }),
-          t('secretsSettings.revealConfirmBody'),
-          {
-            cancelText: t('common.cancel'),
-            confirmText: t('secretsSettings.revealConfirm'),
-          },
-        ),
-      [],
-    );
     const disclosure = useSharedSavedSecretReveal({
       scope: props.scope,
       entry,
-      confirmDisclosure,
     });
     const { hide, revealApproved } = disclosure;
     const approvedReveal = React.useRef(props.approvedReveal);

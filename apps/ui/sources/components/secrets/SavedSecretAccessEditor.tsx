@@ -10,7 +10,6 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { Item } from '@/components/ui/lists/Item';
 import { SavedSecretAutomationScopeSharing } from './SavedSecretAutomationScopeSharing';
 import { Text } from '@/components/ui/text/Text';
-import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     readSavedSecretResourceRecipientReadiness,
@@ -33,9 +32,6 @@ import {
 import { SavedSecretShareSheet } from '@/components/sharing/secrets/SavedSecretShareSheet';
 import { savedSecretAudiencePresentations } from '@/components/sharing/secrets/useSavedSecretShareController';
 import { announceShareGrantRemovals } from '@/components/sharing/shareAnnouncements';
-import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/savedSecretShareDisclosure';
-import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
-import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 
 /** Whose Saved Secret this is and who it reaches. A secret nobody else uses yet is the same target with an empty audience. */
 export type SavedSecretAccessTarget = Readonly<{ kind: 'shared'; entry: SavedSecretCatalogEntryV1 }>;
@@ -137,14 +133,11 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
     const [saving, setSaving] = React.useState(false);
     const [failure, setFailure] = React.useState<string | null>(null);
     const operationFailed = t('secrets.catalog.operationFailed');
-    /** Confirmation belongs to the revision the person reviewed before submission. */
     const targetKey = `${props.scope.serverId}:${props.scope.accountId}:${entry.ref}:${entry.revision ?? -1}`;
-    const currentTargetKey = React.useRef(targetKey);
-    currentTargetKey.current = targetKey;
     /**
      * Which secret is being edited — not which version of it.
      *
-     * The draft used to be reset on the fenced key above, so an ordinary
+     * The draft used to be reset on the revision key above, so an ordinary
      * background catalog refresh looked like a different target and silently
      * wiped an in-progress recipient selection (and any `outcome_unknown`
      * notice). Currentness is carried by `basis` instead, exactly as the Team
@@ -199,36 +192,9 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         // a stale render must not replace an audience somebody
         // else already changed.
         if (!dirty || saving || props.approvalPending || movedUnderEditor) return;
-        const requestedTargetKey = targetKey;
-        const currentGrantCount = (entry.audience?.accounts.length ?? 0)
-            + (entry.audience?.teams.length ?? 0)
-            + (entry.audience?.groups.length ?? 0);
-        const nextGrantCount = draft.length;
         setSaving(true);
         setFailure(null);
         try {
-        if (currentGrantCount === 0 && nextGrantCount > 0) {
-            // Open the selected content at the disclosure boundary; the catalog's storage
-            // descriptor is presentation metadata and cannot decide what will be shared.
-            const referenceDisclosure = entry
-                ? await withProfileAccount(props.scope, undefined, context => readSavedSecretContentsInContext(context,
-                    [entry.ref], undefined, { expectedRevision: basis ?? entry.revision!, requireManage: true,
-                        isCurrent: () => currentTargetKey.current === requestedTargetKey }))
-                : null;
-            if (referenceDisclosure && !referenceDisclosure.ok) { setFailure(operationFailed); return; }
-            const content = referenceDisclosure?.ok ? referenceDisclosure.contents.get(entry!.ref)?.content : undefined;
-            const source = content?.v === 2 && content.source.kind === 'external' ? content.source : undefined;
-            const target = t('secrets.catalog.shareDisclosureTargetCount', { count: nextGrantCount });
-            const confirmed = await Modal.confirm(
-                t('secrets.catalog.shareDisclosureTitle'),
-                savedSecretShareDisclosureMessage(source, entry.storage?.kind === 'external' ? entry.storage.providerLabel : undefined),
-                {
-                    cancelText: t('common.cancel'),
-                    confirmText: t('secrets.catalog.shareDisclosureConfirm', { target }),
-                },
-            );
-            if (!confirmed || currentTargetKey.current !== requestedTargetKey) return;
-        }
         const announceSavedAudience = () => announceShareGrantRemovals(
             Object.values(savedSecretAudiencePresentations(entry.audience, props.scope.accountId, null)), draft);
         const finishApproved = async () => {
@@ -339,6 +305,8 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                 onChange={setDraft}
                 disabled={saving || props.approvalPending}
                 retainedAudience={entry.audience ?? undefined}
+                link={entry.storage?.kind === 'external' ? { provider: entry.storage.providerLabel ?? t('secretsSettings.vaultTitle'),
+                    item: entry.name ?? t('secrets.catalog.unavailableName') } : null}
             />
 
             {entry.audience && (entry.audience.teams.length + entry.audience.accounts.length + entry.audience.groups.length > 0) ? (

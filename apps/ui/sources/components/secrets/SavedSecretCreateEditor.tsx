@@ -23,7 +23,6 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { FIELD_INLINE_ACTION_SIZE_PX, FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createSavedSecretResource, projectSavedSecretResourceOperationError } from '@/sync/ops/settings/savedSecretResourceOperations';
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -36,7 +35,6 @@ import {
     savedSecretGrantInputs,
 } from '@/components/sharing/secrets/savedSecretGrantDraft';
 import { SavedSecretShareSheet } from '@/components/sharing/secrets/SavedSecretShareSheet';
-import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/savedSecretShareDisclosure';
 
 const SECRET_KINDS = ['apiKey', 'token', 'password', 'other'] as const satisfies readonly SavedSecret['kind'][];
 
@@ -236,20 +234,6 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         if (!scope) return;
         const source = linkedSource ? { kind: 'external' as const, contribution: linkedSource.contribution,
             account: linkAccount.trim(), reference: linkReference.trim() } : undefined;
-        const grantCount = grants.length;
-        if (grantCount > 0) {
-            const confirmed = await Modal.confirm(
-                t('secrets.catalog.shareDisclosureTitle'),
-                savedSecretShareDisclosureMessage(source, linkedSource?.title),
-                {
-                    cancelText: t('common.cancel'),
-                    confirmText: t('secrets.catalog.shareDisclosureConfirm', {
-                        target: t('secrets.catalog.shareDisclosureTargetCount', { count: grantCount }),
-                    }),
-                },
-            );
-            if (!confirmed || currentScopeKey.current !== scopeKey) return;
-        }
         operationInFlight.current = true;
         setSubmitting(true);
         setFailure(null);
@@ -516,7 +500,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             </View>
             {storage === 'shared' && props.scope ? (
                 <HappierField theme={fieldTheme} label={t('secretsSettings.accessTitle')}>
-                    <SavedSecretShareSheet scope={props.scope} draft={grants} onChange={setGrants} disabled={busy} />
+                    <SavedSecretShareSheet scope={props.scope} draft={grants} onChange={setGrants} disabled={busy}
+                        link={linkedSource ? { provider: linkedSource.title, item: linkReference.trim() } : null} />
                 </HappierField>
             ) : null}
             {failure ? (

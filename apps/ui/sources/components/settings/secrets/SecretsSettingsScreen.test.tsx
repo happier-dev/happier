@@ -268,7 +268,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/activity', { body: { historyEntryId: 'disclosure-entry' } });
         const layouts: string[] = [];
         const hook = await renderHook(({ selected }) => {
-            const controller = useSharedSavedSecretReveal({ scope, entry: selected, confirmDisclosure: async () => true });
+            const controller = useSharedSavedSecretReveal({ scope, entry: selected });
             React.useLayoutEffect(() => { if (selected.ref === entries[1]!.ref) layouts.push(controller.state.status); });
             return controller;
         }, { initialProps: { selected: entries[0]! } });
@@ -441,8 +441,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         // rather than allowing the effect's Hide to make this assertion pass.
         const selected = { ...entries[0]!, capabilities: { ...entries[0]!.capabilities } };
         const selectedScope = { ...scope };
-        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope: selectedScope, entry: selected,
-            confirmDisclosure: async () => true }));
+        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope: selectedScope, entry: selected }));
         await act(async () => { await hook.getCurrent().reveal(); });
         expect(hook.getCurrent().state.status).toBe('revealed');
         let copied!: Promise<'succeeded' | 'refused' | 'outcome_unknown'>;
@@ -462,8 +461,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         const { scope, entries } = await mount(false);
         const { useSharedSavedSecretReveal } = await import('@/components/secrets/useSharedSavedSecretReveal');
         harness.answer(scope.serverId, '/v1/account/saved-secrets/resources/activity', { status: 403, body: { error: 'forbidden' } });
-        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]!,
-            confirmDisclosure: async () => true }));
+        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]! }));
         await act(async () => { await hook.getCurrent().reveal(); });
         expect(hook.getCurrent().state).toMatchObject({ status: 'refused', reason: 'forbidden' });
         expect(JSON.stringify(hook.getCurrent().state)).not.toContain('test-secret');
@@ -499,8 +497,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         const copyPath = `${activityPath}/copy`;
         harness.answer(scope.serverId, activityPath, { body: { historyEntryId: 'disclosure-entry' } });
         harness.answer(scope.serverId, copyPath, { body: { historyEntryId: 'disclosure-entry' } });
-        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]!,
-            confirmDisclosure: async () => true }));
+        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]! }));
         await act(async () => { await hook.getCurrent().reveal(); });
         installBrowserClipboardBoundary(async () => {
             // A browser permission prompt can hide the disclosure after the write starts.
@@ -523,8 +520,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         const copyPath = `${activityPath}/copy`;
         harness.answer(scope.serverId, activityPath, { body: { historyEntryId: 'disclosure-entry' } });
         harness.answer(scope.serverId, copyPath, { body: { historyEntryId: 'disclosure-entry' } });
-        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]!,
-            confirmDisclosure: async () => true }));
+        const hook = await renderHook(() => useSharedSavedSecretReveal({ scope, entry: entries[0]! }));
         await act(async () => { await hook.getCurrent().reveal(); });
         const clipboard = installPressBoundClipboardBoundary();
         await act(async () => { expect(await clipboard.press(() => hook.getCurrent().copy())).toBe('succeeded'); });
@@ -541,9 +537,7 @@ describe('Shared Saved Secret person disclosure controller', () => {
         const copyPath = `${activityPath}/copy`;
         harness.answer(scope.serverId, activityPath, { body: { historyEntryId: 'disclosure-entry' } });
         harness.answer(scope.serverId, copyPath, { body: { historyEntryId: 'disclosure-entry' } });
-        confirm.mockResolvedValue(true);
-        const hook = await renderHook(({ selected }) => useSharedSavedSecretReveal({ scope, entry: selected,
-            confirmDisclosure: () => confirm('Reveal', selected.name ?? '') }), {
+        const hook = await renderHook(({ selected }) => useSharedSavedSecretReveal({ scope, entry: selected }), {
             initialProps: { selected: entries[0]! },
         });
         expect(hook.getCurrent().state.status).toBe('hidden');
@@ -1308,7 +1302,7 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
             copyOutcome: 'succeeded', copyRequestedAt: '2026-10-27T00:00:01.000Z' }], nextCursor: null } });
     }
 
-    it('reveals after the person confirms, copies only on the explicit gesture, shows history and forgets the value on hide', async () => {
+    it('reveals at the press, copies only on the explicit gesture, shows history and forgets the value on hide', async () => {
         const { screen, scope, entries } = await mount(false);
         answerDisclosure(scope.serverId);
         const ref = entries[0]!.ref;
@@ -1317,13 +1311,12 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         expect(screen.getTextContent()).not.toContain('test-secret');
 
         await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
-        expect(confirm).toHaveBeenCalledTimes(1);
-        expect(harness.requestsFor(activityPath)).toHaveLength(0);
-        expect(screen.getTextContent()).not.toContain('test-secret');
-
-        confirm.mockResolvedValue(true);
-        await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('test-secret'));
+        expect(confirm).not.toHaveBeenCalled();
+        // The press is recorded in the secret's history: asked for, then shown.
+        expect(harness.requestsFor(activityPath).map(request => request.input)).toEqual([
+            expect.objectContaining({ outcome: 'requested' }), expect.objectContaining({ outcome: 'displayed' }),
+        ]);
         expect(writeClipboard).not.toHaveBeenCalled();
 
         await screen.pressByTestIdAsync(`saved-secret:${ref}:value-copy`);
@@ -1338,6 +1331,22 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         expect(screen.getTextContent()).not.toContain('test-secret');
         expect(screen.findByTestId(`saved-secret:${ref}:value-copy`)).toBeNull();
         expect(writeClipboard).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks first when the person saved Ask for revealing', async () => {
+        const { screen, scope, entries } = await mount(false);
+        answerDisclosure(scope.serverId);
+        await harness.requireUiApproval(scope.serverId, 'secrets.shared.reveal');
+        const ref = entries[0]!.ref;
+        await openSecretPage(ref);
+        await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        expect(harness.requestsFor(activityPath)).toHaveLength(0);
+        expect(screen.getTextContent()).not.toContain('test-secret');
+
+        confirm.mockResolvedValue(true);
+        await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('test-secret'));
     });
 
     it('offers a grantee Reveal without management and keeps unreadable material masked', async () => {
@@ -1367,7 +1376,6 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         harness.answer(scope.serverId, activityPath, { status: 403, body: { error: 'forbidden' } });
         harness.answer(scope.serverId, historyPath, { body: { items: [], nextCursor: null } });
         const ref = entries[0]!.ref;
-        confirm.mockResolvedValue(true);
         await openSecretPage(ref);
         await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${ref}:value-refused`)).not.toBeNull());
@@ -1387,7 +1395,6 @@ describe('Saved Secret reveal leaf on the Saved Secrets page', () => {
         harness.answer(scope.serverId, activityPath, { status, body: { error } });
         harness.answer(scope.serverId, historyPath, { body: { items: [], nextCursor: null } });
         const ref = entries[0]!.ref;
-        confirm.mockResolvedValue(true);
         await openSecretPage(ref);
         await screen.pressByTestIdAsync(`saved-secret:${ref}:value-reveal`);
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${ref}:value-refused`)).not.toBeNull());

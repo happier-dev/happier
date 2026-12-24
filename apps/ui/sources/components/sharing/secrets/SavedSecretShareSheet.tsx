@@ -1,8 +1,11 @@
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecretCatalogAudienceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
 import type { ShareLevelPresentation, ShareSheetAdapter, ShareUiReason } from '../shareSheetTypes';
@@ -15,8 +18,7 @@ import { useSavedSecretShareController } from './useSavedSecretShareController';
  * The brokered "Let them use it" choice belongs to Team credentials, not Saved Secrets.
  */
 function createSavedSecretShareAdapter(notice: ShareUiReason | undefined): ShareSheetAdapter {
-    // What a grant gives is said once, by the Sharing section above the sheet (and the disclosure before
-    // the first share), so the one level carries no second help paragraph under the list.
+    // What a grant gives is said once, by the sentence under the sheet, so the one level carries no second help paragraph.
     const canUse: ShareLevelPresentation = { label: t('shareSheet.secrets.levels.canUse') };
     // Every row is locked at `view`; the other two levels are never offered, so they carry no help.
     const unused: ShareLevelPresentation = { label: canUse.label };
@@ -39,10 +41,24 @@ function ScopedSavedSecretShareSheet(props: SavedSecretShareSheetProps): React.R
         disabled: props.disabled ?? false,
         ...(props.retainedAudience ? { retainedAudience: props.retainedAudience } : {}),
     });
+    const { theme } = useUnistyles();
     const adapter = React.useMemo(() => createSavedSecretShareAdapter(controller.notice), [controller.notice]);
-    return <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
-        presentation="inline" testID="saved-secret-access-editor" />;
+    const { link } = props;
+    const reach = !link ? t('secretsSettings.sharingDescription')
+        : link.item ? t('secretsSettings.sharingReferenceDescription', { provider: link.provider, item: link.item }) : null;
+    return (
+        <View style={styles.sheet}>
+            <ShareSheet host={SHARE_SHEET_HOST} model={controller.model} actions={controller.actions} adapter={adapter}
+                presentation="inline" testID="saved-secret-access-editor" />
+            {reach ? <Text testID="saved-secret-access-reach" style={[styles.reach, { color: theme.colors.text.secondary }]}>{reach}</Text> : null}
+        </View>
+    );
 }
+
+const styles = StyleSheet.create(() => ({
+    sheet: { gap: 8 },
+    reach: { fontSize: 13, lineHeight: 18 },
+}));
 
 export type SavedSecretShareSheetProps = Readonly<{
     scope: ServerAccountScope;
@@ -51,6 +67,8 @@ export type SavedSecretShareSheetProps = Readonly<{
     disabled?: boolean;
     /** The audience the Home holds now; it names the people already listed. */
     retainedAudience?: SavedSecretCatalogAudienceV1;
+    /** A vault link shares the link, never a value: the vault and the item it names (empty until typed). */
+    link?: Readonly<{ provider: string; item: string }> | null;
 }>;
 
 /**

@@ -123,7 +123,7 @@ describe('SavedSecretCreateEditor', () => {
         expect(notice?.props.diagnosticDetail).not.toContain('synthetic-value');
     });
 
-    it('confirms disclosure and submits initial Account, Team, and Group grants', async () => {
+    it('says what the chosen people get and shares at the press with Account, Team, and Group grants', async () => {
         const { SavedSecretCreateEditor } = await import('./SavedSecretCreateEditor');
         const screen = await renderScreen(
             <SavedSecretCreateEditor
@@ -148,8 +148,8 @@ describe('SavedSecretCreateEditor', () => {
         expect(home?.requests.some(request => request.path === '/v1/teams/groups/list')).toBe(true);
         await screen.pressByTestIdAsync('saved-secret-create-submit');
 
-        expect(confirmDisclosure).toHaveBeenCalledOnce();
-        expect(confirmDisclosure).toHaveBeenCalledWith(expect.any(String), 'secretsSettings.sharingDescription', expect.any(Object));
+        expect(screen.getTextContent()).toContain('secretsSettings.sharingDescription');
+        expect(confirmDisclosure).not.toHaveBeenCalled();
         await vi.waitFor(() => expect(createWrites()).toHaveLength(1));
         expect(createdInput()).toMatchObject({
             accountGrants: ['account-b'], teamGrants: ['team-a'], groupGrants: ['group-a'],
@@ -431,6 +431,11 @@ describe('SavedSecretCreateEditor', () => {
         screen.changeTextByTestId('saved-secret-create-link-account', ' my-team.1password.com ');
         screen.changeTextByTestId('saved-secret-create-link-reference', 'op://Deploy/Token/credential');
         await flushHookEffects();
+        if (storage === 'shared') {
+            const reach = screen.findByTestId('saved-secret-access-reach')?.props.children;
+            expect(reach).toContain('1Password');
+            expect(reach).toContain('op://Deploy/Token/credential');
+        }
         await screen.pressByTestIdAsync('saved-secret-create-submit');
 
         const source = { kind: 'external', contribution,
@@ -444,9 +449,7 @@ describe('SavedSecretCreateEditor', () => {
             await vi.waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
             expect(onCreatePersonal).not.toHaveBeenCalled();
             expect(onLinkVault).not.toHaveBeenCalled();
-            expect(confirmDisclosure).toHaveBeenCalledOnce();
-            expect(confirmDisclosure.mock.calls[0]?.[1]).toContain('my-team.1password.com');
-            expect(confirmDisclosure.mock.calls[0]?.[1]).toContain('op://Deploy/Token/credential');
+            expect(confirmDisclosure).not.toHaveBeenCalled();
             expect(createdInput()).toMatchObject({ teamGrants: ['team-a'],
                 storedContent: { t: 'plain', v: { v: 2, name: 'Deploy token', source } } });
             expect(Reflect.get(createdInput().storedContent, 'v')).not.toHaveProperty('value');

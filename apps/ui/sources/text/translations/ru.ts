@@ -20427,14 +20427,6 @@ settingsSession: {
       recipientFinishSharing: "Завершить общий доступ",
       allowTeamAutomations: 'Разрешить автоматизации команды',
       recipientReadinessUnavailable: "Не удалось проверить, кто может открыть этот секрет. Попробуйте ещё раз.",
-      shareDisclosureTitle: "Поделиться этим секретом?",
-      shareDisclosureTargetCount: ({ count }: { count: number }) =>
-        count % 10 === 1 && count % 100 !== 11
-          ? `${count} получатель`
-          : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14)
-            ? `${count} получателя`
-            : `${count} получателей`,
-      shareDisclosureConfirm: ({ target }: { target: string }) => `Поделиться: ${target}`,
       convertToPlainTitle: 'Передать этот секрет под управление Home?',
       convertToPlainBody: 'Его значение перестанет быть защищено сквозным шифрованием. Этот Home хранит его и может прочитать, а все, кому вы его открыли, сохранят доступ.',
       convertToPlainConfirm: 'Передать Home',

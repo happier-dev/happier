@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { projectSourceOnboardingTaskReferenceV1 } from '@happier-dev/protocol/projects/sources/projectSourceOnboardingTaskV1';
 
@@ -14,9 +13,7 @@ import { TeamInvitationOffer, teamInvitationOfferTitle, TeamInvitationUseAnother
 import { ConnectFamilyFrame } from '@/components/connectFamily/ConnectFamilyFrame';
 import { TeamSetupHeader, TeamSetupPageView } from '@/components/teams/setup/TeamSetupScreen';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageFrame } from '@/components/ui/layout/PageFrame';
-import { savedSecretShareDisclosureMessage } from '@/components/sharing/secrets/savedSecretShareDisclosure';
 import { TeamJoinedContent } from '@/components/teams/join/TeamJoinedContent';
 import { buildTeamJoinedSummaryRows, TeamJoinedSummaryView } from '@/components/teams/join/TeamJoinedSummary';
 import { createMachineAdministrationTargetSelectionFixture } from '@/dev/testkit/fixtures/machineAdministrationTargetSelectionFixtures';
@@ -27,15 +24,13 @@ import {
   teamProjectSourceFixture,
   teamSummaryFixture,
 } from '@/dev/testkit/fixtures/teamFixtures';
-import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
  * Dev-only specimen of plan D's Team setup states, drawn by the real owners over fixtures (nothing is read
  * or written). `?frame=joined` (default): the Joined page with what the Team shares. `?frame=tile`: Home's
- * Get set up with a "Set up for {team}" block. `?frame=disclosure`: the confirmation before sharing a
- * vault reference with a Team. `?frame=invitation`: the open invitation a signed-in invitee sees.
+ * Get set up with a "Set up for {team}" block. `?frame=invitation`: the open invitation a signed-in invitee sees.
  * `?frame=joinedUnavailable`: the same Joined page when the Home could not answer what the Team shares.
  * `?frame=setup`: "Set up for {team}" with a preset review, three repositories and two shared keys.
  * `?frame=setupDone`: the same page once set up, offering the Team's first task.
@@ -58,14 +53,6 @@ const SUMMARY_ROWS = buildTeamJoinedSummaryRows({
     { kind: 'credentials', status: 'available', count: 3 },
   ],
 });
-
-const VAULT_REFERENCE = {
-  kind: 'external',
-  contribution: { pluginId: 'onepassword', contributionId: 'onepassword' },
-  account: 'acme.1password.com',
-  reference: 'op://Dev/Mapbox/token',
-  metadata: { vault: { id: 'dev', name: 'Dev' }, item: { id: 'mapbox', title: 'Mapbox' }, field: { id: 'token', title: 'token' } },
-} as unknown as SavedSecretExternalSourceV1;
 
 /** A summary read the Home could not answer; asking again could help. */
 const SUMMARY_FAILURE = { kind: 'unknown', retryable: true, code: null, httpStatus: 503 } as const;
@@ -243,29 +230,10 @@ function TileFrame() {
   return <PageFrame><HubSetupGridView items={items} phone={phone} /></PageFrame>;
 }
 
-function DisclosureFrame() {
-  const open = React.useCallback(() => {
-    void Modal.confirm(
-      t('secrets.catalog.shareDisclosureTitle'),
-      savedSecretShareDisclosureMessage(VAULT_REFERENCE, '1Password'),
-      {
-        cancelText: t('common.cancel'),
-        confirmText: t('secrets.catalog.shareDisclosureConfirm', {
-          target: t('secrets.catalog.shareDisclosureTargetCount', { count: 1 }),
-        }),
-      },
-    );
-  }, []);
-  // The specimen exists to show this dialog, so it opens as the frame mounts.
-  React.useEffect(() => { open(); }, [open]);
-  return <PageFrame><RoundButton title={t('secrets.catalog.shareDisclosureTitle')} onPress={open} /></PageFrame>;
-}
-
 export function TeamSetupSpecimen(props: Readonly<{ frame?: string }>) {
   switch (props.frame) {
     case 'joinedUnavailable': return <JoinedFrame unavailable />;
     case 'tile': return <TileFrame />;
-    case 'disclosure': return <DisclosureFrame />;
     case 'invitation': return <InvitationFrame />;
     case 'setup': return <SetupFrame />;
     case 'setupDone': return <SetupFrame done />;

@@ -192,7 +192,7 @@ function materialReads() {
   return home!.request.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/saved-secrets/resources/materials').length;
 }
 
-it.each([true, false])('opens disclosure without reading material, then confirms Reveal through the real Action (phone=%s)', async phone => {
+it.each([true, false])('opens disclosure without reading material, then reveals at the press through the real Action (phone=%s)', async phone => {
   const { screen } = await mount(phone);
   expect(materialReads()).toBe(0);
   // One ⋯ per row holds every operation; the list itself adds Select to it.
@@ -201,11 +201,6 @@ it.each([true, false])('opens disclosure without reading material, then confirms
   await act(async () => operations.onSecondaryAction('reveal'));
   await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}.value-reveal`)).not.toBeNull());
   expect(materialReads()).toBe(0);
-  const { Modal } = await import('@/modal');
-  vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
-  await screen.pressByTestIdAsync(`${prefix}.value-reveal`);
-  expect(materialReads()).toBe(0);
-  vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
   await screen.pressByTestIdAsync(`${prefix}.value-reveal`);
   await vi.waitFor(() => expect(screen.findHostByTestId(`${prefix}.value-copy`)).not.toBeNull());
   expect(materialReads()).toBe(1);

@@ -20848,10 +20848,6 @@ settingsSession: {
       recipientFinishSharing: "Completa la condivisione",
       allowTeamAutomations: 'Consenti le automazioni del team',
       recipientReadinessUnavailable: "Impossibile verificare chi può aprire questo segreto. Riprova.",
-      shareDisclosureTitle: "Condividere questo segreto?",
-      shareDisclosureTargetCount: ({ count }: { count: number }) =>
-        count === 1 ? "1 destinatario" : `${count} destinatari`,
-      shareDisclosureConfirm: ({ target }: { target: string }) => `Condividi con ${target}`,
       convertToPlainTitle: 'Far gestire questo segreto dal Home?',
       convertToPlainBody: 'Il suo valore non sarà più cifrato end-to-end. Questo Home lo memorizza e può leggerlo, e tutte le persone con cui lo condividi mantengono l’accesso.',
       convertToPlainConfirm: 'Fallo gestire dal Home',

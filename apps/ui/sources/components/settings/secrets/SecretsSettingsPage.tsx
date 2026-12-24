@@ -899,7 +899,7 @@ const SharedSecretPage = React.memo(function SharedSecretPage(props: Readonly<{
             <SecretUsedBySection testID={`${testID}:used-by`} usedBy={usedBy} deletable={canDelete} onOpen={props.onOpenUsedBy} />
 
             {canShare ? (
-                // The full disclosure is confirmed when sharing starts; the page keeps one line, and only once it is shared.
+                // The access editor says what the chosen people get; the page keeps one line, and only once it is shared.
                 <ItemGroup title={t('secretsSettings.sharingTitle')} description={shared ? t('secretsSettings.sharingNote') : undefined}>
                     <Item
                         testID={`${testID}:access`}

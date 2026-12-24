@@ -178,7 +178,7 @@ describe('SavedSecretAccessEditor', () => {
         await screen.unmount();
     });
 
-    it.each(['external', 'value'] as const)('discloses vault metadata before granting Team access even with a %s catalog descriptor', async storageKind => {
+    it.each(['external', 'value'] as const)('names what a Team gets and grants it at the press with a %s catalog descriptor', async storageKind => {
         const source = { kind: 'external' as const,
             contribution: { pluginId: 'happier.secret-source.onepassword', localId: 'onepassword' },
             account: 'my-team.1password.com', reference: 'op://Deploy/Token/credential',
@@ -193,16 +193,19 @@ describe('SavedSecretAccessEditor', () => {
         const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
         const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry: linkedEntry }}
             scope={testScope} onClose={() => {}} onSaved={async () => {}} />);
+        const reach = screen.findByTestId('saved-secret-access-reach');
+        if (storageKind === 'external') {
+            expect(reach?.props.children).toContain('1Password');
+            expect(reach?.props.children).toContain(entry.name);
+        } else expect(reach?.props.children).toBe('secretsSettings.sharingDescription');
         await startAdding(screen);
         await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-team:team-new')).toBeTruthy());
         await screen.pressByTestIdAsync('saved-secret-access-candidate-team:team-new');
         await screen.pressByTestIdAsync('saved-secret-access-save');
         await vi.waitFor(() => expect(grantWrites()).toHaveLength(1));
-        const disclosure = confirmDisclosure.mock.calls[0]?.[1];
-        for (const detail of ['my-team.1password.com', source.reference, 'Deploy vault', 'Deploy token', 'Credential field']) {
-            expect(disclosure).toContain(detail);
-        }
-        expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toHaveLength(1);
+        expect(confirmDisclosure).not.toHaveBeenCalled();
+        // Sharing opens no content: the sentence comes from the catalog's own storage fact.
+        expect(home!.requests.filter(request => request.path === '/v1/account/saved-secrets/resources/materials')).toHaveLength(0);
         expect(SharedSavedSecretGrantsSetInputV1Schema.parse(grantWrites()[0]!.body).teamGrants).toEqual(['team-new']);
     });
     it('requires a changed audience and disables Save again when the selection is reverted', async () => {
@@ -223,21 +226,6 @@ describe('SavedSecretAccessEditor', () => {
         await screen.pressByTestIdAsync('saved-secret-access-remove:account:account-new');
         expect(save().props.disabled).toBe(true);
         expect(grantWrites()).toHaveLength(0);
-    });
-
-    it('writes nothing when the person declines the first disclosure', async () => {
-        confirmDisclosure.mockResolvedValueOnce(false);
-        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
-        const screen = await renderScreen(<SavedSecretAccessEditor target={{ kind: 'shared', entry }} scope={testScope}
-            onClose={vi.fn()} onSaved={vi.fn(async () => {})} />);
-        await startAdding(screen);
-        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-account:account-new')).toBeTruthy());
-        await screen.pressByTestIdAsync('saved-secret-access-candidate-account:account-new');
-        await screen.pressByTestIdAsync('saved-secret-access-save');
-
-        expect(confirmDisclosure).toHaveBeenCalledOnce();
-        expect(grantWrites()).toHaveLength(0);
-        expect(screen.findByTestId('saved-secret-access-save')).toBeTruthy();
     });
 
     it('saves Account, Team and Group choices through the canonical revision-fenced grant operation', async () => {
@@ -363,29 +351,6 @@ describe('SavedSecretAccessEditor', () => {
             expectedRevision: 4,
             accountGrants: ['account-new'],
         });
-    });
-
-    it('does not create the first external grant when direct-disclosure confirmation is cancelled', async () => {
-        confirmDisclosure.mockResolvedValueOnce(false);
-        const { SavedSecretAccessEditor } = await import('./SavedSecretAccessEditor');
-        const screen = await renderScreen(
-            <SavedSecretAccessEditor
-                target={{ kind: 'shared', entry }}
-                scope={testScope}
-                onClose={vi.fn()}
-                onSaved={vi.fn(async () => {})}
-            />,
-        );
-
-        await startAdding(screen);
-        await vi.waitFor(() => expect(screen.findByTestId('saved-secret-access-candidate-account:account-new')).toBeTruthy());
-        await screen.pressByTestIdAsync('saved-secret-access-candidate-account:account-new');
-        await screen.pressByTestIdAsync('saved-secret-access-save');
-
-        expect(confirmDisclosure).toHaveBeenCalledOnce();
-        expect(confirmDisclosure).toHaveBeenCalledWith(expect.any(String), 'secretsSettings.sharingDescription', expect.any(Object));
-        expect(grantWrites()).toHaveLength(0);
-        expect(screen.findByTestId('saved-secret-access-save')).toBeTruthy();
     });
 
     it('lists who has access at the one locked level and removes a grant only when the person saves', async () => {

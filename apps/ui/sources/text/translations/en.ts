@@ -22950,11 +22950,6 @@ const enSecrets = {
     allowTeamAutomations: 'Allow Team automations',
     recipientReadinessUnavailable:
       "Couldn't check who can open this secret. Try again.",
-    shareDisclosureTitle: 'Share this secret?',
-    shareDisclosureTargetCount: ({ count }: { count: number }) =>
-      count === 1 ? '1 recipient' : `${count} recipients`,
-    shareDisclosureConfirm: ({ target }: { target: string }) =>
-      `Share with ${target}`,
     convertToPlainTitle: 'Make this secret Home-managed?',
     convertToPlainBody:
       'Its value stops being end-to-end encrypted. This Home stores it and can read it, and everyone you share it with keeps access.',
