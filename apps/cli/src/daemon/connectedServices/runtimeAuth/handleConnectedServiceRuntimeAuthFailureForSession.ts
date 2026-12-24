@@ -62,6 +62,8 @@ type RuntimeAuthCredentialRefresh = (input: Readonly<{
   serviceId: ConnectedAccountServiceKey;
   profileId: string;
   sessionId: string;
+  /** Lets the renewal owner tell a refused predecessor from a refused current credential. */
+  refusedCredential?: Readonly<{ credentialRevision?: string | null; accessTokenFingerprint?: string | null }>;
 }>) => Promise<ConnectedServiceRuntimeAuthCredentialRefreshResult>;
 type RuntimeAuthRecoveryInvocationSource = 'daemon_report' | 'scheduler_retry';
 type InactiveRuntimeAuthSession = Readonly<{
@@ -1151,6 +1153,10 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
       serviceId: selection.serviceId,
       profileId: activeProfileId,
       sessionId: input.sessionId,
+      refusedCredential: {
+        credentialRevision: classification.expectedCredentialRevision ?? null,
+        accessTokenFingerprint: classification.failingAccessTokenFingerprint ?? null,
+      },
     }) : null,
     onRefreshed: async (refresh, _scope, refreshedProfileId) => {
       await continueAfterRuntimeAuthTargetAdoption({

@@ -1338,6 +1338,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             serviceId: 'happier.agent.claude/claude-subscription',
             profileId: 'primary',
             sessionId: 'sess_claude_group',
+            refusedCredential: { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', accessTokenFingerprint: null },
         });
         expect(switchAfterClassifiedFailure).not.toHaveBeenCalled();
         expect(continueAfterRuntimeAuthSwitch).toHaveBeenCalledWith(expect.objectContaining({
