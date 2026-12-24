@@ -6,7 +6,8 @@ import { once } from 'node:events';
 import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { Server, type Socket } from 'socket.io';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
@@ -22,7 +23,8 @@ import { DiscussionAttachmentUploadRequestV1Schema, readDiscussionAttachmentAgen
     verifyDiscussionAttachmentAgentUploadV1 } from '@happier-dev/protocol/discussions/attachmentsUpload';
 import { buildDiscussionAttachmentBindingsV1, buildDiscussionMutationRequestBodyV1, DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMessagesResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { accountSettingsParse, encodePasswordCredentialFieldV1 } from '@happier-dev/protocol';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { createResourceDataKey } from '../../../../../../cli/src/api/encryption/resourceDataKey';
 import { openResourceBinaryContent } from '../../../../../../cli/src/api/encryption/resourceBinaryContent';
 import { sealSessionStoredContent, openSessionStoredContent } from '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
@@ -34,7 +36,6 @@ import { createTestMetadata } from '../../../../../../cli/src/testkit/backends/s
 import type { AgentInvocationTurnAdmissionWitness } from '../../../../../../cli/src/plugins/runtime/invocation/services/types';
 import { createMachineDataEncryptionKeyV1, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { deriveDiscussionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -101,7 +102,7 @@ import { ConnectedServiceRuntimeRegistry } from '../../../../../../cli/src/daemo
 import { createRequesterSessionControlRuntimeFixture } from '../../../../../../cli/src/daemon/testkit/requesterSessionControlRuntimeFixture';
 import { createCurrentMachineExecutionOriginContextResolver } from '../../../../../../cli/src/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore } from '../../../../../../cli/src/features/serverFeaturesSnapshotStore';
-import { prepareE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 
 const document = (text: string) => ({ t: 'plain' as const, v: { v: 1 as const, parts: [{ t: 'text' as const, text }] } });
 
@@ -124,9 +125,13 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const attached = revocation === 'attachment-local' || revocation === 'attachment-signed' || attachmentPost;
         const stopDuringReplay = revocation === 'stop-during-publication' || revocation === 'stop-after-commit-lost-ack'
             || revocation === 'stop-during-preparation-read';
-        const contentKeys = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: { encryptionMode: accountMode,
-            ...(e2eeMcp ? createSignedAccountContentBinding(contentKeys.publicKey) : {}) } });
+        const enrolled = e2eeMcp ? await createEnrolledE2eeFixtureAccount() : undefined;
+        const contentKeys = enrolled?.content ?? tweetnacl.box.keyPair();
+        const account = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } })
+            : await db.account.create({ data: { encryptionMode: 'plain' } });
+        const accountScopedWriteV2At = (await db.account.findUniqueOrThrow({ where: { id: account.id },
+            select: { accountScopedWriteV2At: true } })).accountScopedWriteV2At?.getTime() ?? null;
+        const ownerBinding = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
         await db.accountIdentity.create({ data: { accountId: account.id, provider: 'email', providerUserId: `${account.id}@review.test`, profile: {} } });
         await db.accountPasswordCredential.create({ data: { accountId: account.id, credential: { v: 1, kind: 'plain_password_hash', hash: {
             v: 1, algorithm: 'scrypt', parameters: { n: 16_384, r: 8, p: 5, keyLength: 32 },
@@ -144,13 +149,15 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         const personToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const credentials: StoredCredentials = { token: e2eeMcp
             ? await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' }) : personToken,
-            encryption: e2eeMcp ? { type: 'dataKey', publicKey: contentKeys.publicKey, machineKey: contentKeys.secretKey } : null };
-        const sessionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'session', credentials, mode: accountMode });
+            encryption: enrolled?.cliEncryption ?? null };
+        const sessionKey = await createResourceDataKey({ suite: 'self', purpose: 'session', credentials, mode: accountMode });
         const sessionCrypto = sessionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const } };
         const sessionDocument = (text: string) => sealSessionStoredContent({ ...sessionCrypto,
             payload: { v: 1, parts: [{ t: 'text', text }] } });
-        const discussionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: accountMode });
+        // A Discussion key is sealed like one for another person, also to its owner.
+        const discussionCustody = ownerBinding ? { accountRecipient: { kind: 'other' as const, recipient: ownerBinding } } : { suite: 'self' as const };
+        const discussionKey = await createResourceDataKey({ ...discussionCustody, purpose: 'discussion', credentials, mode: accountMode });
         const discussionCrypto = discussionKey.mode === 'plain' ? { mode: 'plain' as const, ctx: null }
             : { mode: 'e2ee' as const, ctx: { encryptionKey: discussionKey.dataKey, encryptionVariant: 'dataKey' as const } };
         const equality = (canonicalIntent: string) => discussionKey.mode === 'e2ee'
@@ -172,7 +179,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
         if (!identity) throw new Error('Owned test process identity unavailable');
         const metadata = { machineId: machine.id, path: database.baseDir, hostPid: pid, permissionMode: 'default',
             hostProcessStartTimeMs: identity.processStartTimeMs, startedBy: 'daemon', sessionDirectoryV1: { v: 1, kind: 'managed' } };
-        const metadataFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: null }), credentials, accountEncryptionMode: accountMode, metadata,
+        const metadataFields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At }), credentials, accountEncryptionMode: accountMode, metadata,
             agentState: null, ...(sessionKey.mode === 'plain' ? { storedContentMode: 'plain' as const }
                 : { storedContentMode: 'e2ee' as const, encryptionKey: sessionKey.dataKey, encryptionVariant: 'dataKey' as const }) });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: accountMode, metadataLayoutVersion: 1,
@@ -187,7 +194,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             kind: 'create', creationLocalId: randomUUID(), titleContent: sealSessionStoredContent({ ...discussionCrypto, payload: title }),
             creationEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage })),
             ...(discussionKey.mode === 'e2ee' ? { dataEncryptionKey: discussionKey.dataEncryptionKey,
-                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKeys.publicKey) } : {}),
+                expectedOwnerContentPublicKeyFingerprint: ownerBinding!.bindingFingerprint } : {}),
             firstMessage: { ...firstMessage, authoredContent: firstMessage.content,
                 content: sealSessionStoredContent({ ...discussionCrypto, payload: firstMessage.content }),
                 requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) } }) });
@@ -288,7 +295,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
             reply.raw.destroy();
         });
         closeHttp = () => app.close();
-        app.setValidatorCompiler(validatorCompiler); app.setSerializerCompiler(serializerCompiler); enableAuthentication(app);
+        enableSchemaValidation(app); enableAuthentication(app);
         // Replace socket-room discovery only. Its answer follows the real
         // tracked-runner owner that canonical Stop retires below.
         app.decorate('resolveCurrentSessionMachine', async () => sessions.has(trackingKey) ? machine.id : null);
@@ -575,12 +582,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     // or accept an unrelated retained input under the same signer.
                     // 0a84ccdfc6b preserves definitive Home refusal codes as
                     // typed rejections instead of collapsing them to false.
-                    if (stopDuringReplay || attachmentPost) {
-                        expect(await verifyExternalActionExecutionAuthorizationCurrent(verification)).toBe(true);
-                    } else {
-                        await expect(verifyExternalActionExecutionAuthorizationCurrent(verification))
-                            .rejects.toMatchObject({ ok: false, errorCode: 'invalid_token' });
-                    }
+                    // Stopping the Session keeps what it already asked for (1769627ad4e).
+                    expect(await verifyExternalActionExecutionAuthorizationCurrent(verification)).toBe(true);
                     await expect(verifyExternalActionExecutionAuthorizationCurrent({ ...verification,
                         retainedDiscussionSource: { ...originalSource, sourceInputId: 'not-the-original' } }))
                         .rejects.toMatchObject({ ok: false, errorCode: 'invalid_token' });
@@ -645,14 +648,18 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                     const actionId = 'approval.request.decide';
                     const input = { artifactId, decision: 'approve', serverIdentityId: homeId };
                     const requestId = randomUUID();
+                    let reviewerRefusal: string | undefined;
                     const authorization = await prepareExternalActionRequesterAccountAuthorization({ actionId, input, requestId,
                         target: { kind: 'machine', machineId: machine.id }, machineId: machine.id, accountId: account.id,
                         accountEncryptionMode: accountMode,
                         tokenEpochHint: account.tokenEpoch + (revocation === 'account-credential' ? 1 : 0), token: reviewerToken,
-                        ...(credentials.encryption?.type === 'dataKey' ? { material: { type: 'dataKey', machineKey: credentials.encryption.machineKey } } : {}),
+                        ...(enrolled ? { actionCrypto: { material: { type: 'dataKey', machineKey: enrolled.cliEncryption.machineKey,
+                            contentRoot: enrolled.cliEncryption.contentRoot },
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }) } } : {}),
                         serverId, serverIdentityId: homeId, serverHttpBaseUrl, installationId: installation.installationId,
-                        privateKey: installation.privateKey, isCurrent: async () => true });
-                    if (!authorization) throw new Error('Reviewer root unavailable');
+                        privateKey: installation.privateKey, isCurrent: async () => true,
+                        onRefused: code => { reviewerRefusal = code; } });
+                    if (!authorization) throw new Error(`Reviewer root unavailable: ${reviewerRefusal}`);
                     const reviewer = await ingress.prepareRequesterAccountContext?.({ authorization });
                     if (revocation === 'account-credential' || revocation === 'home-unavailable' || revocation === 'wrong-machine') {
                         // The real startup owner refuses custody before replay
@@ -701,9 +708,8 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                 const rows = await db.discussionMessage.findMany({ where: { discussionId, seq: { gt: addressing.throughSeq } } });
                 if (sourceMismatch) {
                     expect(result, JSON.stringify({ result, httpOutcomes })).toMatchObject({ ok: true,
-                        result: { status: 'outcome_unknown', execution: { ok: false, errorCode: 'outcome_unknown' } } });
-                    // 538e192a802 preserves unknown producer effect evidence.
-                    expect(result).not.toHaveProperty('result.execution.effectAttempted');
+                        // The changed file is found before anything is sent, so the approval names that cause.
+                        result: { status: 'failed', execution: { ok: false, errorCode: 'discussion_attachment_source_invalid' } } });
                     expect(rows).toHaveLength(0);
                     expect(httpOutcomes).not.toContain('POST /v1/discussions/upload 200');
                     expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
@@ -788,14 +794,14 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                         // credentials still cannot attest an installed publisher.
                         const tokenId = randomUUID();
                         const scopedCredential = await auth.createApiToken({ accountId: account.id, tokenId,
-                            label: await prepareE2eeAccountApiTokenLabel(account.id, tokenId, 'Discussion publisher negative') });
+                            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Discussion publisher negative') });
                         expect((await probe(sign(fresh()), scopedCredential.token)).statusCode).toBe(403);
                         const differentAccount = await db.account.create({ data: { encryptionMode: 'plain' } });
                         const differentTerminal = await auth.createToken(differentAccount.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
                         expect((await probe(admitted, differentTerminal)).statusCode).toBe(403);
                         expect((await probe(sign(fresh(), differentAccount.id))).statusCode).toBe(403);
                         const wrongKey = sign(fresh());
-                        const otherDiscussionKey = await createResourceDataKey({ suite: 'legacy', purpose: 'discussion', credentials, mode: accountMode });
+                        const otherDiscussionKey = await createResourceDataKey({ ...discussionCustody, purpose: 'discussion', credentials, mode: accountMode });
                         if (otherDiscussionKey.mode !== 'e2ee') throw new Error('Expected encrypted second Discussion');
                         const otherCrypto = { mode: 'e2ee' as const, ctx: { encryptionKey: otherDiscussionKey.dataKey, encryptionVariant: 'dataKey' as const } };
                         const otherDiscussion = await createDiscussion({ actorAccountId: account.id, authentication,
@@ -804,7 +810,7 @@ describe.skipIf(process.platform !== 'linux')('signed private Discussion draft a
                                 creationEqualityEvidenceV1: { kind: 'e2eeTag', tag: deriveDiscussionMutationEqualityTagV1({
                                     dataKey: otherDiscussionKey.dataKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1({ kind: 'create', title, firstMessage }) }) },
                                 dataEncryptionKey: otherDiscussionKey.dataEncryptionKey,
-                                expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentKeys.publicKey),
+                                expectedOwnerContentPublicKeyFingerprint: ownerBinding!.bindingFingerprint,
                                 firstMessage: { ...firstMessage, authoredContent: firstMessage.content,
                                     content: sealSessionStoredContent({ ...otherCrypto, payload: firstMessage.content }),
                                     requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: deriveDiscussionMutationEqualityTagV1({ dataKey: otherDiscussionKey.dataKey,

@@ -2145,6 +2145,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const settled = SessionMessageReplyMutationResultV1Schema.safeParse(response);
     if (!settled.success) return invalidActionOutputFailure(settled.error);
     if (!settled.data.ok) {
+      // The answer arrived after all, so its question already carries it; the approval keeps its unknown outcome.
+      if (request.status === 'outcome_unknown' && settled.data.error !== 'unavailable') return null;
       const errorCode = settled.data.error === 'unavailable' ? 'approval_context_unavailable' : 'approval_stale';
       return { ok: false, errorCode, error: errorCode };
     }
