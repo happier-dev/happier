@@ -83,7 +83,9 @@ An agent can tighten this restriction, including on its own session, but only
 a present user can relax it. This restriction also covers Happier Actions
 that write the workspace; it does not change the session's permission mode or
 grant authority over another session. A start whose Agent cannot enforce it
-is refused with `role_policy_unenforceable`.
+is refused with `role_policy_unenforceable`. A review tool you pick yourself, such
+as [DeepSec](/agents/deepsec), starts all the same on Happier's built-in roles, and
+the review form says that it may change files.
 
 Some Agents apply Hands-off only at startup. If the session reports
 `role_policy_restart_required`, restart it before choosing the role again;

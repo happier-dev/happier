@@ -1,5 +1,6 @@
 import type { RoleArtifactV1 } from './roleArtifactV1.js';
 import { roleInstructionsFromTextV1 } from './roleInstructionsV1.js';
+import { supportsAgentWorkspaceWriteDenial } from '../../plugins/contributions/agentSessionCapabilities.js';
 
 export const BUILT_IN_ROLE_IDS_V1 = ['orchestrator', 'planner', 'builder', 'reviewer', 'judge', 'second_opinion', 'scout', 'approval_reviewer', 'assistant'] as const;
 export type BuiltInRoleIdV1 = (typeof BUILT_IN_ROLE_IDS_V1)[number];
@@ -60,3 +61,17 @@ For a convergence check, return continue | converged. Return converged only when
   assistant: role('Assistant', 'Work with documents and answer questions. Use the supplied sources and make the result easy to read.', { kind: 'session' }, 'allow'),
   approval_reviewer: role('Approval reviewer', 'Judge one permission request from its redacted projection. Answer allow_once only for low-risk actions within the task; otherwise answer escalate with one line of reasoning. Never widen scope. Never approve credentials, network exfiltration, pushes, or destructive commands.', { kind: 'background_run', intent: 'task' }, 'deny'),
 });
+
+/**
+ * What happens to the files when a person picks this review tool for a Review. A tool that can be kept from changing
+ * them follows its Role (`as_role`). Any other starts all the same (`may_change_files`): Happier ships its background
+ * Roles Hands-off, so that alone is nobody's wish. Hands-off on a Role somebody made or switched is one (`refused`).
+ */
+export function decidePickedReviewToolWritesV1(
+  role: Readonly<{ roleId: string; workspaceWrites?: 'allow' | 'deny' }> | undefined,
+  capabilities: Parameters<typeof supportsAgentWorkspaceWriteDenial>[0],
+): 'as_role' | 'may_change_files' | 'refused' {
+  if (supportsAgentWorkspaceWriteDenial(capabilities)) return 'as_role';
+  const shipped = role && Object.hasOwn(BUILT_IN_ROLES_V1, role.roleId) ? BUILT_IN_ROLES_V1[role.roleId as BuiltInRoleIdV1] : undefined;
+  return role?.workspaceWrites === 'deny' && shipped?.workspaceWrites !== 'deny' ? 'refused' : 'may_change_files';
+}

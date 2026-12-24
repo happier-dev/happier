@@ -85,6 +85,8 @@ export type ExecutionRunManagerStartParams = Readonly<{
   workflowRunId?: string;
   /** That Workflow's accepted origin Session for a detached Run; host-private, never authored input. */
   workflowOriginSessionId?: string;
+  /** A step of the owner's own Workflow starts this Run, so they picked its Agent there; host-only, never authored input. */
+  ownWorkflowStep?: true;
   /** Account of the person who started the Run through its own Session. */
   personStarterAccountId?: string;
   /** Account this Run was admitted for, decided once at admission. Null when the admission named none. */

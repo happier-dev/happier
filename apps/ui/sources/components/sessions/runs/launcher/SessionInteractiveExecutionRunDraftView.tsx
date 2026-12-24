@@ -75,9 +75,9 @@ import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/ex
 import { t } from '@/text';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, canReviewLauncherChoiceTakeRole, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
-import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields, ExecutionRunRoleField } from './ExecutionRunLauncherOptions';
+import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
 import {
     resolveExecutionRunLaunchTitle,
     resolveExecutionRunLauncherActionId,
@@ -146,7 +146,7 @@ import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/r
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherHandsOffRefusal, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherFileChangers, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -528,8 +528,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         ? readReviewLauncherCostConsents(actionInput, options.backendChoices, reviewEngineInventory) : [],
     [actionInput, intent, options.backendChoices, reviewEngineInventory]);
     const { items: roles, status: rolesStatus } = useRoleRailCatalog();
-    const reviewHandsOffRefusal = React.useMemo(() => intent === 'review'
-        ? readReviewLauncherHandsOffRefusal(actionInput, options.backendChoices, roles) : null, [actionInput, intent, options.backendChoices, roles]);
+    const reviewFileChangers = React.useMemo(() => intent === 'review'
+        ? readReviewLauncherFileChangers(actionInput, options.backendChoices, roles) : null, [actionInput, intent, options.backendChoices, roles]);
     const reviewSessionRoute = React.useMemo(() => backendTarget ? {
         agentTargetKey: buildBackendTargetKeyV2(backendTarget),
         selection: inheritedConnectedAccountModel ?? inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
@@ -543,7 +543,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         (startsRun && reviewInventory.status !== 'ready')
         || reviewProfileRefusal?.noneCanRun === true
         || reviewCostConsents.some(cost => !cost.accepted)
-        || reviewHandsOffRefusal !== null
         || (props.comparisonReview != null && !comparisonReview.plan.canStart)
     );
     /**
@@ -1199,9 +1198,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     // starts nothing, so nobody has to accept charges for it.
     const reviewStartNeeds = blockedReason ? null
         : options.targetRequirement ? t('agentStart.chips.reviewerNeeded')
-        : reviewHandsOffRefusal ? t('agentStart.changesFiles', reviewHandsOffRefusal)
         : selectingReviewInput ? null : reviewCostConsents.find(cost => !cost.accepted)?.consent.title ?? null;
-    const startFoot = intent === 'review' ? reviewStartNeeds : [
+    const startFoot = intent === 'review' ? reviewStartNeeds
+        ?? (reviewFileChangers && !blockedReason ? t('agentStart.changesFiles', { agent: reviewFileChangers }) : null) : [
         routeInFoot ? routeChoice?.label : null,
         conversationPermissionLabel ? `${t('agentInput.permissionMode.title')} · ${conversationPermissionLabel}` : null,
         t('agentStart.startsWhenYouSend', { count: 1 }),
@@ -1340,9 +1339,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 && (!custody || pluginSourceCustodyV1Equal(candidate.sourceCustody, custody)));
             // A tool with more than one kind of review (DeepSec's repository security audit) asks which on its own row.
             const engineProfiles = options.profileChoices.filter(candidate => candidate.compatibleAgentIds.includes(choice.backendId));
-            // A tool that can change files needs a Role that lets it, so its own card asks for one of those.
-            const ownRole = offeredRoles.find(role => role.roleId === resolveExecutionRunImplicitRoleIdV1('review'));
-            const needsRole = ownRole !== undefined && !canReviewLauncherChoiceTakeRole(choice, ownRole);
             const member = presentReviewLauncherReviewer(reviewer, index, reviewers, choice, reviewInheritedModel);
             // Only a numbered panel member needs its name over the detail; a lone reviewer's row already says it.
             const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="strong"
@@ -1364,9 +1360,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     onSelect={picked => setEngineInput(({ profileId: _profileId, profileSourceCustody: _custody, ...previous }) =>
                         picked.id === choice.reviewInventoryItem?.profileId ? previous
                             : { ...previous, profileId: picked.id, profileSourceCustody: picked.sourceCustody })} /></View> : null}
-                {needsRole ? <ExecutionRunRoleField roles={offeredRoles.filter(role => canReviewLauncherChoiceTakeRole(choice, role))}
-                    value={reviewer.roleId} editable={editable} onManageRoles={openRoleSettings}
-                    onChange={roleId => setEngineInput(previous => ({ ...previous, roleId }))} /> : null}
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
                     predicateContext={{ reviewRunnerSelected: Boolean(reviewer.runnerAgentTarget
@@ -1383,7 +1376,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             details.set(reviewReviewerIdForSelectionV1(index), renderDetail);
         }
         return details;
-    }, [offeredRoles, openRoleSettings, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
+    }, [offeredRoles, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, editable]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):

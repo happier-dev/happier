@@ -1,5 +1,6 @@
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_IDS, REVIEW_COMMENT_SET_DISPOSITION_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isSharedRequesterActionV1 } from './actionRequestAttributionV1.js';
+import { isOwnWorkflowStepV1 } from './invocationAuthority.js';
 import { matchesAdmittedReviewVerificationSuggestion } from '../reviews/reviewRoundBindingV1.js';
 import { SessionInputCausalPermissionAuthorityV1Schema } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
@@ -325,10 +326,8 @@ function requiresDefaultApprovalFloor(
   // its trigger page has the person's own choice.
   // What a step's plugin Action does with it is part of that step.
   const initiating = readInitiatingActionCallerV1(ctx?.actionCaller);
-  const workflowRun = initiating?.kind === 'workflowRun' ? initiating : undefined;
-  const cause = workflowRun?.automation?.cause;
-  if (workflowRun?.stepSavedByOwner && (workflowRun.authenticatedStarterPolicySurface !== undefined
-    || cause !== undefined && cause.kind !== 'manual' && actionId !== 'deployments.deploy')) return false;
+  if (isOwnWorkflowStepV1(initiating) && (actionId !== 'deployments.deploy'
+    || initiating?.kind === 'workflowRun' && initiating.authenticatedStarterPolicySurface !== undefined)) return false;
   if (safety === 'danger') {
     if (surface.kind === 'ambiguous') return true;
     if (policy?.directSurfaces?.includes(surface.surface)) return false;

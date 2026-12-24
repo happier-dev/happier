@@ -446,12 +446,6 @@ async function mount(props: Partial<React.ComponentProps<typeof SessionInteracti
     await settle();
     return screen;
 }
-/** DeepSec can't be kept from changing files, so it needs a Reviewer whose Hands-off is off. */
-async function letReviewerChangeFiles() {
-    roleOverrides = { reviewer: { roleId: 'reviewer', workspaceWrites: 'allow' } };
-    await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
-    invalidateRoleCatalog();
-}
 async function type(text: string) { await act(async () => changeTextTestInstance(input(), text)); }
 async function send(text = 'Inspect this', waitForCompletion = true) {
     await type(text);
@@ -1153,7 +1147,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             await screen.pressByTestIdAsync(`contextual-start-change:${row.id}`);
         }
 
-        if (engineId === 'deepsec') await letReviewerChangeFiles();
         await mount(launch);
         await openReviewer();
         if (text) {
@@ -1676,14 +1669,13 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
-        await letReviewerChangeFiles();
         await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'deepsec', options: {} }] } });
         await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
         expect(composer().isSendDisabled).toBe(true);
         expect(startFoot()).toBe('Accept DeepSec charges');
         await screen.pressByTestIdAsync('review-start-cost-consent');
         await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        expect(startFoot()).toBeUndefined();
+        expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' }));
         expect(relayedReviewStarts).toEqual([]);
     });
 
@@ -1691,7 +1683,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         backends.deepsec = { available: true, intents: ['review'] };
         reviewCostEngineId = 'deepsec';
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec charges', description: 'Paid model access for this start' };
-        await letReviewerChangeFiles();
         const onLaunchSelection = vi.fn();
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             reviewSelectionProjection: 'composition', onLaunchSelection,
@@ -1700,7 +1691,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         // Ticked and unticked again is no answer either: the setting for automatic work decides when it runs.
         await screen.pressByTestIdAsync('review-start-cost-consent');
         await screen.pressByTestIdAsync('review-start-cost-consent');
-        expect(startFoot()).toBeUndefined();
+        expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' }));
         await send('Review the repository', false);
         await waitFor(() => expect(onLaunchSelection).toHaveBeenCalledTimes(1));
         expect(onLaunchSelection.mock.calls[0]![0].input.reviewers).toEqual([
@@ -1715,7 +1706,6 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         reviewCostConsent = { optionKey: 'confirmedCostWarning', title: 'Accept DeepSec estimate', description: 'Paid model access for this start' };
         const launch = { intent: 'review' as const, sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'deepsec', options: { mode: 'repository_security_audit' } }] } };
-        await letReviewerChangeFiles();
         await mount(launch);
         await waitFor(() => expect(screen.findHostByTestId('review-start-cost-consent')).not.toBeNull());
         const settings = getStorage().getState().settings;
@@ -3792,44 +3782,16 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await chooseRole('scout');
         expect(selectedAgentIds()[0]).toBe(codex.id);
     });
-    it('says before sending that a reviewer which can change files needs a role that allows it', async () => {
+    it('starts a review tool that may change files, and says so on one line by Start', async () => {
         backends.deepsec = { available: true, intents: ['review'] };
-        const start = { intent: 'review' as const, initialActionInput: { reviewers: [
-            { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } };
-        await mount(start);
-        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec', role: t('roles.builtInNames.reviewer') })));
-        await type('Review this');
-        expect(composer().isSendDisabled).toBe(true);
-        await screen.unmount();
-        await letReviewerChangeFiles();
-        await mount(start);
-        await type('Review this');
-        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
-        expect(startFoot()).toBeUndefined();
-    });
-
-    it('asks a review tool that can change files for a Role that lets it, on its own card alone', async () => {
-        backends.deepsec = { available: true, intents: ['review'] };
-        roleOverrides = { scout: { roleId: 'scout', workspaceWrites: 'allow' } };
-        await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
-        invalidateRoleCatalog();
-        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } });
-        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec', role: t('roles.builtInNames.reviewer') })));
-        const card = (agent: string) => `contextual-start-change:${agentRows().find(option => option.testID === `contextual-start-agent:${agent}`)!.id}`;
-        const roleMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.items.some((item: { title: string }) => item.title === t('roles.rail.manage')));
-        await screen.pressByTestIdAsync(card('claude'));
-        expect(roleMenu()).toBeUndefined();
-        await screen.pressByTestIdAsync(card('claude'));
-        await screen.pressByTestIdAsync(card('deepsec'));
-        await waitFor(() => expect(roleMenu()).toBeDefined());
-        // Only the Role that lets it change files, then the way to change what the others allow.
-        expect(roleMenu()!.props.items).toHaveLength(2);
-        await act(async () => roleMenu()!.props.onSelect(roleMenu()!.props.items[0].id));
-        await settle();
-        const { ReviewStartBody } = await import('./ReviewStartBody');
-        expect(screen.findByType(ReviewStartBody).props.input.reviewers).toEqual([{ kind: 'engine', engineId: 'claude' },
-            expect.objectContaining({ kind: 'engine', engineId: 'deepsec', roleId: 'scout' })]);
-        expect(startFoot()).toBeUndefined();
+        await mount({ intent: 'review', initialActionInput: { reviewers: [
+            { kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } });
+        await waitFor(() => expect(startFoot()).toBe(t('agentStart.changesFiles', { agent: 'deepsec' })));
+        // Its card asks for no Role.
+        await screen.pressByTestIdAsync(`contextual-start-change:${agentRows().find(option => option.testID === 'contextual-start-agent:deepsec')!.id}`);
+        expect(screen.findAllByType(DropdownMenu).some(menu => menu.props.items.some((item: { title: string }) => item.title === t('roles.rail.manage')))).toBe(false);
+        await send();
+        expect(relayedReviewStarts[0]!.reviewers).toEqual([{ kind: 'engine', engineId: 'claude' }, expect.objectContaining({ engineId: 'deepsec' })]);
     });
     it('offers the Reviewer role as one ready row of the list, on the Session\'s own Agent, and starts it', async () => {
         await mount({ intent: 'review' });

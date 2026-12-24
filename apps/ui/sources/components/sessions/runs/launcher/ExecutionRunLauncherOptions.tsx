@@ -6,7 +6,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import type { ResolveSessionActionFieldOptions } from '@/components/sessions/actions/sessionActionFieldOptions';
 import { PermissionModePicker } from '@/components/sessions/agentInput/components/PermissionModePicker';
-import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
@@ -42,22 +41,6 @@ export function ExecutionRunProfileOptionFields(props: Readonly<{
     [hints, props.options, props.predicateContext]);
     return fields.length === 0 ? null : <View style={stylesheet.root}><ActionInputFields fields={fields} input={props.options}
         editable={props.editable} resolveFieldOptions={resolveProfileFieldOptions} onPatch={props.onPatch} /></View>;
-}
-
-/** The Role one reviewer runs as, among those its tool can take; the way to change what a Role allows ends the list. */
-export function ExecutionRunRoleField(props: Readonly<{
-    roles: readonly RoleRailItem[];
-    value: string | undefined;
-    editable: boolean;
-    onChange: (roleId: string) => void;
-    onManageRoles: () => void;
-}>) {
-    const fields = React.useMemo(() => resolveEffectiveInputFields({ inputHints: { fields: [{ path: 'roleId', title: t('roles.rail.title'),
-        widget: 'select' as const, options: props.roles.map(role => ({ value: role.roleId, label: role.name })) }] } }, {}), [props.roles]);
-    return <View style={stylesheet.root}><ActionInputFields fields={fields} input={{ roleId: props.value }} editable={props.editable} frame="field"
-        resolveFieldOptions={resolveProfileFieldOptions} resolveFieldTestID={() => 'review-start-tool-role'}
-        resolveChoiceAction={() => ({ label: t('roles.rail.manage'), run: props.onManageRoles, presentation: 'dropdown', icon: 'settings' })}
-        onPatch={patch => { if (typeof patch.roleId === 'string') props.onChange(patch.roleId); }} /></View>;
 }
 
 const alwaysCustomFieldPaths = new Set([

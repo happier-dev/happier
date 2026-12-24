@@ -18,6 +18,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActio
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { resolveExecutionRunScope } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema, ExecutionRunActionRequestSchema, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
@@ -803,6 +804,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         projectSetupOperation: _callerProjectSetupOperation,
         runReportPolicy: _callerRunReportPolicy,
         personStarterAccountId: _callerPersonStarterAccountId,
+        ownWorkflowStep: _callerOwnWorkflowStep,
         admittedAccountId: _callerAdmittedAccountId,
         reviewVerification: _callerReviewVerification,
         startedCrewRow: _callerStartedCrewRow,
@@ -845,6 +847,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const started = await params.manager.start({
         ...runStartRequest,
         requestedBy,
+        ...(isOwnWorkflowStepV1(actionOptions?.actionCaller) ? { ownWorkflowStep: true as const } : {}),
         ...(starterAccountId ? { personStarterAccountId: starterAccountId } : {}),
         ...(actionOptions?.startedCrewRow ? { startedCrewRow: actionOptions.startedCrewRow } : {}),
         ...(installedReviewCustodyRefused ? { installedReviewCustody: 'refused' as const } : {}),

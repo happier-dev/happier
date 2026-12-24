@@ -4168,7 +4168,7 @@ const pl: typeof en = {
     },
     reportToSession: 'Zgłoś do tej sesji',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} recenzji zacznie się po wysłaniu` : 'Zacznie się po wysłaniu',
-    changesFiles: ({ agent, role }) => `${agent} może zmieniać pliki podczas recenzji, a rola ${role} na to nie pozwala. Wybierz rolę z wyłączoną opcją „Bez edycji”.`,
+    changesFiles: ({ agent }) => `${agent} może zmieniać pliki w tym folderze`,
     thisFolder: 'tym folderze',
     offline: ({ machine }) => `${machine} jest offline. Agent startuje tam; szkic zostaje tutaj, aż wróci.`,
     menu: {

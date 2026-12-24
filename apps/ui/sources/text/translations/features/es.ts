@@ -4050,7 +4050,7 @@ const es: typeof en = {
     },
     reportToSession: 'Informar a esta sesión',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisiones empiezan al enviar` : 'Empieza al enviar',
-    changesFiles: ({ agent, role }) => `${agent} puede cambiar archivos mientras revisa y el rol ${role} no lo permite. Elige un rol con «Sin editar» desactivado.`,
+    changesFiles: ({ agent }) => `${agent} puede cambiar archivos en esta carpeta`,
     thisFolder: 'esta carpeta',
     offline: ({ machine }) => `${machine} está sin conexión. El agente empieza allí; tu borrador se queda aquí hasta que vuelva.`,
     menu: {

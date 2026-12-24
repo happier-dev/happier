@@ -756,6 +756,30 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenCalledWith(expect.objectContaining({ launchOrigin: ownerDraft }), undefined);
   });
 
+  it.each([
+    { from: 'the owner in the App', context: { ...ownerCall, runtimeAccountId: 'owner' }, requestedBy: 'account_owner', ownWorkflowStep: undefined },
+    { from: 'an API token of the owner', context: { ...ownerCall, authority: 'account_automation', runtimeAccountId: 'owner' }, requestedBy: 'not_named', ownWorkflowStep: undefined },
+    { from: 'a trigger of the owner’s own Workflow', requestedBy: 'not_named', ownWorkflowStep: true, stepSavedByOwner: true },
+    { from: 'a trigger of a Workflow another person saved', requestedBy: 'not_named', ownWorkflowStep: undefined },
+  ] as const)('tells the Run whether its owner picked the tool, from $from', async ({ requestedBy, ownWorkflowStep, ...from }) => {
+    const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'sidechain_1' }));
+    const executor = createActionExecutor({ ...createExecutionRunRpcActionDeps({ manager: createUnusedExecutionRunBridge({ start }),
+      context: { sessionId: 'sess_1', cwd: '/workspace', serverId: 'home', runtimeAccountId: 'owner' },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true }),
+      sessionStatusGet: async () => ({ session: { machineId: CURRENT_SESSION_AGENT_START_CONTEXT.baseline.machineId } }) });
+    const result = await executor.execute('execution.run.start', { ...AGENT_EXECUTION_RUN_START_REQUEST, permissionMode: 'safe-yolo', ownWorkflowStep: true }, 'context' in from ? from.context : {
+      ...APPROVED_INTERNAL_RUNTIME_ACTION_CONTEXT, actionRequestId: 'workflow-request',
+      expectedSessionMachineId: CURRENT_SESSION_AGENT_START_CONTEXT.baseline.machineId,
+      agentStartContext: { ...CURRENT_SESSION_AGENT_START_CONTEXT, caller: { kind: 'originless', runId: 'workflow_run_1', runDepth: 0, runOriginSessionId: 'sess_1' } },
+      actionCaller: { kind: 'workflowRun', runId: 'workflow_run_1', ...('stepSavedByOwner' in from ? { stepSavedByOwner: true } : {}),
+        authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
+        automation: { automationId: 'automation', cause: { kind: 'trigger', triggerId: 'hourly', triggerKind: 'schedule', occurredAt: 1, evidence: {} } as never } } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(start.mock.calls[0]?.[0]).toMatchObject({ requestedBy });
+    expect(start.mock.calls[0]?.[0].ownWorkflowStep).toBe(ownWorkflowStep);
+  });
+
   it('starts an ordinary Run with only the Crew row prepared by admission', async () => {
     const start = vi.fn<ExecutionRunHostBridgeContract['start']>(async () => ({
       runId: 'run_started_1', callId: 'call_started_1', sidechainId: 'sidechain_started_1',

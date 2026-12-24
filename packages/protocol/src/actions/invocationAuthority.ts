@@ -30,6 +30,16 @@ export function readInitiatingActionCallerV1(caller: ActionExecutorContext['acti
   return caller;
 }
 
+/**
+ * A step in a Workflow version that the Run's owner or their Agent saved, in a Run a person started or a trigger they
+ * switched on: the owner's yes for what the step does. A Run an Agent started itself isn't one.
+ */
+export function isOwnWorkflowStepV1(caller: ActionExecutorContext['actionCaller'] | ApprovalExecutionOriginV1['caller']): boolean {
+  const run = readInitiatingActionCallerV1(caller);
+  return run?.kind === 'workflowRun' && 'stepSavedByOwner' in run && run.stepSavedByOwner === true
+    && (run.authenticatedStarterPolicySurface !== undefined || run.automation !== undefined && run.automation.cause.kind !== 'manual');
+}
+
 /** A trusted present-person host invocation, never external or Session-supplied authority. */
 export function isPresentUserHostInvocation(
   ctx: Pick<ActionExecutorContext, 'surface' | 'authority' | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization'>

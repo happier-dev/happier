@@ -4163,7 +4163,7 @@ const it: typeof en = {
     },
     reportToSession: 'Riferisci a questa sessione',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisioni partono all’invio` : 'Parte all’invio',
-    changesFiles: ({ agent, role }) => `${agent} può modificare i file durante la revisione e il ruolo ${role} non lo consente. Scegli un ruolo con «Senza modifiche» disattivato.`,
+    changesFiles: ({ agent }) => `${agent} può modificare file in questa cartella`,
     thisFolder: 'questa cartella',
     offline: ({ machine }) => `${machine} è offline. L’agente parte lì; la bozza resta qui finché non torna.`,
     menu: {

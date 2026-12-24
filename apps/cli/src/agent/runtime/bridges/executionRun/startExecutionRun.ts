@@ -29,6 +29,8 @@ import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '@happier-dev/protocol/prompts/r
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { decidePickedReviewToolWritesV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
 import { ReviewFollowUpIntentInputSchema } from '@/agent/reviews/followUp/reviewFollowUpIntentInput';
 import { bindRequesterReviewRunPorts, createReviewRunCustodyRefusal } from '@/agent/executionRuns/profiles/review/reviewComments';
@@ -301,6 +303,8 @@ type StartExecutionRunArgs = Readonly<{
   params: ExecutionRunManagerStartParams;
   /** Account of this Run host's captured Session or Machine settings reader. */
   runtimeAccountId?: string;
+  /** The Account's owner asked for this start themselves, so they picked its Agent; an Agent's or token's start never sets it. */
+  requestedByOwner?: boolean;
   /** Final prompt sizing uses this exact registered runtime's prepared context. */
   finalizeStartParamsForRuntime?: (
     params: ExecutionRunManagerStartParams,
@@ -604,12 +608,16 @@ async function startAdmittedExecutionRunInWorkspace(
           },
         };
       }
+      const reviewToolId = resolveExecutionRunRuntimeBackendId(args.params.backendTarget);
+      const mayChangeFiles = (args.requestedByOwner || args.params.ownWorkflowStep) && args.params.intent === 'review' && role?.workspaceWrites === 'deny'
+        && decidePickedReviewToolWritesV1(role, readAgentExecutionRunCapabilities((args.contributions?.agentDefinitionsById
+          ?? readAgentCatalogSnapshot({ agentId: reviewToolId }).agentDefinitionsById).get(reviewToolId)?.richDefinition?.definition)) === 'may_change_files';
       args = {
         ...args,
         params: {
           ...args.params,
           instructions: [plan.text, args.params.instructions ?? ''].filter(Boolean).join('\n\n'),
-          ...(role ? { workspaceWrites: args.params.workspaceWrites === 'deny' || role.workspaceWrites === 'deny' ? 'deny' : role.workspaceWrites } : {}),
+          ...(role ? { workspaceWrites: args.params.workspaceWrites === 'deny' || role.workspaceWrites === 'deny' && !mayChangeFiles ? 'deny' : 'allow' } : {}),
           ...(secondOpinionInput ? { intentInput: secondOpinionInput } : {}),
         },
       };

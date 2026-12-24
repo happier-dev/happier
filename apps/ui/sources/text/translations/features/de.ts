@@ -4167,7 +4167,7 @@ const de: typeof en = {
     },
     reportToSession: 'An diese Session berichten',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} Reviews starten beim Senden` : 'Startet beim Senden',
-    changesFiles: ({ agent, role }) => `${agent} kann beim Review Dateien ändern, und die Rolle ${role} erlaubt das nicht. Wähle eine Rolle, bei der „Nur delegieren“ aus ist.`,
+    changesFiles: ({ agent }) => `${agent} kann Dateien in diesem Ordner ändern`,
     thisFolder: 'diesem Ordner',
     offline: ({ machine }) => `${machine} ist offline. Der Agent startet dort; dein Entwurf bleibt hier, bis es wieder da ist.`,
     menu: {

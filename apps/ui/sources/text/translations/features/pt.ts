@@ -4149,7 +4149,7 @@ const pt: typeof en = {
     },
     reportToSession: 'Reportar a esta sessão',
     startsWhenYouSend: ({ count }) => count > 1 ? `${count} revisões começam ao enviar` : 'Começa ao enviar',
-    changesFiles: ({ agent, role }) => `${agent} pode alterar arquivos durante a revisão, e a função ${role} não permite isso. Escolha uma função com “Sem edição” desativado.`,
+    changesFiles: ({ agent }) => `${agent} pode alterar arquivos nesta pasta`,
     thisFolder: 'esta pasta',
     offline: ({ machine }) => `${machine} está offline. O agente começa lá; seu rascunho fica aqui até ela voltar.`,
     menu: {

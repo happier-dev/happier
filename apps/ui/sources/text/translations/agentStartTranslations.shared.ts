@@ -20,7 +20,7 @@ export const en = {
     },
     reportToSession: 'Report to this session',
     startsWhenYouSend: ({ count }: { count: number }) => count > 1 ? `${count} reviews start when you send` : 'Starts when you send',
-    changesFiles: ({ agent, role }: { agent: string; role: string }) => `${agent} can change files while it reviews, and the ${role} role doesn’t allow that. Choose a role with Hands-off turned off.`,
+    changesFiles: ({ agent }: { agent: string }) => `${agent} may change files in this folder`,
     thisFolder: 'this folder',
     offline: ({ machine }: { machine: string }) => `${machine} is offline. The agent starts there; your draft stays here until it’s back.`,
     menu: {

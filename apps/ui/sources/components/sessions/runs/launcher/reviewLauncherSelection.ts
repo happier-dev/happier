@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
 import { supportsAgentWorkspaceWriteDenial } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
-import { resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { decidePickedReviewToolWritesV1, resolveExecutionRunImplicitRoleIdV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
+import { joinList } from '@/utils/text/joinList';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import {
     ReviewEngineReviewerSelectionV1Schema,
@@ -163,22 +164,21 @@ export function isReviewLauncherRoleReviewer(reviewer: ReviewReviewerSelectionV1
 /** The id of a Role's row in Who; its options hang from the same id. */
 export const reviewLauncherRoleRowId = (roleId: string) => `review-role:${roleId}`;
 
-/**
- * The first reviewer the Machine will refuse because its role is hands-off and its Agent declares no way to keep
- * from changing files. The Machine still decides; this only says it before sending.
- */
-export function readReviewLauncherHandsOffRefusal(
+/** The picked reviewers that start although nothing keeps them from changing files, for the one line that says so. */
+export function readReviewLauncherFileChangers(
     input: Record<string, unknown>,
     choices: readonly ExecutionRunLauncherBackendChoice[],
     roles: readonly RoleRailItem[],
-): Readonly<{ agent: string; role: string }> | null {
-    for (const reviewer of readReviewLauncherSteps(input).flatMap(step => step.reviewers)) {
-        if (reviewer.kind !== 'engine') continue;
+): string | null {
+    const agents = new Set(readReviewLauncherSteps(input).flatMap(step => step.reviewers).flatMap(reviewer => {
+        if (reviewer.kind !== 'engine') return [];
         const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        const capabilities = choice?.agentCatalogEntry?.capabilities;
         const role = roles.find(item => item.roleId === (reviewer.roleId ?? resolveExecutionRunImplicitRoleIdV1('review')));
-        if (choice && role && !canReviewLauncherChoiceTakeRole(choice, role)) return { agent: choice.title, role: role.name };
-    }
-    return null;
+        return choice && capabilities && decidePickedReviewToolWritesV1(role && { roleId: role.roleId, workspaceWrites: role.handsOff ? 'deny' : 'allow' },
+            capabilities.sessions ?? capabilities.executionRuns) === 'may_change_files' ? [choice.title] : [];
+    }));
+    return agents.size > 0 ? joinList([...agents]) : null;
 }
 
 /** Existing launch controls receive only the roster of the step they edit. */
