@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Registres d’activitat llegits: {count}. Sentry conserva aquest historial a la incidència mateixa i no el pagina.",
   "plugins.sentry.ui.recordsNotShown": "No s’han pogut mostrar {count} registre(s).",
   "plugins.sentry.ui.retainedCount.description": "Sentry compta només els esdeveniments conservats durant la finestra d’aquest projecte, mai totes les ocurrències.",
+  "plugins.sentry.ui.tagValueCount": "Valors: {count}",
   "plugins.sentry.ui.tagValues.description": "Els valors de les etiquetes provenen dels esdeveniments conservats per Sentry. Obre una etiqueta per veure’n la distribució.",
   "plugins.sentry.ui.tagsUnclassified": "Aquests valors d’etiqueta no estan classificats",
   "plugins.sentry.ui.tagsUnclassified.description": "És el teu propi SDK de Sentry qui decideix quines etiquetes existeixen, així que una clau com ara user, url o server_name pot contenir dades personals. Aquí es mostra cada etiqueta que Sentry ha indexat per a aquest problema.",

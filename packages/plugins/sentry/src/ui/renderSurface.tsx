@@ -691,7 +691,7 @@ function TagsSection({
             {...(tagSubtitle(tag) === undefined ? {} : { subtitle: tagSubtitle(tag) ?? '' })}
             {...(tag.totalValues === undefined
               ? {}
-              : { detail: `${formatNumber(locale, tag.totalValues, 'compact')} value(s)` })}
+              : { detail: text('plugins.sentry.ui.tagValueCount', '{count} value(s)', { count: formatNumber(locale, tag.totalValues, 'compact') }) })}
             accessibilityRole="button"
             accessibilityExpanded={openKey === tag.key}
             selected={openKey === tag.key}

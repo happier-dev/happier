@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "已讀取 {count} 筆活動記錄。Sentry 將此歷程保存在問題本身，且不分頁。",
   "plugins.sentry.ui.recordsNotShown": "無法顯示 {count} 筆記錄。",
   "plugins.sentry.ui.retainedCount.description": "Sentry 僅統計在此專案時間視窗內保留的事件，而非所有發生記錄。",
+  "plugins.sentry.ui.tagValueCount": "值：{count}",
   "plugins.sentry.ui.tagValues.description": "標籤值來自 Sentry 保留的事件。開啟標籤即可檢視其分佈。",
   "plugins.sentry.ui.tagsUnclassified": "這些標籤值未經分類",
   "plugins.sentry.ui.tagsUnclassified.description": "存在哪些標籤由你自己的 Sentry SDK 決定，因此 user、url 或 server_name 之類的鍵可能包含個人資料。此處顯示 Sentry 為這個問題索引的每個標籤。",

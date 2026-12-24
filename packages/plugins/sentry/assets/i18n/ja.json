@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "{count} 件のアクティビティ記録を読み取りました。Sentry はこの履歴を問題自体に保持し、ページ分割しません。",
   "plugins.sentry.ui.recordsNotShown": "{count} 件の記録を表示できませんでした。",
   "plugins.sentry.ui.retainedCount.description": "Sentry が集計するのはこのプロジェクトの期間内に保持したイベントのみで、すべての発生件数ではありません。",
+  "plugins.sentry.ui.tagValueCount": "値: {count}",
   "plugins.sentry.ui.tagValues.description": "タグ値は Sentry が保持したイベントに基づきます。タグを開くと分布を確認できます。",
   "plugins.sentry.ui.tagsUnclassified": "これらのタグ値は分類されていません",
   "plugins.sentry.ui.tagsUnclassified.description": "どのタグが存在するかは自身の Sentry SDK が決めるため、user、url、server_name のようなキーは個人データを含む可能性があります。ここには Sentry がこの問題のために索引付けしたすべてのタグが表示されます。",

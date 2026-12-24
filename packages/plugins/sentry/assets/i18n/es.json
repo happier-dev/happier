@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Registros de actividad leídos: {count}. Sentry guarda este historial en la propia incidencia y no lo pagina.",
   "plugins.sentry.ui.recordsNotShown": "No se pudieron mostrar {count} registro(s).",
   "plugins.sentry.ui.retainedCount.description": "Sentry cuenta solo lo que conservó durante el intervalo de este proyecto, nunca todas las ocurrencias.",
+  "plugins.sentry.ui.tagValueCount": "Valores: {count}",
   "plugins.sentry.ui.tagValues.description": "Los valores de las etiquetas proceden de los eventos que conservó Sentry. Abre una etiqueta para ver su distribución.",
   "plugins.sentry.ui.tagsUnclassified": "Estos valores de etiqueta no están clasificados",
   "plugins.sentry.ui.tagsUnclassified.description": "Tu propio SDK de Sentry decide qué etiquetas existen, así que una clave como user, url o server_name puede contener datos personales. Aquí se muestra cada etiqueta que Sentry indexó para esta incidencia.",

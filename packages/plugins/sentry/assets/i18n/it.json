@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Record attività letti: {count}. Sentry conserva questa cronologia nel problema stesso e non la impagina.",
   "plugins.sentry.ui.recordsNotShown": "Impossibile mostrare {count} record.",
   "plugins.sentry.ui.retainedCount.description": "Sentry conta solo gli eventi conservati nella finestra di questo progetto, mai tutte le occorrenze.",
+  "plugins.sentry.ui.tagValueCount": "Valori: {count}",
   "plugins.sentry.ui.tagValues.description": "I valori dei tag provengono dagli eventi conservati da Sentry. Apri un tag per vederne la distribuzione.",
   "plugins.sentry.ui.tagsUnclassified": "Questi valori dei tag non sono classificati",
   "plugins.sentry.ui.tagsUnclassified.description": "È il tuo SDK Sentry a decidere quali tag esistono, quindi una chiave come user, url o server_name può contenere dati personali. Qui è mostrato ogni tag indicizzato da Sentry per questa questione.",

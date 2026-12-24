@@ -88,6 +88,7 @@ const STATUS_WORD_KEYS: ReadonlyMap<string, string> = new Map([
     ['warning', 'plugins.triage.status.level.warning'],
     ['info', 'plugins.triage.status.level.info'],
     ['debug', 'plugins.triage.status.level.debug'],
+    ['critical', 'plugins.triage.status.critical'],
     ['high', 'plugins.triage.status.priority.high'],
     ['medium', 'plugins.triage.status.priority.medium'],
     ['low', 'plugins.triage.status.priority.low'],

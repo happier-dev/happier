@@ -425,7 +425,8 @@ function OverviewPanel({
         const pendingFields = story ? [] : model.body.fields.filter((field) => field.kind === 'pending');
         const entries: readonly (MetadataEntry & { lead: boolean })[] = model.body.fields.flatMap((field) => {
             if (field.kind === 'pending' || field.kind === 'status' || SPREAD_FIELD_IDS.has(field.id)) return [];
-            const value = fieldValueText(field, locale, nowMs);
+            const stated = fieldValueText(field, locale, nowMs);
+            const value = stated !== null && field.id === 'posthog/severity' ? presentTriageStatusWordV1(stated, text) : stated;
             return value === null ? [] : [{ label: posthogFactLabel(field, text), value, lead: STORY_LEAD_FIELD_IDS.has(field.id) }];
         });
         const disclosures = model.body.fields.flatMap(
@@ -928,7 +929,7 @@ function StackTracePanel({
                 <Item
                     title={frame.label}
                     {...(frame.location === null ? {} : { subtitle: frame.location })}
-                    {...(frame.inApp ? { accessory: <Badge value="app" tone="secondary" /> } : {})}
+                    {...(frame.inApp ? { accessory: <Badge value={text('plugins.posthog.ui.appFrame', 'app')} tone="secondary" /> } : {})}
                 />
             )}
         />
@@ -1058,12 +1059,32 @@ function activityActorLabel(row: PosthogProjectedActivityRecord): string | null 
     return row.actor ?? null;
 }
 
+/** PostHog's words for what usually happens to an issue, in the reader's language; any other word is shown as it came. */
+function posthogActivityWord(word: string, text: PluginTranslate): string {
+    switch (word) {
+        case 'created': return text('plugins.posthog.ui.activity.event.created', word);
+        case 'updated': return text('plugins.posthog.ui.activity.event.updated', word);
+        case 'deleted': return text('plugins.posthog.ui.activity.event.deleted', word);
+        default: return word;
+    }
+}
+
+function posthogActivityField(field: string, text: PluginTranslate): string {
+    switch (field) {
+        case 'status': return text('plugins.posthog.ui.activity.field.status', field);
+        case 'assignee': return text('plugins.posthog.ui.activity.field.assignee', field);
+        case 'name': return text('plugins.posthog.ui.activity.field.name', field);
+        case 'description': return text('plugins.posthog.ui.activity.field.description', field);
+        case 'severity': return text('plugins.posthog.ui.activity.field.severity', field);
+        default: return field;
+    }
+}
+
 /**
- * One PostHog record as a timeline event. PostHog's own activity word is the sentence and
- * the fields it changed are its quiet detail; neither is translated, because both are
- * provider facts rather than this product's words about them.
+ * One PostHog record as a timeline event: PostHog's activity word is the sentence and
+ * the fields it changed are its quiet detail.
  */
-function posthogActivityEvent(row: PosthogProjectedActivityRecord): TriageActivityEventV1 {
+function posthogActivityEvent(row: PosthogProjectedActivityRecord, text: PluginTranslate): TriageActivityEventV1 {
     const actor = activityActorLabel(row);
     const kind = row.activity === 'created' || row.changedFields.includes('status')
         ? 'state'
@@ -1073,8 +1094,8 @@ function posthogActivityEvent(row: PosthogProjectedActivityRecord): TriageActivi
         atMs: row.atMs ?? null,
         kind,
         ...(actor === null ? {} : { actor }),
-        summary: row.activity,
-        ...(row.changedFields.length === 0 ? {} : { detail: row.changedFields.join(', ') }),
+        summary: posthogActivityWord(row.activity, text),
+        ...(row.changedFields.length === 0 ? {} : { detail: row.changedFields.map((field) => posthogActivityField(field, text)).join(', ') }),
     };
 }
 
@@ -1146,7 +1167,7 @@ function ActivityPanel({
         <TriageActivityTimeline
             accessibilityLabel="Recorded activity for this PostHog issue"
             accessibilityLabelKey="plugins.posthog.ui.activityLabel"
-            events={state.rows.map(posthogActivityEvent)}
+            events={state.rows.map((row) => posthogActivityEvent(row, text))}
             locale={locale}
             nowMs={nowMs}
             {...(state.failure === null

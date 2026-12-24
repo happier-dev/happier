@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "已读取 {count} 条活动记录。Sentry 将此历史记录保存在问题本身，且不分页。",
   "plugins.sentry.ui.recordsNotShown": "无法显示 {count} 条记录。",
   "plugins.sentry.ui.retainedCount.description": "Sentry 仅统计在此项目时间窗口内保留的事件，而非所有发生记录。",
+  "plugins.sentry.ui.tagValueCount": "值：{count}",
   "plugins.sentry.ui.tagValues.description": "标签值来自 Sentry 保留的事件。打开标签即可查看其分布。",
   "plugins.sentry.ui.tagsUnclassified": "这些标签值未经分类",
   "plugins.sentry.ui.tagsUnclassified.description": "存在哪些标签由你自己的 Sentry SDK 决定，因此 user、url 或 server_name 之类的键可能包含个人数据。此处显示 Sentry 为此问题索引的每个标签。",

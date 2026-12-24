@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Odczytane rekordy aktywności: {count}. Sentry zapisuje tę historię w samym zgłoszeniu i nie dzieli jej na strony.",
   "plugins.sentry.ui.recordsNotShown": "Nie udało się wyświetlić rekordów: {count}.",
   "plugins.sentry.ui.retainedCount.description": "Sentry zlicza tylko zdarzenia zachowane w oknie tego projektu, a nie wszystkie wystąpienia.",
+  "plugins.sentry.ui.tagValueCount": "Wartości: {count}",
   "plugins.sentry.ui.tagValues.description": "Wartości tagów pochodzą ze zdarzeń zachowanych przez Sentry. Otwórz tag, aby zobaczyć jego rozkład.",
   "plugins.sentry.ui.tagsUnclassified": "Te wartości tagów nie są sklasyfikowane",
   "plugins.sentry.ui.tagsUnclassified.description": "To Twój własny SDK Sentry decyduje, jakie tagi istnieją, więc klucz taki jak user, url czy server_name może zawierać dane osobowe. Pokazujemy tu każdy tag zaindeksowany przez Sentry dla tej kwestii.",

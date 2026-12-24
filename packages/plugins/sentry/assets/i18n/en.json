@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "{count} activity record(s) read. Sentry states this history on the issue itself and does not paginate it.",
   "plugins.sentry.ui.recordsNotShown": "{count} record(s) could not be shown.",
   "plugins.sentry.ui.retainedCount.description": "Sentry counts what it retained for this project’s window, never every occurrence.",
+  "plugins.sentry.ui.tagValueCount": "{count} value(s)",
   "plugins.sentry.ui.tagValues.description": "Tag values come from the events Sentry retained. Opening one reads its distribution.",
   "plugins.sentry.ui.tagsUnclassified": "These tag values are unclassified",
   "plugins.sentry.ui.tagsUnclassified.description": "Your own Sentry SDK chooses which tags exist, so a key such as user, url or server_name can carry personal data. Every tag Sentry indexed for this issue is shown here.",

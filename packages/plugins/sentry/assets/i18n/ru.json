@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Прочитано записей активности: {count}. Sentry хранит эту историю в самой ошибке и не разбивает её на страницы.",
   "plugins.sentry.ui.recordsNotShown": "Не удалось показать записей: {count}.",
   "plugins.sentry.ui.retainedCount.description": "Sentry считает только события, сохраненные за окно этого проекта, а не все события.",
+  "plugins.sentry.ui.tagValueCount": "Значений: {count}",
   "plugins.sentry.ui.tagValues.description": "Значения тегов взяты из сохраненных Sentry событий. Откройте тег, чтобы увидеть его распределение.",
   "plugins.sentry.ui.tagsUnclassified": "Эти значения тегов не классифицированы",
   "plugins.sentry.ui.tagsUnclassified.description": "Ваш собственный SDK Sentry решает, какие теги существуют, поэтому ключ вроде user, url или server_name может содержать персональные данные. Здесь показан каждый тег, который Sentry проиндексировал для этой проблемы.",

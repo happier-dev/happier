@@ -190,6 +190,7 @@
   "plugins.sentry.ui.activityRecordsRead": "Enregistrements d’activité lus : {count}. Sentry conserve cet historique sur l’anomalie elle-même et ne le pagine pas.",
   "plugins.sentry.ui.recordsNotShown": "{count} enregistrement(s) n’ont pas pu être affichés.",
   "plugins.sentry.ui.retainedCount.description": "Sentry compte uniquement les événements conservés pendant la fenêtre de ce projet, jamais toutes les occurrences.",
+  "plugins.sentry.ui.tagValueCount": "Valeurs : {count}",
   "plugins.sentry.ui.tagValues.description": "Les valeurs des tags proviennent des événements conservés par Sentry. Ouvre un tag pour voir sa distribution.",
   "plugins.sentry.ui.tagsUnclassified": "Ces valeurs de tags ne sont pas classifiées",
   "plugins.sentry.ui.tagsUnclassified.description": "C’est ton propre SDK Sentry qui décide des tags existants, donc une clé comme user, url ou server_name peut contenir des données personnelles. Chaque tag indexé par Sentry pour cette anomalie est affiché ici.",
