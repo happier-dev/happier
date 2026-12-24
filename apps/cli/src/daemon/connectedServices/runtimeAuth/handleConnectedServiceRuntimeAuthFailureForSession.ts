@@ -1253,7 +1253,10 @@ export async function handleConnectedServiceRuntimeAuthFailureForSession(input: 
     activeCredentialRefreshFailed
     && result.status === 'switch_attempted'
     && (
-      result.result.status === 'no_eligible_member'
+      // An account that is only resting comes back by itself; a signed-out one doesn't.
+      (result.result.status === 'no_eligible_member' && !result.result.excluded.some(member =>
+        member.profileId !== observedProfileId && (member.reason === 'credential_unavailable'
+          || (member.reason !== 'auth_invalid' && member.reason !== 'plan_unavailable' && member.retryAtMs != null))))
       || result.result.status === 'manual_strategy'
       || result.result.status === 'auto_switch_disabled'
       || result.result.status === 'switch_reason_disabled'

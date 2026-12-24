@@ -67,6 +67,8 @@ export async function prepareConnectedServiceRuntimeCredentialRecovery<Refresh e
     refresh?: ((scope: ConnectedServiceRecoveryScope) => Promise<Refresh>) | null;
     onRefreshed: (refresh: Refresh, scope: ConnectedServiceRecoveryScope, activeProfileId: string) => Promise<Result>;
 }>): Promise<Readonly<{ status: 'prepared'; result: Result }> | Readonly<{ status: 'policy'; refreshFailed: boolean }>> {
+    // The Session was already told that this sign-in cannot be renewed.
+    if (input.classification.kind === 'refresh_failed') return { status: 'policy', refreshFailed: true };
     if (input.classification.kind !== 'auth_expired' || !input.activeProfileId || !input.refresh) return { status: 'policy', refreshFailed: false };
     const refresh = await input.refresh(input.scope);
     // A refresh whose member was superseded must use ordinary current group adoption.

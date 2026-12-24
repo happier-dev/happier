@@ -1524,14 +1524,18 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
         }));
     });
 
-    it('requires reconnect when an expired credential cannot refresh and the group has no replacement', async () => {
+    it.each([
+        { kind: 'auth_expired' as const, renewals: 1 },
+        // The Session was already told that the sign-in cannot be renewed.
+        { kind: 'refresh_failed' as const, renewals: 0 },
+    ])('requires reconnect when a $kind credential cannot refresh and the group has no replacement', async ({ kind, renewals }) => {
         const recoverAfterPoolExhaustion = vi.fn(async () => null);
         const switchAfterClassifiedFailure = vi.fn(async () => ({
             status: 'no_eligible_member' as const,
             generation: 1,
             groupExhausted: true as const,
             retryAtMs: null,
-            excluded: [],
+            excluded: [{ profileId: 'backup', reason: 'auth_invalid' as const, retryAtMs: 9_000 }],
         }));
         const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => ({
             status: 'refresh_failed' as const,
@@ -1574,7 +1578,7 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
             sessionId: 'sess_codex_exhausted',
             switchesThisTurn: 0,
             classification: {
-                kind: 'auth_expired' as const,
+                kind,
                 serviceId: 'happier.agent.codex/openai-codex',
                 profileId: 'primary',
                 groupId: 'main',
@@ -1590,11 +1594,82 @@ describe('handleConnectedServiceRuntimeAuthFailureForSession', () => {
                 serviceId: 'happier.agent.codex/openai-codex',
                 profileId: 'primary',
                 groupId: 'main',
-                reason: 'auth_expired',
+                reason: kind,
             },
         });
 
-        expect(refreshConnectedServiceCredentialForRuntimeAuthFailure).toHaveBeenCalledOnce();
+        expect(refreshConnectedServiceCredentialForRuntimeAuthFailure).toHaveBeenCalledTimes(renewals);
+        expect(switchAfterClassifiedFailure).toHaveBeenCalledOnce();
+        expect(recoverAfterPoolExhaustion).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        { kind: 'auth_expired' as const, resting: { profileId: 'backup', reason: 'quota_exhausted' as const, retryAtMs: 9_000 } },
+        { kind: 'refresh_failed' as const, resting: { profileId: 'backup', reason: 'quota_exhausted' as const, retryAtMs: 9_000 } },
+        { kind: 'refresh_failed' as const, resting: { profileId: 'backup', reason: 'credential_unavailable' as const } },
+    ])('waits for a resting account when a $kind credential cannot refresh ($resting.reason)', async ({ kind, resting }) => {
+        const recoverAfterPoolExhaustion = vi.fn(async () => null);
+        const switchAfterClassifiedFailure = vi.fn(async () => ({
+            status: 'no_eligible_member' as const,
+            generation: 1,
+            groupExhausted: true as const,
+            retryAtMs: null,
+            excluded: [{ profileId: 'primary', reason: 'current_active' as const }, resting],
+        }));
+        const refreshConnectedServiceCredentialForRuntimeAuthFailure = vi.fn(async () => ({
+            status: 'refresh_failed' as const,
+            credential: null,
+            diagnostic: {
+                serviceId: 'openai-codex' as const,
+                profileId: 'primary',
+                reason: 'runtime_auth_failure' as const,
+                status: 'refresh_failed' as const,
+                category: 'provider_401' as const,
+                expiresAt: null,
+                expiryAgeMs: null,
+                refreshWindowMs: 0,
+            },
+        }));
+
+        await expect(handleConnectedServiceRuntimeAuthFailureForSession({
+            getChildren: () => [{
+                trackingKey: legacyPidSessionTrackingKey(111), startedBy: 'daemon' as const,
+                pid: 111,
+                happySessionId: 'sess_codex_exhausted',
+                spawnOptions: {
+                    directory: '/tmp/project',
+                    connectedServices: {
+                        v: 1 as const,
+                        bindingsByServiceId: {
+                            'happier.agent.codex/openai-codex': {
+                                source: 'connected' as const,
+                                selection: 'group' as const,
+                                groupId: 'main',
+                                profileId: 'primary',
+                            },
+                        },
+                    },
+                },
+            }],
+            switchCoordinator: { switchAfterClassifiedFailure },
+            refreshConnectedServiceCredentialForRuntimeAuthFailure,
+            recoverAfterPoolExhaustion,
+            sessionId: 'sess_codex_exhausted',
+            switchesThisTurn: 0,
+            classification: {
+                kind,
+                serviceId: 'happier.agent.codex/openai-codex',
+                profileId: 'primary',
+                groupId: 'main',
+                resetsAtMs: null,
+                planType: null,
+                rateLimits: null,
+                source: 'structured_provider_error' as const,
+            },
+        })).resolves.toMatchObject({
+            status: 'switch_attempted', result: { status: 'no_eligible_member' },
+        });
+
         expect(switchAfterClassifiedFailure).toHaveBeenCalledOnce();
         expect(recoverAfterPoolExhaustion).not.toHaveBeenCalled();
     });
