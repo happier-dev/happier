@@ -1,4 +1,4 @@
-import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/plugin-sdk/database';
 
 export const DATABASE_CONNECTION_SAVED_SECRET_READ_ACTION_V1 = {
     pluginId: DATABASE_PLUGIN_ID_V1,
@@ -69,5 +69,6 @@ export {
     TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
     DATABASE_ACTION_IDS_V1,
     type DatabaseActionIdV1,
+    databaseActionLocalIdV1,
+    isDatabaseActionIdV1,
 } from '@happier-dev/plugin-sdk/database';
-export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';

@@ -11,7 +11,7 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 
 /** Value-free recovery offered with a refused native read when the selected target supports provider reads. */
-export { DATABASE_PROVIDER_READ_RECOVERY_REASON_V1, readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
+export { DATABASE_PROVIDER_READ_RECOVERY_REASON_V1, readDatabaseProviderReadRecoveryDetailsV1 } from '@happier-dev/plugin-sdk/database';
 
 /** Association operands only; Saved Secret bytes stay with the existing secret/admission owner. */
 export const DatabaseTargetsConnectInputV1Schema = defineProtocolObject({

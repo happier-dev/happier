@@ -6,9 +6,8 @@ import {
     type DatabaseCaptureFindingDetailV1,
     type DatabaseFindingObservationV1,
 } from '@happier-dev/plugin-sdk/database';
-import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { AutomationDatabaseFindingSubjectV1ProtocolSchema, type AutomationDatabaseFindingSubjectV1 } from '@happier-dev/plugin-sdk/events';
-import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { computeCanonicalDomainSeparatedDigest, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 
 export {
     DATABASE_CAPTURE_RESOURCE_ID_V1,

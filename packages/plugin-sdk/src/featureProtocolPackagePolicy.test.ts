@@ -222,6 +222,10 @@ const FEATURE_PROTOCOL_PROTOCOL_AUTHORING_IMPORT_AUDIENCE = Object.freeze({
 } as const satisfies Readonly<Record<string, FeatureProtocolProtocolAuthoringImportAudience>>);
 
 const FEATURE_PROTOCOL_PROTOCOL_IMPORT_ALLOWLIST = new Set([
+    // The canonical digests a feature protocol derives its own stable identifiers with.
+    'computeCanonicalDomainSeparatedDigest',
+    'computeSha256HexDigest',
+    'createCanonicalJsonSigningInput',
     // Channels V1 CI and binding facts are shared by public feature protocols.
     'CONVERSATION_CHANNEL_RELATION_ID_PRINTABLE_ASCII_PATTERN_V1',
     'ConversationChannelRelationIdV1ProtocolSchema',
@@ -403,6 +407,10 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'DeploymentTargetVariablesSyncResultV1',
     ]),
     [`${SDK_PACKAGE_NAME}/database`]: new Set([
+        'DATABASE_PROVIDER_READ_RECOVERY_REASON_V1',
+        'databaseActionLocalIdV1',
+        'isDatabaseActionIdV1',
+        'readDatabaseProviderReadRecoveryDetailsV1',
         'DatabaseAccessSummaryV1Schema',
         'DatabaseAgentAccessV1Schema',
         'DatabaseCellReadInputV1Schema',

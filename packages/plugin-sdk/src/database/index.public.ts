@@ -345,6 +345,10 @@ export {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
+    DATABASE_PROVIDER_READ_RECOVERY_REASON_V1,
+    databaseActionLocalIdV1,
+    isDatabaseActionIdV1,
+    readDatabaseProviderReadRecoveryDetailsV1,
 } from './identities.js';
 export type { DatabaseActionIdV1 } from './identities.js';
 

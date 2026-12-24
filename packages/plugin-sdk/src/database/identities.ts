@@ -64,6 +64,8 @@ export {
     TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1,
     TELEMETRY_EXCEPTION_ISSUES_REFRESH_ACTION_ID_V1,
     DATABASE_ACTION_IDS_V1,
+    databaseActionLocalIdV1,
+    isDatabaseActionIdV1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 export type { DatabaseActionIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 export {
@@ -71,4 +73,6 @@ export {
     DATABASE_CAPTURE_RESOURCE_REF_V1,
     DATABASE_CAPTURE_WORKTREE_QUERIES_RESOURCE_ID_V1,
     DATABASE_CONNECTION_RESOURCE_ID_V1,
+    DATABASE_PROVIDER_READ_RECOVERY_REASON_V1,
+    readDatabaseProviderReadRecoveryDetailsV1,
 } from '@happier-dev/protocol/databases/databaseResourceIdentityV1';
