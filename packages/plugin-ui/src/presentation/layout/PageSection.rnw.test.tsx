@@ -250,6 +250,15 @@ describe('HappierPageSheet groups, row inset and row dividers', () => {
 });
 
 describe('HappierPageSectionHeader action placement', () => {
+  // React Native Web keeps the first observer it makes for the whole file, so both layout cases share this one.
+  const observed = new Set<Element>();
+  let reportLayout: (entries: readonly Readonly<{ target: Element }>[]) => void = () => {};
+  class SharedResizeObserver {
+    constructor(notify: typeof reportLayout) { reportLayout = notify; }
+    observe(node: Element) { observed.add(node); }
+    unobserve(node: Element) { observed.delete(node); }
+    disconnect() { observed.clear(); }
+  }
   const header = (action: ReactNode) => (
     <HappierPageSectionHeader
       testID="section-header"
@@ -273,15 +282,9 @@ describe('HappierPageSectionHeader action placement', () => {
     // without it. React Native Web decides whether to observe a view's size only at mount, so a
     // header that attached its layout handler with the action would never learn its width and
     // would keep a late action beside the title even when they do not fit.
-    const observed = new Set<Element>();
-    class RecordingResizeObserver {
-      observe(node: Element) { observed.add(node); }
-      unobserve(node: Element) { observed.delete(node); }
-      disconnect() { observed.clear(); }
-    }
     const windowWithObserver = window as unknown as { ResizeObserver?: unknown };
     const previous = windowWithObserver.ResizeObserver;
-    windowWithObserver.ResizeObserver = RecordingResizeObserver;
+    windowWithObserver.ResizeObserver = SharedResizeObserver;
     try {
       const view = mountThroughReactNativeWeb(header(null));
       await view.render(header(<Text testID="late-action">Add source</Text>));
@@ -290,6 +293,32 @@ describe('HappierPageSectionHeader action placement', () => {
       view.unmount();
     } finally {
       windowWithObserver.ResizeObserver = previous;
+    }
+  });
+
+  it.each([
+    { placeWidthPx: 280, direction: 'column' },
+    { placeWidthPx: 900, direction: 'row' },
+  ])('places the action of a described section by the $placeWidthPx px it stands in, not by the window', async ({ placeWidthPx, direction }) => {
+    // A plugin's section in a side pane of a wide window: nothing around it says how wide the pane is.
+    const windowWithObserver = window as unknown as { ResizeObserver?: unknown };
+    const previousObserver = windowWithObserver.ResizeObserver;
+    windowWithObserver.ResizeObserver = SharedResizeObserver;
+    const previousWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!;
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: () => placeWidthPx });
+    try {
+      const view = mountThroughReactNativeWeb(<HappierPageSectionHeader testID="section-header" title="Databases"
+        description="Databases this checkout uses." action={<Text>Connect a database</Text>} insetPx={0} />);
+      const root = view.container.querySelector<HTMLElement>('[data-testid="section-header"]')!;
+      await act(async () => {
+        if (observed.has(root)) reportLayout([{ target: root }]);
+        await new Promise((resolve) => { setTimeout(resolve, 0); });
+      });
+      expect(getComputedStyle(root).flexDirection).toBe(direction);
+      view.unmount();
+    } finally {
+      windowWithObserver.ResizeObserver = previousObserver;
+      Object.defineProperty(HTMLElement.prototype, 'offsetWidth', previousWidth);
     }
   });
 });

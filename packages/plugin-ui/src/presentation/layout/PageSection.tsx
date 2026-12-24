@@ -216,8 +216,11 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
   const description = renderSectionText(props.description, 'sectionDescription', renderText);
   const hasDescription = description !== null;
   const measureFit = !hasDescription && props.actionLayout !== 'trailing';
+  const columnWidthPx = props.columnWidthPx ?? detailWidthPx;
+  // Nothing around a plugin's section in a side pane says how wide its place is, so the heading reads its own.
+  const measureHeader = measureFit || (columnWidthPx == null && props.actionLayout !== 'trailing');
   const widthPx = hasDescription
-    ? props.columnWidthPx ?? detailWidthPx ?? windowWidthPx
+    ? columnWidthPx ?? headerWidthPx ?? windowWidthPx
     : headerWidthPx;
   const stacked = hasAction && isHappierSectionActionStacked({
     headerWidthPx: widthPx === null ? null : widthPx - props.insetPx * 2,
@@ -231,7 +234,7 @@ export function HappierPageSectionHeader(props: HappierPageSectionHeaderProps) {
     <View
       testID={props.testID}
       // Title-only headings measure even when the action will arrive later.
-      onLayout={measureFit ? handleLayout : undefined}
+      onLayout={measureHeader ? handleLayout : undefined}
       style={[
         {
           flexDirection: 'row',
