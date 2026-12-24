@@ -1,6 +1,13 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
+import { openStoredReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
+import {
+  applyReviewCommentPreparedSensitiveMutationV1,
+  deriveReviewCommentStructuralMutationV1,
+  projectReviewCommentStructuralMutationV1,
+} from '@happier-dev/protocol/reviews/comments/mutation';
+import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { standardCleanup } from '@/dev/testkit';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import {
@@ -14,12 +21,14 @@ import {
 } from '@/dev/testkit/fixtures/reviewComments';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
+let width = 390;
+
 // A phone: the opened finding is pushed as its own page (lab `detail-finding-390`).
 installSessionFilesViewBoundaries({
   platformOS: 'web',
   reactNativeOverrides: {
     useWindowDimensions: () => ({
-      width: 390,
+      width,
       height: 844,
       scale: 2,
       fontScale: 1,
@@ -37,6 +46,7 @@ afterEach(async () => {
   standardCleanup();
   await fixture?.dispose();
   fixture = undefined;
+  width = 390;
 });
 
 it.each(['finding', 'overview'] as const)('shows the typed decision refusal safely on the %s page', async page => {
@@ -221,6 +231,64 @@ it.each(['undecided', 'accept'] as const)('opens a finding with both saved sugge
   } finally {
     await screen.unmount();
   }
+});
+
+it.each([390, 1440])('opens the exact finding decision history at %d px', async windowWidth => {
+  width = windowWidth;
+  const reviewId = `finding-history-${width}`;
+  const root = (id: string, title: string, findingIdentity: string) => {
+    let stored = storePlainReviewCommentFixture(buildReviewCommentFixture({
+      id, reviewId, accountId: 'alice', roundOrdinal: 1, findingIdentity,
+      finding: { id, title, summary: title, severity: 'high', category: 'correctness' },
+    }));
+    for (const [decision, userId, now] of [['reject', 'bob', 10], ['accept', 'alice', 20]] as const) {
+      const opened = openStoredReviewCommentV1({ mode: 'plain', stored });
+      if (opened.status !== 'available') throw new Error('Review finding could not be opened');
+      const input = buildReviewTriageTransitionRequestV1({
+        comment: opened.comment, decision, clientMutationId: `${id}-${decision}`,
+      });
+      const mutation = projectReviewCommentStructuralMutationV1('reviews.comments.transition', input);
+      const prepared = deriveReviewCommentStructuralMutationV1({
+        mutation, accountId: 'alice', actor: { kind: 'user', userId }, current: [stored.structural],
+        runtime: { now: () => now, createId: prefix => `${prefix}-${id}-${decision}` },
+      }).records[0]!;
+      const sensitive = applyReviewCommentPreparedSensitiveMutationV1({
+        mutation, input, prepared, previous: opened.comment,
+      });
+      stored = { v: 1, structural: prepared.structural, sensitiveEnvelope: sealReviewCommentSensitiveEnvelopeV1({
+        mode: 'plain', structural: prepared.structural, sensitive,
+      }) };
+    }
+    return stored;
+  };
+  const findings = [root('opened-history', 'Reconnect failure', 'a'.repeat(64)), root('other-history', 'Unrelated finding', 'b'.repeat(64))];
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url => {
+    if (new URL(String(url)).pathname === '/v1/reviews/comments') {
+      return Response.json({ items: findings, cursor: null });
+    }
+    return Response.json({}, { status: 404 });
+  } });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Finding history', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Finding history' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  const screen = await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}}
+    focusThreadId={findings[0]!.structural.id} />);
+  try {
+    const trigger = 'review-finding-decision-history:opened-history';
+    const oldDecision = 'review-activity:transition:review-comment-transition-opened-history-reject';
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reconnect failure'));
+    await vi.waitFor(() => expect(screen.findHostByTestId(trigger)).not.toBeNull());
+    expect(screen.findHostByTestId('review-detail:finding-page') !== null).toBe(windowWidth === 390);
+    expect(screen.findHostByTestId(oldDecision)).toBeNull();
+    await screen.pressByTestIdAsync(trigger);
+    await vi.waitFor(() => expect(screen.findHostByTestId(oldDecision)).not.toBeNull());
+    expect(screen.findHostByTestId('review-activity:transition:review-comment-transition-opened-history-accept')).not.toBeNull();
+    expect(screen.findHostByTestId('review-activity:transition:review-comment-transition-other-history-reject')).toBeNull();
+    await screen.pressByTestIdAsync(trigger);
+    expect(screen.findHostByTestId(oldDecision)).toBeNull();
+  } finally { await screen.unmount(); }
 });
 
 it('shows the Action refusal when Create task is selected from a pushed finding', async () => {

@@ -117,6 +117,8 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     decisionDisabled: boolean;
     /** Why a decision can't be recorded, shown under the control. */
     decisionNote: string | null;
+    /** Who decided it, opening its history; takes the note's place on the Review page. */
+    decisionHistory?: React.ReactNode;
     suggestions?: readonly Readonly<{ key: string; source: string; reason: string }>[];
     onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
     /** `null` hides Ask about this (a read-only transcript). */
@@ -381,7 +383,8 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
                             ))}
                         </View>
                     ) : null}
-                    {props.decision !== null && props.decisionNote ? <Text style={styles.note}>{props.decisionNote}</Text> : null}
+                    {props.decisionHistory ?? (props.decision !== null && props.decisionNote
+                        ? <Text style={styles.note}>{props.decisionNote}</Text> : null)}
                 </>
             )}
             conversation={conversation}

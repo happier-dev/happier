@@ -50,6 +50,31 @@ function actorOf(ref: ReviewCommentV1['author']): ReviewActivityActor | null {
   return null;
 }
 
+const newestFirst = (left: ReviewActivityEvent, right: ReviewActivityEvent) => right.at - left.at;
+
+function appendFindingActivity(events: ReviewActivityEvent[], comment: ReviewCommentV1) {
+  const title = comment.finding?.title;
+  if (!title) return;
+  for (const transition of comment.transitions) {
+    const actor = actorOf(transition.transitionedBy);
+    if (!actor) continue;
+    const base = { id: `transition:${transition.transitionId}`, at: transition.transitionedAt, actor };
+    if (transition.toState === 'resolved') {
+      events.push({ ...base, kind: 'fixed', title });
+    } else {
+      const decision = readReviewFindingDecisionV1(transition.reviewTriageStatus, transition.toState);
+      if (decision !== 'undecided') events.push({ ...base, kind: 'decided', title, decision });
+    }
+  }
+}
+
+/** Decisions and fixes retained for this one saved finding. */
+export function projectReviewFindingActivity(comment: ReviewCommentV1): readonly ReviewActivityEvent[] {
+  const events: ReviewActivityEvent[] = [];
+  appendFindingActivity(events, comment);
+  return events.sort(newestFirst);
+}
+
 /**
  * The Review's Events feed (plan 04 C, lab `detail-activity`): who did what and when, newest first. A person's
  * decision, a fix landing, a verdict, each reviewer run of the opened round ending, and each round starting and
@@ -96,27 +121,7 @@ export function projectReviewActivity(
     }
   }
   for (const comment of input.comments) {
-    const title = comment.finding?.title;
-    if (!title) continue;
-    for (const transition of comment.transitions) {
-      const actor = actorOf(transition.transitionedBy);
-      if (!actor) continue;
-      const base = {
-        id: `transition:${transition.transitionId}`,
-        at: transition.transitionedAt,
-        actor,
-      };
-      if (transition.toState === 'resolved')
-        events.push({ ...base, kind: 'fixed', title });
-      else {
-        const decision = readReviewFindingDecisionV1(
-          transition.reviewTriageStatus,
-          transition.toState,
-        );
-        if (decision !== 'undecided')
-          events.push({ ...base, kind: 'decided', title, decision });
-      }
-    }
+    appendFindingActivity(events, comment);
   }
   for (const verdict of input.verdicts) {
     events.push({
@@ -127,5 +132,5 @@ export function projectReviewActivity(
       verdict: verdict.verdict,
     });
   }
-  return events.sort((left, right) => right.at - left.at);
+  return events.sort(newestFirst);
 }

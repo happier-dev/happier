@@ -1,6 +1,6 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
-import { useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
+import { HappierDisclosureToggle, useListMultiSelectionController, type ListMultiSelectionStore } from '@happier-dev/plugin-ui/components';
 import { useListSelectionBarPresence } from '@happier-dev/plugin-ui/advanced';
 import { View } from 'react-native';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -16,6 +16,7 @@ import {
 import type { ReviewNewRoundRefusalV1, ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
@@ -70,6 +71,7 @@ import { filterReviewChangesComments } from './reviewChangesComments';
 import { ReviewFindingsList, ReviewFindingsLoading, type ReviewFindingsRowSelection } from './ReviewFindingsList';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
 import { presentSessionAddressSelection } from '@/components/sessions/transcript/messageSelection/presentSessionAddressSelection';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
@@ -77,7 +79,7 @@ import { useArtifactOperations } from '@/components/artifacts/useArtifactOperati
 import { useArtifactAudience } from '@/components/artifacts/useArtifactAudience';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { reviewFindingDecidedNote, reviewFindingFacts, reviewFindingSuggestions, reviewHistoryFacts } from './reviewFindingFacts';
-import { projectReviewActivity, type ReviewActivityEvent } from './reviewActivity';
+import { projectReviewActivity, projectReviewFindingActivity, type ReviewActivityEvent } from './reviewActivity';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { useReviewNewRound } from './useReviewNewRound';
 import { projectReviewGlance } from './reviewGlance';
@@ -269,6 +271,32 @@ function createFindingExpansion(openRowId: string | null, history: FindingHistor
   };
 }
 
+/** "by you, 4m ago · History": who decided the opened finding, opening its earlier decisions and fixes in place. */
+function ReviewFindingDecisionHistory(props: Readonly<{
+  comment: ReviewCommentV1;
+  viewerAccountId: string | null;
+  serverId: string | null;
+  names: ReadonlyMap<string, string> | null;
+}>) {
+  const [open, setOpen] = React.useState(false);
+  const { renderCaret, renderLabel, focusColor } = useCoreDisclosureToggleBinding();
+  const note = reviewFindingDecidedNote(props.comment, props.viewerAccountId);
+  const events = React.useMemo(() => open ? projectReviewFindingActivity(props.comment) : NO_ACTIVITY,
+    [open, props.comment]);
+  const actors = React.useMemo(() => events.flatMap(({ actor }) => actor?.kind === 'account' && actor.accountId !== props.viewerAccountId
+    ? [{ kind: 'account' as const, accountId: actor.accountId }] : []), [events, props.viewerAccountId]);
+  const { names } = useSharePrincipalNames(open ? actors : null, props.serverId, props.names ?? undefined);
+  if (!note) return null;
+  return <>
+    <HappierDisclosureToggle label={joinHappierFacts(note, t('common.history'))} open={open}
+      onPress={() => setOpen(value => !value)} caret={renderCaret(open)} renderLabel={renderLabel} focusColor={focusColor}
+      testID={`review-finding-decision-history:${props.comment.id}`} />
+    {open ? <React.Suspense fallback={<ReviewActivityLoading />}>
+      <ReviewActivityFeed events={events} viewerAccountId={props.viewerAccountId} names={names} accessibilityLabel={t('common.history')} />
+    </React.Suspense> : null}
+  </>;
+}
+
 const NO_FINDING_FACTS: readonly string[] = Object.freeze([]);
 const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props: Readonly<{
   row: DetailFindingRow;
@@ -279,8 +307,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   scopeAttribution: Parameters<typeof reviewFindingFacts>[0]['scopeAttribution'];
   historyFacts: readonly string[];
   expansion: ReturnType<typeof createFindingExpansion>;
-  /** Who decided it and when ("by you, 4m ago"), said once the finding is open (lab detail-finding-vB). */
-  decidedNote: string | null;
+  comment: ReviewCommentV1 | undefined;
+  viewerAccountId: string | null;
+  names: ReadonlyMap<string, string> | null;
   dispositionNotes: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositionNotes'];
   dispositions: NonNullable<Parameters<typeof reviewFindingSuggestions>[0]>['dispositions'] | undefined;
   suggestionReviewers: Parameters<typeof reviewFindingSuggestions>[1];
@@ -305,7 +334,9 @@ const ReviewDetailFindingRow = React.memo(function ReviewDetailFindingRow(props:
   return <ReviewFindingRow rowId={row.rowId} finding={row.finding} currentBodyMarkdown={row.currentBodyMarkdown}
     reviewContext={context} seenBefore={seenBefore} attribution={row.attribution} reviewers={row.reviewers}
     original={row.original} density="page" divided={props.divided} decision={row.decision}
-    decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={expanded ? props.decidedNote : null}
+    decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable} decisionNote={null}
+    decisionHistory={expanded && props.comment ? <ReviewFindingDecisionHistory key={props.comment.id} comment={props.comment}
+      viewerAccountId={props.viewerAccountId} serverId={props.serverId} names={props.names} /> : null}
     suggestions={expanded && props.dispositions && props.dispositionNotes ? reviewFindingSuggestions({
       dispositions: props.dispositions, dispositionNotes: props.dispositionNotes,
     }, props.suggestionReviewers) : undefined}
@@ -840,12 +871,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       divided={divided} expansion={expansion} onDecide={onDecide} pendingQuestion={pendingQuestionByRowId[row.rowId] ?? null}
       onToggleExpanded={toggleFinding} onAsk={onAsk} onCreateTask={canEdit ? onCreateTask : undefined}
       roundOrdinal={selectedRound} scopeAttribution={comment?.scopeAttribution}
-      decidedNote={comment ? reviewFindingDecidedNote(comment, viewerAccountId) : null}
+      comment={comment} viewerAccountId={viewerAccountId} names={names}
       dispositionNotes={comment?.dispositionNotes} dispositions={comment?.dispositionNotes ? comment.dispositions : undefined}
       suggestionReviewers={suggestionReviewers}
       historyFacts={comment?.findingIdentity ? historyFactsByIdentity.get(comment.findingIdentity) ?? NO_FINDING_FACTS : NO_FINDING_FACTS}
       selection={selection} /> : null;
-  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, onAsk, onCreateTask, onDecide,
+  }, [canEdit, commentById, expansion, findingById, historyFactsByIdentity, names, onAsk, onCreateTask, onDecide,
     pendingQuestionByRowId, reviewId, selectedRound, serverIdForRow, suggestionReviewers, toggleFinding, viewerAccountId]);
 
   if (!record) {
@@ -918,6 +949,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const row = findings.rows[index]!;
     const location = formatReviewFindingLocation(row.finding);
     const facts = findingFacts(row);
+    const comment = commentById.get(row.rowId);
     const decisionBar = row.decision !== null && row.decisionEditable !== false;
     // The pushed finding is its own page (lab `detail-finding-390`): its title is the page title under its severity
     // and place in the Review, its facts line names where and who, and its decision waits in the bottom bar. The
@@ -943,7 +975,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               seenBefore={findingHistory}
               attribution={row.attribution} reviewers={row.reviewers} original={row.original} density="page" divided={false}
               decision={row.decision} decisionEditable={row.decisionEditable} decisionDisabled={!row.decidable}
-              decisionNote={commentById.get(row.rowId) ? reviewFindingDecidedNote(commentById.get(row.rowId)!, scope?.accountId ?? null) : null}
+              decisionNote={null}
+              decisionHistory={comment ? <ReviewFindingDecisionHistory key={comment.id} comment={comment}
+                viewerAccountId={viewerAccountId} serverId={serverIdForRow} names={names} /> : null}
               suggestions={reviewFindingSuggestions(commentById.get(row.rowId), suggestionReviewers)}
               onDecide={findings.onDecide} followUp={row.followUp} threadEntries={row.threadEntries}
               pendingQuestion={findings.pendingQuestionByRowId[row.rowId] ?? null} expanded onToggleExpanded={toggleFinding}

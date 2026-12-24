@@ -42,6 +42,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
   props: Readonly<{
     events: readonly ReviewActivityEvent[];
     viewerAccountId: string | null;
+    accessibilityLabel?: string;
     /** People's names by share-principal key, from the page's one names read. */
     names: ReadonlyMap<string, string> | null;
   }>,
@@ -99,7 +100,7 @@ export const ReviewActivityFeed = React.memo(function ReviewActivityFeed(
       <Timeline<ReviewActivityEvent>
         inline
         timeAlign="end"
-        accessibilityLabel={t('reviewWalkthrough.detail.tabActivity')}
+        accessibilityLabel={props.accessibilityLabel ?? t('reviewWalkthrough.detail.tabActivity')}
         items={props.events}
         keyForItem={keyOf}
         renderItem={renderItem}
