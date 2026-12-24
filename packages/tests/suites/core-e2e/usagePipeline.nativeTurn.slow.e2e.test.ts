@@ -1,3 +1,4 @@
+// @happier-test-preparation host-native
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionFailureCauseV1';
@@ -24,7 +25,7 @@ it.each(['sqlite', 'postgres'] as const)('reads exact native turn usage from Hom
   const postgres = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : undefined;
   if (postgres) onTestFinished(() => postgres.stop());
   const fixture = await startProjectDaemonFixture({
-    testDir, dbProvider, daemonAuthentication: 'existing-terminal', advertiseRequestObservationEndpoint: true,
+    testDir, dbProvider, advertiseRequestObservationEndpoint: true,
     serverEnv: postgres ? { DATABASE_URL: postgres.homeDatabaseUrl } : undefined,
   });
   onTestFinished(() => fixture.stop());
@@ -51,24 +52,29 @@ it.each(['sqlite', 'postgres'] as const)('reads exact native turn usage from Hom
     sessionId: session.sessionId, message: 'Count this turn.', reply: 'none',
   })).toMatchObject({ ok: true, result: { status: 'accepted' } });
   const query = { queries: [{
-    session: session.sessionId, includeComparison: false, includeQuota: false, includeQuotaHistory: false,
+    session: session.sessionId, breakdown: ['project'], includeComparison: false, includeQuota: false, includeQuotaHistory: false,
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
   }] };
   const read = async (execute: typeof account.execute) => {
     const action = await execute(USAGE_QUERY_ACTION_ID_V1, query);
     if (!action.ok) throw new Error(`Usage query refused (${action.errorCode})`);
-    return UsageQueryBatchResultSchema.parse(action.result).results[0]?.accounting?.totals;
+    return UsageQueryBatchResultSchema.parse(action.result).results[0]?.accounting;
   };
   const expected = { eventCount: 1, tokens: { input: 17, output: 7, reasoning: null, cacheRead: null, cacheWrite: null, total: 24 } };
-  await waitFor(async () => (await read(execute))?.eventCount === 1,
+  await waitFor(async () => (await read(execute))?.totals.eventCount === 1,
     { timeoutMs: 45_000, context: 'Home exposes one native accounting event through usage.query' });
-  expect(await read(execute)).toMatchObject(expected);
+  const accounting = await read(execute);
+  expect(accounting?.totals).toMatchObject(expected);
+  // The Session runs in a folder that is no Git checkout, so only the live publisher can say where its usage belongs.
+  const projects = accounting?.breakdowns?.project;
+  expect(projects).toEqual([expect.objectContaining({ eventCount: 1, tokens: expect.objectContaining({ total: 24 }) })]);
+  expect(projects?.[0]?.key).not.toBe('unknown');
   expect((await readFakeCodexAppServerRequestLog(requestLogPath)).filter(row => row.method === 'turn/start')).toHaveLength(1);
 
   // The Account's second terminal hasn't queried this Session. Its first read
   // must come from Home, independently of the enrolled terminal above.
   fixture.takeRequestObservations();
-  expect(await read(account.execute)).toMatchObject(expected);
-  expect(fixture.takeRequestObservations().filter(row => row.method === 'POST' && /^\/v2\/usage\/(query|query-batch)$/u.test(row.path)))
+  expect((await read(account.execute))?.totals).toMatchObject(expected);
+  expect(fixture.takeRequestObservations().filter(row => row.method === 'POST' && /^\/v2\/usage\/(query|query-batch)(\?|$)/u.test(row.path)))
     .toHaveLength(1);
 });
