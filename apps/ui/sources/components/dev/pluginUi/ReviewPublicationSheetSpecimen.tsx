@@ -20,10 +20,12 @@ function proposal(
   filePath: string,
   line: number,
   words: Readonly<{ summary: string; suggestion?: string; evidence?: string }>,
+  state: ReviewCommentProposalWithBodyV1['state'] = 'proposed',
 ): ReviewCommentProposalWithBodyV1 {
-  // A static fixture: the sheet reads only the id, body, anchor and finding of a proposal.
+  // A static fixture: the sheet reads only the id, state, body, anchor and finding of a proposal.
   return {
     id,
+    state,
     body: `${title}.`,
     bodyVersion: 1,
     anchor: { kind: 'line', filePath, line, side: 'after' },
@@ -57,6 +59,8 @@ const PROPOSALS = [
     'src/sync/jitter.ts',
     12,
     { summary: 'Clamp jitter to the current step so the first retry stays under 1.5 s.' },
+    // Already accepted by the person: still offered, but not checked.
+    'open',
   ),
   proposal(
     'pub-3',
