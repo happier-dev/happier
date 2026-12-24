@@ -63,7 +63,8 @@ export type InboxCountSource = Readonly<{
     machineReachabilityEntries?: ArrayLike<unknown>;
     friendRequests: ArrayLike<unknown>;
     sessionPresentation: Readonly<{ sessionsNeedingAttention: ArrayLike<unknown>; readySessions: ArrayLike<unknown> }>;
-    workflowAttention: Readonly<{ runIds: ArrayLike<unknown> }>;
+    /** `failureNewsRunIds`: a failed Run nobody opened yet is an update, as its Inbox row says, not a request. */
+    workflowAttention: Readonly<{ runIds: readonly string[]; failureNewsRunIds?: readonly string[] }>;
     automationAttention: Readonly<{ runIds: ArrayLike<unknown> }>;
 }>;
 
@@ -102,6 +103,12 @@ export function readInboxNeedsYouSummaryKinds(kinds: InboxNeedsYouKinds): InboxN
     return Object.values(kinds).filter((count) => count > 0).length > 1 ? kinds : null;
 }
 
+function countWorkflowFailureNews({ runIds, failureNewsRunIds }: InboxCountSource['workflowAttention']): number {
+    if (!failureNewsRunIds?.length) return 0;
+    const news = new Set(failureNewsRunIds);
+    return runIds.filter(id => news.has(id)).length;
+}
+
 /** The "Needs you" view's share of the count. */
 export function countInboxNeedsYou(model: InboxCountSource): number {
     if (model.items) {
@@ -110,7 +117,7 @@ export function countInboxNeedsYou(model: InboxCountSource): number {
     }
     return countInboxItems({
         sessions: model.sessionPresentation.sessionsNeedingAttention.length,
-        workflowRuns: model.workflowAttention.runIds.length,
+        workflowRuns: model.workflowAttention.runIds.length - countWorkflowFailureNews(model.workflowAttention),
         executionRuns: model.executionRunNeedsYouCount ?? 0,
         automationRuns: 0,
         discussions: model.discussionNeedsYouCount ?? 0,
@@ -128,7 +135,7 @@ export function countInboxUpdates(model: InboxCountSource): number {
         + model.openUsageNotices.length + model.friendRequests.length + (model.machineReachabilityEntries?.length ?? 0);
     return countInboxItems({
         sessions: model.sessionPresentation.readySessions.length,
-        workflowRuns: 0,
+        workflowRuns: countWorkflowFailureNews(model.workflowAttention),
         automationRuns: model.automationAttention.runIds.length,
         approvalsAndNotices: 0,
         operations: 0,

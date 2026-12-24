@@ -1070,6 +1070,8 @@ export type WorkflowRunWindow = Readonly<{
     activeWaits?: readonly NonNullable<RunWindowPage['activeWaits']>[number][];
     triggerDispositions?: RunWindowPage['triggerDispositions'];
     runIds: readonly string[];
+    /** The listed Runs that only report an unseen failure and ask for nothing. */
+    failureNewsRunIds: readonly string[];
     knownAt: number | null;
     hasMore: boolean;
     loadingMore: boolean;
@@ -1120,11 +1122,13 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         [enabled, storeId],
     );
     const storedIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.runIds : undefined, windowSubscriptionScope);
+    const storedFailureNewsIds = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.failureNewsRunIds : undefined, windowSubscriptionScope);
     const activeWaits = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.activeWaits : undefined, windowSubscriptionScope);
     const triggerDispositions = useStorage((state) => enabled && owned ? state.workflowRunListWindows[storeId]?.triggerDispositions : undefined, windowSubscriptionScope);
     const storedProjection = useStorage((state) => enabled ? state.workflowRunListWindows[storeId]?.projection : undefined, windowSubscriptionScope);
     const hasNextCursor = useStorage((state) => enabled && (state.workflowRunListWindows[storeId]?.nextCursor ?? null) !== null, windowSubscriptionScope);
     const runIds = enabled && owned && status.knownAt !== null ? storedIds ?? EMPTY_RUN_IDS : EMPTY_RUN_IDS;
+    const failureNewsRunIds = runIds === EMPTY_RUN_IDS ? EMPTY_RUN_IDS : storedFailureNewsIds ?? EMPTY_RUN_IDS;
     const rows = useWorkflowRunRows(membershipOnly || !demanded ? EMPTY_RUN_IDS : runIds, scope);
     const needsPromotion = !membershipOnly && storedProjection === 'membership';
     const knownAt = owned && !needsPromotion ? status.knownAt : null;
@@ -1217,13 +1221,14 @@ export function useWorkflowRunWindow(windowId: WorkflowRunListWindowId, options:
         activeWaits,
         triggerDispositions,
         runIds,
+        failureNewsRunIds,
         knownAt,
         hasMore: owned && hasNextCursor,
         loadingMore: owned && status.loadingMore,
         loadMoreFailed: owned && status.loadMoreFailed,
         retry,
         loadMore,
-    }), [activeWaits, enabled, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status, triggerDispositions]);
+    }), [activeWaits, enabled, failureNewsRunIds, hasNextCursor, knownAt, lifetime, loadMore, needsPromotion, owned, retry, rows, runIds, scope?.serverId, scopeKey, status, triggerDispositions]);
 }
 
 /** Test seam: forget module read state between cases (the Run store is reset by its own owner). */

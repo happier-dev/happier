@@ -4,7 +4,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { isTriggeredWorkflowRun } from '@/components/sessions/work/workflowRunTriggerScope';
 import { buildWorkflowRunListFilter, listWorkflowRuns } from '@/sync/domains/workflows/workflowRunListActions';
 import type { WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
-import { isBeyondWorkflowRunListSpan, workflowRunListFrontier, workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey,
+import { isBeyondWorkflowRunListSpan, isWorkflowRunFailureNews, workflowRunListFrontier, workflowRunListWindowStoreKey, workflowRunRowFromSummary, workflowRunStoreKey,
     type WorkflowRunListWindowId, type WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 
 /** Work membership requires the immutable trigger scope carried by the Session list answer. */
@@ -33,6 +33,9 @@ export async function refreshWorkflowRunWindowChanges(
     const filter = buildWorkflowRunListFilter(windowId);
     const filterKeys = Object.keys(filter);
     const attentionOnly = filter.attention === 'required' && filterKeys.every(key => key === 'attention');
+    const failureNewsRunIds = new Set(window.failureNewsRunIds);
+    // A Run can stay in the attention window while its claim changes: a held Run that then fails is only news.
+    const sameClaim = (run: WorkflowRunSummaryV1) => !attentionOnly || isWorkflowRunFailureNews(run) === failureNewsRunIds.has(run.id);
     const statesOnly = filter.states !== undefined && filterKeys.every(key => key === 'states');
     const stateSet = statesOnly ? new Set(filter.states) : null;
     const unfilteredAll = filterKeys.length === 0;
@@ -51,7 +54,7 @@ export async function refreshWorkflowRunWindowChanges(
             if (!summary) return false;
             const inWindow = windowRunIdSet.has(id);
             if (filter.originSessionId !== undefined && summary.origin.originSessionId !== filter.originSessionId) return true;
-            if (attentionOnly) return summary.attentionRequired === inWindow;
+            if (attentionOnly) return summary.attentionRequired === inWindow && (!inWindow || sameClaim(summary));
             if (stateSet !== null) {
                 const matchesState = stateSet.has(summary.state);
                 if (matchesState === inWindow) return true;
@@ -132,6 +135,7 @@ export async function refreshWorkflowRunWindowChanges(
         ...(window.activeWaits ?? []).filter(wait => !previousIds.has(wait.index.runId)),
         ...[...fetchedWaits.values()].filter(wait => currentIds.has(wait.index.runId)),
     ] : undefined;
+    if ([...currentIds].some(id => previousIds.has(id) && !sameClaim(fetched.get(id)!.summary!))) return 'changed';
     if (previousIds.size === currentIds.size && [...previousIds].every(id => currentIds.has(id))) {
         if (waitFacts !== undefined) {
             const after = getStorage().getState();

@@ -27,6 +27,8 @@ export type WorkflowAttentionSource = Readonly<{
     phase: 'idle' | 'loading' | 'loaded' | 'failed';
     /** The attention window's membership for the current Account, in server order. */
     runIds: readonly string[];
+    /** Those of `runIds` that only report an unseen failure: an update to read, nothing to answer. */
+    failureNewsRunIds?: readonly string[];
     refreshFailed: boolean;
     /** Epoch ms of the last successful read, for "Showing what was known at …". */
     knownAt: number | null;
@@ -59,11 +61,11 @@ function useAttentionSource(windowId: WorkflowRunListWindowId, available: boolea
     const window = useWorkflowRunWindow(windowId, { enabled: available, demanded, projection });
     const phase = !available ? 'idle' : window.knownAt !== null ? 'loaded' : window.status;
     return React.useMemo(() => available ? {
-        serverId: window.serverId, available, phase, runIds: window.runIds,
+        serverId: window.serverId, available, phase, runIds: window.runIds, failureNewsRunIds: window.failureNewsRunIds,
         refreshFailed: window.status === 'failed', knownAt: window.knownAt,
         hasMore: window.hasMore, loadingMore: window.loadingMore, loadMoreFailed: window.loadMoreFailed,
         retry: window.retry, loadMore: window.loadMore,
-    } : EMPTY_WORKFLOW_ATTENTION_SOURCE, [available, phase, window.serverId, window.runIds, window.status, window.knownAt,
+    } : EMPTY_WORKFLOW_ATTENTION_SOURCE, [available, phase, window.serverId, window.runIds, window.failureNewsRunIds, window.status, window.knownAt,
         window.hasMore, window.loadingMore, window.loadMoreFailed, window.retry, window.loadMore]);
 }
 

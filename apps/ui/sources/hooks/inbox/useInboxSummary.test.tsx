@@ -255,6 +255,23 @@ describe('useInboxSummary workflow source', () => {
         expect(storage.getState().workflowRunListWindows[workflowRunListWindowStoreKey('attention', scope)]?.runIds).toEqual(['run-held', 'run-interrupted']);
     });
 
+    it('keeps an unseen failed Run out of what needs the person, as the Inbox lists it, also when it fails later', async () => {
+        const failed = (id: string, revision = 1) => createWorkflowRunSummaryFixture({ id, ownerAccountId: 'account-a', state: 'failed', revision,
+            attentionRequired: true, failureUnseen: true, invocationAttentionRequired: false });
+        const held = createWorkflowRunSummaryFixture({ id: 'run-held', ownerAccountId: 'account-a', state: 'running', revision: 1,
+            attentionRequired: true, failureUnseen: false, invocationAttentionRequired: true });
+        let runs = [held, failed('run-failed')];
+        listRuns.mockImplementation(async input => ({ runs: input.request.runIds ? runs.filter(run => input.request.runIds.includes(run.id)) : runs,
+            acceptedEnvelopesByRunId: {}, keyCensusByRunId: {} }));
+
+        await renderSummary();
+        expect(latest).toEqual({ count: 2, needsYouCount: 1, hasContent: true });
+
+        runs = [failed('run-held', 2), failed('run-failed')];
+        await act(async () => publishHomeAccountChange(connection!.home.id, ['workflow-run:run-held']));
+        await waitForHomeGovernance(() => expect(latest).toEqual({ count: 2, needsYouCount: 0, hasContent: true }));
+    });
+
     it('joins one-shot Workflow receipts to the native attention lifetime and demanded Run row', async () => {
         let run = createWorkflowRunSummaryFixture({ id: 'followed-workflow', ownerAccountId: 'account-a', state: 'running', revision: 1,
             attentionRequired: true, invocationAttentionRequired: true, failureUnseen: false });

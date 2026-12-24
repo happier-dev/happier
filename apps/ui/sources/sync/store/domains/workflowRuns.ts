@@ -199,6 +199,8 @@ export type WorkflowRunListWindow = Readonly<{
     /** Oldest traversed list position, including when membership has never opened a body. */
     frontier?: WorkflowRunListFrontier;
     runIds: readonly string[];
+    /** Listed Runs whose only claim is a failure not seen yet: news, not a request. Known without opening a body. */
+    failureNewsRunIds?: readonly string[];
     /** Source access routing from the list projection, even before a body is opened. */
     sourceArtifactIdsByRunId?: Readonly<Record<string, string>>;
     nextCursor: string | null;
@@ -950,17 +952,37 @@ export function readExactWorkflowRun(
     return detail === undefined ? row : { ...row, detail };
 }
 
+export function isWorkflowRunFailureNews(run: Pick<WorkflowRunSummaryV1, 'failureUnseen' | 'invocationAttentionRequired'>): boolean {
+    return run.failureUnseen && !run.invocationAttentionRequired;
+}
+
+/** The window's failure news after a page or patch; `undefined` while it has none, so other windows stay as they are. */
+function mergeFailureNewsRunIds(previous: readonly string[] | undefined, runIds: readonly string[], read: readonly WorkflowRunSummaryV1[]): readonly string[] | undefined {
+    if (previous === undefined && !read.some(isWorkflowRunFailureNews)) return undefined;
+    const readById = new Map(read.map(run => [run.id, run]));
+    const known = new Set(previous);
+    const next = runIds.filter(id => {
+        const run = readById.get(id);
+        return run ? isWorkflowRunFailureNews(run) : known.has(id);
+    });
+    return next.length === 0 ? undefined : previous && sameStrictJsonValue(previous, next) ? previous : next;
+}
+
 function mergeWorkflowRunWindowMembership(
     previous: WorkflowRunListWindow,
     runIds: readonly string[],
     sourceArtifactIdsByRunId?: Readonly<Record<string, string>>,
     activeWaits = previous.activeWaits,
+    entered: readonly WorkflowRunRow[] = [],
 ): WorkflowRunListWindow {
     const kept = new Set(runIds);
     const keptWaits = activeWaits?.filter(wait => kept.has(wait.index.runId));
     const sources = Object.fromEntries(Object.entries({ ...previous.sourceArtifactIdsByRunId, ...sourceArtifactIdsByRunId })
         .filter(([id]) => kept.has(id)));
-    return { ...previous,
+    const { failureNewsRunIds: previousNews, ...retained } = previous;
+    const failureNewsRunIds = mergeFailureNewsRunIds(previousNews, runIds, entered.flatMap(row => row.summary ? [row.summary] : []));
+    return { ...retained,
+        ...(failureNewsRunIds === undefined ? {} : { failureNewsRunIds }),
         runIds: sameStrictJsonValue(previous.runIds, runIds) ? previous.runIds : [...runIds],
         ...(keptWaits === undefined ? {} : { activeWaits: sameStrictJsonValue(previous.activeWaits, keptWaits) ? previous.activeWaits : keptWaits }),
         ...(previous.sourceArtifactIdsByRunId || Object.keys(sources).length > 0 ? {
@@ -1028,7 +1050,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 const previous = state.workflowRunListWindows[windowId];
                 if (!previous) return state;
                 const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, entered, scope);
-                const window = mergeWorkflowRunWindowMembership(previous, runIds, sourceArtifactIdsByRunId, activeWaits);
+                const window = mergeWorkflowRunWindowMembership(previous, runIds, sourceArtifactIdsByRunId, activeWaits, entered);
                 const unchangedWindow = sameStrictJsonValue(previous, window);
                 const workflowRunInvocationsByRunId = reconcileRunInvocationObservations(state.workflowRunInvocationsByRunId,
                     entered.flatMap((row) => workflowRunsById[workflowRunStoreKey(row.id, scope)] ?? []), scope);
@@ -1130,6 +1152,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     const pageRunIdSet = new Set(pageRunIds);
                     windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
                 }
+                const failureNewsRunIds = mergeFailureNewsRunIds(previous?.failureNewsRunIds, membership.runIds, runs);
                 const dispositions = mode === 'append' ? previous?.triggerDispositions : triggerDispositions;
                 const window: WorkflowRunListWindow = { ...membership,
                     ...(dispositions === undefined ? {} : { triggerDispositions: previous?.triggerDispositions && sameStrictJsonValue(previous.triggerDispositions, dispositions)
@@ -1139,6 +1162,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,
                     sourceArtifactIdsByRunId: previous?.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sourceArtifactIdsByRunId)
                         ? previous.sourceArtifactIdsByRunId : sourceArtifactIdsByRunId,
+                    ...(failureNewsRunIds === undefined ? {} : { failureNewsRunIds }),
                     ...(projection === undefined ? {} : { projection }),
                     ...(frontier === undefined ? {} : { frontier: previous?.frontier && sameStrictJsonValue(previous.frontier, frontier) ? previous.frontier : frontier }),
                     ...(windowId.startsWith('account:') && scope ? { scope } : {}),
