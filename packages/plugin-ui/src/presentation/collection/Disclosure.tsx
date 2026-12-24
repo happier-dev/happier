@@ -23,8 +23,8 @@ import { HAPPIER_MOTION_V1 } from '../interaction/motion.js';
  * - WAI-ARIA disclosure semantics: the caller's header becomes the toggle through `headerProps`.
  * - Height and opacity move together, and only the toggled item moves.
  * - The body follows its content: a reveal chases a body that grows or shrinks while it runs, and
- *   once settled the body is released to its natural height (`auto` on web), so later growth is
- *   never clipped.
+ *   once settled the body is released to its natural height (`auto` on web) and no longer cut, so
+ *   later growth and a focus ring at its edge stay whole.
  * - A hairline sits only BETWEEN items, never inside one: below the header while collapsed, below the
  *   body while expanded, and none after the last item.
  *
@@ -136,6 +136,8 @@ const HAIRLINE = StyleSheet.hairlineWidth || 0.5;
 const headerRowStyle: ViewStyle = { flexDirection: 'row', alignItems: 'center' };
 const reorderHandleStyle: ViewStyle = { justifyContent: 'center' };
 const headerFlexStyle: ViewStyle = { flex: 1, minWidth: 0 };
+// Only a moving or closed body is cut. A settled open body has its natural height, and cutting it would take the
+// edge off a focus ring drawn around its outermost control.
 const bodyClipStyle: HappierPortableStyle = { overflow: 'hidden' };
 // While the body is pinned to its animated height, its content is laid out out of flow so it keeps its own
 // height: inside a zero-height clip, native Yoga shrinks shrinkable content to nothing and the reveal measured
@@ -301,7 +303,7 @@ function HappierDisclosureImpl<Motion extends HappierDisclosureMotion>(props: Ha
         <Body
           motion={motion}
           pinned={heightPinned}
-          style={[bodyClipStyle, props.bodyStyle]}
+          style={[heightPinned || !expanded ? bodyClipStyle : null, props.bodyStyle]}
           {...(testID ? { testID: `${testID}:body` } : {})}
         >
           <View onLayout={handleBodyLayout} style={[heightPinned ? measureWhilePinnedStyle : null, props.bodyStyle]}>
