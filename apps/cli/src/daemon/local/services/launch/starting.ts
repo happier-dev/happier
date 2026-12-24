@@ -1,10 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { ActionOperationSnapshotV1, LocalServiceLaunchTargetV1 } from '@happier-dev/protocol';
 import { createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 
 import { isWorkspacePathWithin } from '../inventory/provenance';
 import { formatLocalServiceLauncherTitle } from './suggestions';
 
-/** Preparation belongs to the accepted Action; native custody takes over as soon as it exists. */
+/** What running Actions say about a declaration. Preparation belongs to the accepted Action; native custody takes over as soon as it exists. */
 export function projectStartingServiceTargets(
     targets: readonly LocalServiceLaunchTargetV1[],
     operations: readonly ActionOperationSnapshotV1[],
@@ -14,6 +15,16 @@ export function projectStartingServiceTargets(
     const byId = new Map(targets.map(target => [target.id, target]));
     for (const operation of operations) {
         const ref = operation.domainRef;
+        if (ref?.kind === 'projectCommand') {
+            // A script that already runs is not waiting to be started. Its listener has a row of its own.
+            const source = ref.script?.source;
+            if (operation.state === 'running' && source && ref.machineId === machineId) for (const [id, target] of byId) {
+                const declaration = target.serviceState === 'stopped' ? target.declaration : undefined;
+                if (declaration?.workspaceRefId === ref.workspaceRefId && declaration.selection.kind === 'native'
+                    && isDeepStrictEqual(declaration.selection.source, source)) byId.delete(id);
+            }
+            continue;
+        }
         if (operation.actionId !== 'localServices.launcher.start'
             || operation.state !== 'accepted' && operation.state !== 'running'
             || ref?.kind !== 'projectService' || ref.purpose !== 'start'

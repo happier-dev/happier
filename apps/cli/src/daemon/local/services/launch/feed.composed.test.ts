@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol';
 import { DaemonLocalServiceInventoryWatchRequestV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 
@@ -87,9 +88,9 @@ describe('createLocalServiceLauncherFeed', () => {
             const workspace: WorkspaceRefV1 = {
                 id: 'folder-workspace', serverId: 'home', machineId: 'machine-a', rootPath: directory, createdAtMs: 1,
             };
-            const createFeed = (acceptedWorkspaceRefs: readonly WorkspaceRefV1[]) => createLocalServiceLauncherFeed({
+            const createFeed = (acceptedWorkspaceRefs: readonly WorkspaceRefV1[], operations: readonly ActionOperationSnapshotV1[] = []) => createLocalServiceLauncherFeed({
                 machineId: 'machine-a', inventoryRegistry: createLocalServiceInventoryRegistry(),
-                previewRegistry: createLocalServicePreviewRegistry(),
+                previewRegistry: createLocalServicePreviewRegistry(), startOperations: () => operations,
                 runTargets: () => discoverLocalServiceRunTargets({ roots: [directory], acceptedWorkspaceRefs }),
             });
             const declared = LocalServiceLauncherSnapshotV1Schema.parse(await createFeed([workspace])
@@ -103,6 +104,17 @@ describe('createLocalServiceLauncherFeed', () => {
                     kind: 'native', tool: 'package_script', file: 'package.json', target: 'dev',
                 } } },
             });
+            // The same script already runs from the Project's Scripts page: it isn't waiting to be started.
+            const runningScript = (target: string) => ({ actionId: 'projects.script.run', state: 'running', scope: { machineId: 'machine-a' },
+                domainRef: { kind: 'projectCommand', purpose: 'script', serverId: 'home', machineId: 'machine-a',
+                    workspaceRefId: workspace.id, cwd: directory, script: { source: {
+                        target, file: 'package.json', tool: 'package_script', kind: 'native',
+                    } } } }) as unknown as ActionOperationSnapshotV1;
+            for (const [script, shown] of [['dev', 0], ['build', 1]] as const) {
+                const whileRunning = await createFeed([workspace], [runningScript(script)])
+                    .getSnapshot({ scope: 'workspace', workspaceRoot: directory });
+                expect(whileRunning.targets).toHaveLength(shown);
+            }
             const unqualified = LocalServiceLauncherSnapshotV1Schema.parse(await createFeed([])
                 .getSnapshot({ scope: 'workspace', workspaceRoot: directory }));
             expect(unqualified.targets).toHaveLength(1);
