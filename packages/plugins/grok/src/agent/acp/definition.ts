@@ -111,6 +111,7 @@ export function createGrokAcpRuntimeExtensions(
     const result = await context.services.interactions.askQuestions({
       kind: 'questions',
       title: request.mode === 'plan' ? 'Grok plan question' : 'Grok question',
+      toolCallId: request.toolCallId,
       questions: buildGrokHostQuestions(request),
     }, { signal: extensionContext.signal });
     if (extensionContext.signal.aborted) return { outcome: 'cancelled' };

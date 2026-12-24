@@ -142,5 +142,7 @@ describe('Grok native activation', () => {
     } as unknown as AgentSessionRuntimeContext);
 
     expect(askQuestions).toHaveBeenCalledOnce();
+    // The agent's own tool call and this question are one row.
+    expect(askQuestions).toHaveBeenCalledWith(expect.objectContaining({ toolCallId: 'tool-1' }), expect.anything());
   });
 });

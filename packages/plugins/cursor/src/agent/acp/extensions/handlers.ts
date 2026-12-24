@@ -165,6 +165,7 @@ export function createCursorAcpExtensionHandlers(params: Readonly<{
     const result = await params.context.services.interactions.askQuestions({
       kind: 'questions',
       title: request.title ?? 'Question',
+      ...(request.toolCallId ? { toolCallId: request.toolCallId } : {}),
       questions: buildCursorHostQuestions(request),
     }, { signal: extensionContext.signal });
     if (result.status === 'answered') {

@@ -91,6 +91,7 @@ describe('createCursorAcpRuntimeExtensions', () => {
     const extensions = createCursorAcpRuntimeExtensions({ context: fixture.context });
 
     await expect(extensions.requests?.['cursor/ask_question']?.({
+      toolCallId: 'question-call-1',
       title: 'Need input',
       questions: [
         {
@@ -116,6 +117,8 @@ describe('createCursorAcpRuntimeExtensions', () => {
     expect(fixture.askQuestions).toHaveBeenCalledWith({
       kind: 'questions',
       title: 'Need input',
+      // The agent's own tool call and this question are one row.
+      toolCallId: 'question-call-1',
       questions: [
         {
           id: 'choice',
