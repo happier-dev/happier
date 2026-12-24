@@ -22,6 +22,7 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { openCliDiscussionKey } from './taskDiscussionKeys';
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { projectSessionMessageReplyOutcome, readSessionMessageReply } from '@/session/services/sessionMessageReply';
 import { readApprovedDiscussionPublication, type ApprovedDiscussionSourceActionExecute } from './approvedDiscussionPublication';
 import { WorkflowInvocationGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -37,7 +38,7 @@ export function readDiscussionAgentPublisherSourceSession(
   const current = session.getActiveTurnAdmissionWitness?.();
   if (!current?.inputId || session.getRuntimeLifetimeSignal?.()?.aborted || session.getHostTurnAbortSignal?.()?.aborted) return null;
   const source = SessionInputSourceSessionV1Schema.safeParse({ sourceSessionId: session.sessionId,
-    sourceTurnId: current.turnId, sourceInputId: current.inputId, via: 'action' });
+    sourceTurnId: current.turnId, ...readTurnSourceInput(current), via: 'action' });
   return source.success ? source.data : null;
 }
 
@@ -62,12 +63,11 @@ function prepareDiscussionAgentPublication(params: Readonly<{
   discussionAddressing?: DiscussionAddressingV1;
 }>): DiscussionAgentPublisherInputV1 | null {
   const sourceSession = params.sourceSession;
-  if (!sourceSession?.sourceInputId || !sourceSession.sourceTurnId) return null;
   const { v: _version, sessionId: _sessionId, sourceSession: _authoredSource, attachmentSources: _sources, ...input } = params.request;
   if ('operation' in input) return { ...input, sourceSession };
   const { replyReturn: _authoredReturn, ...publication } = input;
   const addressing = params.discussionAddressing;
-  if (addressing?.participantSessionId === params.sessionId
+  if (sourceSession.sourceInputId && addressing?.participantSessionId === params.sessionId
     && addressing.discussionId === publication.discussionId
     && publication.request.replyTarget?.kind === 'message'
     && publication.request.replyTarget.messageId === addressing.messageId) {

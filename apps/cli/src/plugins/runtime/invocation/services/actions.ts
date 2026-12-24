@@ -61,6 +61,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionSurfaceBindingContext } from '@happier-dev/protocol/actions/actionSpecs';
 import type { AdmittedTargetedOperationExecutionRequest } from '../actions/executeContributedAction';
 import { resolvePluginActionCaller, resolvePluginInvocationCallerExecutionOrigin } from './actionCaller';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import type { AgentInvocationTurnAdmissionWitness, PluginExternalActionContext, PluginInvocationServicesSeed } from './types';
 import { runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
@@ -479,7 +480,7 @@ export function createPluginInvocationActionsService(params: Readonly<{
         ? params.seed.readActiveTurnAdmissionWitness?.() ?? null
         : null;
     const readAgentInputSource = (witness: ReturnType<typeof readAgentWitness>) => witness && params.seed.session
-        ? { sourceSessionId: params.seed.session.id, sourceTurnId: witness.turnId, sourceInputId: witness.sourceInputId ?? witness.inputId,
+        ? { sourceSessionId: params.seed.session.id, sourceTurnId: witness.turnId, ...readTurnSourceInput(witness),
             ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}),
             via: 'action' as const }
         : undefined;
@@ -891,10 +892,12 @@ export function createPluginInvocationActionsService(params: Readonly<{
                     actionRequestId,
                     callerPermissionMode: witness.callerPermissionMode,
                     causalPermissionAuthority: witness.causalPermissionAuthority,
+                    ...(witness.actionRequestAttributionV1
+                        ? { actionRequestAttributionV1: materializeActionRequestAttributionV1(witness.actionRequestAttributionV1) } : {}),
                     sessionInputSource: {
                         sourceSessionId: params.seed.session.id,
                         sourceTurnId: witness.turnId,
-                        sourceInputId: witness.sourceInputId ?? witness.inputId,
+                        ...readTurnSourceInput(witness),
                     },
                 });
             } catch {

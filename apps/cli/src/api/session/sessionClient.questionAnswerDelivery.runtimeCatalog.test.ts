@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { FeaturesResponseSchema, type SessionPendingEnqueueByMachineRequestV1, type SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
+import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -13,6 +14,8 @@ import { settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happi
 
 // The Session's portable Home identity, distinct from the transport's local profile id.
 const questionHomeIdentity = 'srv_question_home';
+
+class QuestionHandler extends BasePermissionHandler { protected getLogPrefix() { return '[Question]'; } }
 
 // HTTP/Socket.IO, authenticated Machine admission and persisted AgentState are the system boundaries.
 vi.mock('axios');
@@ -117,6 +120,52 @@ describe('Session-owned question answer return', () => {
         expect(returnedContent.v).not.toHaveProperty('meta.happierInputRequestV1.sourceSession');
         expect(vi.mocked(axios.get).mock.calls.some(([url]) => String(url).startsWith(`${home}/v2/sessions/${sessionId}`))).toBe(true);
         await vi.waitFor(() => expect(state.completedRequests?.question).not.toHaveProperty('responseTarget'));
+    });
+
+    it("keeps the guest as the answer's person when their finished work asks after the owner typed", async () => {
+        const sessionId = `c${'d'.repeat(24)}`;
+        const cause = { requestRef: 'bob-input', requester: { serverId: questionHomeIdentity, accountId: 'bob' },
+            persona: { serverId: questionHomeIdentity, sessionId }, origin: null };
+        vi.mocked(axios.get).mockImplementation(async url => {
+            const path = new URL(String(url)).pathname;
+            // No message started the turn that asks; the owner's message belongs to the turn before it.
+            if (path.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, latestTurnId: 'by-itself', updatedAt: 4, turns: [
+                { turnId: 'owner-turn', status: 'completed', startedAt: 1, updatedAt: 2, transcriptAnchors: { startUserMessageSeq: 9, userMessageSeqs: [9] } },
+                { turnId: 'by-itself', status: 'in_progress', startedAt: 3, updatedAt: 4 }] } };
+            if (path.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            if (path.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId,
+                encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'worker-machine', path: '/repo' }) }) } };
+            return { status: 404, data: {} };
+        });
+        const pending: Array<SessionPendingEnqueueByMachineRequestV1 | SessionPendingExecutionRunEnqueueByMachineRequestV2> = [];
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.sig`;
+        const socket = createApiSessionSocketStub();
+        const client = new ApiSessionClient(token, createMockSession({ id: sessionId, encryptionMode: 'plain' }), {
+            metadataAuthority: { kind: 'owner', credentials: { token, encryption: null } }, durableMutationDeliveryInitiallyActive: false,
+            getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+                capabilities: { serverIdentity: { serverIdentityId: questionHomeIdentity } } }) }),
+            machineAdmissionTransport: async request => { pending.push(request); return { status: 'accepted', localId: request.localId }; },
+            transport: { serverId: 'question-home', serverUrl: 'https://question-return-home.test', createSessionSocketTransport: () => ({
+                socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+        });
+        clients.push(client);
+        let state: AgentState = { requests: {}, completedRequests: {} };
+        let store: AgentStateRequestStore | undefined;
+        // Only the stored request state is held here; the question's owner and its delivery are the real ones.
+        new QuestionHandler({ sessionId, rpcHandlerManager: client.rpcHandlerManager, getAgentStateSnapshot: () => state, getMetadataSnapshot: () => null,
+            updateAgentState: (update: (current: AgentState) => AgentState) => { state = update(state); },
+            updateAgentStateRequestSettlement: async (update: (current: AgentState) => AgentState) => { state = update(state); },
+            getAgentStateResponseTargetDispatcher: () => client.getAgentStateResponseTargetDispatcher(),
+            bindAgentStateRequestStore: (bound: AgentStateRequestStore) => { store = bound; client.bindAgentStateRequestStore(bound); } } as never);
+        const raised = await client.rpcHandlerManager.invokeLocal('session.needs_you.raise', { type: 'decision', mode: 'continue', assumption: 'Revision 2',
+            questions: [{ id: 'revision', type: 'text', prompt: 'Which revision?' }] }, { rpcContext: { sessionActionOrigin: { v: 1,
+            caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, callerPermissionMode: 'default', requestId: 'question',
+            sourceTurnId: 'by-itself', actionRequestAttributionV1: cause } } });
+        expect(raised).toMatchObject({ ok: true, requestId: 'question' });
+        await store!.completeRequest({ requestId: 'question', status: 'approved', decision: 'approved',
+            extraCompletedFields: { structuredAnswersV1: { revision: ['Revision 3'] }, answeredBy: { kind: 'person', accountId: 'owner' } } });
+        await vi.waitFor(() => expect(pending).toHaveLength(1));
+        expect(pending[0]).toMatchObject({ content: { t: 'plain', v: { meta: { happierInputRequestV1: { actionRequestAttributionV1: cause } } } } });
     });
 
     it.each([

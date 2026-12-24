@@ -54,6 +54,7 @@ export type SelfStartedTurnLimit = (startedBy: ActionRequestAttributionV1 | unde
 export type TurnTypedInTerminal = (turnId: string) => Readonly<{
     person?: ActionRequestAttributionV1;
     agentStartCaller?: import('@happier-dev/protocol').AgentStartSessionCallerV1;
+    causalPermissionAuthority?: import('@happier-dev/protocol').SessionInputCausalPermissionAuthorityV1;
 }>;
 
 export type NativeSessionOperations = RuntimeTurnOperations & Readonly<{

@@ -912,6 +912,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 continuationTurnAuthority = limit && { admitted: Object.freeze({
                     ...started,
                     turnId: event.turnId,
+                    // An addressed Discussion question keeps its input: the limits on what the Agent may read there hang on it.
+                    ...(started.discussionAddressing ? {} : { sourceInputId: null }),
                     ...(limit.person ? { actionRequestAttributionV1: limit.person } : {}),
                 }), admittedAuthorityInputId: authorityInputId };
                 admitLater(continuationTurnAuthority?.admitted);
@@ -921,15 +923,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             // Only a turn that no message, Voice conversation or known work started.
             && selfStartedTurn?.turnId !== event.turnId && activeTurnAuthority?.admitted.turnId !== event.turnId
             && rollbackTurns.some(turn => turn.turnId === event.turnId && turn.localId === undefined)) {
-            const { person, agentStartCaller } = typedInTerminal(event.turnId);
+            const { person, ...startsWith } = typedInTerminal(event.turnId);
             selfStartedTurn = { turnId: event.turnId, limit: { person }, typed: true };
             continuationTurnAuthority = { admitted: Object.freeze({
                 inputId: `terminal:${event.turnId}`,
+                sourceInputId: null,
                 turnId: event.turnId,
                 userMessageSeq: null,
                 userMessageSeqs: Object.freeze([]),
                 ...(person ? { actionRequestAttributionV1: person } : {}),
-                ...(agentStartCaller ? { agentStartCaller } : {}),
+                ...startsWith,
             }) };
             admitLater(continuationTurnAuthority.admitted);
         }

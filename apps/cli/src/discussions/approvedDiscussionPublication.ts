@@ -202,8 +202,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       || !await params.isApprovalExecutionOriginCurrent({ origin, request: approval,
         ...(params.signal ? { signal: params.signal } : {}) })) return null;
     const source = SessionInputSourceSessionV1Schema.safeParse(origin.sessionInputSource);
-    const sourceIsExact = source.success && source.data.sourceSessionId === params.sessionId
-      && Boolean(source.data.sourceInputId && source.data.sourceTurnId);
+    const sourceIsExact = source.success && source.data.sourceSessionId === params.sessionId;
     const replyReturn = origin.discussionReplyReturn;
     if (replyReturn) {
       if (replyReturn.serverId !== origin.serverIdentityId || actionId !== 'discussion.reply' || 'operation' in params.request

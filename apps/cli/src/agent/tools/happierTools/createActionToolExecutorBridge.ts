@@ -207,7 +207,7 @@ async function buildActionExecutorContext(params: Readonly<{
       activeTurnId = typeof witness?.turnId === 'string' && witness.turnId.trim().length > 0
         ? witness.turnId.trim()
         : null;
-      const sourceInputId = witness?.sourceInputId ?? witness?.inputId;
+      const sourceInputId = witness?.sourceInputId === null ? undefined : witness?.sourceInputId ?? witness?.inputId;
       activeInputId = typeof sourceInputId === 'string' && sourceInputId.trim().length > 0
         ? sourceInputId.trim()
         : null;

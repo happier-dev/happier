@@ -29,7 +29,7 @@ export const AgentRuntimeDaemonServiceTurnWitnessV1Schema =
   z.strictObject({
     turnId: OpaqueIdSchema,
     inputId: OpaqueIdSchema,
-    sourceInputId: z.optional(OpaqueIdSchema),
+    sourceInputId: z.optional(z.nullable(OpaqueIdSchema)),
     nativeRealtimeAdmission: z.optional(NativeRealtimeInputAdmissionV1Schema),
     discussionAddressing: z.optional(asHostProtocolZod(DiscussionAddressingV1Schema)),
     userMessageSeq:

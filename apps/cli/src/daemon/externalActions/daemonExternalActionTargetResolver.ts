@@ -106,7 +106,6 @@ function readRetainedDiscussionPublicationSource(origin: ApprovalExecutionOrigin
     && request.decision?.kind === 'approve' && request.decision.authority === 'present_user'
     && request.execution === undefined
     && origin.sessionInputSource?.sourceSessionId === origin.caller.sessionId
-    && Boolean(origin.sessionInputSource.sourceInputId && origin.sessionInputSource.sourceTurnId)
     ? origin.sessionInputSource : null;
 }
 

@@ -12097,7 +12097,7 @@ describe('native Agent session host adapter', () => {
         await vi.waitFor(() => expect(starts.at(-1)).toMatchObject({ turnId: 'continued' }));
         expect(starts.at(-1)).toEqual(expect.not.objectContaining({ startingInputId: expect.anything() }));
         expect(readWitness()).toMatchObject({
-            inputId: 'input-original', turnId: 'continued', userMessageSeq: 10,
+            inputId: 'input-original', sourceInputId: null, turnId: 'continued', userMessageSeq: 10,
             causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
         });
         await lifecycle.drainAcceptedLifecycle();
@@ -12210,8 +12210,9 @@ describe('native Agent session host adapter', () => {
         const outcomes: unknown[] = [];
         runtime.setOnPromptDeliveryOutcome(outcome => { outcomes.push(outcome); });
         try {
+            const addressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 1, participantSessionId: 'admission-race-session' };
             await runtime.sendTurnPrompt('original', {
-                localId: 'input-original', turnId: 'original', userMessageSeq: 10,
+                localId: 'input-original', turnId: 'original', userMessageSeq: 10, discussionAddressing: addressing,
                 causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
             });
             emit({ kind: 'tool-call', turnId: 'original', toolCallId: 'background', toolName: 'Bash', input: {} });
@@ -12228,7 +12229,10 @@ describe('native Agent session host adapter', () => {
             expect(continuationWitness).toMatchObject({
                 inputId: 'input-original', turnId: 'continued', userMessageSeq: 10,
                 causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'read-only' },
+                discussionAddressing: addressing,
             });
+            // The limits on reading this Discussion hang on the question that asked for the work.
+            expect(continuationWitness).not.toHaveProperty('sourceInputId');
             releaseAuthorization();
             await rejected;
             expect(readWitness()).toBe(continuationWitness);

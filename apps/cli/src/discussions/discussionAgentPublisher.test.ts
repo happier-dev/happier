@@ -3,7 +3,7 @@ import axios from 'axios';
 import { AxiosError, AxiosHeaders } from 'axios';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { registerDiscussionAgentPublisher, prepareApprovedDiscussionAgentPublication,
+import { registerDiscussionAgentPublisher, readDiscussionAgentPublisherSourceSession, prepareApprovedDiscussionAgentPublication,
   DiscussionAgentPublisherRequestV1Schema as PrivatePublicationSchema } from './discussionAgentPublisher';
 import { DiscussionAgentPublisherRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createWorkflowAccountRunActionOwner, materializeWorkflowAcceptedSnapshotV1,
@@ -52,6 +52,16 @@ describe('approved Discussion private carrier', () => {
 
 describe('trusted Discussion reply publisher', () => {
   afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { began: 'a message', turn: {}, source: { sourceInputId: 'input' } },
+    { began: 'a message that joined the running turn', turn: { sourceInputId: 'joined' }, source: { sourceInputId: 'joined' } },
+    { began: 'no message', turn: { sourceInputId: null }, source: {} },
+  ])('tells Home that $began began the turn', ({ turn, source }) => {
+    expect(readDiscussionAgentPublisherSourceSession({ sessionId: 'receiver',
+      getActiveTurnAdmissionWitness: () => ({ turnId: 'turn', inputId: 'input', userMessageSeq: 1, userMessageSeqs: [1], ...turn }) }))
+      .toEqual({ sourceSessionId: 'receiver', sourceTurnId: 'turn', via: 'action', ...source });
+  });
 
   it('reads an exact workspace leaf only after the real host witness admits a signed streamed creation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-discussion-agent-source-'));

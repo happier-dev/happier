@@ -1176,6 +1176,11 @@ Folder paths and empty directories use the existing shared payload, with one
 source per file leaf. Source paths remain host operands and never become Home
 storage locators or appear in the committed message.
 
+A turn that no message started (the Agent went on by itself, or somebody typed in
+its terminal) names only the turn as the origin of a post or a Session message, and
+Home checks that turn. A turn that goes on from a Discussion question keeps naming
+the question, so its reading limits stay; Home refuses a post from that later turn.
+
 An Agent's actual host validates its active turn witness or original approved
 replay before opening these files. It signs the exact Home/Account upload
 metadata with its existing installation identity. The upload route checks the

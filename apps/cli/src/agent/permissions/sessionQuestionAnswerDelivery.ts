@@ -7,8 +7,10 @@ import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/pr
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deliverSessionMessageReply } from '@/session/services/sessionMessageReply';
+import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import type { AgentStateRequestStore } from './agentStateRequestStore';
 import { isAgentStructuredQuestionRequest } from './requestKind';
+import { ActionRequestAttributionV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionSchemaV1';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 
 const QuestionResponseTarget = z.strictObject({
@@ -16,6 +18,8 @@ const QuestionResponseTarget = z.strictObject({
     sessionId: z.string().check(z.minLength(1)),
     sourceTurnId: z.optional(z.string().check(z.minLength(1))),
     sourceInputId: z.optional(z.string().check(z.minLength(1))),
+    /** Whose turn asked. A turn that no message started has nothing else that names its person. */
+    actionRequestAttributionV1: z.optional(asHostProtocolZod(ActionRequestAttributionV1Schema)),
 });
 
 /** What a person reads for the payload the Agent receives: each question with its answer, worded like the answered card. */
@@ -61,8 +65,8 @@ export function registerSessionQuestionAnswerDelivery(input: Readonly<{
         if (!credentials || input.signal.aborted) return false;
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
-            const actionRequestAttributionV1 = target.data.sourceTurnId || target.data.sourceInputId
-                ? await input.readAdmittedCause(target.data) : undefined;
+            const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
+                ?? (target.data.sourceTurnId || target.data.sourceInputId ? await input.readAdmittedCause(target.data) : undefined);
             if (input.signal.aborted) return { ok: false } as const;
             return deliverSessionMessageReply({
                 credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,

@@ -1,4 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { enqueueSessionPendingByMachineOnSocket } from '@/api/machine/enqueueSessionPendingByMachine';
+import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import nacl from 'tweetnacl';
@@ -11,6 +13,9 @@ import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoveryS
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema, DiscussionAgentPublisherResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -21,6 +26,8 @@ import { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } from '@happier-dev/protocol/s
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
+import { registerDiscussionRoutes } from '../../../../server/sources/app/api/routes/discussions/registerDiscussionRoutes';
+import { sessionPendingRoutes } from '../../../../server/sources/app/api/routes/session/pendingRoutes';
 import { sessionRoutes } from '../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { auth } from '../../../../server/sources/app/auth/auth';
@@ -34,7 +41,10 @@ import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/eng
 import { dispatchCurrentAgentRuntimeDaemonServiceRequest } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
-import { projectAgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
+import { stampTurnFacts } from '@/agent/runtime/session/turn/stampTurnFacts';
+import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
+import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { projectAgentRuntimeDaemonServiceTurnWitnessV1, type AgentRuntimeDaemonServiceTurnWitnessV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceTurnWitness';
 import { createSessionSocketTransport } from '@/api/session/connection/createSessionSocketTransport';
 import { authorizeMachineRpcRequest, verifyMachineRpcAdmissionCurrent } from '@/api/machine/machineRpcAuthorization';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -69,6 +79,8 @@ async function openHome() {
   const home = await createDeploymentSocketHome({ configureApp: async app => {
     accessKeysRoutes(app);
     sessionRoutes(app);
+    sessionPendingRoutes(app);
+    registerDiscussionRoutes(app);
     registerAutomationActionIndexRoutes(app);
     app.addHook('onRequest', async request => {
       if (request.method === 'POST' && request.url.endsWith('/execution-authorization')) signatures.push(request.url);
@@ -97,6 +109,7 @@ async function openHome() {
   await writeStoredCredentialsForServerId(serverId, ownerCredentials);
   await db.machine.update({ where: { id: home.machineId }, data: { operationProtocolCapabilities: {
     externalActionExecutionAuthorization: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] },
+    sessionInputAdmission: { protocolVersions: [1, 2, 3] },
   }, operationProtocolCapabilitiesRevision: 1 } });
   return { home, serverId, signatures, cleanups, ownerCredentials,
     features: await fetchServerFeaturesSnapshot({ serverUrl: home.baseUrl, token: home.daemonToken }) };
@@ -136,15 +149,24 @@ async function addGuest({ home }: Home, encryptionMode: 'plain' | 'e2ee') {
   return { accountId, encryptionMode, keys, credentials, machineId: ownMachine.id, machineToken: terminal, installationId: ownMachine.installationId!, installation };
 }
 
-/** The guest's own computer, answering the Stop that Home delivers to it. */
-async function runGuestComputer({ home, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>) {
-  const stops: { sessionId: unknown; authority: unknown }[] = [];
-  const { socket, transport } = createMachineSocketTransport({ serverUrl: home.baseUrl, token: guest.machineToken, machineId: guest.machineId,
-    installationId: guest.installationId, installationPublicKey: encodeBase64(guest.installation.publicKey, 'base64url'), env: {},
-    installationProof: signMachineInstallationProof({ privateKey: guest.installation.secretKey,
-      payload: { version: 1, installationId: guest.installationId, machineId: guest.machineId, accountId: guest.accountId } }) });
+/** One computer's own connection to Home. */
+async function connectComputer({ home, cleanups }: Home, { token, machineId, accountId, installationId, installation }: Readonly<{
+  token: string; machineId: string; accountId: string; installationId: string; installation: Readonly<{ publicKey: Uint8Array; secretKey: Uint8Array }>;
+}>) {
+  const { socket, transport } = createMachineSocketTransport({ serverUrl: home.baseUrl, token, machineId,
+    installationId, installationPublicKey: encodeBase64(installation.publicKey, 'base64url'), env: {},
+    installationProof: signMachineInstallationProof({ privateKey: installation.secretKey,
+      payload: { version: 1, installationId, machineId, accountId } }) });
   cleanups.push(() => transport.disconnect({ intentional: true }));
   await transport.connect();
+  return socket;
+}
+
+/** The guest's own computer, answering the Stop that Home delivers to it. */
+async function runGuestComputer(fixture: Home, guest: Awaited<ReturnType<typeof addGuest>>) {
+  const { home } = fixture;
+  const stops: { sessionId: unknown; authority: unknown }[] = [];
+  const socket = await connectComputer(fixture, { ...guest, token: guest.machineToken });
   const calls = new RpcHandlerManager({ scopePrefix: guest.machineId, encryptionMode: 'plain',
     authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId: guest.machineId,
       resolveCustodianAccountId: async () => guest.accountId, resolveInstallationId: () => guest.installationId,
@@ -183,22 +205,25 @@ async function createSession(home: Home['home'], input: Readonly<{ accountId: st
 }
 
 /** The Session's running host on its own computer, answering the calls Home delivers to it. */
-async function runSession({ home, cleanups }: Home, input: Readonly<{ token: string; sessionId: string; machineId: string }>, received?: string[]) {
+async function runSession({ home, cleanups }: Home, input: Readonly<{ token: string; sessionId: string; machineId: string }>, received?: string[],
+  serve?: (calls: RpcHandlerManager) => void) {
   const runner = createSessionSocketTransport({ token: input.token, serverUrl: home.baseUrl, machineId: input.machineId, sessionId: input.sessionId });
   cleanups.push(() => runner.transport.disconnect({ intentional: true }));
   await runner.transport.connect();
   expect(await runner.socket.timeout(10_000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
     sessionId: input.sessionId, mutationId: randomUUID(), snapshot: { state: 'idle', activeCount: 0 },
   })).toMatchObject({ status: expect.stringMatching(/^(applied|unchanged)$/) });
-  if (!received) return;
+  if (!received && !serve) return runner.socket;
   const calls = new RpcHandlerManager({ scopePrefix: input.sessionId, encryptionMode: 'plain' });
-  calls.registerHandler('abort', async () => { received.push('abort'); return null; });
+  if (received) calls.registerHandler('abort', async () => { received.push('abort'); return null; });
+  serve?.(calls);
   runner.socket.on(SOCKET_RPC_EVENTS.REQUEST, (request: Parameters<typeof calls.handleRequest>[0], reply: (response: unknown) => void) => {
     void calls.handleRequest(request).then(reply);
   });
   const registered = new Promise<void>(resolve => runner.socket.on(SOCKET_RPC_EVENTS.REGISTERED, () => resolve()));
   calls.onSocketConnect(runner.socket);
   await registered;
+  return runner.socket;
 }
 
 /** The daemon's own Action road for one Session on the owner's computer. */
@@ -226,7 +251,15 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     if (!await bootstrap.bindExistingSession(sessionId)) throw new Error('Missing guest Session custody');
     credentials = bootstrap.credentials;
   }
-  await runSession(fixture, { token: credentials.token, sessionId, machineId: home.machineId });
+  // The Session's own host answers a Discussion post for the turn that is running in it.
+  const turn: { read: () => AgentRuntimeDaemonServiceTurnWitnessV1 | null } = { read: () => null };
+  const socket: Awaited<ReturnType<typeof runSession>> = await runSession(fixture, { token: credentials.token, sessionId, machineId: home.machineId }, undefined, calls =>
+    registerDiscussionAgentPublisher({ rpcHandlerManager: calls, serverId, serverUrl: home.baseUrl, machineId: home.machineId,
+      getServerIdentityId: () => home.serverId, readOwnerAccountCredentials: async () => credentials,
+      isApprovalExecutionOriginCurrent: unmounted('Discussion approval'),
+      session: { sessionId, getActiveTurnAdmissionWitness: () => turn.read(),
+        postAgentDiscussionMessage: async publication => DiscussionAgentPublisherResponseV1Schema.parse(await socket.timeout(10_000)
+          .emitWithAck(DISCUSSION_AGENT_POST_EVENT_V1, DiscussionAgentPublisherPublicationV1Schema.parse({ ...publication, v: 1, sessionId }))) } }));
   const readAccountSettingsSnapshot = () => {
     const snapshot = bootstrap?.savedSecretOperationContext.readSnapshot();
     if (!snapshot) throw new Error('Missing guest Settings');
@@ -235,6 +268,10 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
   const requesterRuntime = bootstrap ? { bootstrap, readAccountSettingsSnapshot, isCurrent: bootstrap.isCurrent } : null;
   const isSessionCallerCurrent = async () => true;
   const resolveCurrentMachineExecutionOriginContext = async () => ({ machineId: home.machineId, serverIdentityId: home.serverId });
+  const relayDiscussionAgentPublication: Parameters<typeof createDaemonExternalActionExecution>[0]['relayDiscussionAgentPublication'] =
+    async (sessionCredentials, _serverHttpBaseUrl, request, signal) => DiscussionAgentPublisherResponseV1Schema.parse(
+      await callSessionRpc({ token: sessionCredentials.token, sessionId, method: `${sessionId}:${SESSION_RPC_METHODS.DISCUSSION_AGENT_POST_V1}`,
+        request, timeoutMs: null, mode: 'plain', ...(signal ? { signal } : {}) }));
   const createExecutor = createDaemonExternalActionExecution({
     params: { machineId: home.machineId, serverId, serverBaseUrl: home.baseUrl, credentials: fixture.ownerCredentials,
       getApiMachineForSessions: () => null, resolveServerFeaturesSnapshot: () => features, resolveCurrentMachineExecutionOriginContext },
@@ -246,7 +283,8 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: fixture.ownerCredentials, serverId, serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent }),
     externalActionIngressOwner: undefined, externalActionContributedApprovalReplay: null, observeContributedPluginExecution: unmounted('plugin execution'),
-    relayDiscussionAgentPublication: unmounted('discussion'), externalActionInstallationIdentity: readInstallationIdentityIfExistsSync(),
+    relayDiscussionAgentPublication,
+    externalActionInstallationIdentity: readInstallationIdentityIfExistsSync(),
     ownerRemainder: unmounted('process remainder'), isRuntimePublicationQuiescing: () => false, pluginRuntimeController: pluginReloadController,
     connectedAccountRequestAuthRegistry: unmounted('connected accounts'), requireConnectedAccountRequestAuthHttpPort: unmounted('connected account port'),
     localServicesActionFeatureGate: unmounted('local services gate'), localServicesRuntimeActionRoutes: unmounted('local services routes'),
@@ -258,6 +296,7 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     token: credentials.token, credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
     readAccountEncryptionMode: async () => guest?.encryptionMode ?? 'plain', anotherAccountSession: guest !== undefined,
     resolveServerFeaturesSnapshot: () => features,
+    postAgentDiscussionMessage: (request, witness, options) => relayDiscussionAgentPublication(credentials, home.baseUrl, { request, witness }, options?.signal),
     prepareExternalActionAuthorization: createDaemonSessionAccountActionAuthorizationPreparer({
       credentials, requesterRuntime, serverId, serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, externalActionAccountId: home.accountId,
       resolveCurrentMachineExecutionOriginContext, resolveServerFeaturesSnapshot: () => features, isSessionCallerCurrent, isRuntimeCurrent: () => true,
@@ -275,13 +314,14 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     witness: projectAgentRuntimeDaemonServiceTurnWitnessV1({ turnId: randomUUID(), inputId: randomUUID(), userMessageSeq: 1, userMessageSeqs: [1],
       callerPermissionMode: 'default', agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }),
   }, { sessionId, isCurrent: async () => true }));
-  return { run, execute, sessionId, executed, createExecutor };
+  return { run, execute, sessionId, executed, createExecutor, socket, turn };
 }
 
 type Policy = Readonly<Partial<Record<ActionId, Readonly<{ approvalRequiredSurfaces?: readonly string[] }>>>>;
 /** Stop and Archive are off for an Agent until the person allows them. */
-const allowForAgent = (accountId: string, actions: Policy) => db.account.update({ where: { id: accountId }, data: { settingsVersion: 1,
-  settings: JSON.stringify({ actionsSettingsV1: { v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions } }) } });
+const allowForAgent = (accountId: string, actions: Policy, approvalWaivedSurfaces: Readonly<Partial<Record<ActionId, readonly string[]>>> = {}) =>
+  db.account.update({ where: { id: accountId }, data: { settingsVersion: 1, settings: JSON.stringify({ actionsSettingsV1: {
+    v: 1, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions, approvalWaivedSurfaces } }) } });
 
 /** A guest's Session on the owner's computer, the guest's Session on their own, and a Session the owner didn't share. */
 async function openGuestJourney(encryptionMode: 'plain' | 'e2ee', policy?: Policy) {
@@ -350,12 +390,29 @@ it("reads the guest's own Account from the owner's computer, and what the owner'
   expect(fixture.signatures).toHaveLength(1);
 }, 180_000);
 
-it.each(['the Agent goes on by itself', 'somebody types in its terminal'])("acts as the guest, not as the computer's owner, when in the guest's Session %s", async begins => {
-  const { fixture, guest, unsharedId, sessionId, execute } = await openGuestJourney('plain');
+const text = (value: string) => ({ v: 1, parts: [{ t: 'text', text: value }] });
+/** The computer's owner starts a Discussion, with one of their Sessions in it when named. */
+async function startDiscussion({ home, serverId, features }: Home, sessionId?: string) {
+  const person: StoredCredentials = { token: home.token, encryption: null, credentialProvenance: 'stored_session' };
+  const created = await runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials: person, serverId,
+    serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => person, resolveServerFeaturesSnapshot: () => features,
+  }).execute('discussion.create', { creationLocalId: randomUUID(), title: 'Results', ...(sessionId ? { participants: [{ kind: 'session', sessionId }] } : {}),
+    firstMessage: { localId: randomUUID(), content: text('Tell us when it is done.') } }, { surface: 'ui', authority: 'present_user', serverId,
+    runtimeAccountId: home.accountId, actionCaller: { kind: 'host' }, bypassApprovals: true }));
+  expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
+  return (await db.discussion.findFirstOrThrow({ where: { ownerAccountId: home.accountId }, select: { id: true } })).id;
+}
+
+type Begins = 'the Agent goes on by itself' | 'somebody types in its terminal';
+/** The Agent running in one Session: its native host, its turns in Home and its road to the daemon are the real ones. */
+async function runAgent(fixture: Home, { sessionId, execute, socket, turn }: Awaited<ReturnType<typeof openSessionActions>>, accountId: string) {
   const { home } = fixture;
-  const settings = (accountId: string) => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { settings: true, settingsVersion: true } });
-  const ownersSettings = await settings(home.accountId);
-  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, controlRoute: { ownAccountId: guest.accountId },
+  const computer = await connectComputer(fixture, { token: home.daemonToken, machineId: home.machineId, accountId: home.accountId,
+    installationId: home.installationId, installation: home.keys });
+  fixture.cleanups.push(installDaemonMachineAdmissionTransport({ serverId: fixture.serverId, transport: (request, options) =>
+    enqueueSessionPendingByMachineOnSocket({ socket: computer, machineId: home.machineId, readInstallation: readInstallationIdentityIfExistsSync, request,
+      ...(options ? { options } : {}) }) }));
+  const daemon = await createSessionDaemonAuthorityFixture({ sessionId, controlRoute: { ownAccountId: accountId },
     execute: operation => runWithServerHttpBaseUrl(home.baseUrl, () => execute(operation, { sessionId, isCurrent: async () => true })) });
   fixture.cleanups.push(() => daemon.close());
   const listeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
@@ -391,27 +448,52 @@ it.each(['the Agent goes on by itself', 'somebody types in its terminal'])("acts
     return { status: 'admitted' };
   });
   fixture.cleanups.push(async () => { lifetime.abort(); await native.resetOrDisposeRuntime(); });
-  const turnRequester = createTurnRequester({ sessionId, ownAccountId: guest.accountId, createdHere: true, readLastTypedSender: async () => null,
+  const turnRequester = createTurnRequester({ sessionId, ownAccountId: accountId, createdHere: true, readLastTypedSender: async () => null,
     getServerIdentityId: () => home.serverId });
   native.setSelfStartedTurnLimit!(turnRequester.limit, turnId => ({ ...turnRequester.typedInTerminal(turnId),
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
     agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } }));
   const unsubscribe = native.subscribeRuntimeEvents(() => {});
   fixture.cleanups.push(unsubscribe);
-  await native.sendTurnPrompt('asked', { localId: 'asked', turnId: 'asked', userMessageSeq: 1, userMessageSeqs: [1],
-    agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
-    actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: guest.accountId }, persona: { serverId: home.serverId, sessionId }, origin: null } });
-  if (begins === 'the Agent goes on by itself') emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
-  else {
-    emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider' });
-    emit({ kind: 'turn-progress', turnId: 'by-itself', typedInTerminal: true });
-  }
-  const witness = projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...native.readActiveTurnAdmissionWitness!()!, callerPermissionMode: 'yolo' });
-  expect(witness.turnId).toBe('by-itself');
+  const readWitness = () => projectAgentRuntimeDaemonServiceTurnWitnessV1({ ...native.readActiveTurnAdmissionWitness!()!, callerPermissionMode: 'yolo' });
+  turn.read = () => native.readActiveTurnAdmissionWitness?.() ? readWitness() : null;
+  const publishTurn = async (turnId: string, facts: Parameters<typeof stampTurnFacts>[0]) => expect(await socket.timeout(10_000).emitWithAck('session-turn-mutation',
+    SessionTurnMutationV1Schema.parse({ v: 1, sessionId, mutationId: randomUUID(), turnId, action: 'begin', agentId: 'claude', observedAt: Date.now(), ...stampTurnFacts(facts) })))
+    .not.toMatchObject({ result: expect.stringMatching(/^(error|forbidden|not-found)$/) });
+  const ask = async () => {
+    await publishTurn('asked', { sessionWorkDepth: 0 });
+    await native.sendTurnPrompt('asked', { localId: 'asked', turnId: 'asked', userMessageSeq: 1, userMessageSeqs: [1],
+      agentStartCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+      actionRequestAttributionV1: { requestRef: 'asked', requester: { serverId: home.serverId, accountId: accountId }, persona: { serverId: home.serverId, sessionId }, origin: null } });
+  };
+  const begin = async (begins: Begins) => {
+    await publishTurn('by-itself', { sessionWorkDepth: 0, hostContextOnly: true });
+    if (begins === 'the Agent goes on by itself') emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider', causedByTurnId: 'asked', continuationId: 'work' });
+    else {
+      emit({ kind: 'turn-start', turnId: 'by-itself', startedBy: 'provider' });
+      emit({ kind: 'turn-progress', turnId: 'by-itself', typedInTerminal: true });
+    }
+    expect(readWitness().turnId).toBe('by-itself');
+  };
   const act = async (actionId: ActionId, input: unknown) => {
-    const response = await dispatch({ kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent', witness });
+    const response = await dispatch({ kind: 'action.execute', actionId, input: StrictJsonValueSchema.parse(input), requestId: randomUUID(), surface: 'agent', witness: readWitness() });
     if (!response.ok || response.result.kind !== 'action.execution') throw new Error(JSON.stringify(response));
     return response.result.outcome;
   };
+  return { ask, begin, act };
+}
+
+it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'])("acts as the guest, not as the computer's owner, when in the guest's Session %s", async begins => {
+  const journey = await openGuestJourney('plain', { 'discussion.post': {}, 'session.message.send': {} });
+  const { fixture, guest, unsharedId } = journey;
+  const { home } = fixture;
+  const settings = (accountId: string) => db.account.findUniqueOrThrow({ where: { id: accountId }, select: { settings: true, settingsVersion: true } });
+  const ownersSettings = await settings(home.accountId);
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin(begins);
+  const { act } = agent;
   const read = await act('settings.get', { anchor: 'usage.modelPrices' });
   expect(read, JSON.stringify(read)).toMatchObject({ ok: true });
   const changed = await act('settings.set', { anchor: 'usage.coachPreferences', value: { v: 1, disabledChecks: [], modelSuggestion: 'off' } });
@@ -420,6 +502,32 @@ it.each(['the Agent goes on by itself', 'somebody types in its terminal'])("acts
   expect(await act('widgets.item.list', { surface: { serverId: home.serverId, accountId: home.accountId, owner: { kind: 'home' } } }))
     .toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
   expect(await act('session.status.get', { sessionId: unsharedId })).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+  const ownersDiscussion = await startDiscussion(fixture);
+  expect(await act('discussion.post', { discussionId: ownersDiscussion, localId: randomUUID(), content: text('It is done.') })).toMatchObject({ ok: false });
+  expect(await db.discussionMessage.count({ where: { discussionId: ownersDiscussion } })).toBe(1);
+  expect(await act('session.message.send', { sessionId: unsharedId, localId: 'told', message: 'It is done.', reply: 'none' })).toMatchObject({ ok: false });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: unsharedId } })).toBe(0);
+}, 180_000);
+
+it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'])("posts in a Discussion and messages another Session in the owner's own Session when %s", async begins => {
+  const fixture = await openHome();
+  const { home } = fixture;
+  await allowForAgent(home.accountId, { 'discussion.post': {}, 'session.message.send': {} }, { 'discussion.post': ['agent'] });
+  const session = await openSessionActions(fixture);
+  const otherId = await createSession(home, { accountId: home.accountId, machineId: home.machineId, active: true });
+  await runSession(fixture, { token: home.daemonToken, sessionId: otherId, machineId: home.machineId });
+  const discussionId = await startDiscussion(fixture, session.sessionId);
+
+  const agent = await runAgent(fixture, session, home.accountId);
+  // Text typed in the terminal needs no earlier message from the App.
+  if (begins === 'the Agent goes on by itself') await agent.ask();
+  await agent.begin(begins);
+  const posted = await agent.act('discussion.post', { discussionId, localId: randomUUID(), content: text('It is done.') });
+  const sent = await agent.act('session.message.send', { sessionId: otherId, localId: 'told', message: 'It is done.', reply: 'none' });
+  expect({ posted, sent }, JSON.stringify({ posted, sent })).toMatchObject({ posted: { ok: true }, sent: { ok: true, result: { status: 'accepted' } } });
+  expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: otherId, localId: 'told' } })
+    + await db.sessionMessage.count({ where: { sessionId: otherId, localId: 'told' } })).toBe(1);
 }, 180_000);
 
 it("cancels, stops and archives a guest's own Session, and nothing of the owner's", async () => {

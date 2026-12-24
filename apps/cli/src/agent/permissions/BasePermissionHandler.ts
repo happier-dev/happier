@@ -1818,7 +1818,8 @@ export abstract class BasePermissionHandler {
                     turnId: origin.sourceTurnId, kind: 'user_action', source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
                     questionV1, currentHandler,
                     responseTarget: { kind: 'session_question_answer', sessionId: this.session.sessionId, sourceTurnId: origin.sourceTurnId,
-                        ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}) },
+                        ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
+                        ...(origin.actionRequestAttributionV1 ? { actionRequestAttributionV1: origin.actionRequestAttributionV1 } : {}) },
                 });
                 assertCurrent();
                 this.pendingRequests.delete(requestId);

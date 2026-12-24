@@ -2589,7 +2589,7 @@ async function validateInputSettlementDomainFactsInTx(params: Readonly<{
                 });
             const inputlessTurnRoot = sourceInputs.length === 0 ? await readInputlessTurnExchangeRootInTx(params.tx, {
                 accountId: params.accountId, sourceSessionId: sourceSession.sourceSessionId,
-                turnInitiator: sourceTurnInitiator, receiverSessionId: params.targetSessionId,
+                turnInitiator: sourceTurnInitiator, receiverSessionId: params.targetSessionId, sentLocalId: params.localId,
             }) : null;
             const resolved = inputlessTurnRoot ? { status: 'found' as const, root: inputlessTurnRoot } : await readAutonomousExchangeSourceRoot({
                 tx: params.tx,

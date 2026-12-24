@@ -3735,7 +3735,10 @@ async function runHostedSessionRuntime(
   hookRuntime.setSelfStartedTurnLimit?.(permissionModeState.turnRequester.limit, turnId => {
     const { sessionId } = currentLifecycleSession;
     const starterDepth = currentLifecycleSession.getWorkDepth?.();
+    const permissionMode = permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode;
     return { ...permissionModeState.turnRequester.typedInTerminal(turnId),
+      // As a message from the App: what this turn sends on has at most the Session's current mode.
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(permissionMode) ?? 'default' },
       ...(starterDepth === undefined ? {} : { agentStartCaller: { kind: 'session' as const, sessionId, starterDepth, turnDepth: 0 } }) };
   });
   connectedServiceApplicationSettledHandler =

@@ -1,4 +1,5 @@
 import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
+import { readTurnSourceInput } from '@happier-dev/agent-session-host/runtimeTurnAdmissionWitness';
 import { runsWithGuestSessionSignIn } from './guestSessionSignInActions';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -428,7 +429,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         actionRequestAttributionV1: materializeActionRequestAttributionV1(witness.actionRequestAttributionV1),
       } : {}),
       sessionInputSource: { sourceSessionId: authority.sessionId, sourceTurnId: witness.turnId,
-        sourceInputId: witness.sourceInputId ?? witness.inputId, via: 'action', ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}) },
+        ...readTurnSourceInput(witness), via: 'action', ...(witness.discussionAddressing ? { discussionAddressing: witness.discussionAddressing } : {}) },
       ...(operation.toolCallId ? { approvalOrigin: {
         kind: 'transcript_tool_call' as const, sessionId: authority.sessionId, toolCallId: operation.toolCallId,
       } } : {}),

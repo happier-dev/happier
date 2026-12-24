@@ -74,7 +74,10 @@ it('admits an authenticated Workflow starter for an approved Session Discussion 
   expect(await verify('account_automation')).toBeNull();
 });
 
-it('replays an approved Discussion creation with the current Account recipient key', async () => {
+it.each([
+  { started: 'a message', input: { sourceInputId: 'original-input' } },
+  { started: 'no message', input: {} },
+])('replays an approved Discussion creation from a turn that $started started, with the current Account recipient key', async ({ input }) => {
   const accountId = 'synthetic-owner';
   const serverId = 'synthetic-profile';
   const serverIdentityId = 'srv_synthetic_discussion';
@@ -82,7 +85,7 @@ it('replays an approved Discussion creation with the current Account recipient k
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
   const credentials: StoredCredentials = { token, encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } };
   const currentness = await createAccountSealCurrentnessFixture(credentials, serverIdentityId);
-  const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', sourceInputId: 'original-input', via: 'action' as const };
+  const sessionInputSource = { sourceSessionId: sessionId, sourceTurnId: 'original-turn', ...input, via: 'action' as const };
   const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
   const actionArgs = DiscussionCreateInputV1Schema.parse({ title: 'Synthetic Discussion', creationLocalId: 'create',
     firstMessage: { localId: 'first-message', content: { v: 1, parts: [{ t: 'text', text: 'Approved first message' }] } } });
