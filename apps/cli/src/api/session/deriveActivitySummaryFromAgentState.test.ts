@@ -21,6 +21,15 @@ describe('deriveActivitySummaryFromAgentState', () => {
     expect(JSON.stringify(summary)).not.toContain('private fallback');
     expect(JSON.stringify(summary)).not.toContain('private-manager');
   });
+  it('says that a request is a plan without disclosing the plan', () => {
+    const request = (tool: string, createdAt: number) => ({ tool, createdAt, turnId: 'turn_1', arguments: { plan: 'private plan' } });
+    const summary = deriveActivitySummaryFromAgentState({ requests: {
+      native: request('ExitPlanMode', 100), alias: request('exit_plan_mode', 200), write: request('Write', 300),
+    } });
+    expect(summary.newUserActionRequiredOccurrences.map(occurrence => [occurrence.requestId, occurrence.planProposed]))
+      .toEqual([['native', true], ['alias', true], ['write', undefined]]);
+    expect(JSON.stringify(summary)).not.toContain('private plan');
+  });
   it('counts Action confirmations as approval attention without changing their user-action shape', () => {
     const confirmation = { tool: 'Happier Action confirmation', kind: 'user_action' as const,
       source: 'happier_action', arguments: {}, createdAt: 100 };

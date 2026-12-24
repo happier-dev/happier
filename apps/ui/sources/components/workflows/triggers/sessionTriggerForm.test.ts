@@ -628,7 +628,7 @@ describe('session trigger form', () => {
         ] as const;
 
         expect(SESSION_TRIGGER_WHEN_KINDS.filter((kind) => u2Kinds.some((u2Kind) => u2Kind === kind)))
-            .toEqual(['contextNearLimit', 'usageLimitOrAuthFailed', 'sessionIdle', 'sessionPrUpdated']);
+            .toEqual(['contextNearLimit', 'usageLimitOrAuthFailed', 'sessionIdle', 'costThresholdReached', 'sessionPrUpdated', 'planProposed']);
 
         for (const kind of u2Kinds) {
             const built = buildTriggerDefinition({

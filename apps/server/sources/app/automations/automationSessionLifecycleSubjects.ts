@@ -214,6 +214,8 @@ export async function readSessionLifecyclePoolCandidatesInTx(
         ...(demand.event === 'parentTurnFailed' ? ['usageLimitOrAuthFailed' as const] : []),
         ...(demand.event === 'parentTurnCompleted' || demand.event === 'parentTurnFailed' || demand.event === 'parentTurnCancelled'
             ? ['sessionPrUpdated' as const, 'contextNearLimit' as const] : []),
+        ...(demand.event === 'userActionRequired' && demand.requests.some(request => request.planProposed)
+            ? ['planProposed' as const] : []),
     ];
     const [{ rows }] = await readAutomationSessionLifecycleCandidatesInTx(tx, [session], events);
     if (demand.event !== 'userActionRequired') return rows;

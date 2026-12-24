@@ -20,6 +20,8 @@ export const SessionUserActionRequiredOccurrenceV1Schema = lazyZodSchema(() => z
   occurredAt: z.number().check(z.int(), z.nonnegative()),
   /** Non-content operational intent projected by the request owner. */
   followEvent: z.optional(FollowEventV1Schema),
+  /** The request asks to approve a plan; the plan itself stays in the Agent state. */
+  planProposed: z.optional(z.literal(true)),
 }).check(z.superRefine((value, context) => {
   if (value.followEvent && (value.followEvent.kind !== 'needs_you'
     || value.requestKind === 'permission' && value.followEvent.type !== 'approval')) {

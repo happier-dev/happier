@@ -102,10 +102,10 @@ type ParentTurnOccurrence = Extract<SessionLifecycleOccurrence, {
 }>;
 type AttentionOccurrence = Extract<SessionLifecycleOccurrence, { event: "userActionRequired" }>;
 type SessionLifecycleAdmissionSource =
-    | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1; sourceLatestTurnId?: never }
-    | { occurrence: AttentionOccurrence; sourceLatestTurnId: string | null; sourceTurnFacts?: never }
+    | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1; sourceLatestTurnId?: never; planProposed?: never }
+    | { occurrence: AttentionOccurrence; sourceLatestTurnId: string | null; planProposed?: boolean; sourceTurnFacts?: never }
     | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence | AttentionOccurrence>;
-        sourceTurnFacts?: never; sourceLatestTurnId?: never };
+        sourceTurnFacts?: never; sourceLatestTurnId?: never; planProposed?: never };
 
 function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): boolean {
     return event === "parentTurnCompleted" || event === "parentTurnFailed" || event === "parentTurnCancelled";
@@ -113,13 +113,17 @@ function isTerminalLifecycleEvent(event: SessionLifecycleOccurrence["event"]): b
 
 type TurnSignalOccurrence = Extract<SessionLifecycleOccurrence, { signalId?: string }> & Readonly<{ sourceTurnId: string }>;
 
-/** What a finished turn says beyond having finished, each its own Event of that same turn. */
-function readFinishedTurnSignals(occurrence: SessionLifecycleOccurrence, providerLimited: boolean): readonly TurnSignalOccurrence[] {
+/** What a finished turn or a new request says beyond that, each its own Event of the same turn. */
+function readTurnSignals(occurrence: SessionLifecycleOccurrence, source: Readonly<{ providerLimited?: boolean; planProposed?: boolean }>): readonly TurnSignalOccurrence[] {
+    if (occurrence.event === "userActionRequired") {
+        const { requestId, requestKind: _requestKind, ...request } = occurrence;
+        return source.planProposed ? [{ ...request, event: "planProposed", signalId: requestId }] : [];
+    }
     if (occurrence.event !== "parentTurnCompleted" && occurrence.event !== "parentTurnFailed"
         && occurrence.event !== "parentTurnCancelled") return [];
     const { facts } = occurrence;
     const events: TurnSignalOccurrence["event"][] = [
-        ...(providerLimited && occurrence.event === "parentTurnFailed" ? ["usageLimitOrAuthFailed" as const] : []),
+        ...(source.providerLimited && occurrence.event === "parentTurnFailed" ? ["usageLimitOrAuthFailed" as const] : []),
         ...(facts?.prAction ? ["sessionPrUpdated" as const] : []),
         ...(typeof facts?.contextUsagePercent === "number" ? ["contextNearLimit" as const] : []),
     ];
@@ -185,7 +189,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
         projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
     );
-    const turnSignals = readFinishedTurnSignals(occurrence, params.providerLimited === true);
+    const turnSignals = readTurnSignals(occurrence, params);
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
         let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
@@ -205,7 +209,8 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         if (occurrence.event === "userActionRequired" && params.sourceLatestTurnId !== occurrence.sourceTurnId) return [];
         const [{ source, rows: candidates }] = await readAutomationSessionLifecycleCandidatesInTx(params.tx, [params.sourceSession]);
         const rows = occurrence.event === "sessionIdle" || occurrence.event === "userActionRequired"
-            ? candidates.filter(row => selectsLifecycleEvent(row, occurrence.event)) : candidates;
+            ? candidates.filter(row => [occurrence.event, ...turnSignals.map(signal => signal.event)]
+                .some(event => selectsLifecycleEvent(row, event))) : candidates;
         if (rows.length === 0) return [];
         if (occurrence.event === "userActionRequired") {
             // A pending main-turn request can only be awaiting the user while its

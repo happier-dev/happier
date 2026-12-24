@@ -154,9 +154,7 @@ describe("Session lifecycle trigger registration", () => {
 
     it("D3-C5: refuses new registrations of unproduced U2 lifecycle events while keeping produced events accepted", async () => {
         for (const unproducedEvent of [
-            "costThresholdReached",
             "turnTestsFailed",
-            "planProposed",
         ] as const) {
             await expect(code(validateSessionLifecycleTriggerRegistrationTx({
                 tx: txFixture(),

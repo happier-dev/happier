@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { serializeAutomationStoredDefinitionExecutionRecipeV1 } from "@happier-dev/protocol";
 import {
     AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1,
@@ -13,7 +13,8 @@ import {
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent";
 
 import { expireSessionPublisherCandidates } from "@/app/presence/sessionPublisherPresence";
-import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
+import { applySessionTurnMutation, updateSessionAgentState } from "@/app/session/sessionWriteService";
+import { ingestUsageEvent } from "@/app/usage/ingestUsageEvent";
 import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -356,6 +357,56 @@ describe("Session lifecycle U2 additional events (SQLite integration)", () => {
         await finishTurn(current, "turn-merged", { prAction: "merged" });
         expect(await readFiredTurnIds(any.id)).toEqual([current.turnId, "turn-merged"]);
         expect(await readFiredTurnIds(merged.id)).toEqual(["turn-merged"]);
+    });
+
+    it("starts for a proposed plan and leaves an ordinary permission request alone", async () => {
+        const current = await createSourceSession();
+        const plan = await createLifecycleTrigger({ ...current, events: ["planProposed"] });
+        const needsYou = await createLifecycleTrigger({ ...current, events: ["userActionRequired"] });
+        for (const [version, request] of ([
+            { requestId: "write", requestKind: "permission" },
+            { requestId: "plan", requestKind: "permission", planProposed: true },
+        ] as const).entries()) {
+            await expect(updateSessionAgentState({
+                actorUserId: current.accountId, sessionId: current.sessionId, expectedVersion: version,
+                agentStateCiphertext: JSON.stringify({ version }),
+                userActionRequiredOccurrences: [{ ...request, sourceTurnId: current.turnId, occurredAt: Date.now() }],
+            })).resolves.toMatchObject({ ok: true });
+        }
+        expect(await readFiredTurnIds(plan.id)).toEqual([current.turnId]);
+        expect(await readFiredTurnIds(needsYou.id)).toEqual([current.turnId, current.turnId]);
+    });
+
+    it("starts once when recorded usage takes a Session's cost to the chosen amount", async () => {
+        const current = await createSourceSession();
+        const other = await createSourceSession();
+        const trigger = await createLifecycleTrigger({
+            ...current, events: ["costThresholdReached"],
+            filter: { v: 1, all: [{ field: "/costUsd", op: "gte", value: 5 }] },
+        });
+        let step = 0;
+        const spend = async (sessionId: string, accountId: string, usd: number) => {
+            step += 1;
+            const outcome = await ingestUsageEvent(accountId, {
+                sessionId, observedAt: Date.now(), agentId: "claude", modelId: "test-model", source: "provider", scope: "turn_delta",
+                externalKey: `usage-${step}`, isCumulative: false,
+                tokens: { input: 10, output: 10, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 20 },
+                cost: { reportedUsd: usd, estimatedUsd: null, currency: "USD", costSource: "provider_reported" },
+            });
+            expect(outcome).toMatchObject({ status: 200 });
+        };
+        const runs = () => db.automationRun.count({ where: { triggerId: trigger.id } });
+        await spend(current.sessionId, current.accountId, 3);
+        await spend(other.sessionId, other.accountId, 50);
+        await spend(current.sessionId, current.accountId, 1.5);
+        // The amount is compared after the answer to the Agent's computer, so give a wrong start the time to appear.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(await runs()).toBe(0);
+        await spend(current.sessionId, current.accountId, 1);
+        await vi.waitFor(async () => expect(await runs()).toBe(1), { timeout: 10_000 });
+        await spend(current.sessionId, current.accountId, 20);
+        await new Promise(resolve => setTimeout(resolve, 500));
+        expect(await runs()).toBe(1);
     });
 
     it("admits sessionIdle only for the current publisher fence and deduplicates replay", async () => {

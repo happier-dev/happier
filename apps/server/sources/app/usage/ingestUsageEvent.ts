@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { log } from '@/utils/logging/log';
 import { isSameNativeUsageCoverageSource } from './nativeUsageSourceCoverage';
+import { admitSessionCostAutomationRuns } from '@/app/automations/automationSessionCostAdmission';
 import { recordNativeUsageEventBatch, recordUsageEvent } from './usageWriteService';
 
 export type UsageEventIngestOutcome =
@@ -34,6 +35,9 @@ export async function ingestUsageEvent(accountId: string, request: UsageEventIng
     try {
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
+            // The Agent's computer need not wait for what a reached cost starts.
+            if (request.sessionId) void admitSessionCostAutomationRuns(accountId, request.sessionId).catch(error => log(
+                { module: 'automation-session-lifecycle', level: 'error' }, `Session cost triggers failed: ${error}`));
             return { status: 200, body: { success: true, eventId: result.event.id, createdAt: result.event.createdAt.getTime() } };
         }
         return USAGE_EVENT_INGEST_REFUSALS[result.error];

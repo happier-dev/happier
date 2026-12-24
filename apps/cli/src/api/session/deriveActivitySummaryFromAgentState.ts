@@ -2,6 +2,7 @@ import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agen
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
 import type { AgentState } from '../types';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
+import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import { SessionUserActionRequiredOccurrenceV1Schema } from '@happier-dev/protocol/sessions/userActionRequiredOccurrenceV1';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import type { SessionUserActionRequiredOccurrenceV1 } from '@happier-dev/protocol';
@@ -107,6 +108,7 @@ export function deriveActivitySummaryFromAgentState(
           requestKind: attentionReason === 'permission_required' ? 'permission' : 'user_action',
           questionV1: question.data, currentHandler: handler.data,
         }),
+        ...(canonicalizeToolNameV2({ protocol: 'acp', toolName }) === 'ExitPlanMode' ? { planProposed: true } : {}),
       });
       if (occurrence.success) {
         newUserActionRequiredOccurrences.push(occurrence.data);
