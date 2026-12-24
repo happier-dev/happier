@@ -28,6 +28,8 @@ export type SessionViewConnectionStatus = Readonly<{
     inactiveAction?: 'resume' | 'stop';
     /** The Account is signed out of this Session's Home: the line's one way forward is to sign in again. */
     accountAction?: 'sign_in';
+    /** This Session's Home can't be used: the line offers the Home notice's own way out. */
+    homeAction?: 'recover';
 }>;
 
 export type SessionViewPendingQueueAction = 'resume' | 'retry' | 'process_when_online' | 'keep_queued'
@@ -108,6 +110,11 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
      * else on the line can work until the person signs in again, so it outranks every other cause.
      */
     accountSignedOut?: Readonly<{ text: string; detail: string; color: string }> | null;
+    /**
+     * This Session's Home can't be used (`useHomeUnavailableNotice`): nothing here is current and no message
+     * leaves, so only a sign-out outranks it.
+     */
+    homeUnavailable?: Readonly<{ text: string; detail?: string; color: string }> | null;
     restartingText: string;
     switchFailedText: string;
     inactiveStatusText: string | null;
@@ -160,6 +167,10 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     if (signedOut) {
         return { text: signedOut.text, detail: signedOut.detail, color: signedOut.color, dotColor: signedOut.color,
             isPulsing: false, accountAction: 'sign_in' };
+    }
+    if (input.homeUnavailable) {
+        const { text, detail, color } = input.homeUnavailable;
+        return { text, ...(detail ? { detail } : {}), color, dotColor: color, isPulsing: false, homeAction: 'recover' };
     }
     if (input.endedReasonText) return { text: input.endedReasonText, color: input.sessionStatusColor,
         dotColor: input.sessionStatusDotColor, isPulsing: false,

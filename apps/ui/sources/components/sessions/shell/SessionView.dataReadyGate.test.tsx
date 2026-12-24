@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -1834,6 +1834,53 @@ describe('SessionView (data ready gating)', () => {
         await act(async () => composer.connectionStatus?.action?.onPress());
 
         expect(routerPushSpy).toHaveBeenCalledWith('/restore');
+    });
+
+    describe('while its Home cannot be used', () => {
+        async function renderComposer(routeServerId: string, endpointReason: string | null) {
+            const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerRuntimeAvailability,
+                publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+            const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+            const previous = { applied: getAppliedActiveServerSnapshot(), available: isAppliedActiveServerRuntimeAvailable(), state: canonicalStorage.getState() };
+            onTestFinished(() => {
+                publishAppliedActiveServerSnapshot(previous.applied);
+                publishAppliedActiveServerRuntimeAvailability(previous.available);
+                canonicalStorage.setState({ endpointStatus: previous.state.endpointStatus, endpointReason: previous.state.endpointReason,
+                    socketStatus: previous.state.socketStatus });
+            });
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            publishAppliedActiveServerRuntimeAvailability(true);
+            const { SessionView } = await sessionViewModulePromise;
+            const screen = await renderScreen(<AppPaneProvider><SessionView routeServerId={routeServerId} id="s1" /></AppPaneProvider>);
+            await act(async () => { canonicalStorage.setState({ endpointStatus: 'offline', endpointReason, socketStatus: 'disconnected' }); });
+            const readLine = () => (agentInputPropsSpy.mock.calls.at(-1)?.[0] as {
+                connectionStatus?: { text: string; detail?: string; action?: { label: string } };
+            }).connectionStatus;
+            return { screen, readLine };
+        }
+
+        it("says what the Home's own notice says about the certificate instead of Ready, until it answers again", async () => {
+            const { screen, readLine } = await renderComposer(account.home.id, 'client_certificate_expired');
+
+            expect(readLine()).toMatchObject({ text: 'homesJourneys.certificate.expiredTitle',
+                detail: 'homesJourneys.certificate.installBody', action: { label: 'common.retry' } });
+            // The line is the one place: no second notice.
+            expect(screen.findByTestId('home-unreachable')).toBeNull();
+
+            await act(async () => { canonicalStorage.setState({ endpointStatus: 'online', endpointReason: null, socketStatus: 'connected' }); });
+            expect(readLine()?.text).not.toBe('homesJourneys.certificate.expiredTitle');
+        });
+
+        it('says that the Home cannot be reached, with Retry', async () => {
+            const { readLine } = await renderComposer(account.home.id, null);
+            expect(readLine()).toMatchObject({ text: 'sidebarFooter.homeUnreachableLine', action: { label: 'common.retry' } });
+        });
+
+        it("keeps the Session's own status when another Home is the one out of reach", async () => {
+            sessionState = { ...sessionState, serverId: 'server-b' };
+            const { readLine } = await renderComposer('server-b', null);
+            expect(readLine()?.text).not.toBe('sidebarFooter.homeUnreachableLine');
+        });
     });
 
     it('ignores auth sync errors that belong to a different scoped server', async () => {

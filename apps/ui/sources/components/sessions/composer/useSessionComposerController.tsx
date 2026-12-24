@@ -397,6 +397,7 @@ import { useSessionListRuntimeNowMs } from "@/hooks/session/sessionListRuntimeCl
 import { type ServerCredentialAccountScopeBinding } from "@/sync/domains/scope/useServerCredentialAccountScopes";
 import { presentExternalSessionOperationShell } from "@/components/sessions/shell/../external/progress/externalSessionOperationShellPresentation";
 import { readExternalSessionOperationPresentationFromMetadata } from "@/components/sessions/shell/../transcript/items/externalSessionOperationMetadata";
+import { useHomeUnavailableNotice } from "@/components/navigation/connectionStatus/HomeReachabilityGate";
 import { resolveSessionViewRuntimeDisplayState } from "@/components/sessions/shell/view/resolveSessionViewRuntimeDisplayState";
 import { useSessionViewExternalControlFooter } from "@/components/sessions/shell/view/useSessionViewExternalControlFooter";
 import type { resolveExternalSessionRuntimePresentation } from "@/components/sessions/presentation/externalSessionRuntimePresentation";
@@ -6297,6 +6298,11 @@ export function useSessionComposerController({
         }, [activeStatusBadgeKey, composerNotice]);
         const lastTurnFailureText = sessionStatus.awareness.operational.reasons.includes('failed')
             ? describeSessionLastTurnFailure(sessionRuntimeStatusSource.lastRuntimeIssue) : null;
+        const homeNotice = useHomeUnavailableNotice([sessionRouteServerId]);
+        const homeNoticeText = homeNotice?.line ?? null;
+        const homeNoticeDetail = homeNotice?.certificate?.body;
+        const homeNoticeActionLabel = homeNotice?.action.label ?? null;
+        const recoverHome = useEventCallback(() => homeNotice?.action.onPress());
         const connectionStatus = React.useMemo(() => resolveSessionViewConnectionStatus({
             // The composer's status line is the one place a signed-out Account is said in the composer.
             accountSignedOut: authSurfaceState ? {
@@ -6304,6 +6310,8 @@ export function useSessionComposerController({
                 detail: t('session.accountSignedOut.detail'),
                 color: theme.colors.state.attention.textForeground,
             } : null,
+            homeUnavailable: homeNoticeText === null ? null
+                : { text: homeNoticeText, detail: homeNoticeDetail, color: theme.colors.state.attention.textForeground },
             connectedServicesRestartState,
             restartingText: t('connectedServices.authSwitch.status.restarting'),
             switchFailedText: t('connectedServices.authSwitch.switchFailed'),
@@ -6355,6 +6363,8 @@ export function useSessionComposerController({
             launchOutcomeShown,
         }), [
             authSurfaceState,
+            homeNoticeText,
+            homeNoticeDetail,
             composerNotice,
             visibleUsageLimitRecoveryPresentation,
             pendingPermissionRequests.length,
@@ -6566,6 +6576,8 @@ export function useSessionComposerController({
             connectionStatus
                 ? connectionStatus.accountAction === 'sign_in'
                     ? { ...connectionStatus, action: { label: t('session.accountSignedOut.action'), onPress: () => router.push('/restore') } }
+                : connectionStatus.homeAction === 'recover' && homeNoticeActionLabel !== null
+                    ? { ...connectionStatus, action: { label: homeNoticeActionLabel, onPress: () => { void recoverHome(); } } }
                 : connectionStatus.guardAction === 'keep_running' && guardMachineId
                     ? { ...connectionStatus, action: { label: t('machineGuard.session.keepRunning'), onPress: keepGuardedSessionRunning } }
                     : connectionStatus.providerBindingAction && providerBindingBanner
@@ -6590,7 +6602,7 @@ export function useSessionComposerController({
                                 } }
                                 : askHappierConnectionStatus ?? connectionStatus
                 : undefined
-        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
+        ), [askHappierConnectionStatus, connectionStatus, guardMachineId, homeNoticeActionLabel, recoverHome, handlePendingQueueAction, handleProviderBindingAction, handleResumeSession, keepGuardedSessionRunning, keepSessionStopped, providerBindingBanner, router]);
         // D15: a route or model picked while the session runs is armed for the next message, exactly
         // like an Agent switch — the send control names it and the send applies it before dispatch.
         // The arm IS the session's pending model selection; its explicit cancel is the un-arm Action below.

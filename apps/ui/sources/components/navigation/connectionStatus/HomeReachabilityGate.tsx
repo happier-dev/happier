@@ -180,6 +180,33 @@ export function useFailureExplainedByUnreachableHome(homeServerIds: readonly str
 }
 
 /**
+ * Why the Home this device uses can't be used, with its one way out: a refused certificate, another Home at its
+ * address, or no answer. A list's notice and a Session's status line say the same words.
+ */
+export function useHomeUnavailableNotice(relevantServerIds?: readonly string[]) {
+    const unavailable = useActiveHomeUnavailable();
+    const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeSummary,
+        readAppliedHomeEndpointReason, readAppliedHomeEndpointReason);
+    // Name the Home whose health this reports: the applied one (during a switch the requested Home
+    // is not yet the one the transport is talking to), as the footer's Home line does.
+    const serverId = useReportedHomeServerId();
+    const shown = unavailable && (relevantServerIds === undefined
+        || (serverId !== null && relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId))));
+    // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
+    const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
+    const certificate = useHomeCertificateProblem(profile, shown ? endpointReason : null, retryHome);
+    if (!shown) return null;
+    const home = resolveHomeNameOrHost(profile);
+    const answeredAsOther = endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
+    return {
+        profile, home, certificate, answeredAsOther,
+        line: certificate?.title
+            ?? (answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home })),
+        action: certificate?.action ?? { label: t('common.retry'), testID: 'home-unreachable-retry', onPress: retryHome },
+    };
+}
+
+/**
  * Wraps a surface's quiet loading state (the home pane, the session list's skeleton rows). While the
  * Home is still being reached it shows that loading state; once the canonical connection summary
  * says the Home is unavailable (the same fact the footer's status shows), it says so by name and
@@ -200,34 +227,15 @@ export function HomeReachabilityGate(props: Readonly<{
     presentation?: 'inline';
     asOf?: number | null;
 }>) {
-    const unavailable = useActiveHomeUnavailable();
-    const endpointReason = React.useSyncExternalStore(subscribeAppliedHomeSummary,
-        readAppliedHomeEndpointReason, readAppliedHomeEndpointReason);
-    const answeredAsOther = endpointReason === HOME_IDENTITY_MISMATCH_AUTH_CODE;
-    // Name the Home whose health this reports: the applied one (during a switch the requested Home
-    // is not yet the one the transport is talking to), as the footer's Home line does.
-    const serverId = useReportedHomeServerId();
-    const relevant = props.relevantServerIds === undefined
-        || (serverId !== null && props.relevantServerIds.some((id) => areServerProfileIdentifiersEquivalent(id, serverId)));
+    const notice = useHomeUnavailableNotice(props.relevantServerIds);
+    const shown = notice !== null;
     const { onUnavailable } = props;
     React.useLayoutEffect(() => {
-        if (unavailable && relevant) onUnavailable?.();
-    }, [onUnavailable, relevant, unavailable]);
-    // Named in a sentence: the Home's name, else its host (never "This Home" mid-sentence, never a whole address).
-    const profile = React.useMemo(() => serverId ? getServerProfileById(serverId) : null, [serverId]);
-    const home = resolveHomeNameOrHost(profile);
-    const startHome = React.useMemo(() => resolveStartHostedHome(profile), [profile]);
-    const certificate = useHomeCertificateProblem(profile, unavailable ? endpointReason : null, retryHome);
-    const retry = React.useMemo(() => ({
-        label: t('common.retry'),
-        testID: 'home-unreachable-retry',
-        onPress: retryHome,
-    }), []);
+        if (shown) onUnavailable?.();
+    }, [onUnavailable, shown]);
 
-    if (!unavailable || !relevant) return <>{props.children}</>;
-    const line = certificate?.title
-        ?? (answeredAsOther ? t('errors.homeIdentityMismatch', { home }) : t('sidebarFooter.homeUnreachableLine', { home }));
-    const action = certificate?.action ?? retry;
+    if (!notice) return <>{props.children}</>;
+    const { home, line, certificate, answeredAsOther, action } = notice;
     if (props.variant === 'line' && props.presentation === 'inline') {
         return (
             <SurfaceFreshnessLine
@@ -255,7 +263,7 @@ export function HomeReachabilityGate(props: Readonly<{
     }
     return <HomeUnreachablePane home={home} onRetry={retryHome}
         {...(certificate ? { title: certificate.title, body: certificate.body, repair: certificate.action }
-            : answeredAsOther ? { body: line } : { onStartHome: startHome })} />;
+            : answeredAsOther ? { body: line } : { onStartHome: resolveStartHostedHome(notice.profile) })} />;
 }
 
 /** The requested Home's admission chooses what can mount before the Account opens. */
