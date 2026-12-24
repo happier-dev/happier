@@ -31,7 +31,7 @@ const ARTIFACT_FOLDER_ACTION_COPY = {
 const PERSONAL_ARTIFACT_FOLDER_ACTION_SPECS_V1: ArtifactFolderActionSpec[] = lazyActionSpecArray(() => ARTIFACT_FOLDER_ACTION_IDS_V1.map(id => ({
   id, approval: { result: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'none' : 'required' }, title: ARTIFACT_FOLDER_ACTION_COPY[id][0],
   description: ARTIFACT_FOLDER_ACTION_COPY[id][1],
-  safety: 'safe', sideEffectClass: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'read' : 'write', changesAccount: false,
+  safety: 'safe', sideEffectClass: id === 'artifact.folders.list' || id === 'artifact.folders.read' ? 'read' : 'write', changesAccount: id !== 'artifact.folders.list' && id !== 'artifact.folders.read',
   requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
   surfaces: { ui: true, cli: true, agent: true, mcp: true, rpc: true, voice: true },
   bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },

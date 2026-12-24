@@ -196,7 +196,7 @@ function createPromptLibraryActionSpecs() {
     title: 'Set prompt favourite',
     description: 'Set a prompt document favourite without changing its content.',
     safety: 'safe',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     placements: [],
     bindings: { mcpToolName: 'prompt_doc_favorite_set', voiceClientToolName: 'setPromptDocFavorite' },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },

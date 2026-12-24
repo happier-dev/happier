@@ -126,7 +126,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     outputSchema: ExternalSessionMaterializeActionResultV1Schema,
     inputSchema: ExternalSessionMaterializeActionInputV1Schema,
     inputHints: {
@@ -158,7 +158,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'danger', changesAccount: false,
+    sideEffectClass: 'danger', changesAccount: true,
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionTakeoverActionInputV1Schema,
     inputHints: {
@@ -230,7 +230,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationCancelInputV1Schema,
     inputHints: {
@@ -266,7 +266,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationResumeInputV1Schema,
     inputHints: {
@@ -302,7 +302,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationRetryInputV1Schema,
     inputHints: {
@@ -339,7 +339,7 @@ function createExternalSessionOperationActionSpecsV1() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'danger', changesAccount: false,
+    sideEffectClass: 'danger', changesAccount: true,
     outputSchema: ExternalSessionOperationActionResultV1Schema,
     inputSchema: ExternalSessionOperationDiscardInputV1Schema,
     inputHints: {
@@ -426,7 +426,7 @@ function createExternalSessionActionSpecs() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'danger', changesAccount: false,
+    sideEffectClass: 'danger', changesAccount: true,
     outputSchema: ExternalSessionCandidateDeleteResponseSchema,
     inputSchema: ExternalSessionCandidateDeleteRequestSchema,
     inputHints: {
@@ -459,7 +459,7 @@ function createExternalSessionActionSpecs() {
       cli: true,
       rpc: true,
     },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     outputSchema: ExternalSessionLinkEnsureResponseSchema,
     inputSchema: ExternalSessionLinkEnsureRequestSchema,
     requesterAccountContentDemandForInput: requestsExternalSessionCloudAccountV1,

@@ -290,7 +290,7 @@ function createSessionRecoveryActionSpecs() {
     placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'session_read_state_set', voiceClientToolName: 'session_read_state_set' },
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     inputHints: {
       description: 'Move your private read position in this Session while keeping approvals and mentions pending.',
       title: 'Mark a session read',

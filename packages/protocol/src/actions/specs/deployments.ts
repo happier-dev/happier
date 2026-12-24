@@ -392,9 +392,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     ] } as const;
   return {
     id, title, safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : 'write',
-    // Values and secrets, and the addresses the Account's Domains answer on. Other deployment work stays inside its Project.
-    changesAccount: id === deploymentActionIds.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1
-      || id === deploymentActionIds.DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 || isDeploymentDomainRemoveActionIdV1(id) || deploymentActionChangesAccount(id),
+    changesAccount: deploymentActionChangesAccount(id),
     description: description ?? ('description' in inputHints ? inputHints.description : undefined),
     ...(previewForInput ? { safetyForInput: (input: unknown): 'safe' | 'danger' => previewForInput(input) ? 'safe' : 'danger' } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 ? { permissionChangingForInput: (input: unknown): boolean => {
@@ -714,7 +712,7 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
     id: deploymentActionIds.DEPLOYMENT_ENVIRONMENT_ANALYTICS_DELETE_ACTOR_ACTION_ID_V1,
     title: 'Erase one person’s Hosted Analytics events',
     description: 'Permanently erase the events for one actor ID in the selected Environment.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: false,
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true,
     approval: { result: 'required' }, irreversible: true,
     confirmVerb: { key: 'common.delete', fallback: 'Delete' },
     path: HOSTED_ANALYTICS_QUERY_PATH_V1,

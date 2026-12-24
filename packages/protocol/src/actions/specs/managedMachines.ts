@@ -261,7 +261,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
     description: 'Build a prepared image for this preset on the selected machine. Provider build and artifact storage charges may apply.',
     approvalPresentation: { summary: (_input, context) => formatGovernanceApprovalSummary(context,
       { kind: 'machinePresetPrepare' }, () => 'Build a prepared image for this preset. Provider build and artifact storage charges may apply.') },
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, placements: [],
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: true, placements: [],
     bindings: { mcpToolName: 'machines_presets_prepare', voiceClientToolName: 'machines_presets_prepare',
       rpcMethod: MACHINE_PRESET_PREPARE_ACTION_ID_V1 },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

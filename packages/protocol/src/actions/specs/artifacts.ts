@@ -161,7 +161,9 @@ export const ARTIFACT_ACTION_SPECS: readonly (PreNormalizedActionSpec & Readonly
     ...(id === 'artifact.public_link.comments.reply' || id === 'artifact.public_link.comments.set_hidden'
       ? { approvalPolicy: { uiConfirmation: 'direct' as const, mountedHostedUiDirect: true as const } } : {}),
     title: ARTIFACT_ACTION_COPY[id][0], ...ARTIFACT_ACTION_COPY[id][2], description: ARTIFACT_ACTION_COPY[id][1],
-    safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write', changesAccount: ['artifact.create', 'artifact.publish_from_file', 'artifact.public_link.create', 'artifact.public_link.update', 'artifact.public_link.revoke', 'artifact.public_link.join'].includes(id),
+    safety: read ? 'safe' : 'danger', sideEffectClass: read || id === 'artifact.public_link.list' ? 'read' : 'write',
+    // Every document lies in the executing Account. A copy saved to the Session's files or to the App changes none.
+    changesAccount: !read && id !== 'artifact.public_link.list' && id !== 'artifact.export',
     // Agent issuance uses the answering App; a person at the CLI uses Account placement.
     requiredAuthority: 'account_automation', executionPlacement:
       id === 'artifact.publish_from_file' || id === 'artifact.export' ? 'machine' : 'account',

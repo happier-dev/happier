@@ -11,11 +11,6 @@ export function hasEntries(value: unknown): boolean {
   return Array.isArray(value) && value.length > 0;
 }
 
-/** Someone else than the Account gets to own what this creates. */
-export function namesTeamOwner(input: unknown): boolean {
-  return readRecord(readRecord(input).owner).kind === 'team';
-}
-
 export function invitesAccounts(input: unknown): boolean {
   const { participants } = readRecord(input);
   return Array.isArray(participants) && participants.some(participant => readRecord(participant).kind === 'account');

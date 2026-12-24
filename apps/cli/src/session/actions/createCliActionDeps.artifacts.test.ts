@@ -15,7 +15,7 @@ import { join, relative } from 'node:path';
 import { bindHostedSessionId, bindHostedSessionWorkspaceSource, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
-import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ApprovalRequest, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
+import { createActionExecutor, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER, ArtifactBlobWriteV1Schema, ApprovalRequestV2Schema, FeaturesResponseSchema, readLegacyRolesV1, type ArtifactPublicLinkIssuedV1 } from '@happier-dev/protocol';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { BUILTIN_WIDGET_DESCRIPTORS_V1, buildWidgetDefinitionArtifactHeaderV1, WidgetInstanceActionOutputSchemasV1, type WidgetDefinitionV1 } from '@happier-dev/protocol/widgets';
 import { ACTION_AUTOMATION_MATCHING_UNAVAILABLE_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -62,9 +62,8 @@ import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artif
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
-import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey,
+import { encodeBase64, encryptWithDataKey,
   libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import type { StoredCredentials } from '@/persistence';
 import { prepareApiTokenDeploymentAccountProjection, projectRequesterAccountActionAuthorization, readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -933,7 +932,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
     expect(http.post.mock.lastCall?.[2].headers).toMatchObject({ Authorization: `Bearer ${token}`,
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' });
   });
-  it('runs one Team-shared E2EE Doc requester approval from Bot read through exactly-once terminal execution', async () => {
+  it('refuses a change to a Team-shared E2EE Doc that another person asked for, before asking anyone', async () => {
     const keyPair = tweetnacl.sign.keyPair();
     const aliceToken = `header.${Buffer.from(JSON.stringify({ sub: 'alice' })).toString('base64url')}.signature`;
     const aliceContentKey = new Uint8Array(32).fill(17);
@@ -970,16 +969,13 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
             requesterConfirmation: args.requesterConfirmation, sessionTargetsV1: args.sessionTargetsV1 }),
         actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }) };
     };
-    let row = { id: artifactId, ownerAccountId: 'bob', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none',
+    const row = { id: artifactId, ownerAccountId: 'bob', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none',
       header: encodeBase64(encryptWithDataKey({ kind: 'doc.v1', title: 'Shared Doc' }, contentKey.dataKey)),
       body: encodeBase64(encryptWithDataKey({ body: 'v1' }, contentKey.dataKey)),
       provenance: encodeBase64(encryptWithDataKey({ v: 1, artifactId, bodyVersion: 1,
         provenance: { savedBy: { kind: 'person', accountId: 'bob' } } }, contentKey.dataKey)),
       dataEncryptionKey: contentKey.dataEncryptionKey, provenanceDataEncryptionKey: contentKey.dataEncryptionKey,
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-    const isSigned = (config: { headers?: Record<string, string> } | undefined) =>
-      config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'captured-artifact.update-proof'
-      && config.headers.Authorization === undefined;
     const readAuthorizations: Array<'alice-bearer' | 'requester-proof' | 'missing'> = [];
     http.get.mockImplementation(async (url: string, config) => {
       const path = new URL(url).pathname;
@@ -1000,73 +996,23 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       }
       return botRead ? { status: 200, data: row } : { status: 403, data: { error: 'forbidden' } };
     });
-    let updateWrites = 0;
-    http.post.mockImplementation(async (url: string, body, config) => {
-      if (new URL(url).pathname !== `/v1/artifacts/${artifactId}`) throw new Error('Unexpected Artifact update write');
-      if (!isSigned(config)) return { status: 403, data: { error: 'forbidden' } };
-      updateWrites += 1;
-      const mutation = readCarrierMutation(body);
-      row = { ...row, ...mutation, headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: 2 };
-      return { status: 200, data: { success: true, headerVersion: 2, bodyVersion: 2 } };
-    });
     const host = createCliActionDeps({ token: aliceToken, credentials: aliceCredentials, sessionId: 'bot-session', mode: 'e2ee',
       getCurrentSessionMetadata: () => ({ machineId: target.machineId, path: '/repo' }),
       ctx: { encryptionKey: aliceContentKey, encryptionVariant: 'dataKey' },
       serverId: 'home', serverIdentityId: 'physical-home', serverHttpBaseUrl: 'https://doc-home.test',
       externalActionMachineRequestPrivateKey: keyPair.secretKey, externalActionMachineInstallationId: 'installation' });
-    let approval: ApprovalRequest | null = null;
-    const executor = createActionExecutor({ ...host,
-      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'doc-update-approval' }; },
-      approvalsGet: async () => approval,
-      approvalsUpdate: async ({ request }) => {
-        if (!approval) return { ok: false, errorCode: 'approval_not_found', error: 'approval_not_found' };
-        const transition = decideApprovalRequestTransition(approval, request);
-        if (!transition.ok) return transition;
-        approval = ApprovalRequestV2Schema.parse(request);
-        return { ok: true };
-      },
-      isApprovalExecutionOriginCurrent: async () => true,
-      prepareApprovalExecutionAuthorization: async ({ authorization }) => ({ authorization }),
-    });
+    let asks = 0;
+    const executor = createActionExecutor({ ...host, approvalsCreate: async () => { asks += 1; return { artifactId: 'doc-update-approval' }; } });
     const readContext = actionContext('artifact.get', { artifactId });
     const botRead = await executor.execute('artifact.get', { artifactId }, readContext);
     expect(botRead, JSON.stringify(botRead)).toMatchObject({ ok: true, result: { artifact: { body: 'v1', access: 'edit' } } });
     const updateContext = actionContext('artifact.update', updateInput);
-    // The Ask is durable: the Bot's call returns it, and the requester's decision runs the update.
-    await expect(executor.execute('artifact.update', updateInput, updateContext)).resolves.toMatchObject({ ok: true,
-      result: { kind: 'approval_request_created', artifactId: 'doc-update-approval', actionId: 'artifact.update' } });
-    expect(approval).toMatchObject({ status: 'open', requesterConfirmation: {
-      requesterAccountId: 'bob', executionAccountId: 'alice' } });
-    expect(updateWrites).toBe(0);
+    // The write is signed for the Account the Bot runs in, so bob's own access to the Doc would never decide it.
+    await expect(executor.execute('artifact.update', updateInput, updateContext)).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(asks).toBe(0);
+    expect(http.post).not.toHaveBeenCalled();
     expect(readAuthorizations.length).toBeGreaterThan(0);
     expect(readAuthorizations.every(authorization => authorization === 'alice-bearer')).toBe(true);
-    const decide = (accountId: 'alice' | 'bob', decision: 'approve' | 'reject' = 'approve') => executor.execute('approval.request.decide', {
-      artifactId: 'doc-update-approval', decision }, { surface: 'rpc', authority: 'present_user',
-      runtimeAccountId: 'alice', serverId: 'home', serverIdentityId: 'physical-home', actionCaller: { kind: 'host' },
-      requesterApprovalDecision: { sessionId: 'bot-session', actor: { kind: 'accountUser', accountId,
-        relationship: accountId === 'alice' ? 'owner' : 'sharedApprover' }, isCurrent: async () => true } });
-    await expect(decide('alice')).resolves.toMatchObject({ ok: false, errorCode: 'present_user_required' });
-    expect(updateWrites).toBe(0);
-    const decided = await decide('bob');
-    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
-      result: { artifactId, revision: { headerVersion: 2, bodyVersion: 2 } } } } });
-    expect(updateWrites).toBe(1);
-    expect(approval).toMatchObject({ status: 'executed', decision: { kind: 'approve', decidingAccountId: 'bob' },
-      execution: { ok: true } });
-    expect(decryptWithDataKey(decodeBase64(String(row.body)), contentKey.dataKey)).toEqual({ body: 'v2' });
-    // Same-decision delivery returns the durable terminal receipt, while a
-    // conflicting repeat is refused. Neither can admit another effect.
-    await expect(decide('bob')).resolves.toMatchObject({ ok: true,
-      result: { status: 'executed', execution: { ok: true } } });
-    await expect(decide('bob', 'reject')).resolves.toMatchObject({ ok: false, errorCode: 'approval_not_open' });
-    expect(updateWrites).toBe(1);
-    const write = http.post.mock.calls.find(([url]) => new URL(String(url)).pathname === `/v1/artifacts/${artifactId}`);
-    expect(write?.[2].headers).toMatchObject({ [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: 'captured-artifact.update-proof',
-      [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'artifact.update' });
-    expect(verifyExternalActionMachineRequestV1({ authorizationToken: 'captured-artifact.update-proof', effectActionId: 'artifact.update',
-      target, installationId: 'installation', requestId: 'request-artifact.update', method: 'POST',
-      path: `/v1/artifacts/${artifactId}`, body: write?.[1], publicKey: keyPair.publicKey,
-      signature: write?.[2].headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] })).toBe(true);
   });
   it('keeps source grants and their reads under the original signed second-opinion invocation', async () => {
     const keyPair = tweetnacl.sign.keyPair();

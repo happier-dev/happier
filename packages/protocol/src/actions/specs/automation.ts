@@ -83,7 +83,7 @@ export function createAutomationConversationActionSpec(
       cli: false,
       rpc: false,
     },
-    sideEffectClass: readOnly ? 'read' : 'write', changesAccount: false,
+    sideEffectClass: readOnly ? 'read' : 'write', changesAccount: !readOnly && actionId !== 'automation.conversation.admit',
     outputSchema: AutomationConversationActionOutputSchemasV1[actionId],
     inputSchema: AutomationConversationActionInputSchemasV1[actionId],
     inputHints: { fields: [] },

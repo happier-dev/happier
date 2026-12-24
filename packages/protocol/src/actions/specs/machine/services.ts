@@ -186,7 +186,7 @@ type ServiceActionSpec<Id extends MachineServiceActionId> = Omit<PreNormalizedAc
 };
 function serviceSpec<const Id extends MachineServiceActionId>(id: Id, title: string, description: string, personDescription: string): ServiceActionSpec<Id> {
   const write = id === 'machines.services.watch' || id === 'machines.services.unwatch';
-  return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', changesAccount: false, approval: { result: 'none' },
+  return { id, title, description, safety: 'safe', sideEffectClass: write ? 'write' : 'read', changesAccount: write, approval: { result: 'none' },
     approvalScope: 'machine', executionPlacement: 'machine', placements: [], approvalPolicy: { uiConfirmation: 'direct' },
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'] },
     ...(write ? { requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine' } : {}),

@@ -52,6 +52,13 @@ import {
   SIMULATOR_RUNTIME_ACTION_SPEC_FAMILY,
 } from './simulator.js';
 
+/** What outlives the Session on the owner's computer: browser profiles and their sign-ins and extensions, what is installed for every browser, and a preview published as the owner. */
+const RUNTIME_ACCOUNT_CHANGING_ACTION_IDS: ReadonlySet<RuntimeActionIdV1> = new Set<RuntimeActionIdV1>([
+  'browser.profile.create', 'browser.profile.delete', 'browser.profile.logins.import',
+  'browser.extensions.install', 'browser.extensions.update', 'browser.extensions.enable', 'browser.extensions.disable', 'browser.extensions.remove',
+  'browser.bridge.installHost', 'browser.sandbox.install', 'localServices.publicPreview.create',
+]);
+
 const RUNTIME_ACTION_SPEC_FAMILIES: readonly RuntimeActionSpecFamily[] = Object.freeze([
   COMPUTER_RUNTIME_ACTION_SPEC_FAMILY,
   BROWSER_RUNTIME_ACTION_SPEC_FAMILY,
@@ -205,8 +212,7 @@ function createRuntimeActionSpecFor<
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
     },
     sideEffectClass,
-    // Imported sign-ins stay in the owner's browser profile, and a public preview is published as the owner.
-    changesAccount: actionId === 'browser.profile.logins.import' || actionId === 'localServices.publicPreview.create',
+    changesAccount: RUNTIME_ACCOUNT_CHANGING_ACTION_IDS.has(actionId),
     ...(RUNTIME_ACTION_RETURNS_CONTENT[actionId] ? { returnsContent: RUNTIME_ACTION_RETURNS_CONTENT[actionId] } : {}),
     ...(agentMachineReach ? { agentMachineReach } : {}),
     outputSchema: params.outputSchema,

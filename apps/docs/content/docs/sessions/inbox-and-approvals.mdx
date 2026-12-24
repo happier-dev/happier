@@ -111,6 +111,8 @@ A prompt-document update can carry the revision read for its reviewed change. If
 
 When someone asks a shared Bot to make an outward write, the development Action policy asks for confirmation by default. For a known requester using another Account's Bot, the request binds that person, the exact Action and arguments, and the original Bot execution. Only that requester can decide while still entitled to invoke the Bot; another teammate cannot decide in their place.
 
+This covers work in the Session, such as a post or a message. It does not cover what belongs to the Bot's Account beside the Session: when someone else asks the Bot to change a document, a Task, a Project, settings or sharing there, Happier refuses without asking anyone, even if that person may edit the same Team document themselves. The Account's owner can send the request, or the person can make the change from their own Session.
+
 The Bot's original credentials perform the write—approving does not lend the requester's credentials, and missing or revoked authority refuses the effect. Under **Settings → Actions**, **Ask first** requires confirmation and **Allowed** waives configurable confirmation for that Action and surface (never making an agent a person, granting access, or letting it accept a document edit proposal). See [Teams](/accounts/teams#request-attribution-in-03-development).
 
 ### Allow an Action for this Session

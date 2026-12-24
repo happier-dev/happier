@@ -276,6 +276,12 @@ const WIDGET_LAYOUT_FRAGMENT_ACTION_FIELDS = {
   'widgets.fragment.delete': [accountField, artifactField],
 } as const satisfies Record<WidgetLayoutFragmentActionIdV1, readonly InputFieldHint[]>;
 
+/** A Session's own Board and Companion are its content; every other surface is a page or Board of the Account. */
+function widgetWriteChangesAccount(input: unknown): boolean {
+  return [readWidgetActionSurfaceV1(input), readWidgetActionDestinationV1(input)]
+    .some(surface => surface !== null && surface.owner.kind !== 'sessionBoard' && surface.owner.kind !== 'companion');
+}
+
 export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & Readonly<{
   id: WidgetInstanceActionIdV1; requiredAuthority: 'account_automation';
 }>)[] = lazyActionSpecArray(() => WIDGET_INSTANCE_ACTION_IDS_V1.map(id => {
@@ -329,7 +335,7 @@ export const WIDGET_INSTANCE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec 
     ...(id === 'widgets.item.add' ? { safetyForInput: (input: unknown) =>
       readWidgetActionSurfaceV1(input)?.owner.kind === 'companion' ? 'safe' as const : 'danger' as const } : {}),
     returnsContent: 'none',
-    sideEffectClass: read || refresh ? 'read' : 'write', changesAccount: false,
+    sideEffectClass: read || refresh ? 'read' : 'write', changesAccount: read || refresh || select ? false : widgetWriteChangesAccount,
     executionPlacement: refresh || select ? 'client' : 'account',
     executionPlacements: refresh || select ? ['client'] : ['account', 'client'],
     executionPlacementForInput: (input: unknown) => refresh || select
@@ -382,7 +388,7 @@ export const WIDGET_DEFINITION_ACTION_SPECS_V1: readonly (PreNormalizedActionSpe
           : 'Read or author a reusable Account widget through the existing mode-aware Artifact owner.',
     safety: id === 'widgets.definition.update' || id === 'widgets.definition.delete' || id === 'widgets.definition.saveFromSession' ? 'danger' : 'safe',
     returnsContent: 'none',
-    sideEffectClass: read ? 'read' : 'write', changesAccount: false, executionPlacement: 'account', requiredAuthority: 'account_automation',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: !read, executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
@@ -426,7 +432,7 @@ export const WIDGET_LAYOUT_FRAGMENT_ACTION_SPECS_V1: readonly (PreNormalizedActi
     id, approvalPolicy: { uiConfirmation: id === 'widgets.fragment.delete' ? 'policy' : 'direct' }, approval: { result: 'required' }, title: WIDGET_LAYOUT_FRAGMENT_ACTION_COPY[id][0], description: 'Read or author an Account saved group through its mode-aware Artifact owner. Adding it makes independent copies.',
     safety: id.endsWith('.update') || id.endsWith('.delete') ? 'danger' : 'safe',
     returnsContent: 'none',
-    sideEffectClass: read ? 'read' : 'write', changesAccount: false, executionPlacement: 'account', requiredAuthority: 'account_automation',
+    sideEffectClass: read ? 'read' : 'write', changesAccount: !read, executionPlacement: 'account', requiredAuthority: 'account_automation',
     placements: [], bindings: { mcpToolName: id.replaceAll('.', '_'), rpcMethod: id },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },

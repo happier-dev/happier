@@ -105,7 +105,9 @@ function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_ID
   readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?], localization?: Readonly<{ titleKey: string }>): MachineStorageActionSpec<Id> {
   return {
     ...base, id, approval: { result: 'required' }, title, ...localization, description, safety, sideEffectClass, returnsContent: 'none',
-    changesAccount: id === 'machines.storage.protected.add' || id === 'machines.storage.protected.remove',
+    // The person's own lists on this computer. Moving or deleting files is work on the computer itself.
+    changesAccount: id === 'machines.storage.protected.add' || id === 'machines.storage.protected.remove'
+      || id === 'machines.storage.pile.set' || id === 'machines.storage.suggestions.decline',
     ...(id === 'machines.storage.docker.prune' ? { contextualDefaults: { machineId: 'current_session_machine' } } : {}),
     ...(id === 'machines.storage.docker.prune' || isProjectCheckoutRemovalActionIdV1(id) ? { operation: {
       version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },

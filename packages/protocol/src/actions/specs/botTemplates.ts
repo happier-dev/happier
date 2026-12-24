@@ -1,4 +1,3 @@
-import { namesTeamOwner } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isBotTemplatePluginReadActionIdV1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BotTemplateActionInputSchemasV1, BotTemplateActionOutputSchemasV1,
@@ -91,7 +90,7 @@ export const BOT_TEMPLATE_ACTION_SPECS_V1: readonly (PreNormalizedActionSpec & R
     } : {}),
     returnsContent: id === 'template.export_file' ? 'download' : 'none',
     sideEffectClass: id === 'template.open' || id === 'template.preview' || id === 'template.export_file' || id === 'template.updates.diff' ? 'read' : 'write',
-    changesAccount: id === 'template.draft' ? namesTeamOwner : id === 'template.release' ? (input: unknown) => readRecord(input).share !== undefined : false,
+    changesAccount: id === 'template.draft' || id === 'template.release' || id === 'template.instantiate' || id === 'template.updates.apply',
     requiredAuthority: 'account_automation', executionPlacement: id === 'template.open' ? 'client' : 'account', placements: [],
     ...(isBotTemplatePluginReadActionIdV1(id) ? { originalExecution: { nativePurpose: 'machine_npm_profile_acquisition' as const } } : {}),
     ...(id === 'template.release' ? {

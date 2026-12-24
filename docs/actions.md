@@ -10066,31 +10066,32 @@ in a replacement Account's screen.
 **`changesAccount`** — whether the effect changes, or gives access to, what belongs to the executing
 Account: settings, profile, saved secrets, connected accounts, Provider connections, sharing, friends,
 Teams and Home roles, Machines, plugins, triggers, notifications, MCP servers and webhooks. It also covers
-creating a document or prompt, changing a saved Workflow, prompt or skill, importing browser sign-ins, publishing a preview, setting
-deployment values, and adding or removing a Domain. Every effect
+what lies in the Account beside the Session: documents and their revisions, library and Session folders, tags and
+pins, Tasks, Boards, dashboards and saved widgets, Discussions, templates, saved Workflows and the history of their
+Runs, prompts and skills, Projects and their Sources, Environments with their values, targets, backups and Domains,
+browser profiles, and a published preview. Every effect
 an Agent, MCP client or plugin can call answers it beside `sideEffectClass`; the inventory test in
 `actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
 refuses work that names another person with `permission_denied` before it prepares anything or asks
 anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The
 Account owner's own work, work that names nobody, and an Action the owner approved are unchanged.
-Answer `false` for work inside the Session or its Project: commands, files, tasks, boards, changes
-to a plain document, and creating a Workflow. A new document is `true` because it lands in the executing Account,
-which in a shared Session is the owner's, whoever asked for it. A function answers per input: `session.delete` is `true` for a Session and
-`false` for a detached run, because the run's Machine host deletes it only for the person it ran for.
-Creating a Workflow is `true` when it comes with a trigger, or when one of its steps makes a start that would be, or
-uses a Saved Secret. The same steps count when a Workflow is started inline or from a Project file that the owner
-hasn't approved (`workflowRunActions.ts`); saved Workflows and approved files stay free. Starting a Session is `true` only when it also
-saves a trigger, lets other people in or hands over Saved Secrets, updating an Environment only with
-bindings or the people fields its permission rule names, and creating or updating a Project Source only
-when a Team owns it or its audience changes. The shared readers are in `actions/specs/accountChangingInput.ts`.
+Decide by whose signature writes and where the row lies, not by the Action's name: a shared Session's writes are
+signed for its owner, so a new or changed document lands with the owner, whoever asked for it. Answer `false` for
+the Session's own content, settings, checklist, Board and turns, for commands, files and processes on the computer,
+for starting or steering a Run, for deploying what an Environment already says, and for review comments and
+messages. A function answers per input: `session.delete` is `true` for a Session and
+`false` for a detached run, because the run's Machine host deletes it only for the person it ran for. A widget
+write is `false` only on a Session's own Board or Companion, and an Environment change is `false` for its preview.
+Starting a Workflow inline, or from a Project file that the owner hasn't approved (`workflowRunActions.ts`), is `true`
+when one of its steps makes a start that would be, or uses a Saved Secret; saved Workflows and approved files stay
+free. Starting a Session is `true` only when it also saves a trigger, lets other people in or hands over Saved
+Secrets. The shared readers are in `actions/specs/accountChangingInput.ts`.
 A step that a Workflow itself starts carries a host-only fact, so what the Workflow bound to it is not
 counted as the requester's change.
 A plugin Action answers with the optional `changesAccount` in its
 [declaration](plugin-platform.md); `executeContributedAction.ts` applies the same refusal.
-Three owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
-makes anything when a child it prepared would be refused. `artifact.update`, `artifact.delete` and
-`artifact.revisions.restore` take the answer of the stored kind's own update Action (`typedWrite` in
-`artifactSharingV1.ts`). Memory writes are refused when their target is the Account's own memory, which
+Two owners apply the same answer where the Action's id alone doesn't tell. A parent is refused before it
+makes anything when a child it prepared would be refused. Memory writes are refused when their target is the Account's own memory, which
 every Session of the owner reads; Project and Bot memory stay open, and an Account that can't be read refuses.
 
 **`requiredAuthority`** — `account_automation` or `present_user`. It is deliberately independent

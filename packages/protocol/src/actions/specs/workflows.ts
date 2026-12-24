@@ -1,4 +1,4 @@
-import { namesTeamOwner, workflowChangesAccount } from './accountChangingInput.js';
+import { workflowChangesAccount } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { redactObservationInputPaths } from './observationRedaction.js';
 import type { PreNormalizedActionSpec } from './definition.js';
@@ -292,13 +292,12 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
       rpc: true,
     },
     sideEffectClass,
-    // A trigger runs the saved text as the Account, so changing a saved Workflow changes that work too.
-    // Creating or running one changes nothing by itself, unless it brings a schedule, a Team owner or steps that do.
-    changesAccount: actionId === 'workflow.definition.create'
-      ? (input: unknown) => readRecord(input).schedule !== undefined || namesTeamOwner(input) || workflowChangesAccount(readRecord(input).definition)
-      : actionId === 'workflow.run.start' ? (input: unknown) => workflowChangesAccount(readRecord(readRecord(input).source).definition)
-      : isTriggerWrite || actionId === 'workflow.trigger.remove' || actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1
-      || actionId === 'workflow.definition.edit' || actionId === 'workflow.definition.delete' || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply,
+    // A saved Workflow and the history of its Runs lie in the executing Account. Starting or steering a Run changes
+    // neither, unless its inline steps make a start that does.
+    changesAccount: actionId === 'workflow.run.start' ? (input: unknown) => workflowChangesAccount(readRecord(readRecord(input).source).definition)
+      : sideEffectClass !== 'read' && actionId.startsWith('workflow.definition.') || isTriggerWrite || actionId === 'workflow.trigger.remove'
+        || actionId === WORKFLOW_STORE_ACTION_IDS_V1.apply || actionId === WORKFLOW_STORE_ACTION_IDS_V1.adopt
+        || actionId === 'workflow.run.delete' || actionId === 'workflow.run.read_state.set',
     inputSchema: WorkflowActionInputSchemasV1[actionId],
     outputSchema: WorkflowActionOutputSchemasV1[actionId],
     ...(actionId === 'workflow.definition.import' ? { outputFailures: [{ discriminant: 'ok', value: false, codeField: 'code' }] as const } : {}),

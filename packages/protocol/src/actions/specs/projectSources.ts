@@ -1,6 +1,3 @@
-import { changesProjectSourceAudienceV1 } from '../../projects/sources/projectSourceAttachmentAdmissionV1.js';
-import { readRecord } from '../../inputs/inputRecords.js';
-import { hasEntries, namesTeamOwner } from './accountChangingInput.js';
 import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 export { PROJECT_SOURCE_ACTION_IDS_V1 } from './projectSourcesActionIdsV1.js';
@@ -75,7 +72,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
     } },
     title: 'Set Project deployment defaults',
     description: 'Save or clear one shared Project defaults leaf under Source and content revisions. Existing Environments keep their configured values.',
-    safety: 'danger', sideEffectClass: 'write', changesAccount: false, approvalPolicy: { uiConfirmation: 'direct' },
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true, approvalPolicy: { uiConfirmation: 'direct' },
     requiredAuthority: 'account_automation',
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_deployment_defaults_set' },
@@ -168,7 +165,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
   {
     ...common, id: 'projects.sources.create', approval: {result: 'required'}, title: 'Save repository source',
     description: 'Save credential-free repository metadata for its selected audience and optionally link an accepted checkout on this Home.',
-    safety: 'danger', sideEffectClass: 'write', changesAccount: (input: unknown) => namesTeamOwner(input) || hasEntries(readRecord(input).audience),
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     bindings: { mcpToolName: 'projects_sources_create', voiceClientToolName: 'createProjectSource' },
     cli: { acceptsServerId: true, commands: [{ path: ['projects', 'sources', 'create'], visibility: 'canonical' }] },
     serverTransport: { method: 'POST', path: '/v1/projects/sources', inputSchema: ProjectSourcesCreateInputV1Schema },
@@ -190,7 +187,7 @@ export const PROJECT_SOURCE_ACTION_SPECS_V1: readonly ProjectSourceActionSpec[] 
       return { subjects: [{ kind: 'app', serverId: target.serverId, projectSourceId: target.sourceId }] };
     } },
     description: 'Edit Source metadata or one exact context/dashboard attachment under the current Source revision. Artifact content and grants are independent.',
-    safety: 'danger', sideEffectClass: 'write', changesAccount: (input: unknown) => changesProjectSourceAudienceV1({ patch: readRecord(readRecord(input).patch) }),
+    safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     requesterAccountContentDemandForInput: (input: unknown) => {
       const sourceUpdate = ProjectSourcesUpdateInputV1Schema.safeParse(input);
       return sourceUpdate.success && sourceUpdate.data.patch.attachment?.kind === 'attach';

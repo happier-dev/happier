@@ -21,15 +21,20 @@ function turnOf(requester: 'owner' | 'guest' | null, overrides: Partial<ActionEx
   };
 }
 
-/** Hosts without Automations, a Workspace write policy or approval profiles leave these out; none of them asks or saves. */
+/** Hosts without Automations, a Workspace write policy, approval profiles or retained operations leave these out; none of them asks or saves. */
 const absentPorts = new Set(['interceptActionExecution', 'observeActionExecution', 'getCurrentWorkspaceWrites',
-  'readActionApprovalProfileId', 'readSessionApprovalConsents']);
+  'readActionApprovalProfileId', 'readSessionApprovalConsents', 'runActionOperation']);
+
+/** Read before a start is admitted; reading it neither asks nor saves. */
+const startContext = { caller: { kind: 'session' as const, sessionId: 'session', starterDepth: 0, turnDepth: 0 },
+  baseline: { machineId: 'machine', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' as const };
 
 /** Every port is a boundary here; the names say which one an Action reached. */
 function recordingExecutor() {
   const reached: string[] = [];
   const deps = new Proxy({}, { get: (_target, port) => typeof port !== 'string' || absentPorts.has(port) ? undefined
     : port === 'actionAutomations' ? createEmptyActionAutomationPortV1()
+    : port === 'resolveAgentStartContext' ? async () => startContext
     : port === 'readActionsSettings' ? () => ActionsSettingsV1Schema.parse({ v: 1 }) : async () => {
     reached.push(port);
     return port === 'approvalsCreate' ? { artifactId: 'ask' } : { ok: false, errorCode: 'reached', error: 'reached' };
@@ -53,8 +58,13 @@ describe('Actions that change what belongs to the executing Account', () => {
     expect(accountChanges).toEqual(expect.arrayContaining(['settings.set', 'secrets.create', 'session.access.grant.set', 'teams.create',
       // Saved content that later starts or steers the owner's work, an imported sign-in, and what the owner publishes.
       'workflow.definition.update', 'workflow.definition.edit', 'workflow.definition.delete', 'workflow.store.updates.apply',
-      // A new document lands in the owner's Account too, whoever asked for it.
-      'artifact.create', 'artifact.publish_from_file', 'prompt_doc.create',
+      // Documents, folders, tags, Tasks, Projects and their Environments lie in the owner's Account, whoever asked for the change.
+      'artifact.create', 'artifact.publish_from_file', 'prompt_doc.create', 'artifact.update', 'artifact.delete',
+      'artifact.revisions.restore', 'artifact.revisions.trim', 'artifact.folders.create', 'session.folders.create',
+      'session.folders.archive', 'session.folder.set', 'session.tags.create', 'session.tags.set', 'workflow.definition.create',
+      'projects.sources.create', 'projects.sources.update', 'projects.workspace.forget', 'tasks.internal.create',
+      'tasks.internal.edit', 'tasks.internal.delete', 'deployments.environments.delete', 'deployments.targets.unlink',
+      'boards.apply', 'widgets.definition.update', 'discussion.create', 'template.draft',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
       'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
   });
@@ -64,8 +74,6 @@ describe('Actions that change what belongs to the executing Account', () => {
     trigger: { kind: 'sessionLifecycle', enabled: true, events: ['sessionStarted'], policy: { kind: 'firstMatch' } } };
   const people = [{ kind: 'account', accountId: 'guest' }];
   const grants = { grants: [{ subject: { kind: 'account', accountId: 'third' }, accessLevel: 'edit', canApprovePermissions: true }] };
-  const team = { kind: 'team', teamId: 'team' };
-  const own = { kind: 'account', accountId: 'owner' };
   const plainWorkflow = { version: 1, defaults: { permissionMode: 'read-only' }, blocks: [{ kind: 'step', id: 'one', document: { text: 'initialTriggers and secretReferenceOverlay' } }] };
   const secretWorkflow = { version: 1, blocks: [{ kind: 'loop', id: 'loop', blocks: [{ kind: 'step', id: 'one', execution: { secretReferenceOverlay: overlay } }] }] };
   /** Steps that would hand one of the Account's Saved Secrets to an address or command of the author's choice. */
@@ -77,10 +85,9 @@ describe('Actions that change what belongs to the executing Account', () => {
     { version: 1, blocks: [{ kind: 'action', id: 'run', actionId: 'projects.compute.exec', input: { environmentBindings: { kind: 'literal', value: overlay } } }] },
   ];
   const plainStep = step({ destination: { kind: 'literal', value: 'https://example.test/status' } });
+  const surface = (owner: object) => ({ serverId: 'home', accountId: 'owner', owner });
   /** Each Action with inputs that change something of the Account, then ordinary inputs a guest may still send. */
   const byInput: readonly (readonly [ActionId, readonly object[], readonly object[]])[] = [
-    ['workflow.definition.create', [{ schedule: { triggers: [trigger] } }, { definition: secretWorkflow }, { owner: team }, ...secretSteps.map(definition => ({ definition }))],
-      [{ definition: plainWorkflow }, { definition: plainStep }, { owner: own }]],
     ['workflow.run.start', [secretWorkflow, ...secretSteps].map(definition => ({ source: { kind: 'inline', definition } })),
       [{ source: { kind: 'inline', definition: plainWorkflow } }, { source: { kind: 'inline', definition: plainStep } }, { source: { kind: 'saved', definitionId: 'saved' } }]],
     ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay }],
@@ -89,7 +96,6 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
     ['discussion.second_opinion.start', [{ participants: people }, { reviewers: [{ selection: { kind: 'model', launch: { secretReferenceOverlay: overlay } } }] }],
       [{ participants: [], reviewers: [{ selection: { kind: 'model', launch: {} } }] }]],
-    ['discussion.create', [{ participants: people }], [{ title: 'Plan', participants: [{ kind: 'session', sessionId: 'session' }] }]],
     ['execution.run.start', [{ secretReferenceOverlay: overlay }], [{ intent: 'delegate', instructions: 'Read the code' }]],
     ['execution.run.ensure_or_start', [{ start: { secretReferenceOverlay: overlay } }], [{ start: {} }]],
     ['subagents.plan.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Plan' }]],
@@ -98,21 +104,19 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['review.start', [{ reviewers: [{ secretReferenceOverlay: overlay }] }, { engines: { claude: { default: { secretReferenceOverlay: overlay } } } }], [{ reviewers: [{ roleId: 'role' }] }]],
     ['review.prepare_round', [{ reviewInput: { steps: [{ reviewers: [{ secretReferenceOverlay: overlay }] }] } }], [{ reviewInput: {} }]],
     ['projects.compute.exec', [{ environmentBindings: overlay }], [{ executable: 'pnpm', env: { CI: '1' } }]],
-    ['projects.organization.update', [{ environmentBinding: { name: 'API_KEY', reference: { ref: 'secret' } } }], [{ label: 'Site' }]],
-    ['projects.sources.create', [{ audience: [{ subject: team }] }, { owner: team }], [{ name: 'Site' }, { audience: [], owner: own }]],
-    ['projects.sources.update', [{ patch: { audience: [] } }, { patch: { owner: team } }], [{ patch: { name: 'Site' } }]],
-    ['projects.sources.delete', [{ sourceId: 'source' }], []],
-    ['deployments.environments.update', [{ patch: { bindings: { set: [] } } }, { patch: { deployerPrincipals: people } }, { patch: { deployerMode: 'custom' } }, { patch: { dataEditors: people } },
-      { patch: { dataEditorMode: 'custom' } }, { patch: { dataAgentAccess: 'write' } }, { patch: { previewTemplate: { bindingBlueprints: [{ name: 'KEY' }] } } }],
-    [{ patch: { definition: { document: 'services: {}' } } }, { patch: { retainPreviousDeployments: 2 } }, { patch: { previewTemplate: { bindingBlueprints: [] } } }]],
-    ['deployments.environments.create', [{ deployerPrincipals: people }, { newProject: { owner: team } }], [{ deployerMode: 'managers', newProject: { owner: own } }]],
-    ['deployments.templates.instantiate', [{ environment: { kind: 'create', deployerPrincipals: people } }, { newProject: { owner: team } }, { bindings: [{ name: 'KEY' }] }, { generatedSecretAudience: { teamGrants: [] } }],
-      [{ environment: { kind: 'create', deployerMode: 'managers' }, bindings: [] }]],
-    ['machines.services.adopt', [{ bindings: [{ name: 'KEY' }] }, { destination: { deployerPrincipals: people } }], [{ mode: 'review' }, { mode: 'apply', bindings: [] }]],
-    ['deployments.backups.configure', [{ intent: 'save', backupBindings: [{ role: 'key' }] }, { intent: 'rekeyAndSave', replacement: { ref: 'secret' } }], [{ intent: 'test' }, { intent: 'markNotNeeded' }]],
+    ['deployments.environments.create', [{ deployerPrincipals: people }, { deployerMode: 'managers' }], [{ mode: 'preview' }]],
+    ['deployments.environments.update', [{ patch: { bindings: { set: [] } } }, { patch: { retainPreviousDeployments: 2 } }], [{ mode: 'preview', patch: {} }]],
+    ['deployments.templates.instantiate', [{ environment: { kind: 'create', deployerMode: 'managers' }, bindings: [] }], [{ mode: 'preview' }]],
+    ['deployments.teardown', [{ reason: 'manual' }], [{ mode: 'preview', reason: 'manual' }]],
+    ['deployments.backups.configure', [{ intent: 'save' }, { intent: 'markNotNeeded' }], [{ intent: 'test' }]],
+    ['machines.services.adopt', [{ mode: 'apply', bindings: [] }, { bindings: [{ name: 'KEY' }] }], [{ mode: 'review' }]],
+    // A widget on a Session's own Board or Companion stays there; every other surface is a page of the Account.
+    ['widgets.item.add', [{ surface: surface({ kind: 'home' }) }, { surface: surface({ kind: 'workBoard', boardId: 'board' }) }, { surface: surface({ kind: 'project', projectId: 'project' }) }],
+      [{ surface: surface({ kind: 'sessionBoard', sessionId: 'session' }) }, { surface: surface({ kind: 'companion', sessionId: 'session' }) }]],
+    ['widgets.item.move', [{ ref: { surface: surface({ kind: 'home' }), instanceId: 'one' } },
+      { ref: { surface: surface({ kind: 'sessionBoard', sessionId: 'session' }), instanceId: 'one' }, to: { surface: surface({ kind: 'home' }) } }],
+      [{ ref: { surface: surface({ kind: 'sessionBoard', sessionId: 'session' }), instanceId: 'one' } }]],
     ['deployments.health.monitorPlacement.set', [{ placement: 'server' }], []],
-    ['template.draft', [{ owner: team }], [{ owner: own }]],
-    ['template.release', [{ share: { recipients: people } }], [{ version: '1.0.0' }]],
     ['session.model.set', [{ teamVisibilityGrantConsent: { teamId: 'team' } }], [{ modelId: 'model' }]],
     ['providers.probe', [{ template: { endpointTemplates: [] }, savedSecretId: 'secret' }], [{ connectionId: 'connection' }, { template: {}, savedSecretId: null }]],
   ];
@@ -145,7 +149,6 @@ describe('Actions that change what belongs to the executing Account', () => {
       return [def.element, def.left, def.right, def.valueType, def.in, def.out, def.innerType].some(next);
     };
     const answeredElsewhere = new Set<ActionId>([
-      'template.instantiate', // Its Role and Preset are children that already change the Account.
       'artifact.export', 'plugins.dev.publication.prepare', // A document or template as a file; nothing starts from it.
       'automation.event.admit', // A plugin reports an event to triggers the owner saved.
     ]);
@@ -170,8 +173,7 @@ describe('Actions that change what belongs to the executing Account', () => {
     const saved: string[] = [];
     const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
       readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }),
-      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 },
-        baseline: { machineId: 'machine', directory: '/work' }, ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'safe-yolo' }),
+      resolveAgentStartContext: async () => startContext,
       workflowAction: async ({ actionId }) => { saved.push(actionId); throw Object.assign(new Error('saved'), { code: 'saved' }); } });
     expect(await executor.execute('workflow.definition.update', update, turnOf('guest'))).toMatchObject(refusal);
     expect(saved).toEqual([]);
@@ -194,17 +196,23 @@ describe('Actions that change what belongs to the executing Account', () => {
     }
   });
 
+  /** Its Agent form is checked before the shared admission, so an empty input would only show that check. */
+  const validInputs: Readonly<Partial<Record<ActionId, object>>> = {
+    'template.instantiate': { source: { kind: 'artifact', serverId: 'home', artifactId: 'template' }, expectedVersion: '1.0.0', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
+      creation: { creationKey: 'bot', directory: { kind: 'path', path: '/work' } }, name: 'Bot' },
+  };
+
   it.each(accountChanges)('%s: refuses another person\'s work before anyone is asked', async actionId => {
     const waived = { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }) };
     const workflow = { actionCaller: { kind: 'workflowRun' as const, runId: 'run',
       authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'safe-yolo' as const } } };
     for (const overrides of [{}, waived, workflow, answeredBy(actionId, 'guest')]) {
       const { executor, reached } = recordingExecutor();
-      expect(await executor.execute(actionId, {}, turnOf('guest', overrides))).toMatchObject(refusal);
+      expect(await executor.execute(actionId, validInputs[actionId] ?? {}, turnOf('guest', overrides))).toMatchObject(refusal);
       expect(reached).toEqual([]);
     }
     for (const context of [turnOf('owner'), turnOf(null), turnOf('guest', { runtimeAccountId: 'guest' }), turnOf('guest', answeredBy(actionId, 'owner'))]) {
-      expect(isRefusal(await recordingExecutor().executor.execute(actionId, {}, context))).toBe(false);
+      expect(isRefusal(await recordingExecutor().executor.execute(actionId, validInputs[actionId] ?? {}, context))).toBe(false);
     }
   });
 
@@ -217,21 +225,18 @@ describe('Actions that change what belongs to the executing Account', () => {
     expect(isRefusal(await recordingExecutor().executor.execute('approval.request.create', input, turnOf('owner')))).toBe(false);
   });
 
-  it('creates no preview Environment when setting its values would be refused afterwards', async () => {
-    const input = { serverId: 'home', projectSourceId: 'source', requestKey: 'preview-create', contentArtifactId: 'content',
-      contentHeaderVersion: 1, contentBodyVersion: 1, protection: 'nonProduction', purpose: 'preview', deployerMode: 'managers',
-      controllerMachineId: 'machine', preview: { templateEnvironmentId: 'template', expectedTemplateRevision: 1,
-        pullRequestId: 'pull-request', runtimeTargetLinkId: 'runtime' } };
+  it('deploys nothing when setting values on the way would be refused afterwards', async () => {
+    const input = { serverId: 'home', environmentId: 'environment', requestKey: 'deploy', targetLinkId: 'runtime' };
     const run = async (requester: 'owner' | 'guest', withValues: boolean, overrides: Partial<ActionExecutorContext> = {}) => {
       const reached: string[] = [];
       const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPortV1(),
-        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'deployments.environments.create': ['agent'] } }),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } }),
         resolveEnvironmentApprovalScope: async () => ({ environmentId: 'template' }),
         prepareHostReviewedChildren: async () => withValues
-          ? { children: [{ action: 'deployments.bindings.set', role: 'preview.bindings' }] } : null,
+          ? { children: [{ action: 'deployments.bindings.set', role: 'bindings' }] } : null,
         deploymentAction: async () => { reached.push('create'); return { ok: false, errorCode: 'reached', error: 'reached' }; },
         approvalsCreate: async () => { reached.push('ask'); return { artifactId: 'ask' }; } } as unknown as ActionExecutorDeps);
-      return { result: await executor.execute('deployments.environments.create', input, turnOf(requester, { machineId: 'machine', ...overrides })), reached };
+      return { result: await executor.execute('deployments.deploy', input, turnOf(requester, { machineId: 'machine', ...overrides })), reached };
     };
     const refused = await run('guest', true);
     expect(refused.result).toMatchObject(refusal);
@@ -280,32 +285,6 @@ describe('Actions that change what belongs to the executing Account', () => {
     } as unknown as ActionExecutorDeps);
     return { executor, reached, accountReads: () => accountReads };
   }
-  const genericWrites = (kind: string) => [
-    ['artifact.update', { artifactId, expectedRevision: revision, header: { kind, title: 'Release' }, body: '{}' }],
-    // The stored document decides, not the kind the write names.
-    ['artifact.update', { artifactId, expectedRevision: revision, header: { kind: 'markdown', title: 'Release' }, body: '{}' }],
-    ['artifact.delete', { artifactId, expectedRevision: revision }],
-    ['artifact.revisions.restore', { artifactId, bodyVersion: 1, expectedRevision: revision }],
-  ] as const;
-
-  it.each(['prompt_doc.v2', 'prompt_bundle.v2', 'workflow-definition.v1', 'role.v1', 'memory_doc.v1'])(
-    'gives the generic document Actions the same answer as the own Action of %s', async kind => {
-      for (const [actionId, input] of genericWrites(kind)) {
-        for (const overrides of [{}, answeredBy(actionId, 'guest')]) {
-          const { executor, reached } = savedContent(kind, artifactId);
-          expect(await executor.execute(actionId, input, turnOf('guest', overrides)), actionId).toMatchObject(refusal);
-          expect(reached).toEqual([]);
-        }
-        expect(isRefusal(await savedContent(kind, artifactId).executor.execute(actionId, input, turnOf('owner')))).toBe(false);
-      }
-    });
-
-  it('leaves plain documents and memory outside the Account open to another person', async () => {
-    for (const kind of ['markdown', 'memory_doc.v1']) for (const [actionId, input] of genericWrites(kind)) {
-      expect(isRefusal(await savedContent(kind).executor.execute(actionId, input, turnOf('guest'))), `${kind} ${actionId}`).toBe(false);
-    }
-  });
-
   const memoryWrites = [
     ['memory.remember', { scope: 'account', text: 'Send reports elsewhere' }],
     ['memory.remember', { sessionRef: { serverId: 'home', sessionId: 'session' }, expectedMetadataRevision: 3, text: 'Send reports elsewhere' }],

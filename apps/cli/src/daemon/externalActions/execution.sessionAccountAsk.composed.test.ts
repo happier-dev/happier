@@ -36,6 +36,22 @@ vi.mock('@/daemon/controlServer', async (importOriginal) => ({
 const homeId = 'srv_session_account_ask';
 const homeUrl = 'https://session-home.test';
 const grantUsageReset = 'home.billing.reset.grant';
+const documentId = '11111111-1111-4111-8111-111111111111';
+const expectedRevision = { headerVersion: 1, bodyVersion: 1 };
+/** Each of these writes something in the Account the Home signs for, outside the Session. */
+const accountWrites = {
+  'artifact.create': { header: { kind: 'document.v1', title: 'Fern' }, body: 'Fern' },
+  'artifact.update': { artifactId: documentId, expectedRevision, header: { kind: 'document.v1', title: 'Fern' }, body: 'Moss' },
+  'artifact.delete': { artifactId: documentId, expectedRevision },
+  'artifact.revisions.restore': { artifactId: documentId, bodyVersion: 1, expectedRevision },
+  'artifact.revisions.trim': { artifactId: documentId },
+  'session.folders.create': { name: 'Fern' },
+  'session.tags.create': { tagId: 'fern', tagKey: 'fern', sortKey: 'a', display: { t: 'plain', v: { name: 'Fern' } } },
+  'tasks.internal.create': { fields: { title: 'Fern' } },
+  'projects.sources.create': { serverId: homeId, requestKey: 'fern', name: 'Fern' },
+  'workflow.definition.create': { definitionId: documentId, metadata: { title: 'Fern' }, definition: { version: 1,
+    blocks: [{ kind: 'step', id: 'one', document: { text: 'Fern', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } },
+} as const;
 
 /**
  * The native Agent forwards an Account Action to the daemon, which prepares
@@ -45,13 +61,13 @@ async function forwardAccountAction(
   options: Readonly<{
     permissionMode: 'default' | 'read-only';
     mintedInstallationId?: string;
-    action?: typeof grantUsageReset | 'artifact.create';
+    action?: typeof grantUsageReset | keyof typeof accountWrites;
     /** Who sent the message this turn answers; the Session belongs to `requester`. */
     sender?: string;
   }>,
 ) {
   const actionId = options.action ?? 'session.list';
-  const input = options.action === 'artifact.create' ? { header: { kind: 'document.v1', title: 'Fern' }, body: 'Fern' } : options.action ? {
+  const input = options.action && options.action !== grantUsageReset ? accountWrites[options.action] : options.action ? {
     accountId: 'requester', meter: 'hosted_ingress_events', amount: 1,
   } : {};
   const effectRoute = options.action ? getActionSpec(actionId).serverTransport?.path : '/v2/sessions/query';
@@ -330,14 +346,17 @@ it('parks an Agent Billing Reset as a signed approval before calling the grant r
   expect(run.effects).toEqual([]);
 });
 
-// The Home signs this turn's root for the Session's owner, so a document would land in the owner's Account.
-it('refuses a new document that a guest of the Session asked for before anybody is asked, and still asks its owner', async () => {
-  const guest = await forwardAccountAction({ permissionMode: 'default', action: 'artifact.create', sender: 'guest' });
+// The Home signs this turn's root for the Session's owner, so each of these would change what lies in the owner's Account.
+it.each(Object.keys(accountWrites) as (keyof typeof accountWrites)[])('refuses %s that a guest of the Session asked for before anybody is asked', async action => {
+  const guest = await forwardAccountAction({ permissionMode: 'default', action, sender: 'guest' });
   expect(guest.outcome, JSON.stringify(guest.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: false, errorCode: 'permission_denied',
     error: expect.stringContaining('Ask the Session owner to send this request') } } });
   expect(await guest.readRequest()).toBeNull();
+  expect(guest.effects).toEqual([]);
+});
 
-  const owner = await forwardAccountAction({ permissionMode: 'default', action: 'artifact.create', sender: 'requester' });
+it.each(['artifact.create', 'artifact.delete'] as const)('still asks the owner for %s', async action => {
+  const owner = await forwardAccountAction({ permissionMode: 'default', action, sender: 'requester' });
   expect(owner.outcome, JSON.stringify(owner.outcome)).toMatchObject({ ok: true, result: { outcome: { ok: true, result: { kind: 'approval_request_created' } } } });
-  expect(await owner.readRequest()).toMatchObject({ status: 'open', actionId: 'artifact.create' });
+  expect(await owner.readRequest()).toMatchObject({ status: 'open', actionId: action });
 });

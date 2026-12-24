@@ -36,7 +36,7 @@ export const WORK_BOARD_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = la
   // An aggregate intent can delete a Board, so mutation approval uses the shared danger policy.
   safety: id === 'boards.list' ? 'safe' : 'danger',
   returnsContent: 'none',
-  sideEffectClass: id === 'boards.list' ? 'read' : 'danger', changesAccount: false,
+  sideEffectClass: id === 'boards.list' ? 'read' : 'danger', changesAccount: id !== 'boards.list',
   executionPlacement: 'account', requiredAuthority: 'account_automation',
   placements: [],
   bindings: { mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_'), rpcMethod: id },

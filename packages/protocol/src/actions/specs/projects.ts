@@ -1,4 +1,3 @@
-import { readRecord } from '../../inputs/inputRecords.js';
 import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -64,7 +63,7 @@ function createProjectContextActionSpecs() {
       ];
     },
     description: 'Accept or detach one reviewed Shared setup, or edit private setup overrides. Preserves personal bindings and never grants execution consent.',
-    safety: 'safe', sideEffectClass: 'write', changesAccount: false, executionPlacement: 'account', placements: [],
+    safety: 'safe', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
     automationPrimarySubject: { kind: 'project', field: 'projectRef' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectSetupSetInputV1Schema.parse(input).projectRef }] }) },
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
@@ -134,7 +133,7 @@ function createProjectContextActionSpecs() {
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectContextUpdateInputV1Schema.parse(input).target }] }) },
     title: 'Update Project context',
     description: 'Attach, detach, reorder or adjust one personal Project context entry at the reviewed organization row revision.',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     safety: 'safe',
     executionPlacement: 'account',
     placements: [],
@@ -157,7 +156,7 @@ function createProjectContextActionSpecs() {
     automationPrimarySubject: { kind: 'project', field: 'projectRef' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectOrganizationUpdateInputV1Schema.parse(input).projectRef }] }) },
     description: 'Set or reset the private Project label, a Saved Secret reference binding, or the personal Session defaults. Defaults use their own reviewed revision and are edited separately from metadata. A null value resets the selected field. Secret values are never accepted.',
-    sideEffectClass: 'write', changesAccount: (input: unknown) => readRecord(input).environmentBinding !== undefined, safety: 'safe', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_organization_update', voiceClientToolName: 'projects_organization_update' },
     cli: { commands: [{ path: ['projects', 'organization', 'update'], visibility: 'canonical' }] },
@@ -198,7 +197,7 @@ function createProjectContextActionSpecs() {
     automationPrimarySubject: { kind: 'project', field: 'target' },
     approvalScope: { subjectKinds: ['project'], project: (input) => ({ subjects: [{ kind: 'project', ...ProjectVisibilitySetInputV1Schema.parse(input).target }] }) },
     description: 'Change visibility for one Home-qualified private Project at the observed organization row revision. Sessions and files remain unchanged.',
-    sideEffectClass: 'write', changesAccount: false, safety: 'safe', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_visibility_set', voiceClientToolName: 'projects_visibility_set' },
     cli: { commands: [{ path: ['projects', 'visibility', 'set'], visibility: 'canonical' }] },
@@ -213,7 +212,7 @@ function createProjectContextActionSpecs() {
   {
     id: 'projects.workspace.update', approval: {result: 'required'}, title: 'Update workspace label, pin or Project',
     description: 'Update the label, personal pin, or Project grouping of an accepted Home-qualified workspace. projectKey groups it with that Project; "self" separates it into its own Project. Checkout roots, files and Sessions remain unchanged.',
-    sideEffectClass: 'write', changesAccount: false, safety: 'safe', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_workspace_update', voiceClientToolName: 'projects_workspace_update' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'workspace', 'update'], visibility: 'canonical' }] },
@@ -229,7 +228,7 @@ function createProjectContextActionSpecs() {
   {
     id: 'projects.services.pin', approval: {result: 'required'}, title: 'Pin or unpin a service',
     description: 'Pin an Environment to the top of the person\'s Services column on a Home, or unpin it. Personal and private to the Account; the Environment, its deploys and other people\'s pins are unchanged. Returns the Home\'s pinned Environment ids, newest first.',
-    sideEffectClass: 'write', changesAccount: false, safety: 'safe', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'write', changesAccount: true, safety: 'safe', executionPlacement: 'account', placements: [],
     requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine',
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_services_pin', voiceClientToolName: 'projects_services_pin' },
@@ -245,7 +244,7 @@ function createProjectContextActionSpecs() {
     id: 'projects.workspace.forget', approval: {result: 'required'}, title: 'Forget a workspace',
     irreversible: true,
     description: 'Forget one accepted Home-qualified private workspace after approval. Linked workspaces are protected; no files, Sessions or Sources are deleted.',
-    sideEffectClass: 'danger', changesAccount: false, safety: 'danger', executionPlacement: 'account', placements: [],
+    sideEffectClass: 'danger', changesAccount: true, safety: 'danger', executionPlacement: 'account', placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: false },
     bindings: { mcpToolName: 'projects_workspace_forget', voiceClientToolName: 'projects_workspace_forget' },
     cli: { acceptsServerId: true, requiresServerId: true, commands: [{ path: ['projects', 'workspace', 'forget'], visibility: 'canonical' }] },

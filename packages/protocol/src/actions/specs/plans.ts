@@ -769,7 +769,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     title: 'Keep Session in Happier Cloud',
     description: 'Pin an owned session in Happier Cloud and return it to your list if it is archived.',
     safety: 'safe',
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write', changesAccount: true,
     approval: { result: 'none' },
     placements: [],
     executionPlacement: 'account',
