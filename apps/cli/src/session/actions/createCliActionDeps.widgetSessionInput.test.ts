@@ -12,6 +12,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createCliActionDeps } from './createCliActionDeps';
+import { SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCounterWidgetFixture } from './widgetApproval.testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -159,6 +160,7 @@ describe('CLI widget Session input scope', () => {
     const sessionReadAuthorities: Array<'requester' | 'daemon'> = [];
     const isRequester = (config?: { headers?: Record<string, string> }) =>
       config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] === 'home-minted-authorization';
+    let staleApproval = false;
     const refusedEffect = { status: 401, data: { error: 'invalid_connection_credential' } };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = String(url);
@@ -170,6 +172,7 @@ describe('CLI widget Session input scope', () => {
         if (isRequester(headers)) {
           expect([rootActionId, 'widgets.item.add']).toContain(headers?.headers?.[EXTERNAL_ACTION_EFFECT_ACTION_HEADER]);
           expect(headers?.headers?.Authorization).toBeUndefined();
+          if (staleApproval) throw new SignedHomeAuthorizationHttpError(409, { ok: false, errorCode: 'approval_stale', error: 'approval_stale' }, undefined);
           return canRead ? { status: 200, data: { session } } : refusedEffect;
         }
         return { status: 200, data: { session } };
@@ -215,7 +218,7 @@ describe('CLI widget Session input scope', () => {
     if (canRead) return;
     // An Agent whose signed Action can't read the picked Session still reaches the person's approval.
     const approvals: unknown[] = [];
-    const added = await createActionExecutor({ ...deps, actionAutomations: createEmptyActionAutomationPortV1('viewer'),
+    const add = () => createActionExecutor({ ...deps, actionAutomations: createEmptyActionAutomationPortV1('viewer'),
       approvalsCreate: async ({ request }) => { approvals.push(request); return { artifactId: 'widget-approval' }; } })
       .execute('widgets.item.add', { surface: { serverId: homeIdentity, accountId: 'viewer', owner: { kind: 'home' } }, instance: { ...instance, id: 'added' } },
         { surface: 'agent', authority: 'account_automation', serverId: homeIdentity, serverIdentityId: homeIdentity,
@@ -224,7 +227,12 @@ describe('CLI widget Session input scope', () => {
           runtimeAccountId: 'viewer', actionRequestId: authorization.binding.requestId,
           signExternalActionApprovalInput: ({ input, target }) => signExternalActionApprovalInputV1({ authorizationToken: authorization.token,
             actionId: 'widgets.item.add', input, target, privateKey: installation.privateKey }) });
+    const added = await add();
     expect(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'widget-approval' } });
+    expect(approvals).toHaveLength(1);
+    // An outdated approval keeps its own reason and never asks the person again.
+    staleApproval = true;
+    await expect(add()).resolves.toMatchObject({ ok: false, errorCode: 'approval_stale' });
     expect(approvals).toHaveLength(1);
   });
 });
