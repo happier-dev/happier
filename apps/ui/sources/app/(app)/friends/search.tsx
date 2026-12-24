@@ -75,7 +75,6 @@ export function SearchFriendsScreen() {
             if (updatedProfile) {
                 setProfileOverrides((prev) => ({ ...prev, [updatedProfile.id]: updatedProfile }));
                 trackFriendsConnect();
-                await Modal.alert(t('common.success'), t('friends.requestSent'));
             } else {
                 await Modal.alert(t('friends.userNotFound'));
             }

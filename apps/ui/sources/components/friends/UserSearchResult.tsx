@@ -40,8 +40,8 @@ export function UserSearchResult({
         switch (user.status) {
             case 'friend':
                 return <Text style={styles.buttonTextDisabled}>{t('friends.alreadyFriends')}</Text>;
-            case 'pending':
-                return <Text style={styles.buttonTextDisabled}>{t('friends.requestPending')}</Text>;
+            case 'pending': // They asked first: adding them accepts.
+                return <Text style={styles.buttonText}>{t('friends.acceptRequest')}</Text>;
             case 'requested':
                 return <Text style={styles.buttonTextDisabled}>{t('friends.requestSent')}</Text>;
             default:
@@ -49,7 +49,7 @@ export function UserSearchResult({
         }
     };
     
-    const isDisabled = isProcessing || user.status === 'friend' || user.status === 'pending' || user.status === 'requested';
+    const isDisabled = isProcessing || user.status === 'friend' || user.status === 'requested';
 
     return (
         <Pressable 
