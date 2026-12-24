@@ -10,8 +10,6 @@ import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { PET_IMPORT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsPetsV1';
 import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { listTranscriptApprovalArtifactsForSession } from '@/sync/domains/artifacts/approvalArtifacts';
-import { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 
 const attributionBoundaries = vi.hoisted(() => ({
     push: vi.fn(), transcriptCommits: vi.fn(),
@@ -23,6 +21,9 @@ vi.mock('@/sync/sync', async (importOriginal) => ({
     // The feed of people the viewer knows is a Home read as well.
     sync: { ensureSessionVisibleForMessageRoute: attributionBoundaries.ensureSession, acquirePeripheralFeed: () => () => {} },
 }));
+// The native list draws only measured rows; the queue's own suites cover its scrolling.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 installMessageViewCommonModuleMocks({
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -31,6 +32,8 @@ installMessageViewCommonModuleMocks({
 });
 // Install boundary options before evaluating app modules: the testkit/store graph
 // can reach the destination router and otherwise capture the default router mock.
+const { listTranscriptApprovalArtifactsForSession } = await import('@/sync/domains/artifacts/approvalArtifacts');
+const { TRANSCRIPT_SETTLED_APPROVAL_PRESENTATIONS } = await import('@/components/tools/shell/approvals/transcriptSettledApprovalPresentations');
 const { createSessionFixture, renderScreen: renderBareScreen, standardCleanup } = await import('@/dev/testkit');
 const { settingsDefaults } = await import('@/sync/domains/settings/settings');
 const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -127,7 +130,7 @@ describe('MessageView Account attribution', () => {
         </SessionTranscriptSourceProvider>);
 
         expect(screen.getTextContent()).toContain(formatApprovalStatusLabel('rejected'));
-        expect(screen.getTextContent()).toContain('content_unavailable');
+        expect(screen.getTextContent()).toContain('workflows.contentUnavailable');
         expect(screen.getTextContent()).not.toContain(formatApprovalStatusLabel('approved'));
         expect(screen.getTextContent()).toContain(t('workflows.triggers.checks.openRun'));
         await screen.pressByTestIdAsync('transcript-approval-result-open-run');
@@ -949,7 +952,7 @@ describe('MessageView Account attribution', () => {
                 profile: { name: 'Alice Chen', firstName: 'Alice', lastName: 'Chen', username: null, avatarUrl: null },
             },
         };
-        const screen = await renderScreen(
+        const screen = await renderWithSessionTranscriptSource(
             <MessageViewWithSessionCommon
                 sessionId="session-a"
                 metadata={null}
@@ -1056,6 +1059,7 @@ describe('MessageView Account attribution', () => {
             const screen = await renderScreen(
                 <MessageView
                     sessionId="transcript"
+                    serverId={home.id}
                     metadata={null}
                     message={authoredMessage(home.id, 'self-shared', { accountId: 'viewer-a', firstName: 'Viewer' })}
                 />,
