@@ -1,12 +1,14 @@
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import axios from 'axios';
+import { z } from 'zod/mini';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
-import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
   bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1,
   projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/externalActionHttpError';
-import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER } from '@happier-dev/protocol/actions';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -64,11 +66,15 @@ it.each(['prepare refusal', 'create defaults'] as const)('%s through the ordinar
   });
   const homeWrite = vi.mocked(axios.post).getMockImplementation()!;
   let minted = false;
+  let refusedDelivery = false;
+  // What Home's relay answers when it no longer admits the preparation this root was minted for.
+  const homeRefusal = ExternalActionHttpErrorSchema.parse({ error: 'credential_scope_denied', authorizationRefusal: 'deployment_preparation' });
   let accountSettingsWrites = 0;
   const documents = new Map<string, Record<string, unknown>>();
   vi.mocked(axios.post).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (path === '/v1/account/settings' || path === '/v2/account/settings') accountSettingsWrites++;
+    if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => documents.get(id) ?? null);
     if (scenario === 'create defaults' && path === '/v1/artifacts') {
       const mutation = readCarrierMutation(args[1]);
       const id = String(mutation.id);
@@ -89,14 +95,17 @@ it.each(['prepare refusal', 'create defaults'] as const)('%s through the ordinar
         deploymentPreparationAdmission: projectExternalActionDeploymentPreparationEnvelopeAdmissionV1({ actionId, envelope: request.envelope }),
       } }) };
     }
+    // Another Machine's controller root is relayed through Home, which refuses it here.
+    if (path === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${actionId}` && scenario === 'prepare refusal') {
+      refusedDelivery = z.looseObject({ executionAuthorization: z.looseObject({ token: z.literal('synthetic-prepare-proof') }) }).safeParse(args[1]).success;
+      return { status: 403, statusText: 'synthetic-secret-must-not-leak', data: homeRefusal,
+        config: { headers: { Authorization: 'synthetic-credential-must-not-leak' } } };
+    }
     if (path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId)) return { status: 200, data: { ok: true } };
     return homeWrite(...args);
   });
   const homeRead = vi.mocked(axios.get).getMockImplementation()!;
-  let refusedMachineRead = false;
   let requesterSettingsReads = 0;
-  const details = { requiredFact: 'deployment_preparation', remedy: 'Update the Home server and this Machine, then retry the action' };
-  const homeRefusal = ExternalActionHttpErrorSchema.parse({ error: 'invalid_token', authorizationRefusal: 'deployment_preparation', details });
   vi.mocked(axios.get).mockImplementation(async (...args) => {
     const path = new URL(String(args[0])).pathname;
     if (scenario === 'create defaults' && path === '/v2/account/settings') {
@@ -108,12 +117,11 @@ it.each(['prepare refusal', 'create defaults'] as const)('%s through the ordinar
     }
     if (path.startsWith('/v1/artifacts/') && documents.has(path.split('/').at(-1)!))
       return { status: 200, data: documents.get(path.split('/').at(-1)!) };
-    if (new URL(String(args[0])).pathname === '/v1/machines/store-target'
-      && Object.keys(args[1]?.headers ?? {}).some(key => key.toLowerCase() === EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) {
-      refusedMachineRead = true;
-      throw Object.assign(new Error('synthetic-secret-must-not-leak'), { response: { status: 401, data: homeRefusal },
-        config: { headers: { Authorization: 'synthetic-credential-must-not-leak' } } });
-    }
+    if (path === '/v1/machines/store-target') return { status: 200, data: { machine: { id: 'store-target', kind: 'persistent',
+      managedMachineRef: null, active: true, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
+      revokedAt: null, replacedByMachineId: null, installationId: h.f.installation.installationId,
+      installationPublicKey: Buffer.from(h.f.installation.publicKey, 'base64url').toString('base64'),
+      access: { custodian: { accountId: 'requester', displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } } } };
     return homeRead(...args);
   });
   const activeSettings = getActiveAccountSettingsSnapshot();
@@ -145,10 +153,9 @@ it.each(['prepare refusal', 'create defaults'] as const)('%s through the ordinar
     expect(h.nativeEffects()).toBe(0);
     return;
   }
-  expect(refusedMachineRead, JSON.stringify(response)).toBe(true);
+  expect(refusedDelivery, JSON.stringify(response)).toBe(true);
   expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { kind: 'action.execution', outcome: {
-    ok: false, errorCode: 'action_forbidden', details,
-    failureCause: { phase: 'home.authorization.deployment_preparation', httpStatus: 401 },
+    ok: false, errorCode: 'credential_scope_denied', details: { authorizationRefusal: 'deployment_preparation' },
   } } });
   expect(JSON.stringify(response)).not.toContain('synthetic-secret-must-not-leak');
   expect(JSON.stringify(response)).not.toContain('synthetic-credential-must-not-leak');
