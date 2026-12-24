@@ -206,7 +206,7 @@ describe('native confirmation of a carried executor review', () => {
       expect(screen.getTextContent()).toContain('Fleet Holder');
       expect(row?.props.onPress).toBeTypeOf('function');
       await screen.pressByTestIdAsync('approvals.domain-setup.fleet-holder');
-      expect(router.push).toHaveBeenLastCalledWith('/settings/machines/fleet-holder?serverId=home&tab=security');
+      expect(router.push).toHaveBeenLastCalledWith('/settings/machines/fleet-holder?serverId=home&tab=security&reveal=admin');
     } finally {
       await screen.unmount();
     }

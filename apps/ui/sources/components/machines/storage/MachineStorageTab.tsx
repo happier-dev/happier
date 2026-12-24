@@ -119,7 +119,7 @@ export const MachineStorageTab = React.memo(function MachineStorageTab(
   const { recipient } = useMachineTabFacts(props.serverId, props.machineId);
   const managesLocalHistory = useServerScopedMachine(props.serverId, props.machineId, canManageMachine);
   const openAdminAccess = React.useCallback(
-    () => setParams({ id: 'security' }),
+    () => setParams({ id: 'security', reveal: 'admin' }),
     [setParams],
   );
   const page = {

@@ -68,6 +68,23 @@ describe('useOpenDeploymentRecoveryDestination', () => {
     }
   });
 
+  it('brings administrator access into view on the Machine that needs it', async () => {
+    routerPush.mockReset();
+    let openRecovery: ReturnType<typeof useOpenDeploymentRecoveryDestination> | null = null;
+    function Harness() {
+      openRecovery = useOpenDeploymentRecoveryDestination({ serverId: 'srv_1', sourceId: null, openEnvironmentTab: () => {}, openReceipt: () => {} });
+      return null;
+    }
+    const screen = await renderScreen(<Harness />);
+    try {
+      openRecovery!('machineAdminAccess', { machineId: 'machine_1' });
+      expect(new URL(String(routerPush.mock.calls[0]?.[0]), 'https://app.example').searchParams.get('reveal')).toBe('admin');
+    } finally {
+      await screen.unmount();
+      standardCleanup();
+    }
+  });
+
   it('opens Environment Settings for source recovery on a stored Compose Environment and Project Source for repository Environments', async () => {
     routerPush.mockReset();
     const openEnvironmentTab = vi.fn();

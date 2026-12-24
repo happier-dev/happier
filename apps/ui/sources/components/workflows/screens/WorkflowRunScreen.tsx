@@ -2782,7 +2782,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                     if (summary.machineId === null) return;
                     router.push(machinePageHref({
                         door: 'rail', target: { machineId: summary.machineId, serverId: activeAccountScope.serverId },
-                        tab: { id: remedy === 'configure_admin_access' ? 'security' : 'setup' },
+                        tab: remedy === 'configure_admin_access' ? { id: 'security', reveal: 'admin' } : { id: 'setup' },
                     }) as never);
                 }}
                 // Offered where the definition takes the previous round as context (Debate, Panel, Fresh opinions).

@@ -286,7 +286,7 @@ function DomainSetupMachineRow({ machine, serverId, testID }: Readonly<{
   return <Item testID={testID} title={name} subtitle={t(`projects.deployments.review.domainSetup.${machine.status}`)}
     detail={blocked ? t('machineDetailPage.security.admin.title') : undefined}
     onPress={blocked ? () => router.push(machinePageHref({ door,
-      target: { machineId: machine.machineId, ...(serverId ? { serverId } : {}) }, tab: { id: 'security' },
+      target: { machineId: machine.machineId, ...(serverId ? { serverId } : {}) }, tab: { id: 'security', reveal: 'admin' },
     })) : undefined} />;
 }
 

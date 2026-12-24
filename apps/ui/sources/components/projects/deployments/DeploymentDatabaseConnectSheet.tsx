@@ -404,7 +404,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     onClose();
     router.push(
       (sourceMachineId
-        ? machinePageHref({ door: 'rail', target: { machineId: sourceMachineId, serverId }, tab: { id: 'security' } })
+        ? machinePageHref({ door: 'rail', target: { machineId: sourceMachineId, serverId }, tab: { id: 'security', reveal: 'admin' } })
         : SETTINGS_ROUTES.machines) as never,
     );
   });

@@ -791,9 +791,9 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-error')).toBeNull();
         if (_label === 'summary') expect(screen.getTextContent()).toContain(formatMachineBytes(17.6 * GB, 'storage'));
         else expect(screen.getTextContent()).toContain('Readable storage');
-        // The remedy is a way there, not a loop: admin access opens in the Security tab.
+        // The remedy is a way there, not a loop: admin access is brought into view in the Security tab.
         await act(async () => { screen.pressByTestId('machine-storage-incomplete-remedy'); });
-        expect(setParams).toHaveBeenCalledWith({ id: 'security' });
+        expect(setParams).toHaveBeenCalledWith({ id: 'security', reveal: 'admin' });
         partial = false;
         await act(async () => { screen.pressByTestId('machine-storage-incomplete-retry'); });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-incomplete')).toBeNull()); });

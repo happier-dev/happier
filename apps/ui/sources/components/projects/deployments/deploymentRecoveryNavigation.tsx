@@ -53,7 +53,7 @@ export function useOpenDeploymentRecoveryDestination(input: Readonly<{
         else router.push(projectSourceRoute(sourceId));
         return;
       case 'machineAdminAccess': router.push(machineId ? machinePageHref({ door: 'rail',
-        target: { machineId, serverId }, tab: { id: 'security' } }) : SETTINGS_ROUTES.machines); return;
+        target: { machineId, serverId }, tab: { id: 'security', reveal: 'admin' } }) : SETTINGS_ROUTES.machines); return;
       case 'machines': case 'buildMachineSetup': router.push(machineId ? machinePageHref({ door: 'rail',
         target: { machineId, serverId }, tab: { id: 'setup' } }) : SETTINGS_ROUTES.machines); return;
       case 'registryCredentials': openEnvironmentTab({ tab: 'settings', section: 'registry' }); return;
