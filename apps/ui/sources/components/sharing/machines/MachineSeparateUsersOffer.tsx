@@ -20,6 +20,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ActionOperationSudoQuestion } from '@/components/inbox/actionOperations/ActionOperationSudoQuestion';
 import { AgentIsolationEffectsGroup } from '@/components/inbox/actionOperations/agentIsolationEffects';
+import { requestActionOperationStop } from '@/components/inbox/actionOperations/requestActionOperationStop';
+import { useActionOperationStopControl } from '@/components/inbox/actionOperations/useActionOperationStopControl';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMachinesDoor } from '@/components/machines/page/machinesDoor';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -117,6 +119,15 @@ export function useSeparateUsersChange(
   // While the confirmed change runs, its operation carries the administrator-password question.
   const running = useActionOperation(null, phase.kind === 'applying' ? { machineId: guestExecution.machineId,
     actionId: 'machines.agentIsolation.set', lifetime: guestExecution.lifetime, requestId: phase.requestId } : undefined);
+  const asking = phase.kind === 'applying' ? running : null;
+  const question = asking ? readActionOperationTaskQuestion(asking.snapshot) : null;
+  // Until the password is accepted nothing has changed, so the person can still take the change back.
+  const withdrawable = question && asking?.snapshot.cancellation === 'supported' ? asking : null;
+  const stop = useActionOperationStopControl(withdrawable);
+  const left = React.useRef(withdrawable);
+  left.current = withdrawable;
+  // Leaving the review (its Close) is the same as Cancel: a question nobody can see is not left waiting.
+  React.useEffect(() => () => { if (left.current) void requestActionOperationStop(left.current).catch(() => {}); }, []);
 
   const review = React.useCallback(async () => {
     lifetime.current?.abort();
@@ -255,7 +266,8 @@ export function useSeparateUsersChange(
     else setPhase({ ...previous, forgettingWorkspace: false,
       recoveryError: resolveActionExecutionErrorMessage(result?.ok ? result.result : result, t('errors.operationFailed')) });
   }, [guestExecution, phase, reset]);
-  return { phase, target, asking: phase.kind === 'applying' ? running : null, enabled: target !== 'daemon', review, apply, reset, forgetWorkspace };
+  return { phase, target, asking, question, enabled: target !== 'daemon', review, apply, reset, forgetWorkspace,
+    withdraw: withdrawable ? stop.requestStop : null, withdrawing: stop.pending || stop.stopRequested };
 }
 
 export type SeparateUsersChange = ReturnType<typeof useSeparateUsersChange>;
@@ -304,7 +316,7 @@ export function SeparateUsersChangeStep(
   if (phase.kind === 'review' || phase.kind === 'applying') {
     const preview = phase.preview;
     const applying = phase.kind === 'applying';
-    const question = change.asking ? readActionOperationTaskQuestion(change.asking.snapshot) : null;
+    const { question } = change;
     return (
       <View testID={`${testID}-review`}>
         <AgentIsolationEffectsGroup
@@ -323,8 +335,8 @@ export function SeparateUsersChangeStep(
                 testID={`${testID}-cancel`}
                 display="secondary"
                 title={t('common.cancel')}
-                disabled={applying}
-                onPress={change.reset}
+                disabled={applying && (!change.withdraw || change.withdrawing)}
+                onPress={change.withdraw ?? change.reset}
               />
               <RoundButton
                 testID={`${testID}-confirm`}

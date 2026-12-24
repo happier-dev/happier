@@ -1,6 +1,6 @@
 import { MACHINE_AGENT_ISOLATION_ACTION_IDS } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { MACHINE_AGENT_ISOLATION_ACTION_INPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/machine/agentIsolation';
-import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema, MachineAgentIsolationOwnStatusV1Schema, type MachineAgentIsolationOwnStatusV1, agentIsolationMetadataFieldV1, readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1, type MachineAgentIsolationStatusV1, type MachineAgentIsolationPolicyV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema, type MachineAgentIsolationSetResultV1, MachineAgentIsolationOwnStatusV1Schema, type MachineAgentIsolationOwnStatusV1, agentIsolationMetadataFieldV1, readMachineAgentIsolationPolicyV1, resolveMachineAgentExecutionPlacementV1, type MachineAgentIsolationStatusV1, type MachineAgentIsolationPolicyV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { MachineElevatedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { mutateMachineMetadataFieldV1, type MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
@@ -207,6 +207,68 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             kind: 'failed', code: 'unavailable', operationId, status: tailscaleRefusal,
           });
         }
+        // The reviewed effects stay current under the policy they were reviewed for. Fewer Sessions to
+        // replace than reviewed is the same change; more is not.
+        const matchesReviewedEffect = async (prepared: PreparedAgentIsolationEffects, currentPolicy: MachineAgentIsolationPolicyV1) => {
+          const current = await port.read();
+          if (current.status !== 'ready') return false;
+          const policy = readMachineAgentIsolationPolicyV1(current.metadata);
+          if (policy.status !== 'ready' || !agentIsolationMetadataFieldV1.equal(policy.policy, currentPolicy)) return false;
+          const intent = await resolveAgentIsolationEffectIntent(mutation.enabled, effects, undefined, undefined,
+            mutation.memberProvisioning).catch(() => null);
+          if (!intent || prepared.setupPlan.basis.kind !== 'agentIsolation') return false;
+          const { sessionsToReplace, ...reviewed } = prepared.setupPlan.basis.review;
+          return intent.sessionsToReplace <= sessionsToReplace
+            && sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls,
+              ...(mutation.enabled && mutation.memberProvisioning ? { memberProvisioning: mutation.memberProvisioning } : {}) }, reviewed)
+            && (mutation.enabled ? sameStrictJsonValue(intent.steps, prepared.setupPlan.steps)
+              : prepared.setupPlan.steps.every(step => intent.steps.some(candidate => sameStrictJsonValue(candidate, step))));
+        };
+        const emitProgress: NonNullable<AgentIsolationEffectDependencies['elevation']['emit']> = event => {
+          effects.elevation.emit?.(event);
+          context?.localActionContext?.operationProgress?.update({
+            phase: event.type, label: 'Applying reviewed Agent isolation changes' });
+        };
+        const notApplied = (effect: Exclude<MachineElevatedResultV1, { outcome: 'applied' }>) => {
+          if (effect.outcome === 'outcome_unknown') context?.localActionContext?.operationOwnerUpdate?.update({ state: 'running',
+            outcome: { ok: false, errorCode: 'outcome_unknown', error: 'Elevated isolation effects could not be confirmed' } });
+          return failed(effect.outcome === 'outcome_unknown' ? 'outcome_unknown'
+            : effect.reasonCode === 'cancelled' ? 'cancelled' : 'denied', operationId, effect.outcome === 'not_applied' ? effect : undefined);
+        };
+        let checkedPlan: PreparedAgentIsolationEffects['setupPlan'] | undefined;
+        const applyAttended = async (prepared: PreparedAgentIsolationEffects): Promise<MachineElevatedResultV1> => {
+          let effect: MachineElevatedResultV1 | undefined;
+          const ownerUpdate = context!.localActionContext?.operationOwnerUpdate;
+          ownerUpdate?.update({ cancellation: 'supported' });
+          const task = await startAttendedMachineTask({ taskKind: 'machine.setup.apply.v1',
+            homeId: homeServerIdentityId ?? target!.serverId, admission: context!.machineAdmission!, operationId,
+            ownerUpdate, verifyCurrent: verify,
+            run: async (taskContext, attendance) => {
+              effect = await runElevatedMachineSetupIntent({ machineId: mutation.machineId, operationId,
+                signal: taskContext.signal ? AbortSignal.any([context!.signal, taskContext.signal]) : context!.signal,
+                basis: prepared.setupPlan.basis, steps: prepared.setupPlan.steps,
+                acceptPlan: async plan => { checkedPlan = plan; return true; },
+              }, { ...effects.elevation, ...attendance,
+                verifyCurrent: async () => await verify() && await matchesReviewedEffect(prepared, previous.policy),
+                emit: event => { taskContext.emit(event); emitProgress(event); } });
+              return { operationId };
+            } });
+          await waitForAttendedMachineTask(task, context!.signal);
+          ownerUpdate?.update({ cancellation: 'unsupported' });
+          return effect ?? (context!.signal.aborted ? { outcome: 'not_applied', reasonCode: 'cancelled' } : { outcome: 'outcome_unknown' });
+        };
+        // An administrator who must answer decides first: until the password is accepted and the setup is done,
+        // the stored policy and the published status stay, so Agents keep starting as before.
+        let attended: PreparedAgentIsolationEffects | undefined;
+        const refuseAttended = async (basis: PreparedAgentIsolationEffects): Promise<MachineAgentIsolationSetResultV1 | undefined> => {
+          if (!basis.attended || !basis.preview.plan.requiresAdmin) return undefined;
+          const effect = await applyAttended(basis);
+          if (effect.outcome === 'applied') { attended = basis; return undefined; }
+          if (effect.outcome === 'outcome_unknown' || effect.reasonCode !== 'plan_stale') return notApplied(effect);
+          const fresh = await prepare().catch(() => null);
+          return fresh ? await requireReview(fresh) : failed('unavailable', operationId);
+        };
+        let refusal: MachineAgentIsolationSetResultV1 | undefined;
         let preparedForWrite: PreparedAgentIsolationEffects | undefined;
         let changed: PreparedAgentIsolationEffects | undefined;
         let preservedCreationVersion: number | undefined;
@@ -225,18 +287,28 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
                 return { status: 'unavailable' };
               }
             }
-            const current = await prepareReviewedBasis();
+            const current = attended ?? await prepareReviewedBasis();
             if (!current) return { status: 'unavailable' };
-            if (needsReview(current)) { changed = current; return { status: 'unavailable' }; }
+            if (!attended) {
+              if (needsReview(current)) { changed = current; return { status: 'unavailable' }; }
+              refusal = await refuseAttended(current);
+              if (refusal) return { status: 'unavailable' };
+            }
+            // Agents kept starting while the setup ran: more Sessions to replace than reviewed is a new review, not a write.
+            if (attended && !await matchesReviewedEffect(attended, previous.policy)) {
+              changed = await prepare().catch(() => undefined);
+              return { status: 'unavailable' };
+            }
             if (!await verify()) return { status: 'unavailable' };
             preparedForWrite = current;
             const answer = await port.compareAndSwap(input);
-            if (answer.status === 'conflict') preparedForWrite = undefined;
+            if (answer.status === 'conflict') preparedForWrite = attended;
             return answer;
           },
         }, agentIsolationMetadataFieldV1, { signal: context?.signal });
         if (preservedCreationVersion !== undefined) return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'unchanged',
           metadataVersion: preservedCreationVersion, status: await qualifyMemberStatus(options.read().status, options.read()) });
+        if (refusal) return refusal;
         if (changed) return await requireReview(changed);
         if (result.status === 'conflict') return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'conflict', policy: result.policy, metadataVersion: result.metadataVersion });
         if (result.status !== 'applied' && result.status !== 'satisfied' && result.status !== 'unchanged') {
@@ -248,9 +320,12 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           const basis = await prepareReviewedBasis();
           if (!basis) return failed('unavailable');
           if (needsReview(basis)) return await requireReview(basis);
+          refusal = await refuseAttended(basis);
+          if (refusal) return refusal;
           preparedForWrite = basis;
         }
         const prepared = preparedForWrite;
+        const verifyEffect = async () => await verify() && await matchesReviewedEffect(prepared, desiredPolicy);
         const publish = async (status: MachineAgentIsolationStatusV1) => {
           // The admitted apply owns its status through settlement. Cancellation
           // stops native work; it must still withdraw the applying publication.
@@ -275,23 +350,8 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           }
           return await requireReview(fresh);
         };
-        // Preserve the reviewed pre-CAS basis. Its own desired write is not drift.
-        const matchesReviewedEffect = async () => {
-          const current = await port.read();
-          if (current.status !== 'ready') return false;
-          const policy = readMachineAgentIsolationPolicyV1(current.metadata);
-          if (policy.status !== 'ready' || !agentIsolationMetadataFieldV1.equal(policy.policy, desiredPolicy)) return false;
-          const intent = await resolveAgentIsolationEffectIntent(mutation.enabled, effects, undefined, undefined,
-            mutation.memberProvisioning).catch(() => null);
-          return !!intent && prepared.setupPlan.basis.kind === 'agentIsolation'
-            && sameStrictJsonValue({ roots: intent.roots, ancestorAcls: intent.ancestorAcls, sessionsToReplace: intent.sessionsToReplace,
-              ...(mutation.enabled && mutation.memberProvisioning ? { memberProvisioning: mutation.memberProvisioning } : {}) }, prepared.setupPlan.basis.review)
-            && (mutation.enabled ? sameStrictJsonValue(intent.steps, prepared.setupPlan.steps)
-              : prepared.setupPlan.steps.every(step => intent.steps.some(candidate => sameStrictJsonValue(candidate, step))));
-        };
-        const verifyEffect = async () => await verify() && await matchesReviewedEffect();
         await assertCurrentAdmission();
-        if (!await matchesReviewedEffect()) {
+        if (!await matchesReviewedEffect(prepared, desiredPolicy)) {
           return await parkForReview('before_native_apply');
         }
         const retirement = prepared.preview.plan.retirement ? { retirement: {
@@ -309,42 +369,16 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         }
         const applying = { kind: 'applying', phase: mutation.enabled ? 'account' : 'runtime_replacement' } as const;
         await publish(applying);
-        let checkedPlan: PreparedAgentIsolationEffects['setupPlan'] | undefined;
-        const emitProgress: NonNullable<AgentIsolationEffectDependencies['elevation']['emit']> = event => {
-          effects.elevation.emit?.(event);
-          context?.localActionContext?.operationProgress?.update({
-            phase: event.type, label: 'Applying reviewed Agent isolation changes' });
-        };
-        const applyAttended = async (): Promise<MachineElevatedResultV1> => {
-          let effect: MachineElevatedResultV1 | undefined;
-          const task = await startAttendedMachineTask({ taskKind: 'machine.setup.apply.v1',
-            homeId: homeServerIdentityId ?? target!.serverId, admission: context!.machineAdmission!, operationId,
-            ownerUpdate: context!.localActionContext?.operationOwnerUpdate, verifyCurrent: verifyEffect,
-            run: async (taskContext, attendance) => {
-              effect = await runElevatedMachineSetupIntent({ machineId: mutation.machineId, operationId,
-                signal: taskContext.signal ? AbortSignal.any([context!.signal, taskContext.signal]) : context!.signal,
-                basis: prepared.setupPlan.basis, steps: prepared.setupPlan.steps,
-                acceptPlan: async plan => { checkedPlan = plan; return true; },
-              }, { ...effects.elevation, ...attendance, verifyCurrent: verifyEffect,
-                emit: event => { taskContext.emit(event); emitProgress(event); } });
-              return { operationId };
-            } });
-          await waitForAttendedMachineTask(task, context!.signal);
-          return effect ?? (context!.signal.aborted ? { outcome: 'not_applied', reasonCode: 'cancelled' } : { outcome: 'outcome_unknown' });
-        };
-        if (prepared.preview.plan.requiresAdmin) {
-          const effect = prepared.attended ? await applyAttended() : await runElevatedEffect({ machineId: mutation.machineId, operationId, signal: context?.signal,
+        if (prepared.preview.plan.requiresAdmin && !attended) {
+          const effect = await runElevatedEffect({ machineId: mutation.machineId, operationId, signal: context?.signal,
             effect: { kind: 'setupOperation', plans: [{ plan: prepared.setupPlan }] } },
           { ...effects.elevation, verifyCurrent: verifyEffect, emit: emitProgress });
           if (effect.outcome !== 'applied') {
             if (effect.outcome === 'not_applied' && effect.reasonCode === 'plan_stale') return await parkForReview('native_apply_refused');
-            const setup = effect.outcome === 'not_applied' ? effect : undefined;
             await publish(projectMachineAgentIsolationUnavailableStatusV1({ kind: 'unavailable',
-              status: { kind: 'unavailable', code: 'provisioning_unavailable' }, ...(setup ? { setup } : {}) }));
-            if (effect.outcome === 'outcome_unknown') context?.localActionContext?.operationOwnerUpdate?.update({ state: 'running',
-              outcome: { ok: false, errorCode: 'outcome_unknown', error: 'Elevated isolation effects could not be confirmed' } });
-            return failed(effect.outcome === 'outcome_unknown' ? 'outcome_unknown'
-              : effect.outcome === 'not_applied' && effect.reasonCode === 'cancelled' ? 'cancelled' : 'denied', operationId, setup);
+              status: { kind: 'unavailable', code: 'provisioning_unavailable' },
+              ...(effect.outcome === 'not_applied' ? { setup: effect } : {}) }));
+            return notApplied(effect);
           }
         }
         // Setup is not effectiveness. Only the current daemon's finite native

@@ -1,29 +1,44 @@
 import '@/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { expect, it, vi } from 'vitest';
 import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema,
-  readMachineAgentIsolationPolicyV1, type MachineAgentIsolationPolicyV1 } from '@happier-dev/protocol';
+  readMachineAgentIsolationPolicyV1, type MachineAgentIsolationPolicyV1, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
 import { readActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { createSystemTasksCapability } from '@/capabilities/registry/toolSystemTasks';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
+import { assertHostRequesterExecutionAdmissionForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations';
 import { createAgentIsolationEffectsBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { registerDaemonMachineAgentIsolationRpcHandlers } from './daemonMachineAgentIsolation';
 
-/** Ask reviews without attendance and asks for the administrator password once, for the confirmed change. */
-it.skipIf(process.platform !== 'linux').each([undefined, 'linuxUsersV1'] as const)(
-  'reviews and turns on separate Agent users with one administrator password (%s)', async memberProvisioning => {
+type Turn = Readonly<{
+  policy(): MachineAgentIsolationPolicyV1;
+  status(): MachineAgentIsolationStatusV1;
+  native: ReturnType<typeof createAgentIsolationEffectsBoundary>;
+  request: Promise<unknown>;
+  setSessions(count: number): void;
+  answer(password: string, actorAccountId?: string): Promise<unknown>;
+  cancel(): Promise<unknown>;
+  /** The launch owner's decision for the owner's Agent, from the policy and status the Machine now publishes. */
+  agentStarts(): boolean;
+}>;
+
+/** Ask: the review needs no password; the confirmed change waits with its question open. */
+async function confirmUnderAsk(memberProvisioning: 'linuxUsersV1' | undefined, run: (turn: Turn) => Promise<void>, sessions = 0,
+  sessionsDuringSetup = sessions): Promise<void> {
   const target = { serverId: 'home', machineId: 'guest', installationId: 'installation', custodianAccountId: 'owner' };
   let policy: MachineAgentIsolationPolicyV1 = { enabled: false };
+  let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
   let metadataVersion = 5;
+  let sessionsToReplace = sessions;
   const runtime = createHostActionOperationRuntime({ serverId: target.serverId, machineId: target.machineId,
     custodyBinding: { serverId: target.serverId, installationId: target.installationId },
     resolveAccountId: async () => target.custodianAccountId });
-  const native = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
-    installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => 0,
-    publishStatus: async () => {}, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'operator' } });
+  const native: ReturnType<typeof createAgentIsolationEffectsBoundary> = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
+    installedCli: '/opt/happier/cli/current/happier', readRoots: () => [], readSessionsToReplace: () => native.mutations.length > 0 ? Math.max(sessionsToReplace, sessionsDuringSetup) : sessionsToReplace,
+    publishStatus: async next => { status = next; }, adminAccess: { version: 1, mode: 'ask', administratorUsername: 'operator' } });
   const lifetime = new AbortController();
   const context: RpcHandlerContext = { signal: lifetime.signal, callerAuthority: 'present_user',
     transportRequestId: 'turn-on-under-ask', machineAdmission: { actorAccountId: target.custodianAccountId,
@@ -33,7 +48,7 @@ it.skipIf(process.platform !== 'linux').each([undefined, 'linuxUsersV1'] as cons
     encryptionMode: 'plain', logger() {}, authorizeRequest: async () => ({ ok: true }) });
   registerDaemonMachineAgentIsolationRpcHandlers(rpc, { target: () => target,
     readCanonicalHomeServerIdentityId: () => target.serverId,
-    read: () => ({ ...policy, status: { kind: 'disabled' } }),
+    read: () => ({ ...policy, status }),
     effects: { ...native.effects, backend: undefined }, runActionOperation: runtime.runActionOperation,
     captureMetadataPort: () => ({ read: async () => ({ status: 'ready', metadata: { agentIsolation: policy }, metadataVersion }),
       compareAndSwap: async input => {
@@ -48,7 +63,7 @@ it.skipIf(process.platform !== 'linux').each([undefined, 'linuxUsersV1'] as cons
     await rpc.invokeLocal('machines.agentIsolation.preview', desired,
       { rpcContext: context, localActionContext: { actionRequestId: 'review-under-ask' } }));
   expect(review).toMatchObject({ kind: 'ready', policy: { enabled: false }, plan: { requiresAdmin: true } });
-  if (review.kind !== 'ready') return;
+  if (review.kind !== 'ready') throw new Error('Expected a review');
   expect(native.launches).toEqual([]);
 
   const request = rpc.invokeLocal('machines.agentIsolation.set', { ...desired, expectedPolicy: review.policy,
@@ -64,22 +79,79 @@ it.skipIf(process.platform !== 'linux').each([undefined, 'linuxUsersV1'] as cons
     });
     const capability = createCapabilitiesService({ capabilities: [createSystemTasksCapability(tasks)],
       checklists: { 'new-session': [], 'machine-details': [] }, buildContext: async () => ({ cliSnapshot: null }) });
-    const reply = (actorAccountId: string) => capability.invoke({ id: 'tool.systemTasks', method: 'respond',
-      params: { taskId: question.id, expectedPromptKind: 'sudo.password', answer: { password: 'one-use-password' } } },
-    { machineSystemTaskResponse: { admission: { ...context.machineAdmission!, actorAccountId },
-      callerAuthority: context.callerAuthority, signal: lifetime.signal, verifyCurrent: context.verifyMachineAdmissionCurrent! } });
-    expect(await reply('other')).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
-    expect(native.mutations).toEqual([]);
-    expect(await reply(target.custodianAccountId)).toMatchObject({ ok: true });
-    const applied = MachineAgentIsolationSetResultV1Schema.parse(await request);
-    expect(applied).toMatchObject({ kind: 'accepted' });
-    expect(policy).toEqual({ enabled: true, ...(memberProvisioning ? { memberProvisioning } : {}) });
-    expect(native.mutations.length).toBeGreaterThan(0);
-    // One password reaches the root check, the change and its settlement.
-    expect(native.launches).toHaveLength(1);
+    await run({ policy: () => policy, status: () => status, native, request, setSessions: count => { sessionsToReplace = count; },
+      answer: (password, actorAccountId = target.custodianAccountId) => capability.invoke({ id: 'tool.systemTasks', method: 'respond',
+        params: { taskId: question.id, expectedPromptKind: 'sudo.password', answer: { password } } },
+      { machineSystemTaskResponse: { admission: { ...context.machineAdmission!, actorAccountId },
+        callerAuthority: context.callerAuthority, signal: lifetime.signal, verifyCurrent: context.verifyMachineAdmissionCurrent! } }),
+      cancel: async () => {
+        const row = (await runtime.handlers.listV2({}, context)).items[0]!;
+        return await runtime.handlers.cancel({ operationId: row.operationId }, context);
+      },
+      agentStarts: () => {
+        try {
+          assertHostRequesterExecutionAdmissionForHost({ identity: { kind: 'isolated', separationRequired: false, requester: {
+            homeServerIdentityId: target.serverId, accountId: target.custodianAccountId } },
+          snapshot: { ...policy, status, workspaceRoots: [] } });
+          return true;
+        } catch { return false; }
+      } });
     expect(native.boundaryFailures).toEqual([]);
   } finally {
     lifetime.abort();
     await request.catch(() => undefined);
   }
+}
+
+const itOnLinux = it.skipIf(process.platform !== 'linux');
+
+itOnLinux.each([undefined, 'linuxUsersV1'] as const)(
+  'reviews and turns on separate Agent users with one administrator password (%s)', async memberProvisioning => {
+    await confirmUnderAsk(memberProvisioning, async turn => {
+      expect(await turn.answer('one-use-password', 'other')).toMatchObject({ ok: false, error: { code: 'permission_denied' } });
+      expect(turn.native.mutations).toEqual([]);
+      expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
+      expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: 'accepted' });
+      expect(turn.policy()).toEqual({ enabled: true, ...(memberProvisioning ? { memberProvisioning } : {}) });
+      expect(turn.native.mutations.length).toBeGreaterThan(0);
+      // One password reaches the root check, the change and its settlement.
+      expect(turn.native.launches).toHaveLength(1);
+    });
+  });
+
+itOnLinux.each(['wrong password', 'cancel'] as const)(
+  'keeps Agents starting as before while the administrator is asked and after %s', async ending => {
+    await confirmUnderAsk(undefined, async turn => {
+      expect(turn.agentStarts()).toBe(true);
+      if (ending === 'cancel') await turn.cancel();
+      else await turn.answer('mistyped');
+      await turn.request.catch(() => undefined);
+      expect(turn.policy()).toEqual({ enabled: false });
+      expect(turn.status()).toEqual({ kind: 'disabled' });
+      expect(turn.agentStarts()).toBe(true);
+      expect(turn.native.mutations).toEqual([]);
+    });
+  });
+
+itOnLinux.each([
+  { change: 'ends', count: 1, result: 'accepted' },
+  { change: 'starts', count: 3, result: 'plan_changed' },
+])('answers $result when a Session $change while the administrator is asked', async ({ count, result }) => {
+  await confirmUnderAsk(undefined, async turn => {
+    turn.setSessions(count);
+    expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
+    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: result });
+    expect(turn.policy().enabled).toBe(result === 'accepted');
+    expect(turn.native.mutations.length > 0).toBe(result === 'accepted');
+  }, 2);
+});
+
+itOnLinux('keeps the stored policy when a Session starts while the setup runs', async () => {
+  await confirmUnderAsk(undefined, async turn => {
+    expect(await turn.answer('one-use-password')).toMatchObject({ ok: true });
+    expect(MachineAgentIsolationSetResultV1Schema.parse(await turn.request)).toMatchObject({ kind: 'plan_changed' });
+    expect(turn.native.mutations.length).toBeGreaterThan(0);
+    expect(turn.policy()).toEqual({ enabled: false });
+    expect(turn.agentStarts()).toBe(true);
+  }, 0, 1);
 });

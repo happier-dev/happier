@@ -23,6 +23,14 @@ vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ router }).module;
 });
+// The Machine transport and the signed-in Account's credentials are the boundaries of a Cancel.
+const { stopOperation } = vi.hoisted(() => ({ stopOperation: vi.fn() }));
+vi.mock('@/components/inbox/actionOperations/requestActionOperationStop', () => ({ requestActionOperationStop: stopOperation }));
+vi.mock('@/sync/ops/actions/actionAccountContext', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/actionAccountContext')>(),
+    captureLazyActionAccountContext: async () => ({ accountId: 'owner', assertCurrent() {}, dispose() {},
+        accountLifetime: { scope: { serverId: 'home', accountId: 'owner' }, onRetire: () => ({ dispose() {} }) } }),
+}));
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
@@ -252,6 +260,46 @@ describe('separate users reviewed setup', () => {
             await act(async () => { release(); });
             await vi.waitFor(() => expect(screen.findAllByTestId('action-operation-sudo-password')).toHaveLength(0));
         } finally { release(); await screen.unmount(); }
+    });
+    it.each(['Cancel', 'leaving the review'])('takes the confirmed change back with %s while it waits for the administrator password', async (way) => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
+            plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
+        const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const stopped = Promise.withResolvers<void>();
+        const operation = { version: 1, operationId: 'asking-isolation', revision: 1, actionId: 'machines.agentIsolation.set', state: 'running',
+            scope: { accountId: 'owner', machineId: 'machine' }, title: 'Change Agent isolation', createdAt: 100, startedAt: 100,
+            cancellation: 'supported' } as const;
+        // The Machine transport is the boundary: the cancelled operation settles as the Machine reports it.
+        const execute = createFrontDoorActionExecute(createActionExecutor({ presentUserActionConfirmation: async () => true,
+            machineAgentIsolationAction: async ({ actionId, context }) => {
+                if (actionId === 'machines.agentIsolation.preview') return preview;
+                actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...operation,
+                    ...(context?.actionRequestId ? { requestId: context.actionRequestId } : {}),
+                    domainRef: { kind: 'machineSetup', serverId, machineId: 'machine', setupTask: { id: 'task',
+                        taskKind: 'machine.setup.apply.v1', prompt: { kind: 'sudo.password', adminUsername: 'operator' } } } }] });
+                await stopped.promise;
+                return { kind: 'failed', code: 'cancelled', operationId: operation.operationId };
+            } }));
+        stopOperation.mockImplementation(async target => { expect(target.snapshot.operationId).toBe(operation.operationId);
+            stopped.resolve(); return { kind: 'requested' }; });
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope: lifetime.scope, lifetime, canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'sharedAgent' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
+            await vi.waitFor(() => expect(screen.findAllByTestId('action-operation-sudo-password').length).toBeGreaterThan(0));
+            if (way === 'Cancel') {
+                await screen.pressByTestIdAsync('machine-security-separate-users-cancel');
+                await vi.waitFor(() => expect(change.phase.kind).toBe('offer'));
+            } else await screen.unmount();
+            await stopped.promise;
+        } finally { stopped.resolve(); if (way === 'Cancel') await screen.unmount(); }
     });
     it('finishes confirmed setup when its policy publication retires the offer', async () => {
         let release!: () => void;
