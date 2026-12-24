@@ -100,7 +100,7 @@ it.each([
   { plugin: supabasePlugin, answers: { providerAccountId: 'org', name: 'shop', regionSelection: { type: 'specific', code: 'eu-central-1' },
     password: { ref: 'password', resourceRevision: 1 } } },
 ])('asks a person only what $plugin.manifest.id needs to create a database', ({ plugin, answers }) => {
-  const operations = managedDataTargets([{ manifest: plugin.manifest }])[0]!.operations;
+  const operations = managedDataTargets([{ manifest: PluginPortableReleaseManifestV1Schema.parse(plugin.manifest) }])[0]!.operations;
   const create = operations.find(entry => entry.role === 'projects.provision')!;
   const seeded = seedInputByFieldHints(create, answers);
   const fields = managedDataFields(create, seeded);
