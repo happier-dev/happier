@@ -5,7 +5,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { isAccountScopedBlobCiphertextForKind } from '../crypto/accountScopedCipherEnvelope.js';
 import { WorkflowDefinitionIdV1Schema } from '../workflows/workflowIdsV1.js';
-import { WorkflowTriggerProjectV1Schema } from '../workflows/workflowWorkspaceV1.js';
+import { WorkflowTriggerProjectV1Schema, type WorkflowTriggerProjectV1 } from '../workflows/workflowWorkspaceV1.js';
 
 export const RecentMachinePathSchema = lazyZodSchema(() => z.object({
   machineId: z.string().check(z.minLength(1)),
@@ -82,12 +82,17 @@ export type AuthoringMemoryKeyV1 = z.infer<typeof AuthoringMemoryKeyV1Schema>;
 /** Preserve opaque future engine carriers; interpretation stays client-owned. */
 export const AuthoringMemoryValueV1Schema = StrictJsonValueSchema;
 export type AuthoringMemoryValueV1 = z.infer<typeof AuthoringMemoryValueV1Schema>;
-const StoredWorkflowProjectTargetV1Schema = createStoredReadSchema(WorkflowTriggerProjectV1Schema);
+/** A saved cloud computer names no Machine; only the keys it has are plain JSON. */
+function workflowProjectMemoryValueV1(project: WorkflowTriggerProjectV1): AuthoringMemoryValueV1 {
+  return project.machineId === undefined ? { directory: project.directory, sessionPlacement: project.sessionPlacement } : project;
+}
+const WorkflowProjectValueV1Schema = lazyZodSchema(() => z.pipe(WorkflowTriggerProjectV1Schema, z.transform(workflowProjectMemoryValueV1)));
+const StoredWorkflowProjectValueV1Schema = lazyZodSchema(() => z.pipe(createStoredReadSchema(WorkflowTriggerProjectV1Schema), z.transform(workflowProjectMemoryValueV1)));
 function authoringMemoryValueSchemaForKeyV1(key: string, stored: boolean): z.ZodMiniType<AuthoringMemoryValueV1> {
   AuthoringMemoryKeyV1Schema.parse(key);
   return parseProjectLastOpenedMemoryKeyV1(key)
     ? ProjectLastOpenedMemoryValueV1Schema
-    : parseWorkflowProjectMemoryKeyV1(key) !== null ? (stored ? StoredWorkflowProjectTargetV1Schema : WorkflowTriggerProjectV1Schema)
+    : parseWorkflowProjectMemoryKeyV1(key) !== null ? (stored ? StoredWorkflowProjectValueV1Schema : WorkflowProjectValueV1Schema)
     : AuthoringMemoryValueV1Schema;
 }
 export function assertAuthoringMemoryValueForKeyV1(key: string, value: unknown): AuthoringMemoryValueV1 {
