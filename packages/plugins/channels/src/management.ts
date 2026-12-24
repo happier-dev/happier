@@ -5855,7 +5855,8 @@ async function registerConnectionWebhook(input: Readonly<{
     { credentialRef, providerConnectionKey: input.setup.providerConnectionKey, publicUrl, secretToken },
     {
       signal: input.context.signal,
-      expectedSelectedConnectedAccountRef: credentialRef,
+      // The Account is a plain operand here. `expectedSelectedConnectedAccountRef` restores the mounted
+      // form's choice for setup only; the host refuses it for any later operation.
       expectedExecutionRouting: getConversationConnectionExecutionRouting(
         getConversationConnectionTransportOrigin(input.transportOrigin), input.providerPluginId,
       ),

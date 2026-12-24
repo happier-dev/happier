@@ -635,7 +635,18 @@ function durablePushCreateActionExecutor(input: Readonly<{
       materializationId: 'materialization-example',
     },
   } as const;
-  const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async (action: unknown, actionInput: unknown) => {
+  const executeAdmittedTargetedOperationWithExecutionOrigin = vi.fn(async (
+    action: unknown,
+    actionInput: unknown,
+    options?: Readonly<{ expectedSelectedConnectedAccountRef?: unknown }>,
+  ) => {
+    // The host's rule (resolveAdmittedTargetedOperationInput): the Account a person picked in the mounted
+    // form belongs to setup. Naming it for a later operation of the same provider is refused.
+    if (action !== setupAction && options?.expectedSelectedConnectedAccountRef !== undefined) {
+      throw Object.assign(new Error('Selected Action input does not match the admitted operation'), {
+        code: 'plugin_selected_action_input_invalid',
+      });
+    }
     if (action === setupAction) {
       return {
         result: {
