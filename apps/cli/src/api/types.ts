@@ -519,7 +519,8 @@ export const MessageMetaSchema = lazyZodSchema(() => z.looseObject({
   customSystemPrompt: z.optional(z.nullable(z.string())), // Custom system prompt for this message (null = reset)
   appendSystemPrompt: z.optional(z.nullable(z.string())), // Append to system prompt for this message (null = reset)
   allowedTools: z.optional(z.nullable(z.array(z.string()))), // Allowed tools for this message (null = reset)
-  disallowedTools: z.optional(z.nullable(z.array(z.string()))) // Disallowed tools for this message (null = reset)
+  disallowedTools: z.optional(z.nullable(z.array(z.string()))), // Disallowed tools for this message (null = reset)
+  sealedGitIdentityV1: z.catch(z.optional(z.string()), undefined), // The sender's own Git name, sealed to this computer
 }))
 
 export type MessageMeta = z.infer<typeof MessageMetaSchema>
