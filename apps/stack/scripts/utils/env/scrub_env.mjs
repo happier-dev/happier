@@ -39,7 +39,9 @@ export function readBundledAgentNativeHomeEnvironmentKeys(projectionPath) {
   if (!Array.isArray(keys) || keys.some((key) => typeof key !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key))) {
     throw new Error('Agent native-home projection is malformed; run source Agent preparation');
   }
-  return Object.freeze([...new Set(keys)]);
+  // An Agent without its own home variable names the account home. That belongs
+  // to the host user, and every build tool below this wrapper needs it.
+  return Object.freeze([...new Set(keys)].filter(key => key !== 'HOME' && key !== 'USERPROFILE'));
 }
 
 export const SANDBOX_PRESERVE_KEYS = [

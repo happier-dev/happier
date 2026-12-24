@@ -44,13 +44,16 @@ test('stack wrapper scrubs native-home keys supplied by the generated Agent proj
   await copyFile(new URL('./scrub_env.mjs', import.meta.url), policyPath);
   await writeFile(join(agentsPath, 'package.json'), '{}');
   await writeFile(join(agentsPath, 'src/generated/bundledAgentDefinitions.ts'),
-    'export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] | null = Object.freeze(["CUSTOM_AGENT_ROOT"]);');
+    'export const BUNDLED_AGENT_NATIVE_HOME_ENVIRONMENT_KEYS: readonly string[] | null = Object.freeze(["CUSTOM_AGENT_ROOT", "HOME", "USERPROFILE"]);');
   const policy = await import(pathToFileURL(policyPath).href);
-  const scrubbed = policy.scrubHappierStackEnv({ CUSTOM_AGENT_ROOT: '/foreign-home', PATH: '/bin' }, {
+  const scrubbed = policy.scrubHappierStackEnv({ CUSTOM_AGENT_ROOT: '/foreign-home', PATH: '/bin', HOME: '/home/dev', USERPROFILE: 'C:\\Users\\dev' }, {
     clearUnprefixedKeys: policy.STACK_WRAPPER_CLEAR_UNPREFIXED_KEYS,
   });
   assert.ok(scrubbed.CUSTOM_AGENT_ROOT === undefined, 'generated native-home key must be scrubbed');
   assert.ok(scrubbed.PATH === '/bin', 'unrelated environment must be retained');
+  // Some Agents live directly in the account home. Builds such as Go need it.
+  assert.equal(scrubbed.HOME, '/home/dev');
+  assert.equal(scrubbed.USERPROFILE, 'C:\\Users\\dev');
 });
 
 test('scrubHappierStackEnv removes non-preserved HAPPIER_STACK_* vars and clears selected unprefixed keys', () => {
