@@ -1,9 +1,12 @@
 import { expect, it } from 'vitest';
-import { managedDataConnections, managedDataLinkContent, managedDataTargets } from './managedData';
+import { managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets } from './managedData';
 import { readPlatformResourceName } from './platformTargetLink';
 import { definePlugin, deploymentTargetRoleWithNativeSelectorV1, DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema } from '@happier-dev/plugin-sdk';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { seedInputByFieldHints } from '@happier-dev/protocol/inputs';
+import { plugin as neonPlugin } from '../../../../../../packages/plugins/deployment-neon/src/manifest';
+import { plugin as supabasePlugin } from '../../../../../../packages/plugins/deployment-supabase/src/manifest';
 
 const principal: DeploymentTargetCredentialPrincipalV1 = { kind: 'account', accountId: 'owner',
   purpose: { consumer: { pluginId: 'com.example.data', localId: 'link' }, purpose: 'manage' },
@@ -90,4 +93,35 @@ it('keeps the linked service name so an opaque provider id never becomes the dat
   const unnamed = managedDataLinkContent(principal, { ...linked, serviceName: undefined });
   expect(unnamed).not.toHaveProperty('preparedNative');
   expect(readPlatformResourceName(unnamed ?? undefined)).toBeNull();
+});
+
+it.each([
+  { plugin: neonPlugin, answers: { providerAccountId: 'org', name: 'shop', regionId: 'aws-eu-central-1' } },
+  { plugin: supabasePlugin, answers: { providerAccountId: 'org', name: 'shop', regionSelection: { type: 'specific', code: 'eu-central-1' },
+    password: { ref: 'password', resourceRevision: 1 } } },
+])('asks a person only what $plugin.manifest.id needs to create a database', ({ plugin, answers }) => {
+  const operations = managedDataTargets([{ manifest: plugin.manifest }])[0]!.operations;
+  const create = operations.find(entry => entry.role === 'projects.provision')!;
+  const seeded = seedInputByFieldHints(create, answers);
+  const fields = managedDataFields(create, seeded);
+  expect(fields.filter(field => field.required).map(field => field.path).sort()).toEqual(Object.keys(answers).sort());
+  // Saving the connection for its creator needs no answer; the reviewed request still says who may use it.
+  if (plugin === neonPlugin) {
+    expect(fields).toHaveLength(3);
+    expect(seeded).toMatchObject({ audience: {}, database: 'neondb', role: 'neondb_owner' });
+  }
+  // A preview branch belongs to its pull request, which the preview flow fills in.
+  for (const operation of operations.filter(entry => entry.role !== 'branches.create')) {
+    const shown = managedDataFields(operation, seedInputByFieldHints(operation, answers));
+    expect(shown.filter(field => field.widget === 'json' || field.path === 'cursor').map(field => field.path), operation.role).toEqual([]);
+  }
+});
+
+it('reads a provider answer as rows instead of its raw data', () => {
+  expect(managedDataResultRows({ projects: [{ providerProjectId: 'fragrant-frost', name: 'shop', regionId: 'aws-eu-central-1' }], unavailableProjectIds: [] }, 'Neon'))
+    .toEqual([{ title: 'shop', detail: 'aws-eu-central-1' }]);
+  expect(managedDataResultRows({ providerAccountId: 'org', plan: 'free', regions: [], price: 'unknown' }, 'Neon'))
+    .toEqual([{ title: 'Neon', detail: 'free' }]);
+  expect(managedDataResultRows({ status: 'provisioned', engine: 'postgres', engineVersion: 17, providerIdentity: identity }, 'Neon'))
+    .toEqual([{ title: 'project', detail: 'postgres 17' }]);
 });

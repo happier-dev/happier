@@ -57,14 +57,25 @@ export const dataInputHints = {
   project: { path: 'projectId', title: 'Project', widget: 'select', required: true, inputType: { pluginId, localId: 'project' } },
   branch: { path: 'branchId', title: 'Branch', widget: 'select', required: true, inputType: { pluginId, localId: 'branch' } },
   region: { path: 'regionId', title: 'Region', widget: 'select', required: true, inputType: { pluginId, localId: 'region' } },
+  name: { path: 'name', title: 'Name', widget: 'text', required: true },
+  // Saved for the person who creates it. The reviewed request still names every value.
   save: [
     { path: 'id', title: 'Saved secret kind', widget: 'text', defaultValue: 'database', disabledWhen: { path: 'id', op: 'truthy' } },
     { path: 'purpose', title: 'Secret purpose', widget: 'text', defaultValue: 'data.connection', disabledWhen: { path: 'purpose', op: 'truthy' } },
-    { path: 'audience', title: 'Secret audience', widget: 'json', required: true },
-    { path: 'labels.DATABASE_URL', title: 'Application connection label', widget: 'text', required: true },
-    { path: 'labels.DIRECT_URL', title: 'Migration connection label', widget: 'text', required: true },
-    { path: 'database', title: 'Database name', widget: 'text', required: true },
-    { path: 'role', title: 'Database role', widget: 'text', required: true },
+    { path: 'audience', title: 'Secret audience', widget: 'json', defaultValue: {}, visibleWhenContextSlot: 'moreSettings' },
+    { path: 'labels.DATABASE_URL', title: 'Application connection label', widget: 'text', defaultValue: 'Neon DATABASE_URL', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'labels.DIRECT_URL', title: 'Migration connection label', widget: 'text', defaultValue: 'Neon DIRECT_URL', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'database', title: 'Database name', widget: 'text', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'role', title: 'Database role', widget: 'text', visibleWhenContextSlot: 'moreSettings' },
     { path: 'previous', title: 'Previous save', widget: 'json', visibleWhen: { path: 'previous', op: 'truthy' }, disabledWhen: { path: 'previous', op: 'truthy' } },
+  ],
+  created: [
+    { path: 'database', title: 'Database name', widget: 'text', defaultValue: 'neondb', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'role', title: 'Database role', widget: 'text', defaultValue: 'neondb_owner', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'rolePasswordLabel', title: 'Role password label', widget: 'text', defaultValue: 'Neon database password', visibleWhenContextSlot: 'moreSettings' },
+  ],
+  exactProject: [
+    { path: 'projectId', title: 'Project', widget: 'text', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'includeBranches', title: 'Include branches', widget: 'boolean', visibleWhenContextSlot: 'moreSettings' },
   ],
 } as const;

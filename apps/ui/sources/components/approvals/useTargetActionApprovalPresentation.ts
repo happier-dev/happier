@@ -6,6 +6,7 @@ import {
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { useAppShellPluginUiDeclarationSources } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -20,6 +21,13 @@ import {
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { t } from '@/text';
+
+/** A reviewed secret save names its purpose and who else may use it. Naming nobody leaves it to the person who saves it. */
+function isSavedForRequesterOnly(audience: unknown, input: Readonly<Record<string, unknown>> | undefined): boolean {
+    return typeof input?.purpose === 'string' && isRecord(audience)
+        && Object.values(audience).every(grants => Array.isArray(grants) && grants.length === 0);
+}
 
 export function useTargetActionApprovalPresentation(
     request: TargetActionApprovalRequestV1 | null,
@@ -67,6 +75,7 @@ export function useTargetActionApprovalPresentation(
         return {
             fields: review.fields.map(field => ({ path: field.path, title: field.title ?? field.path })),
             formatValue: (path, value) => {
+                if (path === 'audience' && isSavedForRequesterOnly(value, review.draftInput)) return t('friends.peopleTeamOnlyYou');
                 const field = byPath.get(path);
                 return field && (field.options || field.inputType || field.optionsSourceId)
                     ? formatActionInputFieldChoice(field, value, resolveOptions) : null;

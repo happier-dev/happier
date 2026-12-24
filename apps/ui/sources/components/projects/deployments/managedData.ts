@@ -7,7 +7,8 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { readDeploymentTargetDisplayNameV1, readPluginActionCredentialPurposeV1 } from '@happier-dev/deployments';
-import { readTeardownConsequence, type DeploymentPlatformTarget } from './platformTargetLink';
+import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { disclosePlatformFields, readTeardownConsequence, type DeploymentPlatformTarget } from './platformTargetLink';
 
 const roleInputSchemas = new Map(Object.entries(DeploymentTargetRoleInputProtocolSchemasV1));
 
@@ -26,7 +27,7 @@ export function managedDataTargets(declarations: readonly Readonly<{ manifest: P
         inputHints: { ...hints, fields: (hints?.fields ?? []).filter(field => {
           const root = field.path.split('.')[0]!;
           // Custody, paging and request identity come from the host operation, never editable form operands.
-          return field.path === 'providerAccountId' || (root !== 'requestKey'
+          return field.path === 'providerAccountId' || (root !== 'requestKey' && root !== 'cursor'
             && !Object.hasOwn(DeploymentTargetPreparationBaseV1Schema.shape, root)
             && !Object.hasOwn(protocolFields, root));
         }) } }];
@@ -44,6 +45,26 @@ export function managedDataTargets(declarations: readonly Readonly<{ manifest: P
 
 export type ManagedDataTarget = ReturnType<typeof managedDataTargets>[number];
 export type ManagedDataOperation = ManagedDataTarget['operations'][number];
+
+/** What a person answers now. More settings go with the provider's default, and optional data without an editor of its own isn't asked for. */
+export function managedDataFields(operation: ManagedDataOperation, values: Readonly<Record<string, unknown>>) {
+  return disclosePlatformFields(resolveEffectiveActionInputFields(operation, values, { contextSlots: [] })
+    .filter(field => field.required || field.widget !== 'json'), values);
+}
+
+/** A provider's answer as rows: what it found, what it offers, or the database it named. */
+export function managedDataResultRows(value: unknown, provider: string): readonly Readonly<{ title: string; detail?: string }>[] {
+  if (!isRecord(value)) return [];
+  const text = (entry: unknown) => typeof entry === 'string' && entry ? entry : undefined;
+  const found = Array.isArray(value.branches) ? value.branches : value.projects;
+  if (Array.isArray(found)) return found.flatMap(entry => isRecord(entry) && text(entry.name)
+    ? [{ title: text(entry.name)!, detail: text(entry.status) ?? text(entry.regionId) ?? text(entry.region) }] : []);
+  if (text(value.plan)) return [{ title: provider, detail: text(value.plan) }];
+  const resource = text(value.serviceName) ?? (isRecord(value.providerIdentity) ? text(value.providerIdentity.providerResourceId) : undefined);
+  if (resource) return [{ title: resource, detail: [value.engine, value.engineVersion ?? value.version]
+    .flatMap(entry => typeof entry === 'string' || typeof entry === 'number' ? [String(entry)] : []).join(' ') || undefined }];
+  return text(value.status) && !isRecord(value.connections) ? [{ title: provider, detail: text(value.status) }] : [];
+}
 
 export function readManagedDataAdoptionReceipt(value: unknown) {
   if (!isRecord(value) || value.status !== 'adoption_required') return null;

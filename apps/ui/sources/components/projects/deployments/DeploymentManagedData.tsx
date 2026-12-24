@@ -26,7 +26,6 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { useFirstConnection } from './useFirstConnection';
-import { Text } from '@/components/ui/text/Text';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -39,9 +38,9 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { deploymentControllerActionTarget, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
-import { buildPlatformTargetDraft, buildPlatformTargetLinkInput, applyPlatformFieldPatch, disclosePlatformFields } from './platformTargetLink';
+import { buildPlatformTargetDraft, buildPlatformTargetLinkInput, applyPlatformFieldPatch } from './platformTargetLink';
 import { buildPreviewBranchReadInput } from './previewDatabaseBranches';
-import { managedDataConnections, managedDataLinkContent, managedDataTargets, readManagedDataAdoptionReceipt, type ManagedDataOperation, type ManagedDataTarget } from './managedData';
+import { managedDataConnections, managedDataFields, managedDataLinkContent, managedDataResultRows, managedDataTargets, readManagedDataAdoptionReceipt, type ManagedDataOperation, type ManagedDataTarget } from './managedData';
 import { deploymentSheetStyles } from './deploymentSheet';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -116,9 +115,9 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       environment: props.detail.environment, account, values: seeded, requestKey });
   };
   const draft = operation ? draftFor(operation) : null;
-  const fields = React.useMemo(() => operation ? disclosePlatformFields(resolveEffectiveActionInputFields(operation, seeded), seeded) : [], [operation, seeded]);
+  const fields = React.useMemo(() => operation ? managedDataFields(operation, seeded) : [], [operation, seeded]);
   const editableFields = adoption ? fields.filter(field => !Object.hasOwn(adoption.scope, field.path)) : fields;
-  const requiredFields = reviewing && optionsOperation ? resolveEffectiveActionInputFields(optionsOperation, seeded) : fields;
+  const requiredFields = reviewing && optionsOperation ? managedDataFields(optionsOperation, seeded) : fields;
   const missing = requiredFields.some(field => field.required && (getValueAtPath(seeded, field.path) === undefined
     || getValueAtPath(seeded, field.path) === ''));
   const blockedCreate = uncertain && (operation?.role === 'projects.provision' || operation?.role === 'branches.create');
@@ -127,6 +126,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
   const serviceName = result?.role === 'projects.link' && isRecord(value) && typeof value.serviceName === 'string' ? value.serviceName : undefined;
   const inspectedService = adoption && canLink ? provider.providerIdentity.providerResourceId : null;
   const nextCursor = isRecord(value) && typeof value.nextCursor === 'string' ? value.nextCursor : null;
+  const resultRows = managedDataResultRows(value ?? (operation?.role === 'projects.provision' ? results['projects.provisionOptions']?.value : undefined), target?.title ?? '');
   const reset = () => { setResults({}); setError(null); setBound(false); setReplace([]); setCursors([]); setFieldCursors({}); setRequestKey(randomUUID()); };
   const patch = (next: Record<string, unknown>, createdScope = false) => {
     const patched = applyPlatformFieldPatch(fields, seeded, next);
@@ -282,8 +282,8 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
         title={t('projects.deployments.managedData.partial')} /> : null}
       {inspectedService ? <ItemGroup title={t('projects.deployments.managedData.adoptionReview')}>
         <Item title={serviceName ?? inspectedService} detail={serviceName ? inspectedService : undefined} wrapDetail mode="info" />
-      </ItemGroup> : !adoption && (value !== undefined || (reviewing === false && operation.role === 'projects.provision' && results['projects.provisionOptions'])) ? <ItemGroup title={t('projects.deployments.managedData.result')}>
-        <Text selectable>{JSON.stringify(value ?? results['projects.provisionOptions']?.value, null, 2)}</Text>
+      </ItemGroup> : !adoption && !uncertain && (resultRows.length || cursors.length || nextCursor) ? <ItemGroup title={t('projects.deployments.managedData.result')}>
+        {resultRows.map((row, index) => <Item key={index} title={row.title} detail={row.detail} wrapDetail mode="info" />)}
         {cursors.length ? <Item testID="managed-data.page.previous" title={t('projects.deployments.pagePrevious')}
           disabled={busy} onPress={() => { void run(cursors.slice(0, -1)); }} /> : null}
         {nextCursor ? <Item testID="managed-data.page.next" title={t('projects.deployments.pageNext')}
@@ -391,7 +391,7 @@ export function DeploymentManagedDataProvisionEditor(props: Readonly<{
   const selectSoleAccount = useEventCallback((next: QualifiedConnectedAccountPurposeBindingTargetV1 | null) => {
     if (next?.kind === 'account') setAccount(next.account);
   });
-  const fields = React.useMemo(() => operation ? disclosePlatformFields(resolveEffectiveActionInputFields(operation, seeded), seeded) : [], [operation, seeded]);
+  const fields = React.useMemo(() => operation ? managedDataFields(operation, seeded) : [], [operation, seeded]);
   const draft = React.useMemo(() => target && operation?.credential && account ? buildManagedDataActionDraft({
     target, operation, lifetime: props.lifetime, environment: {}, account, values: seeded, requestKey,
   }) : null, [target, operation, account, props.lifetime, seeded, requestKey]);

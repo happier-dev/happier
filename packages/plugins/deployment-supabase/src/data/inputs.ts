@@ -52,9 +52,9 @@ export const dataInputHints = {
   save: [
     { path: 'id', title: 'Saved secret kind', widget: 'text', defaultValue: 'database', disabledWhen: { path: 'id', op: 'truthy' } },
     { path: 'purpose', title: 'Secret purpose', widget: 'text', defaultValue: 'data.connection', disabledWhen: { path: 'purpose', op: 'truthy' } },
-    { path: 'audience', title: 'Secret audience', widget: 'json', required: true },
-    { path: 'secrets.DATABASE_URL.label', title: 'Application connection label', widget: 'text', required: true },
-    { path: 'secrets.DIRECT_URL.label', title: 'Migration connection label', widget: 'text', required: true },
+    { path: 'audience', title: 'Secret audience', widget: 'json', defaultValue: {}, visibleWhenContextSlot: 'moreSettings' },
+    { path: 'secrets.DATABASE_URL.label', title: 'Application connection label', widget: 'text', defaultValue: 'Supabase DATABASE_URL', visibleWhenContextSlot: 'moreSettings' },
+    { path: 'secrets.DIRECT_URL.label', title: 'Migration connection label', widget: 'text', defaultValue: 'Supabase DIRECT_URL', visibleWhenContextSlot: 'moreSettings' },
     { path: 'previous', title: 'Previous save', widget: 'json', visibleWhen: { path: 'previous', op: 'truthy' }, disabledWhen: { path: 'previous', op: 'truthy' } },
   ],
 } as const;

@@ -347,11 +347,12 @@ describe('activated Supabase managed data target', () => {
       title: 'Probe', execution: accountExecution, scopes: ['global'], surfaces: ['cli'], dangerLevel: 'safe', readOnly: true,
       async run(_input: JsonValue, context: PluginAccountActionContext) {
         if (!runtime?.readRoleEndpoint) throw new Error('Supabase endpoint is missing');
-        return runtime.readRoleEndpoint({ preparation: linked, target: {
+        const { readSupersededConnectionString: _retained, ...selected } = await runtime.readRoleEndpoint({ preparation: linked, target: {
           kind: 'managed_deployment', environment: { serverId: 'home', projectSourceId: 'source', environmentId: 'environment' },
           targetLinkId: 'data-link', contribution: { pluginId: credentialRef.service.pluginId, contributionId: 'database' },
           platformProjectId: 'parent-ref', branchId: 'parent-ref', database: 'postgres',
         } }, context);
+        return selected;
       },
     } } });
     const runner = await createPluginTestkit({ manifest: probe.manifest, module: probe, services: { http: h.http } });

@@ -1059,14 +1059,14 @@ describe('ApprovalPromptCard', () => {
         const action = PluginProjectedActionV2Schema.parse({ id: 'tasks/create', pluginId: 'acme.tasks', occurrenceId: 'acme-tasks-1',
             title: 'Create a task', description: 'Creates a task in the selected place.', dangerLevel, scopes: ['global'],
             surfaces: ['agent'], execution: { target: 'daemon' }, placementBindings: [],
-            inputHints: { fields: [{ path: 'title', title: 'Title', widget: 'text' }] },
+            inputHints: { fields: [{ path: 'title', title: 'Title', widget: 'text' }, { path: 'audience', title: 'Saved for', widget: 'json' }] },
             ...(question ? { confirmation: { title: 'Create this task?' } } : {}) });
         // An older daemon wrote this fixed sentence when it asked no declared question.
         const summary = declared ? 'Create this task?' : 'Action approval required';
         const approval = TargetActionApprovalRequestV1Schema.parse({
             v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
             createdBy: { surface: 'agent' }, requestedSurface: 'agent', secretInputPaths: [],
-            qualifiedActionId: 'acme.tasks/actions/tasks/create', input: { v: 1, title: 'task', env: 'production' },
+            qualifiedActionId: 'acme.tasks/actions/tasks/create', input: { v: 1, title: 'task', env: 'production', purpose: 'data.connection', audience: {} },
             sourceCustody: { kind: 'managed', immutableGenerationId: 'fixture-generation', installSource: 'npm' },
             policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary });
         const screen = await renderWithSessionTranscriptSource(<AppShellPluginUiProjectionValueProvider value={{
@@ -1084,6 +1084,8 @@ describe('ApprovalPromptCard', () => {
         expect(text).toContain('Title');
         expect(text).toContain('task');
         for (const id of ['approvals.details-disclosure', 'approvals.technical-details']) await expandDisclosureAsync(screen.findAllByTestId(id));
+        // A secret saved for nobody else says so instead of showing an empty list.
+        expect(screen.getTextContent().includes('friends.peopleTeamOnlyYou')).toBe(readable);
         // A value without a label stays in view, and the exact Action can always be told.
         expect(screen.getTextContent()).toContain('production');
         expect(screen.getTextContent()).toContain('acme.tasks/actions/tasks/create');
