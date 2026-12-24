@@ -292,6 +292,23 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   } finally { await screen.unmount(); account.dispose(); }
 });
 
+it('turns nightly backups on for the night where the person is', async () => {
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  // The page's actions owner is the injected seam; it answers with the schedule it was given.
+  const addBackupSchedule = vi.fn(async ({ schedule }: Readonly<{ schedule: unknown }>) => ({ set: { automationId: 'nightly', revision: 1,
+    enabled: true, health: 'available', context: { inputs: {}, actionApprovals: [{ triggerId: 'nightly-trigger' }] },
+    triggers: [{ id: 'nightly-trigger', kind: 'schedule', enabled: true, schedule }] } }));
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} drill={false}
+    actions={{ backupScheduleSets: async () => [], addBackupSchedule } as never} testID="backups" />);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.on')).not.toBeNull());
+    await screen.pressByTestIdAsync('backups.schedule.on');
+    expect(screen.findAllByType(Item).find(row => row.props.testID === 'backups.schedule')?.props.subtitle).toContain(formatAutomationScheduleLabel({
+      schedule: { kind: 'cron', scheduleExpr: '0 2 * * *', everyMs: null, timezone: zone } }));
+  } finally { await screen.unmount(); }
+});
+
 it('changes the time of the nightly backup, turns it off and, after a reload, the same one on again', async () => {
   const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
   type Change = Readonly<{ schedule: unknown }>;

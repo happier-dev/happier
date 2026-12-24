@@ -63,7 +63,7 @@ import { sourceWord } from './DeploymentCreationDefaultsRows';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
 import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
-import { buildTriggerDefinition, readScheduleWhen, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
+import { buildTriggerDefinition, readDeviceTimeZone, readScheduleWhen, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
@@ -1170,7 +1170,8 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
       if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
       const result = await actions.addBackupSchedule({ environment: props.detail.environment,
-        schedule: starter.triggerSeed.schedule,
+        // Nightly means this person's night: a new schedule is written in the device's own zone.
+        schedule: { ...starter.triggerSeed.schedule, timezone: readDeviceTimeZone() },
         controllerMachineId });
       setSets(current => [...(current ?? []), result.set]);
       setFailure(null);
