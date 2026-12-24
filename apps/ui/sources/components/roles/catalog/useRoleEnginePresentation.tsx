@@ -5,7 +5,7 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { getResolvedBackendCatalogEntries, type ResolvedBackendCatalogEntry } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getEnabledAgentIds } from '@/agents/catalog/enabled';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
-import { useObservedMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { readPurposeDefaultTargets, resolveRunnableDefaultTarget } from '@/agents/backendCatalog/defaultSessionTarget';
 import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/controls/usePreferredAuthoringPlacement';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
@@ -96,7 +96,7 @@ export type RoleEnginePresentation = Readonly<{
 
 /**
  * Names a role's engine with the Agent catalog's own identity (title and mark). It reads only the
- * Account's enabled agents — no machine is asked anything — so a picker can name every role at once.
+ * Account's enabled agents, so a picker can name every role at once.
  */
 export function useRoleEngineCatalog(serverId?: string | null) {
     const scope = useActiveServerAccountScope(serverId);
@@ -125,7 +125,8 @@ export function useDefaultRoleEngineEntry({ entries, ready, scope }: Pick<Return
     const purposeTargets = React.useMemo(() => readPurposeDefaultTargets(entries, purposeBindings), [entries, purposeBindings]);
     const builtInDefault = purposeTargets.length === 0 && !lastUsedAgent && !lastUsedBackendTarget;
     const { machineId } = usePreferredAuthoringPlacement({ scope, directory: null, ...(builtInDefault ? {} : { machineId: null }) });
-    const observedAgents = useObservedMachineAgents({ serverId: scope?.serverId, machineId }).agents;
+    // Asked like any Agent chooser asks: every reader of this Machine shares one inventory read.
+    const observedAgents = useMachineAgents({ serverId: scope?.serverId, machineId }).agents;
     return React.useMemo(() => {
         // Without an explicit preference, configured rows may determine the default.
         if (entries.length === 0 || (!ready && lastUsedBackendTarget == null && purposeTargets.length === 0)) return null;

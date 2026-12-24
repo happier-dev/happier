@@ -296,6 +296,27 @@ describe('useNewSessionBackendTargetState', () => {
         await hook.unmount();
         await row.unmount();
     });
+    it.each([
+        { name: 'asks the Machine itself while nobody chose an Agent', lastUsedAgent: null, asked: true },
+        { name: 'asks no Machine once the person used an Agent', lastUsedAgent: 'claude', asked: false },
+    ] as const)('a row without its own Agent $name', async ({ lastUsedAgent, asked }) => {
+        const accountId = `row-demand-account-${asked}`;
+        const home = await network.addHome(`https://row-demand-${asked}.test`, accountId);
+        const { getActiveServerId, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const previousServerId = getActiveServerId();
+        await setActiveServerId(home.id);
+        onTestFinished(async () => { await setActiveServerId(previousServerId); });
+        const scope = { serverId: home.id, accountId };
+        const machine = createAnsweredMachineFixture({ id: `row-demand-machine-${asked}`, activeAt: Date.now() });
+        storage.setState({ profileScope: scope, machineListByServerId: { [home.id]: [machine] } });
+        rememberLastUsedBackendSelection(storage.getState().settingsScope, { lastUsedAgent, lastUsedBackendTarget: null });
+        const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
+        const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
+        const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: configuredPreferredEntries, ready: true, scope }));
+        expect(machineAgentInventoryStore.read(key).status !== 'idle').toBe(asked);
+        await row.unmount();
+    });
     it('follows an Account-purpose default without selecting an unrelated configured definition while loading', async () => {
         const home = await network.addHome('https://configured-default.test', 'configured-default-account');
         const scope = { serverId: home.id, accountId: 'configured-default-account' };
