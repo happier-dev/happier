@@ -14,7 +14,7 @@ import { installSessionSettingsEntryModuleMocks, resetSessionSettingsEntryState 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-let attentionPlacementMode: string = 'off';
+let attentionPlacementMode: 'inPlace' | 'top' = 'inPlace';
 let attentionStandingDefault: boolean = false;
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -28,14 +28,14 @@ afterEach(async () => {
     await account?.dispose();
     account = undefined;
     storage.setState(initialStorage, true);
-    attentionPlacementMode = 'off';
+    attentionPlacementMode = 'inPlace';
     attentionStandingDefault = false;
     resetSessionSettingsEntryState();
 });
 
 async function renderStandingItem() {
     account = await createSecretSettingsTestHarness({ sharedEnabled: false, settings: settingsParse({
-        sessionListAttentionPromotionModeV1: attentionPlacementMode,
+        sessionListAttentionPlacementV1: attentionPlacementMode,
         sessionListAttentionStandingDefaultV1: attentionStandingDefault,
     }) });
     const mod = await import('@/app/(app)/settings/session');
@@ -47,8 +47,8 @@ async function renderStandingItem() {
 }
 
 describe('Session settings attention standing default', () => {
-    it('locks the switch and names the prerequisite while the attention band is off', async () => {
-        attentionPlacementMode = 'off';
+    it('locks the switch and names the prerequisite while waiting Sessions stay in place', async () => {
+        attentionPlacementMode = 'inPlace';
 
         const item = await renderStandingItem();
 
@@ -59,7 +59,7 @@ describe('Session settings attention standing default', () => {
     });
 
     it('enables the switch once the attention band has a placement and writes the account default', async () => {
-        attentionPlacementMode = 'global';
+        attentionPlacementMode = 'top';
 
         const item = await renderStandingItem();
 

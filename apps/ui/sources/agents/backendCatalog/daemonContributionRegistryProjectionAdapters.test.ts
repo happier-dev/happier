@@ -256,38 +256,40 @@ describe('daemon contribution registry projection adapters', () => {
         }
     });
 
-    it('owns immutable adapted rows without freezing or retaining aliases to the raw V2 input', () => {
-        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 19,
+    it('admits the parsed projection in place, so its rows never change and a new answer replaces them', () => {
+        const read = (purpose: string, locator: string, title: string) => PluginProjectionV2Schema.parse({ v: 2, generation: 19,
             agentsById: { review: { id: 'review', title: 'Review', identity: { pluginId: 'acme.review', localId: 'review' },
-                connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'acme.review', localId: 'account' }, credentialKinds: ['oauth'] }],
+                connectedAccounts: [{ purpose, service: { pluginId: 'acme.review', localId: 'account' }, credentialKinds: ['oauth'] }],
                 capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } },
             installedPackagesById: { 'acme.review': { id: 'acme.review', displayName: 'Review', enabled: true,
-                source: { kind: 'local', locator: '/plugins/review' } } },
+                source: { kind: 'local', locator } } },
             actionsById: { 'acme.review/refresh': { id: 'refresh', pluginId: 'acme.review', occurrenceId: 'review-current',
                 title: 'Refresh', scopes: ['session'], surfaces: ['plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesRemote',
-                inputHints: { title: 'Refresh', submitLabel: 'Refresh', fields: [{ path: 'reason', title: 'Reason', widget: 'textarea', required: true }] } } },
+                inputHints: { title: 'Refresh', submitLabel: 'Refresh', fields: [{ path: 'reason', title, widget: 'textarea', required: true }] } } },
         });
+        const projection = read('primary', '/plugins/review', 'Reason');
         const published = publishDaemonMergedProjectionInputs({ projection });
         const purposes = published.mergedProviderProjectionById.review!.connectedAccounts!;
         expect(Object.isFrozen(purposes)).toBe(true);
         expect(Object.isFrozen(purposes[0]!.service)).toBe(true);
-        expect(Reflect.set(projection.agentsById.review!.connectedAccounts![0]!, 'purpose', 'changed')).toBe(true);
+        expect(Reflect.set(projection.agentsById.review!.connectedAccounts![0]!, 'purpose', 'changed')).toBe(false);
         expect(purposes[0]!.purpose).toBe('primary');
         const row = published.pluginProjectionById['acme.review']!;
         const hint = projection.actionsById['acme.review/refresh']!.inputHints?.fields?.[0];
         if (!hint) throw new Error('Expected authored form field');
         expect(published.pluginProjectionV2).toBe(projection);
-        expect(Reflect.set(projection.installedPackagesById['acme.review']!.source, 'locator', '/plugins/changed')).toBe(true);
-        expect(Reflect.set(hint, 'title', 'Changed')).toBe(true);
+        expect(Reflect.set(projection.installedPackagesById['acme.review']!.source, 'locator', '/plugins/changed')).toBe(false);
+        expect(Reflect.set(hint, 'title', 'Changed')).toBe(false);
         expect(row.installedPackage?.source.locator).toBe('/plugins/review');
         expect(row.actions[0]?.localizedPresentation?.inputHints?.fields?.[0]?.title).toBe('Reason');
         expect(Object.isFrozen(row)).toBe(true);
         expect(Object.isFrozen(row.actions)).toBe(true);
         expect(Object.isFrozen(row.actions[0]?.localizedPresentation?.inputHints?.fields?.[0])).toBe(true);
-        const changed = publishDaemonMergedProjectionInputs({ projection }, published);
+        const next = read('changed', '/plugins/changed', 'Changed');
+        const changed = publishDaemonMergedProjectionInputs({ projection: next }, published);
         expect(changed.mergedProviderProjectionById.review!.connectedAccounts![0]!.purpose).toBe('changed');
         expect(changed).not.toBe(published);
-        expect(changed.pluginProjectionV2).toBe(projection);
+        expect(changed.pluginProjectionV2).toBe(next);
         expect(changed.pluginProjectionById['acme.review']?.installedPackage?.source.locator).toBe('/plugins/changed');
         expect(changed.pluginProjectionById['acme.review']?.actions[0]?.localizedPresentation?.inputHints?.fields?.[0]?.title).toBe('Changed');
         expect(row.installedPackage?.source.locator).toBe('/plugins/review');

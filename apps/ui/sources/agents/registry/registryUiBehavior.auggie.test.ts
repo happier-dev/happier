@@ -112,7 +112,7 @@ describe('Auggie UI behavior projection', () => {
             blurInput: vi.fn(),
             openCollapsedPopover: vi.fn(),
         });
-        expect((Array.isArray(onAction) ? onAction[0] : onAction)?.label).toBe('Indexing on');
+        expect((Array.isArray(onAction) ? onAction[0] : onAction)?.label).toBe('Indexing');
         expect(onChips?.[0]?.placement?.title).toBe(chips?.[0]?.placement?.title);
         const onControl = (Array.isArray(onAction) ? onAction[0] : onAction)?.right;
         if (!isValidElement<{ value: boolean; onValueChange: (next: boolean) => void }>(onControl)) {

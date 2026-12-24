@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
+import { invokeTestInstanceHandler, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { t } from '@/text';
 import { ConnectedServiceSetupPanel } from '../setup/ConnectedServiceSetupPanel';
 import { ConnectSheetContent } from '../setup/ConnectSheetContent';
@@ -21,7 +21,7 @@ import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/proto
 import { QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedAccountAttemptTransactionRecord } from '@happier-dev/cli-common/connectedAccounts';
-import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
@@ -46,6 +46,11 @@ vi.mock('expo/fetch', () => ({ fetch: () => { throw new Error('Unexpected native
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     Platform: { get OS() { return platform.os; } },
 }));
+// The Machine picker's rows are a virtualized list; the canonical recycler seam renders them.
+vi.mock('@legendapp/list/react-native', async () => {
+    const { createLegendListModuleMock } = await import('@/dev/testkit/mocks/legendList');
+    return createLegendListModuleMock({ renderItems: true });
+});
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ params: () => route.params, router: { push: route.push } }).module);
@@ -222,8 +227,8 @@ async function restorePortableFixture(requestedService = service, homeClient = f
         ...createRootLayoutFeaturesResponse().capabilities.connectedServices,
         // Match the current Home API exercised by these authentication flows.
         qualifiedAccounts: { protocolVersion: 4 },
-        ...(homeClient ? { publicOAuthClients: [{ service: requestedService, clientId: 'home-cloudflare-client',
-            scopesByMode: { oauth: ['account:read'] } }] } : {}),
+        ...(homeClient ? { publicOAuthClients: [{ service: requestedService, clientId: 'home-oauth-client',
+            scopesByMode: { oauth: requestedService === vercel ? ['openid', 'offline_access'] : ['account:read'] } }] } : {}),
     } }, features: {
         plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: true }, reactNativeBundles: { enabled: true } } },
         ...(providerRpc ? { providers: { enabled: true } } : {}),
@@ -460,6 +465,13 @@ async function publishPortableProfile(serverId: string, accounts: readonly Retur
     await sync.refreshProfile();
 }
 
+/** The chip's Machine list is a lazily loaded chunk: it mounts once that import settles, after the popover opens. */
+async function openMachineChoices(screen: Awaited<ReturnType<typeof renderScreen>>) {
+    await screen.pressByTestIdAsync('connected-service-setup-target.chip');
+    await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+    await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup-target.picker-list')).not.toBeNull(), { timeout: 10_000 });
+}
+
 async function choosePortableTokenMethod(screen: Awaited<ReturnType<typeof renderScreen>>) {
     // Vercel offers browser sign-in first. These cases exercise the explicit Access token choice.
     const tokenMethod = 'connected-service-setup:method:token';
@@ -602,8 +614,7 @@ it.each(['add', 'reconnect'] as const)('invites choosing an online Machine befor
         expect(fixture.machineRpcMethods).toEqual([]);
         expect(fixture.machineRpcs).toBe(0);
         expect(fixture.vendorRequests.length).toBe(0);
-        await screen.pressByTestIdAsync('connected-service-setup-target.chip');
-        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await openMachineChoices(screen);
         for (const id of ['online-controller-a', 'online-controller-b']) {
             const option = screen.findHostByTestId(`connected-service-setup-target.picker-option:${id}`);
             expect(option).not.toBeNull();
@@ -645,8 +656,7 @@ it.each([
             || method.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD))).toEqual([]);
         if (!selected) expect(fixture.machineRpcs).toBe(0);
         expect(fixture.vendorRequests.length).toBe(0);
-        await screen.pressByTestIdAsync('connected-service-setup-target.chip');
-        await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+        await openMachineChoices(screen);
         await vi.waitFor(() => {
             for (const id of ['online-controller-a', 'online-controller-b']) {
                 const option = screen.findHostByTestId(`connected-service-setup-target.picker-option:${id}`);
@@ -687,8 +697,7 @@ it.each([
             || method.endsWith(CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD))).toEqual([]);
         expect(fixture.vendorRequests.length).toBe(0);
         if (supply === 'mixed') {
-            await screen.pressByTestIdAsync('connected-service-setup-target.chip');
-            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
+            await openMachineChoices(screen);
         }
         await vi.waitFor(() => {
             for (const id of supply === 'guests' ? ['online-controller-a', 'online-controller-b'] : ['online-controller-b']) {
@@ -865,20 +874,23 @@ it('explains the typed Cloudflare web placement refusal after describing a fresh
     const fixture = await restorePortableFixture(cloudflare);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} onCancel={() => {}} />);
     try {
+        // Sign in with Cloudflare runs in the browser; its API token is the method a browser cannot check.
+        await choosePortableTokenMethod(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-browser-machine-unavailable'), screen.getTextContent()).not.toBeNull());
         expect(fixture.paths).toContain('/v4/connect/qualified/accounts');
         expect(screen.getTextContent()).toContain(t('connectedServices.errors.browserSignInMachineUnavailable'));
-        // REREVIEW-H P1-1: with no Machine online and no method that runs without one, the notice and "Add a machine" are the whole step.
+        // REREVIEW-H P1-1: with no Machine online for this method, the notice and "Add a machine" are the whole step.
         expect(screen.findHostByTestId('connected-account-add-machine')).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('settings.addMachine'));
         const { runConnectedAccountAuthenticationAction } = await import('@/sync/ops/connectedAccounts/connectedAccountDaemon');
         const refused = await runConnectedAccountAuthenticationAction({ serverId: fixture.serverId,
-            expectedAccountId: 'portable-controller', command: { operation: 'beginConnect', service: cloudflare, modeId: 'oauth' } });
+            expectedAccountId: 'portable-controller', command: { operation: 'beginConnect', service: cloudflare, modeId: 'token' } });
         expect(refused).toMatchObject({ status: 'unavailable', code: 'connected_account_browser_sign_in_machine_unavailable' });
         expect(screen.findHostByTestId('connected-account-configuration:save')).toBeNull();
         expect(screen.findHostByTestId('connected-account-oauth:open')).toBeNull();
-        expect(fixture.transactions.size).toBe(0);
-        expect(fixture.creates).toBe(0);
+        // The sheet may already have begun the browser sign-in it offers first; the refused method begins nothing.
+        expect([...fixture.transactions.values()].filter(record => record.scope.modeId === 'token')).toEqual([]);
+        expect(fixture.creates).toBeLessThanOrEqual(1);
         expect(fixture.machineReads).toBe(0);
         expect(fixture.machineRpcs).toBe(0);
         expect(fixture.vendorRequests).toEqual([]);
@@ -892,6 +904,7 @@ it('leads a fresh zero-Machine Connect sheet to Add a machine from its footer, t
     const modalShow = vi.spyOn(Modal, 'show').mockReturnValue('machine-add-sheet-id');
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} connectSheet initialTarget={null} onCancel={() => {}} />);
     try {
+        await choosePortableTokenMethod(screen);
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-browser-machine-unavailable'), screen.getTextContent()).not.toBeNull());
         expect(fixture.paths).toContain('/v4/connect/qualified/accounts');
         const footer = screen.findHostByTestId('portable-connect-sheet-header')!;
@@ -937,7 +950,7 @@ it('opens a browser-restricted account detail without a React state-update warni
 }));
 
 it.each([false, true])('configures Cloudflare browser OAuth on a native HTTP host before continuing without a Machine (Home client: %s)', async homeClient => {
-    // Cloudflare declares browserReachability: unreachable; native HTTP keeps this flow Account-local.
+    // Native HTTP keeps this flow Account-local.
     await useNativeAccountHttpHost();
     const fixture = await restorePortableFixture(cloudflare, homeClient);
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare} onCancel={() => {}} />);
@@ -1215,18 +1228,17 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
         resources: [{ resourceId, encryptionMode: 'plain', entry: entry(),
             storedContent: { t: 'plain', v: material }, recipientEnvelope: null }],
     } }) });
-    homes.answer(fixture.serverId, SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.update'], { select: input => {
-        const update = SharedSavedSecretUpdateInputV1Schema.parse(input);
-        expect(update).toMatchObject({ resourceId, expectedRevision: secretRevision });
-        if (update.storedContent.t !== 'plain' || update.storedContent.v.v !== 1) throw new Error('Expected a plain token');
-        material = update.storedContent.v;
-        secretRevision += 1;
-        return { body: { resourceId, revision: secretRevision } };
-    } });
     homes.answer(fixture.serverId, 'POST /v4/connect/qualified/credential', { select: input => {
         const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse(input);
         expect(mutation).toMatchObject({ ref: account, expectedCredentialRevision: heldRevision,
             expectedConfigurationRevision: configurationRevision, savedSecretResourceIds: [resourceId] });
+        // The held key changes in the credential's own write, so neither can land without the other.
+        if (!('savedSecretResourceUpdates' in mutation) || mutation.savedSecretResourceUpdates?.length !== 1) throw new Error('Expected the held key update');
+        const update = mutation.savedSecretResourceUpdates[0]!;
+        expect(update).toMatchObject({ resourceId, expectedRevision: secretRevision });
+        if (update.storedContent.t !== 'plain' || update.storedContent.v.v !== 1) throw new Error('Expected a plain token');
+        material = update.storedContent.v;
+        secretRevision += 1;
         content = mutation.content;
         metadata = mutation.metadata;
         profile = { ...profile, credentialRevision: nextRevision };
@@ -1274,7 +1286,7 @@ it('verifies Replace before rotating the held Vercel token and clearing needs si
             .toEqual({ value: original, secretRevision: 1, status: 'needs_reauth', credentialRevision: heldRevision });
 
         listUnavailable = false;
-        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await screen.pressByTestIdAsync('connected-account:error:primary');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
         expect(screen.findHostByTestId('connected-account-manual:token')?.props.value).toBe(invalidToken);
         expect(screen.findHostByTestId('connected-account-manual:submit')?.props.disabled).toBe(false);
@@ -1359,12 +1371,12 @@ it.each([
         await screen.pressByTestIdAsync('connected-account-manual:submit');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Vercel project Sandboxes'), { timeout: 10_000 });
         if (projectId) {
-            await screen.pressByTestIdAsync('connected-account-configuration:projectId');
-            await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
-            const choice = `dropdown-option-_${projectId}_`;
-            await vi.waitFor(() => expect(screen.findHostByTestId(choice), screen.getTextContent()).not.toBeNull());
-            await screen.pressByTestIdAsync(choice);
-            // Dropdown applies a selection after closing and restoring focus.
+            await screen.pressByTestIdAsync('connected-account-configuration:projectId.trigger');
+            const choice = () => screen.findAll(node => typeof node.type === 'string'
+                && (node.props.accessibilityRole ?? node.props.role) === 'radio'
+                && String(node.props.accessibilityLabel ?? node.props['aria-label']).startsWith('Fixture project'))[0];
+            await vi.waitFor(() => expect(choice()).toBeDefined());
+            await act(async () => invokeTestInstanceHandler(choice(), 'onPress'));
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Fixture project'));
         }
         await submitEnabled();

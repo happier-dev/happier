@@ -94,19 +94,18 @@ describe('Session composer settings pending queue drain mode', () => {
         expect(storage.getState().settings.sessionPendingQueueDrainMode).toBe('drain_all');
     });
 
-    // The rows stay (so search never lands on a missing row) but offer no choice, and the section says why.
-    it('disables the pending queue choices and says why when the pending queue cannot be used', async () => {
+    // Something can wait as Pending whatever a send does while the Agent works, so the timing stays choosable.
+    it('keeps the pending delivery choice open when sends interrupt', async () => {
         sessionSettingsEntryState.settingsState.sessionMessageSendMode = 'interrupt';
         sessionSettingsEntryState.settingsState.sessionBusySteerSendPolicy = 'steer_immediately';
 
         const screen = await renderComposerSettings();
 
         expect(screen.findGroup('settingsSessionPages.composer.pendingSection')?.props.description)
-            .toBe('settingsSessionPages.composer.pendingInactive');
-        for (const testID of ['settings-composer-pending-timing']) {
-            const row = segmentedRow(screen, testID);
-            expect(row.props.disabled).toBe(true);
-            expect(row.props.rightElement.props.disabled).toBe(true);
-        }
+            .toBe('settingsSessionPages.composer.pendingDescription');
+        const row = segmentedRow(screen, 'settings-composer-pending-timing');
+        expect(row.props.disabled).toBeFalsy();
+        await act(async () => { row.props.rightElement.props.onSelectTab('after_runtime_idle'); });
+        await vi.waitFor(() => expect(account?.persistedSettings.sessionPendingQueueDeliveryTiming).toBe('after_runtime_idle'));
     });
 });

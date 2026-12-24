@@ -8,6 +8,7 @@ import { createSecretSettingsTestHarness } from '@/components/settings/secrets/s
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { storage } from '@/sync/domains/state/storageStore';
+import { loadPendingAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { installSessionSettingsEntryModuleMocks } from './sessionSettingsEntryTestHelpers';
@@ -119,16 +120,18 @@ describe('Language settings', () => {
             return response;
         });
         shared.reloadApp.mockImplementation(() => ({
-            persistedLanguage: account?.persistedSettings.preferredLanguage,
+            // The change waits on this device, so the reloaded App reads it before the Home has it.
+            waitingLanguage: loadPendingAccountSettings(account!.scope).preferredLanguage,
             projectedLanguage: storage.getState().settings.preferredLanguage,
         }));
         await screen.pressByTestIdAsync('settings-language-option-fr');
 
         expect(shared.confirm).not.toHaveBeenCalled();
-        expect((await writeCompleted).ok).toBe(true);
         await vi.waitFor(() => expect(shared.reloadApp).toHaveReturnedWith({
-            persistedLanguage: 'fr', projectedLanguage: 'fr',
+            waitingLanguage: 'fr', projectedLanguage: 'fr',
         }));
+        expect((await writeCompleted).ok).toBe(true);
+        expect(account!.persistedSettings.preferredLanguage).toBe('fr');
     });
 
     it('keeps the current language and the saved choice, and says so, when the new language cannot be loaded', async () => {
