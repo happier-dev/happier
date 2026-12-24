@@ -1531,9 +1531,9 @@ describe('Usage page batch', () => {
       await expect.poll(() => accountingViewAvailable).toBe(false);
       // The page's Tokens | Cost choice moves the cards that measure one of them; a card set to Busy time stays on it.
       await screen.update(view('tokens', 'sky', 'usage_rhythm', 'cost'));
-      expect(query?.metric).toBe('cost');
+      expect(query).toMatchObject({ metric: 'cost' });
       await screen.update(view('busy', 'sky', 'usage_rhythm', 'cost'));
-      expect(query?.metric).toBe('busy');
+      expect(query).toMatchObject({ metric: 'busy' });
       await screen.update(view('busy', 'heatmap'));
       await expect.poll(() => query?.includeSessionEvidence).toBe(false);
       await screen.update(view('busy', 'ninetyPlanets'));

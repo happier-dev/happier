@@ -3435,7 +3435,7 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const rhythm = () => screen.findAllByType(UsageRhythmWidget).map(node => node.props);
         const agentTimes = () => screen.findAllByType(UsageDayInAgents).map(node => (node.props as React.ComponentProps<typeof UsageDayInAgents>).model)
-            .flatMap(model => model.lanes.map(lane => lane.agentTimeMs));
+            .flatMap(model => 'lanes' in model ? model.lanes.map(lane => lane.agentTimeMs) : []);
         const reads = () => home!.httpRequests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH);
         const phases = () => reads().map(request => UsageSessionEvidenceRequestSchema.parse(request.body).requests.map(demand => ({
             ids: demand.sessionIds, transcript: demand.query.includeTranscriptEvidence,

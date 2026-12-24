@@ -475,7 +475,7 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const records = [
     facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
       t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
-      detail: joinUsageCaption(recordStreakRange(facts.longestStreak, dates.short), usageActiveDayBasis('usage')) } : null,
+      detail: `${recordStreakRange(facts.longestStreak, dates.short)} · ${usageActiveDayBasis('usage')}` } : null,
     facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value),
       detail: `${usageChartMetricName(metric)} · ${dates.day(facts.busiestDay.date)}` } : null,
     facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
