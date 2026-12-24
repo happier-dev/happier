@@ -12,7 +12,7 @@ import type {
 import {
     parseSessionBoardActionExecuteOutcomeV1,
 } from '@happier-dev/protocol/sessions/board';
-import type { ActionExecuteResult} from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext} from '@happier-dev/protocol/actions/executor/types';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 
@@ -150,6 +150,8 @@ function createSessionBoardActionRun(input: Readonly<{ serverId: string; session
         } catch {
             return { status: 'unavailable', reason: 'offline' };
         }
+        // The person answered their own confirmation with no: nothing ran and nothing failed.
+        if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return { status: 'cancelled' };
         const parsed = parseSessionBoardActionExecuteOutcomeV1(actionId, actionInput, result, {
             expectedServerId: serverId,
             expectedSessionId: sessionId,

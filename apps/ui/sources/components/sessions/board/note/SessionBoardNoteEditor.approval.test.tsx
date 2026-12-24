@@ -38,6 +38,7 @@ installHomeGovernanceBoundaries(homes);
 const { createSessionBoardActionAdapter } = await import('@/sync/api/session/sessionBoardActions');
 const { createSessionSystemRecordRepository } = await import('@/sync/domains/sessionSystemRecords/repository');
 const { createSessionBoardActionsPort, projectSessionBoard } = await import('@/sync/domains/session/board');
+const { storage } = await import('@/sync/domains/state/storageStore');
 const { useSessionBoardController } = await import('../useSessionBoardController');
 const { useSessionBoardMutationApproval } = await import('../sessionBoardMutationApproval');
 const { SessionBoardNoteEditorCard } = await import('./SessionBoardNoteEditorCard');
@@ -51,6 +52,8 @@ describe('mounted Board note confirmation', () => {
 
     it.each(['approve', 'cancel', 'unknown'] as const)('retires the draft only after the real %s outcome applies the saved note', async (outcome) => {
         const serverId = await homes.addHome({ name: 'Home', serverUrl: 'https://board-approval.example', accountId: 'alice' });
+        // The substituted source editor is the one shown; the default formatted editor needs a browser document.
+        storage.getState().applySettingsLocal({ markdownDefaultEditMode: 'raw' });
         const address = { serverId, sessionId: 'session-one' };
         const mutations: Array<ReturnType<typeof SessionBoardMutationV1Schema.parse>> = [];
         const request: Parameters<typeof createSessionBoardActionAdapter>[0]['request'] = async (_path, init) => {
