@@ -43,6 +43,32 @@ export type DesignGradientBox = Readonly<{ width: number; height: number }>;
 /** The layer properties whose gradient gets on-canvas handles, in the order the canvas offers them (Fill, then fades). */
 export const DESIGN_GRADIENT_PROPERTIES = ['background-image', 'background', 'mask-image', '-webkit-mask-image'] as const;
 export const DESIGN_FILL_GRADIENT_PROPERTIES = ['background-image', 'background'] as const;
+
+/**
+ * The authored end points of a layer's linear gradients, by property: `{"background-image":[x1,y1,x2,y2]}`.
+ * CSS keeps a linear gradient's angle and stops, not where its handles stood. Only the canvas reads this.
+ */
+export const DESIGN_GRADIENT_VECTOR_ATTRIBUTE = 'data-design-gradient';
+
+function readGradientVectors(value: string | null | undefined): Record<string, readonly [number, number, number, number]> {
+    if (!value) return {};
+    let parsed: unknown;
+    try { parsed = JSON.parse(value); } catch { return {}; }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).filter(([, vector]) =>
+        Array.isArray(vector) && vector.length === 4 && vector.every(Number.isFinite)));
+}
+
+/** The attribute after `property` was given `gradient`; `null` when the layer has no authored vector left. */
+export function writeDesignGradientVector(value: string | null | undefined, property: string, gradient: DesignGradient): string | null {
+    const { [property]: _previous, ...vectors } = readGradientVectors(value);
+    if (gradient.kind === 'linear') {
+        const { start, end } = gradient;
+        vectors[property] = [round(start.x, 5), round(start.y, 5), round(end.x, 5), round(end.y, 5)];
+    }
+    return Object.keys(vectors).length ? JSON.stringify(vectors) : null;
+}
+
 export type DesignGradientTarget = Readonly<{ layerId: string } & (
     { kind: 'fill'; property: (typeof DESIGN_FILL_GRADIENT_PROPERTIES)[number] } | { kind: 'mask' | 'progressive' }
 )>;
@@ -332,6 +358,28 @@ export function parseDesignGradient(
     };
   }
   return undefined;
+}
+
+/**
+ * `gradient` with its handles where the person left them. The CSS decides what is drawn: a vector that no longer has
+ * its angle (typed CSS, a layer of another shape) is ignored, and the stops are read back from the CSS line.
+ */
+export function placeAuthoredDesignGradient(gradient: DesignGradient | undefined, value: string | null | undefined, property: string,
+  box: DesignGradientBox): DesignGradient | undefined {
+  const vector = gradient?.kind === 'linear' ? readGradientVectors(value)[property] : undefined;
+  if (gradient?.kind !== 'linear' || !vector) return gradient;
+  const [x1, y1, x2, y2] = vector;
+  const authored = { ...gradient, start: { x: x1, y: y1 }, end: { x: x2, y: y2 } };
+  const angle = designGradientAngle(gradient, box);
+  const turn = Math.abs(designGradientAngle(authored, box) - angle);
+  if (Math.min(turn, 360 - turn) > 0.5) return gradient;
+  const line = cssLine(angle, box);
+  const along = (at: DesignGradientPoint) =>
+    (((at.x * box.width - line.start.x) * line.dx + (at.y * box.height - line.start.y) * line.dy) / (line.length || 1)) * 100;
+  const from = along(authored.start);
+  const length = along(authored.end) - from;
+  if (Math.abs(length) < 0.01) return gradient;
+  return { ...authored, stops: gradient.stops.map(stop => ({ ...stop, at: round(((stop.at - from) / length) * 100, 1) })) };
 }
 
 /** The linear vector's angle in CSS degrees (0° points up, clockwise). */

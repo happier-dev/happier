@@ -333,6 +333,19 @@ describe('HTML mask paint survives export', () => {
       expect(mask).not.toMatch(/fill:(?:linear|radial)-gradient/u);
     }
   });
+  it('paints a conic shape used as a mask', () => {
+    const { frame } = maskFromHtml('<div style="width:200px;height:100px;background-image:conic-gradient(from 90deg at 25% 50%, white 0% 50%, transparent 50%, black 100%)"></div>'
+      .replace('white 0% 50%', 'white 0%, white 50%'));
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [compileDesignRenderDocument(input), compileDesignRenderSvg(input), serializeDesignMarkup(frame.layerTree, { referenceScope: 'card' })]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1] ?? '';
+      // Half the turn is one colour and the other half fades in 3° sectors around the authored centre.
+      expect(mask.match(/<polygon\b[^>]*points="50,50 [^"]*"[^>]*fill:white/gu)).toHaveLength(2);
+      expect(mask.match(/<polygon\b[^>]*points="50,50 [^"]*"[^>]*fill:color-mix/gu)).toHaveLength(60);
+      expect(mask).not.toContain('fill:transparent');
+    }
+  });
+
   it('fills nested gradient-clipped text glyphs without a rectangular mask background', () => {
     const { frame } = maskFromHtml('<h1 style="width:200px;height:100px;background-image:linear-gradient(90deg, transparent, white);background-clip:text;color:transparent">Hello <span>nested</span></h1>');
     const code = compileDesignRenderDocument({ frame, viewport: { width: 200, height: 100 }, tokens: {} });

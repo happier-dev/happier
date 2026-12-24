@@ -1,6 +1,6 @@
 import type { DesignLayerTreeV1, DesignStylesV1 } from './designMarkup.js';
 import { designFocalCell } from './designImageFocalPoint.js';
-import { designGradientRadius, parseDesignGradient } from '../render/designGradients.js';
+import { designGradientRadius, parseDesignGradient, type DesignGradient } from '../render/designGradients.js';
 
 /**
  * SVG masks paint native SVG geometry. An HTML element inside a foreignObject does not paint as
@@ -110,6 +110,18 @@ export function projectDesignMaskLayers(
                 children.push(key);
                 if (clipText) textFill = `url(#${gradientId})`;
                 else addRect(`url(#${gradientId})`);
+            } else if (gradient?.kind === 'conic' && !clipText) {
+                if (styles['background-color']) addRect(styles['background-color']);
+                const key = uniqueId('mask-conic');
+                const wedges = conicWedges(gradient, width, height).map(({ points, color }) => {
+                    const wedgeId = uniqueId('mask-wedge');
+                    nodes![wedgeId] = { ...asSvg, tag: 'polygon', attributes: { points, 'shape-rendering': 'crispEdges' }, styles: { fill: color }, children: [] };
+                    return wedgeId;
+                });
+                // A nested viewport clips the sectors to the shape's box.
+                nodes[key] = { ...asSvg, tag: 'svg', attributes: { x: String(x), y: String(y), width: String(width), height: String(height) },
+                    styles: { overflow: 'hidden' }, children: wedges };
+                children.push(key);
             } else if (!glyphs.length) {
                 nodes[id] = { ...asSvg, tag: 'rect', styles: { ...paint, fill: background && !background.includes('gradient(') ? background : 'transparent' },
                     attributes: rectAttrs, children: [] };
@@ -127,6 +139,30 @@ export function projectDesignMaskLayers(
     return nodes ? { roots: tree.roots, nodes } : tree;
 }
 
+/** SVG has no conic paint server: sectors of at most 3° stand in for it, wider where the colour doesn't change. */
+function conicWedges(gradient: Extract<DesignGradient, { kind: 'conic' }>, width: number, height: number) {
+    const center = { x: gradient.center.x * width, y: gradient.center.y * height };
+    const reach = 2 * (width + height + Math.hypot(center.x, center.y));
+    const point = (at: number) => {
+        const radians = ((gradient.angle + at * 3.6) * Math.PI) / 180;
+        return `${(center.x + Math.sin(radians) * reach).toFixed(2)},${(center.y - Math.cos(radians) * reach).toFixed(2)}`;
+    };
+    const first = gradient.stops[0]!;
+    const last = gradient.stops.at(-1)!;
+    const stops = [{ color: first.color, at: Math.min(0, first.at) }, ...gradient.stops, { color: last.color, at: Math.max(100, last.at) }];
+    return stops.slice(1).flatMap((next, index) => {
+        const previous = stops[index]!;
+        const span = next.at - previous.at;
+        const steps = Math.ceil(span / (previous.color === next.color ? 25 : 3 / 3.6) - 1e-6);
+        return Array.from({ length: Math.max(0, steps) }, (_, step) => {
+            const share = `${Number((((step + 0.5) / steps) * 100).toFixed(2))}%`;
+            return {
+                points: `${center.x},${center.y} ${point(previous.at + (span * step) / steps)} ${point(previous.at + (span * (step + 1)) / steps)}`,
+                color: previous.color === next.color ? previous.color : `color-mix(in srgb, ${previous.color}, ${next.color} ${share})`,
+            };
+        });
+    });
+}
 
 function textPaint(styles: DesignStylesV1): DesignStylesV1 {
     return Object.fromEntries(Object.entries(styles).filter(([name]) =>

@@ -62,7 +62,7 @@ import {
   type DesignCanvasCommit,
 } from '../../render/designCanvasGestures.js';
 import { DESIGN_FILL_GRADIENT_PROPERTIES, DESIGN_GRADIENT_PROPERTIES, designMaskGradientCss, paintDesignGradientHandles,
-  parseDesignGradient, type DesignGradientTarget } from '../../render/designGradients.js';
+  DESIGN_GRADIENT_VECTOR_ATTRIBUTE, parseDesignGradient, placeAuthoredDesignGradient, type DesignGradientTarget } from '../../render/designGradients.js';
 import {
   bindWorldTransform,
   createDesignCanvasStore,
@@ -2912,26 +2912,29 @@ function Canvas(props: CanvasProps) {
       const zoomNow = store.camera().zoom;
       if (!feedbackAnchor && tree && node && selectedLayer?.kind === 'element' && current && layerId && !additional.length && !latest.current.readOnly) {
         const stylesOf = latest.current.stylesOf(current.placement.frameId);
-        const parse = (css: string | undefined, box: ReturnType<typeof measure>) => parseDesignGradient(css?.replace(/\s*!important\s*$/iu, ''),
-          { width: box.width / zoomNow, height: box.height / zoomNow });
+        const parse = (css: string | undefined, box: ReturnType<typeof measure>, layer: typeof selectedLayer, property: string) => {
+          const size = { width: box.width / zoomNow, height: box.height / zoomNow };
+          return placeAuthoredDesignGradient(parseDesignGradient(css?.replace(/\s*!important\s*$/iu, ''), size),
+            layer.attributes[DESIGN_GRADIENT_VECTOR_ATTRIBUTE], property, size);
+        };
         const bandId = gradientFocus?.kind === 'progressive' ? designProgressiveBlurOf(tree, layerId)?.bandId : undefined;
         const band = bandId ? tree.nodes[bandId] : undefined;
         const bandNode = bandId ? current.renderer.layerElement(bandId) : undefined;
         if (bandId && band?.kind === 'element' && bandNode) {
           gradientBox = measure(bandNode);
-          gradient = parse(designMaskGradientCss(stylesOf(bandId, band)), gradientBox);
+          gradient = parse(designMaskGradientCss(stylesOf(bandId, band)), gradientBox, band, 'mask-image');
           target = { layerId: bandId, kind: 'progressive' };
         } else {
           gradientBox = measure(node);
           const authored = stylesOf(layerId, selectedLayer);
           if (gradientFocus?.kind !== 'mask') {
             for (const property of DESIGN_FILL_GRADIENT_PROPERTIES) {
-              gradient = parse(authored[property], gradientBox);
+              gradient = parse(authored[property], gradientBox, selectedLayer, property);
               if (gradient) { target = { layerId, kind: 'fill', property }; break; }
             }
           }
           if (!gradient) {
-            gradient = parse(designMaskGradientCss(authored), gradientBox);
+            gradient = parse(designMaskGradientCss(authored), gradientBox, selectedLayer, 'mask-image');
             target = { layerId, kind: 'mask' };
           }
         }
@@ -3119,9 +3122,10 @@ function Canvas(props: CanvasProps) {
         const current = gestureEntry;
         gestureEntry = null;
         if (!current || latest.current.readOnly) return;
-        latest.current.onEdit(current.placement.frameId, change.changes.map(({ layerId, styles }) => ({
-          op: 'set_styles', nodeId: layerId, styles,
-        })));
+        latest.current.onEdit(current.placement.frameId, change.changes.flatMap(({ layerId, styles, attributes }): DesignLayerEditV1[] => [
+          { op: 'set_styles', nodeId: layerId, styles },
+          ...(attributes ? [{ op: 'set_attributes' as const, nodeId: layerId, attributes }] : []),
+        ]));
       },
       onToolPress: ({ tool, layerId, x, y }) => {
         if (tool === 'comment' && layerId && pressed) {

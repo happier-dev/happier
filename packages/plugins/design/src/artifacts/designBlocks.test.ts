@@ -231,3 +231,28 @@ it('remaps placement parameter bindings, base identities, and work parameters ac
     expect(domainRefreshed.localChangesKept).toBeGreaterThanOrEqual(1);
     expect(domainRefreshed.droppedSlots).toEqual([]);
 });
+
+it('gives each placement its own colour however the component writes the token', () => {
+    const tree = importDesignHtml('<section style="background:var( --sc-brand , #f00);border-color:var(--sc-other, var(--sc-brand));color:var(--sc-brand-soft)"><p>Card</p></section>');
+    const block = { id: 'card', title: 'Card', revision: 1, layerTree: tree,
+        parameters: [{ key: 'brand', kind: 'color' as const, label: 'Brand', token: '--sc-brand' }] };
+    let seq = 0;
+    const [first, second] = [0, 1].map(() => {
+        const placed = placeDesignBlock(block, 'system', () => `n${++seq}`);
+        const root = placed.layerTree.nodes[placed.layerTree.roots[0]!]!;
+        if (root.kind !== 'element') throw new Error('Expected component root');
+        const field = placed.parameters[0]!;
+        const token = 'token' in field ? field.token! : '';
+        expect(root.styles).toMatchObject({ background: `var( ${token} , #f00)`, 'border-color': `var(--sc-other, var(${token}))`,
+            color: 'var(--sc-brand-soft)' });
+        return token;
+    });
+    expect(first).not.toBe(second);
+});
+
+it('always shows a field whose switch was not saved with the component', () => {
+    const block = { id: 'card', title: 'Card', revision: 1, layerTree: importDesignHtml('<h2 data-design-param="headline">Default</h2>'),
+        parameters: [{ key: 'headline', kind: 'text' as const, label: 'Headline', showWhen: 'show' }] };
+    // The receiving Work can have an unrelated switch called "show".
+    expect(placeDesignBlock(block, 'system', id => `placed-${id}`).parameters[0]).not.toHaveProperty('showWhen');
+});

@@ -15,6 +15,7 @@ import {
   DesignCanvasEditor,
   type DesignCanvasEditorProps,
 } from './DesignCanvasEditor.js';
+import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
 import { DesignWorkV1Schema, editDesignWorkLayers, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { addDesignProgressiveBlur, designMaskFadeOf, designProgressiveBlurOf } from './designEffects.js';
 import { designFramePlacements } from './designWorkProjection.js';
@@ -1629,8 +1630,70 @@ it('draws gradient vector handles on the selected layer and a handle drag lands 
     });
     expect(onEdit).toHaveBeenCalledExactlyOnceWith(frameId, [
       { op: 'set_styles', nodeId: layerId, styles: { 'background-image': expect.stringMatching(/^linear-gradient\(59deg, /u) } },
+      { op: 'set_attributes', nodeId: layerId, attributes: { 'data-design-gradient': expect.any(String) } },
     ]);
   } finally { await act(async () => root.unmount()); }
+});
+
+it('keeps gradient handles where they were left after reopening, and yields to newer CSS', async () => {
+  const frameId = 'pricing-page';
+  let work = createPricingWork();
+  const layerId = layerIdByName(work, frameId, 'Start a Team');
+  const layer = work.frames[frameId]!.layerTree.nodes[layerId]!;
+  if (layer.kind !== 'element') throw new Error('Expected element');
+  layer.styles = { position: 'absolute', left: '100px', top: '100px', width: '200px', height: '120px',
+    'background-image': 'linear-gradient(90deg, #000 0%, #fff 100%)' };
+  let revision = 1;
+  const save = (id: string, operations: readonly DesignLayerEditV1[]) => {
+    work = editDesignWorkLayers(work, id, operations, ++revision).work;
+  };
+  const open = async () => {
+    work = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+    const editor = await mount({ work, chrome: 'studio', canEdit: true, initialSelection: { frameId, layerId }, onEdit: save });
+    const shadow = editor.container.querySelector('[data-dce-placement]')!.shadowRoot!;
+    shadow.querySelector(`[data-sc-layer="${layerId}"]`)!.getBoundingClientRect = () => new DOMRect(100, 100, 200, 120);
+    await zoomToActualSize(editor.container);
+    return editor;
+  };
+  const at = (editor: Awaited<ReturnType<typeof open>>, name: string) => {
+    const node = editor.container.querySelector<HTMLElement>(`[data-design-gradient-handle="${name}"]`)!;
+    return { node, x: Number.parseFloat(node.style.left), y: Number.parseFloat(node.style.top) };
+  };
+  const near = (actual: { x: number; y: number }, expected: { x: number; y: number }) => {
+    expect(Math.abs(actual.x - expected.x)).toBeLessThan(0.1);
+    expect(Math.abs(actual.y - expected.y)).toBeLessThan(0.1);
+  };
+  let editor = await open();
+  try {
+    const start = at(editor, 'start');
+    // The second drag starts from the reopened handles, off the layer's centre line.
+    for (const delta of [{ x: -100, y: -60 }, { x: 40, y: 24 }]) {
+      const end = at(editor, 'end');
+      const next = { x: end.x + delta.x, y: end.y + delta.y };
+      await act(async () => {
+        studioPointer(end.node, 'pointerdown', end.x, end.y);
+        studioPointer(end.node, 'pointermove', next.x, next.y);
+        studioPointer(end.node, 'pointerup', next.x, next.y);
+      });
+      const saved = work.frames[frameId]!.layerTree.nodes[layerId]!;
+      if (saved.kind !== 'element') throw new Error('Expected saved gradient');
+      for (const format of DESIGN_CODE_EXPORT_FORMATS) {
+        const { code } = exportDesignCode(format, { frame: work.frames[frameId]!, tokens: {}, viewport: { width: 1440, height: 900 } });
+        expect(code).toContain(saved.styles['background-image']);
+        expect(code).not.toContain('data-design-gradient');
+      }
+      await editor.unmount();
+      editor = await open();
+      near(at(editor, 'start'), start);
+      near(at(editor, 'end'), next);
+      near(at(editor, 'stop:0'), start);
+      near(at(editor, 'stop:1'), next);
+    }
+    save(frameId, [{ op: 'set_styles', nodeId: layerId, styles: { 'background-image': 'linear-gradient(90deg, red 0%, blue 100%)' } }]);
+    await editor.unmount();
+    editor = await open();
+    near(at(editor, 'end'), { x: start.x + 200, y: start.y });
+  } finally { await editor.unmount(); }
 });
 
 it.each(['mask', 'progressive'] as const)('focuses a %s fade on the canvas alongside a gradient fill and reopens its committed stops', async kind => {
@@ -1676,7 +1739,8 @@ it.each(['mask', 'progressive'] as const)('focuses a %s fade on the canvas along
     expect(editor.onEdit).toHaveBeenCalledTimes(1);
     const operations = editor.onEdit.mock.calls[0]![1] as DesignLayerEditV1[];
     expect(operations).toEqual([{ op: 'set_styles', nodeId: targetId,
-      styles: { 'mask-image': expect.any(String), '-webkit-mask-image': expect.any(String) } }]);
+      styles: { 'mask-image': expect.any(String), '-webkit-mask-image': expect.any(String) } },
+      { op: 'set_attributes', nodeId: targetId, attributes: { 'data-design-gradient': expect.any(String) } }]);
     const updated = editDesignWorkLayers(work, frameId, operations, 3).work;
     const reopened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(updated)));
     const tree = reopened.frames[frameId]!.layerTree;

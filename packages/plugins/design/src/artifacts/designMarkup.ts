@@ -170,6 +170,22 @@ function readDesignCssDeclarations(source: string, retainSupported: boolean): De
     return parsed.success ? parsed.data : undefined;
 }
 
+/** Renames the custom properties a value reads through `var()`, inside fallbacks too, and keeps everything else as written. */
+export function renameDesignCssVariables(source: string, rename: (name: string) => string): string {
+    if (!source.includes('var(')) return source;
+    const value = valueParser(source);
+    let changed = false;
+    value.walk(token => {
+        if (token.type !== 'function' || token.value.toLowerCase() !== 'var') return;
+        const name = token.nodes.find(node => node.type !== 'space');
+        const next = name?.type === 'word' ? rename(name.value) : undefined;
+        if (name === undefined || next === undefined || next === name.value) return;
+        name.value = next;
+        changed = true;
+    });
+    return changed ? value.toString() : source;
+}
+
 export function replaceDesignCssValue(source: string, value: string, replacement: string): string {
     const color = /^(?:#[\da-f]{3,8}$|(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\()/iu.test(value);
     const needle = color ? value.toLowerCase() : value;

@@ -21,7 +21,8 @@ import {
 } from './designGestureGeometry.js';
 import {
   addDesignGradientStop, designGradientPosition, designMaskGradientCss, designMaskGradientStyles, dragDesignGradient,
-  followDesignGradient, parseDesignGradient, placeDesignGradientHandles, readDesignGradientTarget, serializeDesignGradient,
+  DESIGN_GRADIENT_VECTOR_ATTRIBUTE, followDesignGradient, parseDesignGradient, placeAuthoredDesignGradient, placeDesignGradientHandles,
+  readDesignGradientTarget, serializeDesignGradient, writeDesignGradientVector,
   type DesignGradient, type DesignGradientHandle, type DesignGradientTarget,
 } from './designGradients.js';
 import { paintDesignLayerPreview, restoreDesignLayerPreview } from './designLayerPreview.js';
@@ -31,7 +32,7 @@ import type {
 } from './designCanvasStore.js';
 
 export type DesignCanvasCommit = Readonly<{
-  changes: readonly Readonly<{ layerId: string; styles: Record<string, string> }>[];
+  changes: readonly Readonly<{ layerId: string; styles: Record<string, string>; attributes?: Record<string, string | null> }>[];
 }>;
 
 export type DesignResizeHandle =
@@ -242,9 +243,9 @@ export function attachDesignCanvasGestures(
       options.beginResize?.();
       const target = manipulation([effect.layerId], point.x, point.y)?.targets[0];
       if (effect.kind === 'progressive' && target && !options.layerElement(selected[0]!)?.contains(target.node)) return;
-      const gradient = target && parseDesignGradient(
+      const gradient = target && placeAuthoredDesignGradient(parseDesignGradient(
         effect.kind === 'fill' ? target.styles[effect.property] : designMaskGradientCss(target.styles), target.base,
-      );
+      ), target.node.getAttribute(DESIGN_GRADIENT_VECTOR_ATTRIBUTE), gradientProperty(effect), target.base);
       if (!target || !gradient) return;
       const handle = gradientHandle.getAttribute('data-design-gradient-handle') as DesignGradientHandle | null;
       const handleContainer = gradientHandle.closest('[data-key]') ?? gradientHandle.parentElement ?? viewport;
@@ -402,6 +403,10 @@ export function attachDesignCanvasGestures(
    * Moves the drawn handles to `gradient` through the overlay's own placement (`placeDesignGradientHandles`), and the
    * Inspector's angle field, dial and Fill row with them.
    */
+  function gradientProperty(effect: DesignGradientTarget) {
+    return effect.kind === 'fill' ? effect.property : 'mask-image';
+  }
+
   function gradientStyles(effect: DesignGradientTarget, css: string) {
     return effect.kind === 'fill' ? { [effect.property]: css } : designMaskGradientStyles(css);
   }
@@ -472,8 +477,11 @@ export function attachDesignCanvasGestures(
         if (!canWrite() || ended.css === null) return;
         const styles = gradientStyles(ended.effect, ended.css);
         const important = Object.keys(styles).some(property => ended.target.important.has(property));
+        const vector = ended.target.node.getAttribute(DESIGN_GRADIENT_VECTOR_ATTRIBUTE);
+        const nextVector = writeDesignGradientVector(vector, gradientProperty(ended.effect), ended.gradient);
         options.onCommit({ changes: [{ layerId: ended.target.layerId,
           styles: important ? gradientStyles(ended.effect, `${ended.css} !important`) : styles,
+          ...(nextVector === vector ? {} : { attributes: { [DESIGN_GRADIENT_VECTOR_ATTRIBUTE]: nextVector } }),
         }] });
         return;
       }

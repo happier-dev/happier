@@ -7,6 +7,7 @@ import postcss from 'postcss';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, designHtmlVoidTags, type DesignLayerV1, type DesignStylesV1, type DesignLayerTreeV1 } from './designMarkup.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
+import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
 import { collectDesignLayerSubtree, type DesignFrameV1 } from './designWorkV1.js';
 
@@ -70,6 +71,9 @@ function rememberCascadeValue<Value>(cache: Map<string, Value>, capacity: number
     }
     cache.set(key, value);
 }
+
+/** What only the editor reads; exported code leaves it out. */
+const EDITOR_ONLY_ATTRIBUTES = [DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, DESIGN_GRADIENT_VECTOR_ATTRIBUTE] as const;
 
 const COMPILED_SELECTOR_CACHE_MAX = 256;
 const compiledSelectorCache = new Map<string, ((elem: Element) => boolean) | null>();
@@ -482,12 +486,9 @@ function serializeDesignLayers(
             continue;
         }
         let attributes: Readonly<Record<string, string>> = layer.attributes;
-        if (Object.hasOwn(attributes, DESIGN_BLOCK_BASE_ATTRIBUTE)) {
-            const { [DESIGN_BLOCK_BASE_ATTRIBUTE]: _base, ...visible } = attributes;
-            attributes = visible;
-        }
-        if (Object.hasOwn(attributes, DESIGN_UNSPLASH_PHOTO_ATTRIBUTE)) {
-            const { [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: _photo, ...visible } = attributes;
+        for (const name of EDITOR_ONLY_ATTRIBUTES) {
+            if (!Object.hasOwn(attributes, name)) continue;
+            const { [name]: _editorOnly, ...visible } = attributes;
             attributes = visible;
         }
         if (layer.assetId !== undefined && resolveAsset) {

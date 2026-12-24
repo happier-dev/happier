@@ -3,7 +3,7 @@ import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources'
 import { CanvasEditOperationV1Schema, CanvasInsertLayersV1Schema, DESIGN_LAYER_EDIT_BATCH_LIMIT_V1 } from '@happier-dev/plugin-sdk/resources';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
-import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, replaceDesignCssValue,
+import { DESIGN_BLOCK_BASE_ATTRIBUTE, designId, designTreeHasBlockProvenance, DesignLayerTreeV1Schema, DesignLayerV1Schema, DesignStylesV1Schema, DesignStylesheetV1Schema, importDesignHtml, isDesignCssValue, isDesignForest, renameDesignCssVariables, replaceDesignCssValue,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
 import { DESIGN_MEDIA_CREDIT_ATTRIBUTES } from './designUnsplashPhoto.js';
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
@@ -285,17 +285,8 @@ function remapPlacementParametersInLayer(layer: DesignLayerV1, oldSuffix: string
         const nextName = name.startsWith(designParameterTokenPrefix) && name.endsWith(oldSuffix)
             ? remapBinding(name, designParameterTokenPrefix.length)
             : name;
-        let nextValue = rawValue;
-        const matches = rawValue.matchAll(/var\((--param-[^),\s]+)/gu);
-        for (const match of matches) {
-            const token = match[1]!;
-            if (!token.endsWith(oldSuffix)) continue;
-            const replacement = remapBinding(token, designParameterTokenPrefix.length);
-            nextValue = replaceDesignCssValue(nextValue, `var(${token})`, `var(${replacement})`);
-            if (nextValue.includes(`var(${token},`)) {
-                nextValue = nextValue.replaceAll(`var(${token},`, `var(${replacement},`);
-            }
-        }
+        const nextValue = renameDesignCssVariables(rawValue, token =>
+            token.startsWith(designParameterTokenPrefix) ? remapBinding(token, designParameterTokenPrefix.length) : token);
         if (nextName !== name || nextValue !== rawValue) changed = true;
         styles[nextName] = nextValue;
     }

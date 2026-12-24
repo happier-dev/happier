@@ -1,7 +1,8 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { z } from 'zod/v4';
-import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, replaceDesignCssValue,
+import { designBlockProvenanceAttribute, designBlockProvenanceAttributes, DesignLayerTreeV1Schema, renameDesignCssVariables,
     type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
+import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import type { DesignParameterV1 } from './designParameterSchema.js';
 import type { DesignBlockV1 } from './designSystemV1.js';
 import { collectDesignLayerCopy, collectDesignLayerSubtree, copyDesignLayerParameters, designLayerLocation, designPlacementScopedKey, remapDesignLayerIds, type DesignLayerEditV1 } from './designWorkV1.js';
@@ -121,10 +122,6 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
             }
         }
     }
-    const cssKeyList: Array<readonly [from: string, fromVar: string, toVar: string]> = [];
-    for (const [from, to] of cssKeys) {
-        cssKeyList.push([from, `var(${from})`, `var(${to})`]);
-    }
     const boundTokens = new Set<string>();
     for (const nodeId in tree.nodes) {
         if (!Object.hasOwn(tree.nodes, nodeId)) continue;
@@ -135,44 +132,12 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
         const placedKey = key === undefined ? undefined : keys.get(key);
         if (placedKey !== undefined) layer.attributes[parameterAttribute] = placedKey;
         if (cssKeys.size === 0) continue;
-        const styles = layer.styles;
-        let nextStyles: Record<string, string> | null = null;
-        for (const name in styles) {
-            if (!Object.hasOwn(styles, name)) continue;
-            const rawValue = styles[name]!;
-            if (unboundTokensToCheck.size > boundTokens.size) {
-                if (unboundTokensToCheck.has(name)) boundTokens.add(name);
-                if (rawValue.includes('var(--param-')) {
-                    for (const token of unboundTokensToCheck) {
-                        if (!boundTokens.has(token) && rawValue.includes(`var(${token}`)) {
-                            boundTokens.add(token);
-                        }
-                    }
-                }
-            }
-            const nextName = cssKeys.get(name) ?? name;
-            let nextValue = rawValue;
-            if (rawValue.includes('var(')) {
-                for (let i = 0; i < cssKeyList.length; i += 1) {
-                    const [from, fromVar, toVar] = cssKeyList[i]!;
-                    if (nextValue.includes(from)) {
-                        nextValue = replaceDesignCssValue(nextValue, fromVar, toVar);
-                    }
-                }
-            }
-            if (nextStyles !== null) {
-                nextStyles[nextName] = nextValue;
-            } else if (nextName !== name || nextValue !== rawValue) {
-                nextStyles = {};
-                for (const prevName in styles) {
-                    if (!Object.hasOwn(styles, prevName)) continue;
-                    if (prevName === name) break;
-                    nextStyles[prevName] = styles[prevName]!;
-                }
-                nextStyles[nextName] = nextValue;
-            }
-        }
-        if (nextStyles !== null) layer.styles = nextStyles;
+        const read = (name: string) => {
+            if (unboundTokensToCheck.has(name)) boundTokens.add(name);
+            return cssKeys.get(name) ?? name;
+        };
+        layer.styles = Object.fromEntries(Object.entries(layer.styles)
+            .map(([name, value]) => [read(name), renameDesignCssVariables(value, read)]));
     }
     const base = JSON.stringify({ tree, sourceIds });
     const layerTree = stampDesignBlockProvenance(tree, { systemId, blockId: block.id, revision: block.revision });
@@ -180,7 +145,9 @@ export function placeDesignBlock(block: DesignBlockV1, systemId: string, allocat
     if (root.kind === 'element') root.attributes[baseAttribute] = base;
     const parameters = new Map(copyDesignLayerParameters(block.parameters, Object.fromEntries(keys)).map(field => [field.key, field]));
     return { layerTree, sourceIds, parameters: (block.parameters ?? []).map(source => {
-        const field = parameters.get(keys.get(source.key)!)!;
+        const field = { ...parameters.get(keys.get(source.key)!)! };
+        // A field saved without its switch is always shown; the switch's key can mean something else in this Work.
+        if (field.showWhen !== undefined && !keys.has(source.showWhen!)) delete field.showWhen;
         if (field.kind === 'color' || field.kind === 'enum' || field.kind === 'range') {
             const token = 'token' in source && source.token !== undefined ? source.token : `--param-${source.key}`;
             const hasBoundStyle = field.kind === 'color' || 'token' in source && source.token !== undefined || boundTokens.has(token);
@@ -226,7 +193,8 @@ function keepLocalProperties(base: DesignLayerV1, local: DesignLayerV1, next: De
             if (field === 'attributes' && (designBlockProvenanceAttributes.has(key) || key === parameterAttribute)) continue;
             if (base[field][key] === local[field][key]) continue;
             setOptionalValue(next[field], key, local[field][key]);
-            changes++;
+            // Moved with its gradient, which is counted as a style.
+            if (key !== DESIGN_GRADIENT_VECTOR_ATTRIBUTE) changes++;
         }
     }
     if (next.tag === 'img' && local.assetId !== base.assetId) {

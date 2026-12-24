@@ -442,7 +442,8 @@ describe('design canvas gestures', () => {
     });
     const committedGradient = f.commits[0]?.changes[0]?.styles['background-image'];
     expect(committedGradient).toMatch(/^linear-gradient\(59deg, #000 13\.\d+%, #fff 63\.\d+%\)$/u);
-    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { 'background-image': committedGradient } }] }]);
+    expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: { 'background-image': committedGradient },
+      attributes: { 'data-design-gradient': expect.stringContaining('background-image') } }] }]);
     expect(inlineStyleValue('background-image', committedGradient!)).toBe(previewed);
     expect(f.card.style.getPropertyValue('background-image')).toBe('');
     await act(async () => f.root.unmount());
@@ -496,7 +497,7 @@ describe('design canvas gestures', () => {
     expect(f.commits).toEqual([{ changes: [{ layerId, styles: {
       [property]: committedGradient,
       ...(property === 'mask-image' ? { '-webkit-mask-image': committedGradient } : {}),
-    } }] }]);
+    }, ...(property === 'mask-image' ? { attributes: { 'data-design-gradient': expect.stringContaining(property) } } : {}) }] }]);
     expect(f.renders.count).toBe(rendered);
     await act(async () => f.root.unmount());
   });
@@ -557,7 +558,7 @@ describe('design canvas gestures', () => {
     await act(async () => { pointer('pointerup', { x: 160, y: 150, target: line }); });
     expect(f.commits).toEqual([{ changes: [{ layerId: 'card', styles: {
       'background-image': 'linear-gradient(90deg, #000000 0%, color-mix(in srgb, #000000, #ffffff 25%) 30%, #ffffff 100%)',
-    } }] }]);
+    }, attributes: { 'data-design-gradient': '{"background-image":[0,0.5,1,0.5]}' } }] }]);
     // A plain click (no move) still adds the stop.
     f.commits.length = 0;
     await act(async () => { pointer('pointerdown', { x: 250, y: 160, target: line }); });
