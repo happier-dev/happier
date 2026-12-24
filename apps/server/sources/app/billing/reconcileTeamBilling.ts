@@ -328,5 +328,6 @@ async function reconcileTeamSubscription(
         await writeSubscriberTermsInTx(tx, "team", teamId, subscriberTerms);
         await writeTeamPlanStateInTx(tx, teamId, { ...(paidSeats !== undefined && { paidSeats }), planEndsAt,
             planVoiceBillingBlocked: pastDue, planCancellationScheduled: subscription.cancel_at_period_end === true });
+        await scheduleNextTeamSeatConfirmationInTx(tx, teamId);
     });
 }

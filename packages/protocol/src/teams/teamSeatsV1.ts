@@ -55,6 +55,8 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
     cancellationAvailable: z.boolean(),
     cancellationPending: z.boolean(),
     cancellationScheduled: z.boolean(),
+    /** The last bill was not paid; the plan ends unless the card is fixed. */
+    paymentOverdue: z.optional(z.literal(true)),
   })),
   autoApproveSeats: z.boolean(),
   pendingRequests: z.array(z.strictObject({

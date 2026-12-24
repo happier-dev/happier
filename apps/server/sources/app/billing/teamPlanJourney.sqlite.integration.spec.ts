@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
 import { registerTeamMemberRoutes } from "@/app/teams/memberships/registerTeamMemberRoutes";
+import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
@@ -38,6 +39,7 @@ function createPolarSimulator() {
     const state = { cardRefused: false, unitChangesDown: false, unitAnswersLost: false, unitAnswersCutOff: false, ordersDown: false };
     /** Runs once, after Polar answered the first unit change and before the Home hears it. */
     let duringUnitChange: (() => Promise<void>) | null = null;
+    let unitChangeAttempts = 0;
     const order = (subscription: Subscription, reason: string, amount: number, paid: boolean, checkoutId: string | null = null) => {
         orders.push({ id: randomUUID(), teamId: subscription.teamId, subscriptionId: subscription.id, checkoutId,
             reason, amount, paid, createdAt: Date.now(), payerId: subscription.payerId });
@@ -99,6 +101,7 @@ function createPolarSimulator() {
             if (!item || item.status === "canceled") return new Response(null, { status: 404 });
             if (init?.method === "PATCH") {
                 if (typeof body.units !== "number") return patch(item, body);
+                unitChangeAttempts += 1;
                 if (state.unitChangesDown) return new Response(null, { status: 503 });
                 const answer = patch(item, body);
                 const interleaved = duringUnitChange;
@@ -122,6 +125,7 @@ function createPolarSimulator() {
     };
     return {
         state, fetchImpl, live,
+        unitChangeAttempts: () => unitChangeAttempts,
         interleaveNextUnitChange(run: () => Promise<void>) { duringUnitChange = run; },
         /** What this Team's card was charged, in order. */
         charges: (teamId: string): Charge[] => orders.filter(item => item.teamId === teamId)
@@ -189,6 +193,7 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         vi.stubGlobal("fetch", polar.fetchImpl);
         app = createAuthenticatedTestApp();
         billingRoutes(app, { env, fetchImpl: polar.fetchImpl });
+        registerTeamRoutes(app);
         registerTeamMemberRoutes(app);
         registerAccountPlanRoute(app);
     });
@@ -309,9 +314,11 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         await deliver(teamId, "subscription.past_due");
         expect(polar.charges(teamId).at(-1)).toEqual({ reason: "subscription_cycle", amount: 3 * SEAT_CENTS, paid: false });
         expect(await readPlan(first)).toMatchObject({ id: "pro", via: "team" });
+        expect((await readSeats(teamId, owner)).billingActions).toMatchObject({ paymentOverdue: true, portalAvailable: true });
         polar.state.cardRefused = false;
         polar.payOpenBill(teamId);
         await deliver(teamId, "subscription.active");
+        expect((await readSeats(teamId, owner)).billingActions).not.toHaveProperty("paymentOverdue");
         expect(await db.team.findUniqueOrThrow({ where: { id: teamId } })).toMatchObject({ planVoiceBillingBlocked: false, paidSeats: 3 });
 
         const ending = await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
@@ -388,6 +395,52 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         expect(approved.json(), approved.body).toMatchObject({ status: "confirmed" });
     });
 
+    it("adds and charges each new person at once after an owner lets new seats through", async () => {
+        const [owner, admin] = [await createAccount(), await createAccount()];
+        const teamId = await createTeam("Automatic Team", owner, []);
+        await db.teamMembership.create({ data: { teamId, accountId: admin, role: "admin" } });
+        await buy(teamId, owner);
+        const setAutomatic = (accountId: string, autoApproveSeats: boolean) =>
+            post("/v1/teams/policy/set", accountId, { v: 1, teamId, autoApproveSeats });
+        const isMember = async (accountId: string) =>
+            await db.teamMembership.count({ where: { teamId, accountId, status: "active" } }) === 1;
+
+        // Only an owner may agree to pay for people nobody asks about.
+        const refused = await setAutomatic(admin, true);
+        expect({ status: refused.statusCode, body: refused.json() }).toMatchObject({ status: 403, body: { error: "team_forbidden" } });
+        expect(await readSeats(teamId, owner)).toMatchObject({ autoApproveSeats: false });
+
+        const allowed = await setAutomatic(owner, true);
+        expect(allowed.statusCode, allowed.body).toBe(200);
+        expect(await readSeats(teamId, owner)).toMatchObject({ autoApproveSeats: true });
+        const first = await createAccount();
+        await requestSeat(teamId, admin, first);
+        await vi.waitFor(async () => expect(await isMember(first)).toBe(true), { timeout: 10_000 });
+        expect(polar.live(teamId).units).toBe(3);
+        expect(polar.charges(teamId).slice(1)).toMatchObject([{ reason: "subscription_update", paid: true }]);
+
+        // A refused card and an ending plan still come back to the owner.
+        polar.state.cardRefused = true;
+        const second = await createAccount();
+        const secondId = await requestSeat(teamId, admin, second);
+        await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+            .toMatchObject([{ id: secondId, status: "pending_approval" }]), { timeout: 10_000 });
+        polar.state.cardRefused = false;
+        await post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, requestId: secondId, decision: "reject" });
+        await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
+        const third = await createAccount();
+        const thirdId = await requestSeat(teamId, admin, third);
+        await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+            .toMatchObject([{ id: thirdId, status: "pending_approval" }]), { timeout: 10_000 });
+        expect(polar.live(teamId)).toMatchObject({ units: 3, cancelAtPeriodEnd: true });
+        expect(polar.charges(teamId)).toHaveLength(2);
+
+        // Turned off again, the next person waits for an owner's yes.
+        await setAutomatic(owner, false);
+        await requestSeat(teamId, admin, await createAccount());
+        expect((await readSeats(teamId, owner)).pendingRequests).toMatchObject([{ status: "pending_approval" }, { status: "pending_approval" }]);
+    });
+
     it("quotes what one more seat costs today", async () => {
         const [owner, first] = [await createAccount(), await createAccount()];
         const teamId = await createTeam("Quoted Team", owner, [first]);
@@ -398,6 +451,40 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
 
         await removeMember(teamId, owner, first, 1);
         expect((await readSeats(teamId, owner)).nextSeatDueNowMinor).toBe(0);
+    });
+
+    it("adds everyone let through after Polar failed once for the first of them", async () => {
+        const owner = await createAccount();
+        const teamId = await createTeam("Interrupted Team", owner, []);
+        await buy(teamId, owner);
+        await post("/v1/teams/policy/set", owner, { v: 1, teamId, autoApproveSeats: true });
+        const people = [await createAccount(), await createAccount(), await createAccount()];
+        const members = () => db.teamMembership.count({ where: { teamId, accountId: { in: people }, status: "active" } });
+        /** Polar has heard the attempt when it is asked for the change, whatever it answers. */
+        const failOnce = async (state: "unitChangesDown" | "unitAnswersLost", accountId: string) => {
+            const attempts = polar.unitChangeAttempts();
+            polar.state[state] = true;
+            await requestSeat(teamId, owner, accountId);
+            await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+            await vi.waitFor(async () => expect((await readSeats(teamId, owner)).pendingRequests)
+                .toMatchObject([{ accountId, status: "pending_confirmation" }]));
+            polar.state[state] = false;
+        };
+
+        // The next person brings the first one along.
+        await failOnce("unitChangesDown", people[0]!);
+        await requestSeat(teamId, owner, people[1]!);
+        await vi.waitFor(async () => expect(await members()).toBe(2), { timeout: 10_000 });
+        expect(polar.live(teamId).units).toBe(3);
+        expect(polar.charges(teamId)).toHaveLength(3);
+
+        // Nobody else is added: the Team's own reconcile finishes a seat that is already paid.
+        await failOnce("unitAnswersLost", people[2]!);
+        await deliver(teamId);
+        await vi.waitFor(async () => expect(await members()).toBe(3), { timeout: 10_000 });
+        expect(polar.live(teamId).units).toBe(4);
+        expect(polar.charges(teamId)).toHaveLength(4);
+        expect((await readSeats(teamId, owner)).pendingRequests).toEqual([]);
     });
 
     describe("seat requests and removals that overlap", () => {
@@ -419,10 +506,14 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             expect((await approve(teamId, owner, requestId)).statusCode).toBe(502);
             polar.state.unitChangesDown = false;
 
-            await removeMember(teamId, owner, members[0]!, 2);
+            const leaving = await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: members[0]! }, select: { id: true } });
+            let lowered: number | null = null;
+            polar.interleaveNextUnitChange(async () => { lowered = polar.live(teamId).pendingUnits; });
+            await post("/v1/teams/members/remove", owner, { v: 1, teamId, membershipId: leaving.id });
 
-            // Trying the waiting seat again now fills the seat that is still paid for.
-            expect((await approve(teamId, owner, requestId)).json()).toMatchObject({ status: "confirmed" });
+            // The bill is lowered, then the waiting person gets the seat that is still paid for.
+            await vi.waitFor(async () => expect(await isMember(teamId, joining)).toBe(true), { timeout: 10_000 });
+            expect(lowered).toBe(2);
             expect(polar.live(teamId)).toMatchObject({ units: 3, pendingUnits: null });
             expect(polar.charges(teamId)).toHaveLength(1);
         });

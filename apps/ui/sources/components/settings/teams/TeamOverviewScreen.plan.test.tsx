@@ -49,6 +49,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 
 const SEATS_PATH = '/v1/teams/billing/seats';
 const USAGE_PATH = '/v1/teams/usage';
+const PORTAL_PATH = '/v1/teams/team-1/billing/portal';
 const ROSTER_PATH = '/v1/teams/members/list';
 
 const owner = teamMembershipFixture({ id: 'm-nora', accountId: 'account-nora', role: 'owner', account: accountDisplayProfileFixture('Nora') });
@@ -127,6 +128,26 @@ describe('Team overview on a Home that sells plans', () => {
     }
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');
+    await screen.unmount();
+  });
+
+  it.each(['web', 'ios'] as const)('tells the owner on %s that the last payment failed, with the billing portal on the web', async (platform) => {
+    Platform.OS = platform;
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    const billingActions = { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false, paymentOverdue: true };
+    harness.answer(serverId, SEATS_PATH, { body: seats({ pendingRequests: [], billingActions }) });
+    harness.answer(serverId, PORTAL_PATH, { status: 502, body: { error: 'provider_unavailable' } });
+    const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-attention-payment'));
+    expect(screen.getTextContent()).toContain('teams.billing.paymentOverdueTitle');
+    if (platform === 'web') {
+      await screen.pressByTestIdAsync('team-overview-attention-payment-portal');
+      await vi.waitFor(() => expect(harness.requestsFor(PORTAL_PATH)).toHaveLength(1));
+      await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.portalFailed'));
+    } else {
+      expect(ids(screen)).not.toContain('team-overview-attention-payment-portal');
+    }
     await screen.unmount();
   });
 

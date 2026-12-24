@@ -88,6 +88,7 @@ export function teamOverviewSettingsSummary(team: TeamSummaryV1): string {
 }
 
 export type TeamOverviewAttentionItem =
+  | Readonly<{ kind: 'payment_overdue' }>
   | Readonly<{
       kind: 'seat_request';
       requestId: string;
@@ -103,7 +104,7 @@ export type TeamOverviewAttentionItem =
     }>;
 
 /**
- * What needs the Team's managers (lab `tsOverview-T`, `ts2Overview-A`): a seat waiting for the
+ * What needs the Team's managers (lab `tsOverview-T`, `ts2Overview-A`): a bill that was not paid, a seat waiting for the
  * billing owner's yes, a directory that could not sync, then a waiting invitation whose email did
  * not arrive. Healthy is empty, and the section is not drawn. A seat already approved and being
  * added by billing needs no one.
@@ -118,10 +119,11 @@ export function resolveTeamOverviewAttention(
     }>[];
     invitations: readonly TeamInvitationRowV1[];
     seatRequests?: TeamSeatsV1['pendingRequests'];
+    paymentOverdue?: boolean;
     now: number;
   }>,
 ): readonly TeamOverviewAttentionItem[] {
-  const items: TeamOverviewAttentionItem[] = [];
+  const items: TeamOverviewAttentionItem[] = input.paymentOverdue ? [{ kind: 'payment_overdue' }] : [];
   for (const request of input.seatRequests ?? []) {
     if (request.status === 'pending_approval')
       items.push({

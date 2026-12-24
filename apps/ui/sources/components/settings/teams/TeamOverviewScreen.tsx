@@ -72,6 +72,7 @@ import { readTeamSeats, readTeamUsage } from '@/sync/ops/teams/teamSeatOperation
 import { readTeamUsageSharing } from '@/sync/ops/teams/teamUsageSharingOperations';
 import { renderTeamSeatReviewButton, seatRequestRoleWords, seatRequestSubject } from './plan/TeamSeatReviewSheet';
 import { teamUsageSharingLabel } from './usage/teamSharedUsageModel';
+import { TeamPaymentOverdueRow } from './plan/TeamBillingControls';
 import { shownTeamSeatPrice, teamSeatsOverviewSummary, teamUsageOverviewSummary } from './plan/teamPlanOverviewSummary';
 import { useTeamPlanRead } from './plan/useTeamPlanRead';
 
@@ -330,6 +331,8 @@ const TeamAttentionSection = React.memo(function TeamAttentionSection(
               />
             }
           />
+        ) : item.kind === 'payment_overdue' ? (
+          <TeamPaymentOverdueRow key="payment" context={props.context} portalAvailable={seats?.billingActions?.portalAvailable === true} />
         ) : (
           <Item
             key={`invitation:${item.invitationId}`}
@@ -431,10 +434,11 @@ const TeamOverviewBody = React.memo(function TeamOverviewBody(
         sources,
         invitations: capabilities.manageInvitations ? invitations.rows : [],
         seatRequests: seats.value?.pendingRequests,
+        paymentOverdue: seats.value?.billingActions?.paymentOverdue,
         // Expiry is the Home's fact on these rows; nothing here ticks a clock.
         now: 0,
       }),
-    [capabilities.manageInvitations, invitations.rows, seats.value?.pendingRequests, sources],
+    [capabilities.manageInvitations, invitations.rows, seats.value?.pendingRequests, seats.value?.billingActions?.paymentOverdue, sources],
   );
   const undeliveredInvitations = attention.filter(
     (item) => item.kind === 'invitation_undelivered',

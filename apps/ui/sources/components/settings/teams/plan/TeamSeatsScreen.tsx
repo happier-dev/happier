@@ -14,10 +14,14 @@ import { useSupporterRingsForHome } from '@/components/account/useSupporterRings
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
+import { Switch } from '@/components/ui/forms/Switch';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getPreferredLanguage, t } from '@/text';
 import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -25,7 +29,7 @@ import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/dat
 import { TeamSection, TeamSectionPageHeader, type TeamSectionRenderHeader } from '../TeamSection';
 import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
 import { teamRoleLabel } from '../teamLabels';
-import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { teamMutationFailureLabel, teamReadFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { useTeamOverviewDestinations } from '../teamOverviewDestinations';
 import { TeamBillingControls } from './TeamBillingControls';
@@ -183,25 +187,7 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
         </ItemGroup>
       ) : null}
       {teamFree ? null : (
-        <ItemGroup testID="team-seats-auto-approve">
-          <Item
-            testID="team-seats-auto-approve-row"
-            title={t('teams.billing.autoApproveTitle')}
-            subtitle={
-              value.autoApproveSeats
-                ? t('teams.billing.autoApproveOn')
-                : t('teams.billing.autoApproveOff')
-            }
-            subtitleLines={0}
-            detail={
-              value.autoApproveSeats
-                ? t('teams.billing.on')
-                : t('teams.billing.off')
-            }
-            mode="info"
-            showChevron={false}
-          />
-        </ItemGroup>
+        <AutoApproveSeats context={context} seats={value} accept={seats.accept} reload={seats.reload} />
       )}
       <ItemGroup
         testID="team-seats-seated"
@@ -326,6 +312,50 @@ function TeamSeatsBody(props: Readonly<{ context: TeamSectionContext; renderHead
       )}
       <TeamSeatsCheckout key={context.address.teamId} context={context} teamFree={teamFree} price={seatPrice}
         checkoutAvailable={value.checkoutAvailable} full={value.full} reload={seats.reload} />
+    </>
+  );
+}
+
+/** Whether a new person's seat is bought at once or waits for an owner's yes. Off until an owner turns it on. */
+function AutoApproveSeats({ context, seats, accept, reload }: Readonly<{ context: TeamSectionContext; seats: TeamSeatsV1; accept: (seats: TeamSeatsV1) => void; reload: () => void }>) {
+  // The choice shows at once, until the Home has answered it.
+  const [chosen, setChosen] = React.useState<boolean | null>(null);
+  const [failure, setFailure] = React.useState<string | null>(null);
+  const shown = chosen ?? seats.autoApproveSeats;
+  const disabled = !context.canMutate || chosen !== null;
+  const choose = async (autoApproveSeats: boolean) => {
+    setChosen(autoApproveSeats);
+    setFailure(null);
+    try {
+      const outcome = await setTeamPolicy({ scope: context.scope, address: context.address, autoApproveSeats });
+      if (outcome.kind === 'succeeded') {
+        accept({ ...seats, autoApproveSeats });
+        reload();
+      } else setFailure(teamMutationFailureLabel(outcome.failure, 'policy'));
+    } catch (error) {
+      if (isTeamActionApprovalPendingError(error)) context.requestApproval(error.registration);
+      else setFailure(t('teams.errors.generic'));
+    }
+    setChosen(null);
+  };
+  return (
+    <>
+      <ItemGroup testID="team-seats-auto-approve">
+        <Item
+          testID="team-seats-auto-approve-row"
+          title={t('teams.billing.autoApproveTitle')}
+          subtitle={t('teams.billing.autoApproveBody')}
+          subtitleLines={0}
+          accessibilityRole="checkbox"
+          accessibilityChecked={shown}
+          disabled={disabled}
+          onPress={() => void choose(!shown)}
+          rightElement={<Switch testID="team-seats-auto-approve-switch" value={shown} disabled={disabled}
+            onValueChange={(next) => void choose(next)} />}
+          showChevron={false}
+        />
+      </ItemGroup>
+      {failure ? <SectionButtonRow footnote={failure} footnoteTone="danger" footnoteTestID="team-seats-auto-approve-error">{null}</SectionButtonRow> : null}
     </>
   );
 }

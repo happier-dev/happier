@@ -234,6 +234,8 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   defaultSessionHistoryAccess: z.optional(SessionHistoryAccessV1Schema),
   admissionMode: z.optional(TeamAdmissionModeV1Schema),
   userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
+  /** Owners only: every new seat is then charged at once, without a request to approve. */
+  autoApproveSeats: z.optional(z.boolean()),
   previousAuthenticationPolicy: z.optional(TeamAuthenticationPolicyComparisonBasisV1Schema),
   authenticationPolicy: z.optional(z.nullable(TeamAuthenticationPolicyV1Schema)),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
@@ -258,6 +260,7 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.defaultSessionHistoryAccess !== undefined
     || input.admissionMode !== undefined
     || input.userBrowserExtension !== undefined
+    || input.autoApproveSeats !== undefined
     || input.managedDefaults !== undefined
     || input.managedGroupDefaults !== undefined
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));

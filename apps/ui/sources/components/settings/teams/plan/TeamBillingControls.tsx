@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
 import {
   TEAM_BILLING_CANCEL_ACTION_ID_V1,
   TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1,
@@ -7,6 +8,8 @@ import {
 } from '@happier-dev/protocol/teams';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -19,6 +22,45 @@ import { t } from '@/text';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 
+/** Opens the provider's portal, or says why it could not. */
+async function openTeamBillingPortal(context: TeamSectionContext): Promise<string | null> {
+  try {
+    const outcome = await runTeamAction({
+      actionId: TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1,
+      scope: context.scope,
+      input: { v: 1, teamId: context.address.teamId },
+      parse: () => null,
+    });
+    return outcome.kind === 'failed' ? teamMutationFailureLabel(outcome.failure, 'billing_portal') : null;
+  } catch (error) {
+    if (!isTeamActionApprovalPendingError(error)) return t('teams.billing.portalFailed');
+    context.requestApproval(error.registration);
+    return null;
+  }
+}
+
+/** The Team page's line for a bill that was not paid; the portal, where the card is fixed, is on the web only. */
+export function TeamPaymentOverdueRow({ context, portalAvailable }: Readonly<{ context: TeamSectionContext; portalAvailable: boolean }>) {
+  const { theme } = useUnistyles();
+  const [failure, setFailure] = React.useState<string | null>(null);
+  return (
+    <Item
+      testID="team-overview-attention-payment"
+      icon={<Icon name="warning" color={theme.colors.state.danger.foreground} />}
+      title={t('teams.billing.paymentOverdueTitle')}
+      subtitle={failure ?? t('teams.billing.paymentOverdueBody')}
+      subtitleLines={0}
+      mode="info"
+      showChevron={false}
+      accessoryLayout="adaptive"
+      rightElement={portalAvailable && supportsHostedCheckout() ? (
+        <RoundButton testID="team-overview-attention-payment-portal" title={t('teams.billing.openPortal')}
+          size="small" display="secondary" action={async () => { setFailure(null); setFailure(await openTeamBillingPortal(context)); }} />
+      ) : undefined}
+    />
+  );
+}
+
 export function TeamBillingControls({ context, actions, disabled, reload }: Readonly<{
   context: TeamSectionContext;
   actions: NonNullable<TeamSeatsV1['billingActions']>;
@@ -28,28 +70,19 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
   const [failure, setFailure] = React.useState<string | null>(null);
   const [cancelled, setCancelled] = React.useState(false);
   const mounted = useMountedRef();
-  const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled } = actions;
-  const status = cancellationScheduled
-    ? t('teams.billing.cancellationScheduled')
-    : cancellationPending
-      ? t('teams.billing.cancellationPending')
-      : cancelled && !cancellationAvailable ? t('teams.billing.subscriptionCancelled') : null;
+  const { portalAvailable, cancellationAvailable, cancellationPending, cancellationScheduled, paymentOverdue } = actions;
+  const status = paymentOverdue
+    ? t('teams.billing.paymentOverdueBody')
+    : cancellationScheduled
+      ? t('teams.billing.cancellationScheduled')
+      : cancellationPending
+        ? t('teams.billing.cancellationPending')
+        : cancelled && !cancellationAvailable ? t('teams.billing.subscriptionCancelled') : null;
   if (!supportsHostedCheckout() || (!portalAvailable && !cancellationAvailable && !status && !failure)) return null;
 
   const openPortal = async () => {
     setFailure(null);
-    try {
-      const outcome = await runTeamAction({
-        actionId: TEAM_BILLING_PORTAL_OPEN_ACTION_ID_V1,
-        scope: context.scope,
-        input: { v: 1, teamId: context.address.teamId },
-        parse: () => null,
-      });
-      if (outcome.kind === 'failed') setFailure(teamMutationFailureLabel(outcome.failure, 'billing_portal'));
-    } catch (error) {
-      if (isTeamActionApprovalPendingError(error)) context.requestApproval(error.registration);
-      else setFailure(t('teams.billing.portalFailed'));
-    }
+    setFailure(await openTeamBillingPortal(context));
   };
 
   const cancel = async () => {
@@ -97,7 +130,7 @@ export function TeamBillingControls({ context, actions, disabled, reload }: Read
 
   return (
     <ItemGroup surface="none">
-      <SectionButtonRow footnote={failure ?? status} footnoteTone={failure ? 'danger' : 'secondary'}>
+      <SectionButtonRow footnote={failure ?? status} footnoteTone={failure || paymentOverdue ? 'danger' : 'secondary'}>
         {portalAvailable ? (
           <RoundButton testID="team-billing-portal" title={t('teams.billing.openPortal')}
             size="small" display="secondary" disabled={disabled} action={openPortal} />

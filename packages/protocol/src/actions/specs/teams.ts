@@ -134,6 +134,7 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('externalSharingPolicy', 'External sharing policy'),
   approvalField('defaultSessionHistoryAccess', 'Default history access'),
   approvalField('admissionMode', 'Admission mode'),
+  approvalField('autoApproveSeats', 'Charge new seats without asking'),
   approvalField('authenticationPolicy.mode', 'Authentication policy'),
   approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),

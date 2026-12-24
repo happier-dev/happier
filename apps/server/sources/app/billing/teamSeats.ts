@@ -35,7 +35,7 @@ export function scheduleTeamSeatSyncInTx(tx: Tx, teamId: string): void {
     );
 }
 
-/** Requests are confirmed one at a time, so a settled or refused one hands over to the oldest approved request. */
+/** Requests are confirmed one at a time, oldest first: a new one or the Team's reconcile also picks up one Polar failed on. */
 export async function scheduleNextTeamSeatConfirmationInTx(tx: Tx, teamId: string): Promise<boolean> {
     const next = await tx.teamSeatRequest.findFirst({
         where: { teamId, status: "pending_confirmation" },
@@ -52,7 +52,7 @@ export async function scheduleReleasedTeamSeatInTx(tx: Tx, teamId: string): Prom
 }
 
 /** Auto-approved requests attempt provider confirmation after their queue write commits. */
-export function schedulePendingTeamSeatConfirmationInTx(
+function schedulePendingTeamSeatConfirmationInTx(
     tx: Tx, input: Readonly<{ teamId: string; requestId: string }>,
 ): void {
     schedulePolarQuantitySyncInTx(

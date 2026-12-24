@@ -512,6 +512,7 @@ Closed policy enums, a nullable accepted-authentication document, and nullable m
 | `defaultSessionHistoryAccess` | default admission history intent | membership owner mints the actual horizon |
 | `admissionMode` | membership admission intent | invitation/provisioning owners |
 | `authenticationPolicy` | inherited or explicitly accepted authentication references | auth-entry and Team access owners |
+| `autoApproveSeats` | an owner's standing yes to charging each new seat; owners only, off by default, read with the Team's seats rather than the policy projection | seat request queue |
 | `managedDefaults` | Team and Group authoring defaults, without granting resource access | shared managed-defaults resolver and each Session field owner |
 
 There is no rules bag, condition language, Group access-policy override, allow/deny precedence, per-role

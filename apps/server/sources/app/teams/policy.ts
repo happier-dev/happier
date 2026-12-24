@@ -66,7 +66,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -116,6 +116,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "managedDefaults"
     | "managedGroupDefaults"
     | "userBrowserExtension"
+    | "autoApproveSeats"
 >;
 
 async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaults: ManagedDefaultsV1, previous: ManagedDefaultsV1 | null): ReturnType<typeof managedPlacementsAudienceInTx> {
@@ -145,7 +146,9 @@ export function authorizeTeamPolicyPatch(
     return (!changesResourcePolicy || capabilities.managePolicy)
         && (!changesAuthentication || capabilities.manageAuthentication)
         && (patch.managedDefaults === undefined || capabilities.manageSettings)
-        && (patch.managedGroupDefaults === undefined || capabilities.manageGroups);
+        && (patch.managedGroupDefaults === undefined || capabilities.manageGroups)
+        // It agrees to pay for later seats, so it takes who approves a seat.
+        && (patch.autoApproveSeats === undefined || capabilities.manageOwners);
 }
 
 export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Promise<TeamPolicyResult> {
@@ -200,6 +203,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         && input.managedDefaults === undefined
         && input.managedGroupDefaults === undefined
         && input.userBrowserExtension === undefined
+        && input.autoApproveSeats === undefined
         && input.admissionMode === undefined;
     const qualification = await qualifyTeamOperationAuthenticationInTx(tx, {
         context: context!,
@@ -300,6 +304,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         externalSharingPolicy: input.externalSharingPolicy,
         defaultSessionHistoryAccess: input.defaultSessionHistoryAccess,
         admissionMode: input.admissionMode,
+        autoApproveSeats: input.autoApproveSeats,
         authenticationPolicy: input.authenticationPolicy == null
             ? input.authenticationPolicy : normalizeTeamAuthenticationPolicyV1(input.authenticationPolicy),
     };

@@ -14,7 +14,7 @@ import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv, type HomeConfigSource } from "@/app/features/catalog/serverFeatureGate";
 import { assertTeamCanGrowInTx, type TeamGrowthRefusal } from "./teamGrowth";
 import { hasActiveTeamPlan } from "./teamGrowth";
-import { schedulePendingTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
+import { scheduleNextTeamSeatConfirmationInTx, scheduleTeamSeatSyncInTx } from "@/app/billing/teamSeats";
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { mintSessionAccessStartsAt, sessionHistoryAccessOf } from "./sessionHistory";
@@ -105,9 +105,7 @@ export async function queueTeamSeatRequestInTx(
         },
         select: { id: true },
     });
-    if (input.autoApproveSeats) {
-        schedulePendingTeamSeatConfirmationInTx(tx, { teamId: input.teamId, requestId: request.id });
-    }
+    if (input.autoApproveSeats) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
     if (input.publishChange !== false) await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, outcome: "seat_pending", requestId: request.id };
 }

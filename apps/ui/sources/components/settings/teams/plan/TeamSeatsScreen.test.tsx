@@ -51,6 +51,7 @@ const DECIDE_PATH = '/v1/teams/seats/requests/decide';
 const USAGE_PATH = '/v1/teams/usage';
 const ROSTER_PATH = '/v1/teams/members/list';
 const CANCEL_PATH = '/v1/teams/billing/cancel';
+const POLICY_PATH = '/v1/teams/policy/set';
 const PORTAL_PATH = '/v1/teams/team-1/billing/portal';
 const billingActions = { portalAvailable: true, cancellationAvailable: true, cancellationPending: false, cancellationScheduled: false };
 
@@ -391,6 +392,52 @@ describe('Team › Seats', () => {
     } finally {
       await screen.unmount();
     }
+  });
+
+  it('lets the billing owner add new seats without being asked, and says what that charges', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ pendingRequests: [] }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    const shown = () => screen.findByTestId('team-seats-auto-approve-switch')?.props.value;
+    await vi.waitFor(() => expect(shown()).toBe(false));
+    expect(screen.getTextContent()).toContain('teams.billing.autoApproveBody');
+
+    // A refusal says why and leaves the switch where the Home has it.
+    harness.answer(serverId, POLICY_PATH, { status: 403, body: { error: 'team_forbidden' } });
+    await act(async () => { screen.findByTestId('team-seats-auto-approve-switch')?.props.onValueChange(true); });
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-seats-auto-approve-error'));
+    expect(shown()).toBe(false);
+
+    harness.answer(serverId, POLICY_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true, manageMembers: true, manageOwners: true }) }) });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ pendingRequests: [], autoApproveSeats: true }) });
+    await act(async () => { screen.findByTestId('team-seats-auto-approve-switch')?.props.onValueChange(true); });
+    await vi.waitFor(() => expect(shown()).toBe(true));
+    expect(ids(screen)).not.toContain('team-seats-auto-approve-error');
+    expect(harness.requestsFor(POLICY_PATH).at(-1)?.input).toEqual({ v: 1, teamId: 'team-1', autoApproveSeats: true });
+    await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH).length).toBeGreaterThan(1));
+    await screen.unmount();
+  });
+
+  it('shows new seats as off when another owner turned them off again before the page read the Team', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ pendingRequests: [] }) });
+    harness.answer(serverId, POLICY_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ viewRoster: true, manageMembers: true, manageOwners: true }) }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    const shown = () => screen.findByTestId('team-seats-auto-approve-switch')?.props.value;
+    await vi.waitFor(() => expect(shown()).toBe(false));
+    await act(async () => { screen.findByTestId('team-seats-auto-approve-switch')?.props.onValueChange(true); });
+    await vi.waitFor(() => expect(harness.requestsFor(SEATS_PATH).length).toBeGreaterThan(1));
+    await vi.waitFor(() => expect(shown()).toBe(false));
+    await screen.unmount();
+  });
+
+  it('says beside the billing portal that the last payment failed', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({ billingActions: { ...billingActions, paymentOverdue: true } }) });
+    const screen = await renderScreen(<TeamSeatsScreen serverId={serverId} teamId="team-1" />);
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-billing-portal'));
+    expect(screen.getTextContent()).toContain('teams.billing.paymentOverdueBody');
+    await screen.unmount();
   });
 
   it('keeps the last bill beside one stale notice when a refresh fails, and converges on retry', async () => {

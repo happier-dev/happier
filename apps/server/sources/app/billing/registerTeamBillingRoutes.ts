@@ -33,6 +33,7 @@ import { PolarRequestError, type PolarTeamClient } from "./polarClient";
 import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUrl";
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
+import { isPolarSubscriptionPastDue } from "./billingFacts";
 import { confirmPendingTeamSeatRequest, readNextTeamSeatDueNow } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
@@ -276,6 +277,7 @@ export function registerTeamBillingRoutes(
                 cancellationAvailable: result.cancellationPending || (hasObligation && !scheduled),
                 cancellationPending: result.cancellationPending,
                 cancellationScheduled: scheduled,
+                ...(subscriptions?.some(isPolarSubscriptionPastDue) ? { paymentOverdue: true as const } : {}),
             },
         });
     });
