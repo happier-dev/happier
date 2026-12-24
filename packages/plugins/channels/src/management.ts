@@ -141,7 +141,6 @@ import {
 } from './connectionLifecycle.js';
 import {
   hasCurrentConversationTransportCaller,
-  hasCurrentConversationExecutionPlacement,
   isConversationConnectionPlacedForInvocation,
   readConversationBindingInputModesNoLongerDeliverable,
 } from './reconciliation.js';
@@ -208,6 +207,7 @@ import {
   type ConversationDeliveryResolutionDecision,
   settleConversationOutwardDeliveriesForBindingDeletion,
   settleConversationOutwardDeliveriesForConnectionDeletion,
+  type ConversationOutwardDeliveryConnectionDeletionSettlement,
 } from './outwardDelivery.js';
 import {
   readCurrentProviderContributionForPersistedSelection,
@@ -1939,6 +1939,7 @@ function assertRejoinedConnection(input: Readonly<{
 }
 
 const CONNECTION_RESERVED_CODE = 'channels_connection_reserved_by_another_connection';
+const CONNECTION_BEING_REMOVED_CODE = 'channels_connection_being_removed';
 
 async function readExistingReservation(input: Readonly<{
   context: PluginInvocationContext;
@@ -1973,6 +1974,11 @@ async function readExistingReservation(input: Readonly<{
         CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionList, {}, 'connectionReservedByAnotherPrincipal',
       ) },
     });
+  }
+  // A connection being deleted can't be used again: its place is free as soon as the deletion ends.
+  if (row !== null && readConversationConnectionUpdateRow({ row, connectionId: retained.connectionId }).lifecycle.deletionState !== 'none') {
+    throw pluginError(CONNECTION_BEING_REMOVED_CODE,
+      'The previous connection of this provider resource is still being removed. Try again in a moment.', true);
   }
   return row;
 }
@@ -2224,7 +2230,7 @@ async function createOrRejoinConnection(input: Readonly<{
       });
     } catch (readError) {
       if (isPluginError(readError) && (readError.code === 'channels_connection_reservation_corrupt'
-        || readError.code === CONNECTION_RESERVED_CODE)) throw readError;
+        || readError.code === CONNECTION_RESERVED_CODE || readError.code === CONNECTION_BEING_REMOVED_CODE)) throw readError;
       throw new PluginError({ code: error.code, message: error.message,
         details: { recommendedRecovery: recommendConversationRecovery('connection/create-v1', {}, 'createOutcomeUnknown', 'accountStateUnavailable') },
       }, { cause: error });
@@ -3311,6 +3317,26 @@ async function appendFinalizingBindingDependents(input: Readonly<{
   return true;
 }
 
+/** False while this computer can't name itself, so an attempt that may be its own is never closed. */
+async function isOwnedByAnotherComputer(
+  context: ConversationStorageContext,
+  transportOrigin: ConnectionTransportOrigin,
+  currentRouting: PluginMachineExecutionRoutingV1 | null | undefined,
+): Promise<boolean> {
+  const routing = currentRouting !== undefined
+    ? currentRouting
+    : await context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal });
+  return routing != null && !areConversationConnectionTransportOriginsEqual(routing, transportOrigin);
+}
+
+/** `again`: cleanup moved on and has more to do now. `waiting`: an attempt on this computer has to end first. */
+type ConversationDeleteProgress = 'again' | 'waiting';
+
+/**
+ * Any computer of the Account finishes a deletion: the one that ran the
+ * connection may no longer exist. Every write is fenced by the rows it read,
+ * so two computers that clean up together only repeat each other's step.
+ */
 async function finalizeConversationConnectionDelete(input: Readonly<{
   connectionId: string;
   context: ConversationStorageContext;
@@ -3318,7 +3344,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   admittedConnectionRow?: StateRow;
   currentRouting?: PluginMachineExecutionRoutingV1 | null;
   connectionIdentityKey?: string | null;
-}>): Promise<true | void> {
+}>): Promise<ConversationDeleteProgress | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   const connectionRow = input.admittedConnectionRow ?? (() => undefined)();
   let resolvedConnectionRow = connectionRow;
@@ -3331,7 +3357,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   }
   const current = readConversationConnectionUpdateRow({ row: resolvedConnectionRow, connectionId: input.connectionId });
   if (!finalizingDeleteIsAuthorized(current)) return;
-  if (!await hasCurrentConversationExecutionPlacement(input.context, current.transportOrigin, input.currentRouting)) return;
+  const attemptsElsewhere = await isOwnedByAnotherComputer(input.context, current.transportOrigin, input.currentRouting);
 
   const reservationIdentity = readFinalizingReservationIdentity(current);
   const connectionIdentityKey = input.connectionIdentityKey !== undefined
@@ -3361,10 +3387,11 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: input.connectionId,
     connectionRevision: resolvedConnectionRow.revision,
+    attemptsElsewhere,
     signal: input.context.signal,
     now: Date.now,
   });
-  if (custody.kind !== 'settled') return;
+  if (custody.kind !== 'settled') return unsettledDeliveryDeleteProgress(custody);
 
   const relationPage = await collection.query({
     index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
@@ -3405,6 +3432,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
         revision: row.revision,
         value: row.value,
         now: Date.now(),
+        attemptsElsewhere,
       });
       if (settlement.kind === 'invalid' || settlement.kind === 'blocked' || settlement.connectionId !== input.connectionId) {
         pageBlockedBeforeBindings = true;
@@ -3485,6 +3513,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
         revision: row.revision,
         value: row.value,
         now: Date.now(),
+        attemptsElsewhere,
       });
       if (settlement.kind === 'invalid'
         || settlement.connectionId !== input.connectionId) return;
@@ -3515,7 +3544,7 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
   if (hasDependentMutation) {
     const result = await collection.batch(mutations, { signal: input.context.signal });
     if (result.status === 'conflict') return;
-    return true;
+    return 'again';
   }
   if (relationPage.nextCursor !== undefined) return;
 
@@ -3524,6 +3553,13 @@ async function finalizeConversationConnectionDelete(input: Readonly<{
     { kind: 'delete', rowId: reservationRow.rowId, expectedRevision: reservationRow.revision },
   ], { signal: input.context.signal });
   if (finalDelete.status === 'conflict') return;
+}
+
+function unsettledDeliveryDeleteProgress(
+  custody: Exclude<ConversationOutwardDeliveryConnectionDeletionSettlement, Readonly<{ kind: 'settled' }>>,
+): ConversationDeleteProgress | undefined {
+  if (custody.kind === 'updated') return 'again';
+  return custody.kind === 'blocked' && custody.reason === 'externalEffectMayExist' ? 'waiting' : undefined;
 }
 
 function finalizingBindingDeleteIsAuthorized(current: ConversationBindingUpdateRow): boolean {
@@ -3543,7 +3579,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
   admittedBindingRow?: StateRow;
   admittedConnectionRow?: StateRow;
   currentRouting?: PluginMachineExecutionRoutingV1 | null;
-}>): Promise<true | 'stale' | void> {
+}>): Promise<ConversationDeleteProgress | 'stale' | void> {
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
   let bindingRow = input.admittedBindingRow;
   if (bindingRow === undefined) {
@@ -3572,21 +3608,20 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     connectionId: current.binding.connectionId,
   });
   if (connection.lifecycle.deletionState !== 'none') return;
-  if (input.reattachExpectedConnection === undefined) {
-    if (!await hasCurrentConversationExecutionPlacement(input.context, connection.transportOrigin, input.currentRouting)) return;
-  } else if (!isCurrentConversationConnectionForBinding(connection, input.reattachExpectedConnection)) {
-    return 'stale';
-  }
+  if (input.reattachExpectedConnection !== undefined
+    && !isCurrentConversationConnectionForBinding(connection, input.reattachExpectedConnection)) return 'stale';
+  const attemptsElsewhere = await isOwnedByAnotherComputer(input.context, connection.transportOrigin, input.currentRouting);
   const custody = await settleConversationOutwardDeliveriesForBindingDeletion({
     stateCollection: collection,
     deliveriesCollection: requireChannelsAccountStorage(input.context).collection(CHANNEL_DELIVERIES_COLLECTION),
     connectionId: current.binding.connectionId,
     bindingId: input.bindingId,
     connectionRevision: connectionRow.revision,
+    attemptsElsewhere,
     signal: input.context.signal,
     now: Date.now,
   });
-  if (custody.kind !== 'settled') return;
+  if (custody.kind !== 'settled') return unsettledDeliveryDeleteProgress(custody);
 
   const relationPage = await collection.query({
     index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
@@ -3620,6 +3655,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
         revision: row.revision,
         value: row.value,
         now: Date.now(),
+        attemptsElsewhere,
       });
       if (settlement.kind === 'invalid'
         || settlement.connectionId !== current.binding.connectionId
@@ -3654,7 +3690,7 @@ async function finalizeConversationBindingDelete(input: Readonly<{
     });
     const result = await collection.batch(mutations, { signal: input.context.signal });
     if (result.status === 'conflict') return;
-    return true;
+    return 'again';
   }
   if (relationPage.nextCursor !== undefined) return;
 
@@ -3679,17 +3715,17 @@ async function finalizeConversationBindingDelete(input: Readonly<{
  * The existing outward-delivery wake owns delete finalization after it has
  * observed custody. There is no persisted cursor: each bounded page deletes
  * its own dependents, and a crash or conflict resumes from current rows.
- * A successful dependent page returns continuation to that same runner:
- * ingress/checkpoint writes do not emit its structural binding watch.
+ * `again` returns continuation to that same runner: ingress/checkpoint writes
+ * do not emit its structural binding watch.
  */
 export async function finalizeConversationConnectionDeletesForInvocation(
   context: ConversationStorageContext,
   observePendingIngress?: (rowId: string) => void,
   readWakeRouting?: () => Promise<PluginMachineExecutionRoutingV1 | null>,
-): Promise<boolean> {
-  if (context.signal.aborted) return false;
+): Promise<ConversationDeleteProgress | undefined> {
+  if (context.signal.aborted) return undefined;
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-  let continueFinalization = false;
+  let progress: ConversationDeleteProgress | undefined;
   let finalizationFailed = false;
   let finalizationPluginFailure: unknown;
   const recordFinalizationFailure = (error: unknown): void => {
@@ -3698,30 +3734,31 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       finalizationPluginFailure = error;
     }
   };
+  // A failed row stays untouched; the next existing wake re-reads it rather
+  // than treating an unavailable or malformed row as deleted.
+  const finalizeAll = async (deletes: ReadonlyArray<() => Promise<ConversationDeleteProgress | 'stale' | void>>): Promise<void> => {
+    await Promise.all(deletes.map(async (finalize) => {
+      try {
+        const outcome = await finalize();
+        if (outcome === 'again') progress = 'again';
+        else if (outcome === 'waiting') progress ??= 'waiting';
+      } catch (error) {
+        recordFinalizationFailure(error);
+      }
+    }));
+  };
   let wakeRoutingPromise: Promise<PluginMachineExecutionRoutingV1 | null> | undefined;
   const getWakeRouting = (): Promise<PluginMachineExecutionRoutingV1 | null> => {
     if (readWakeRouting !== undefined) return readWakeRouting();
-    if (wakeRoutingPromise === undefined) {
-      wakeRoutingPromise = Promise.resolve(
-        context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
-      ).then((routing) => routing ?? null);
-    }
+    wakeRoutingPromise ??= Promise.resolve(
+      context.services.actions?.getCurrentExecutionRouting?.({ signal: context.signal }) ?? null,
+    ).then((routing) => routing ?? null);
     return wakeRoutingPromise;
   };
-  let wakeIdentityKeyPromise: Promise<string | null> | undefined;
-  const getWakeIdentityKey = (): Promise<string | null> => {
-    if (wakeIdentityKeyPromise === undefined) {
-      wakeIdentityKeyPromise = readExistingConnectionIdentityKey(context);
-    }
-    return wakeIdentityKeyPromise;
-  };
-  // Use wake-local placement only to skip candidates. The finalizers admit
-  // cleanup from their exact parent reads and fence their state mutations.
-  const placementByConnectionId = new Map<string, boolean>();
-  const connectionRowById = new Map<string, StateRow>();
+  const connectionRowById = new Map<string, StateRow | null>();
   let connectionCursor: string | undefined;
   do {
-    let connectionPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
+    let connectionPage: Awaited<ReturnType<ChannelStateCollection['query']>>;
     try {
       connectionPage = await collection.query({
         index: CHANNEL_STATE_INDEX_ID.byIngressDue,
@@ -3736,114 +3773,49 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       // due-work index, so an unavailable connection page must not manufacture
       // a second recovery mechanism or starve already-finalizing bindings.
       recordFinalizationFailure(error);
+      break;
     }
-    if (connectionPage === undefined) break;
-    {
-      const authorizedConnections: Array<Readonly<{
-        connectionId: string;
-        row: StateRow;
-        current: ConversationConnectionUpdateRow;
-      }>> = [];
-      for (const stored of connectionPage.rows) {
-        if (context.signal.aborted) return false;
-        const row = asChannelStateRow(stored);
-        if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
-          continue;
-        }
-        const connectionId = own(row.value, CHANNEL_STATE_FIELD.connectionId);
-        if (typeof connectionId !== 'string') continue;
-        try {
-          const current = readConversationConnectionUpdateRow({ row, connectionId });
-          if (!finalizingDeleteIsAuthorized(current)) continue;
-          authorizedConnections.push({ connectionId, row, current });
-        } catch (error) {
-          // Retain the canonical rows untouched; the next existing wake re-reads
-          // them rather than treating an unavailable or malformed row as deleted.
-          recordFinalizationFailure(error);
-        }
+    const finalizing: Array<Readonly<{ connectionId: string; row: StateRow }>> = [];
+    for (const stored of connectionPage.rows) {
+      if (context.signal.aborted) return undefined;
+      const row = asChannelStateRow(stored);
+      if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
+        continue;
       }
-      if (authorizedConnections.length > 0) {
-        let wakeRouting: PluginMachineExecutionRoutingV1 | null | undefined;
-        let routingAvailable = true;
-        try {
-          wakeRouting = await getWakeRouting();
-        } catch (error) {
-          routingAvailable = false;
-          recordFinalizationFailure(error);
-        }
-        if (context.signal.aborted) return false;
-        if (routingAvailable) {
-          const placedConnections: Array<Readonly<{ connectionId: string; row: StateRow }>> = [];
-          const placementResults = await Promise.all(authorizedConnections.map(async (entry) => {
-            if (context.signal.aborted) return { kind: 'aborted' as const };
-            try {
-              const placed = await hasCurrentConversationExecutionPlacement(context, entry.current.transportOrigin, wakeRouting);
-              return { kind: 'ok' as const, entry, placed };
-            } catch (error) {
-              return { kind: 'error' as const, error };
-            }
-          }));
-          if (context.signal.aborted) return false;
-          for (const outcome of placementResults) {
-            if (outcome.kind === 'aborted') return false;
-            if (outcome.kind === 'error') {
-              recordFinalizationFailure(outcome.error);
-              continue;
-            }
-            placementByConnectionId.set(outcome.entry.connectionId, outcome.placed);
-            connectionRowById.set(outcome.entry.connectionId, outcome.entry.row);
-            if (outcome.placed) placedConnections.push({ connectionId: outcome.entry.connectionId, row: outcome.entry.row });
-          }
-          if (placedConnections.length > 0) {
-            let connectionIdentityKey: string | null | undefined;
-            let identityKeyAvailable = true;
-            try {
-              connectionIdentityKey = await getWakeIdentityKey();
-            } catch (error) {
-              identityKeyAvailable = false;
-              recordFinalizationFailure(error);
-            }
-            if (context.signal.aborted) return false;
-            if (identityKeyAvailable) {
-              const outcomes = await Promise.all(placedConnections.map(async (entry) => {
-                try {
-                  const more = await finalizeConversationConnectionDelete({
-                    connectionId: entry.connectionId,
-                    context,
-                    observePendingIngress,
-                    admittedConnectionRow: entry.row,
-                    currentRouting: wakeRouting,
-                    connectionIdentityKey,
-                  });
-                  return { ok: true as const, more: more === true };
-                } catch (error) {
-                  return { ok: false as const, error };
-                }
-              }));
-              for (const outcome of outcomes) {
-                if (outcome.ok) {
-                  if (outcome.more) continueFinalization = true;
-                } else {
-                  recordFinalizationFailure(outcome.error);
-                }
-              }
-            }
-          }
-        }
+      const connectionId = own(row.value, CHANNEL_STATE_FIELD.connectionId);
+      if (typeof connectionId !== 'string') continue;
+      try {
+        if (!finalizingDeleteIsAuthorized(readConversationConnectionUpdateRow({ row, connectionId }))) continue;
+        connectionRowById.set(connectionId, row);
+        finalizing.push({ connectionId, row });
+      } catch (error) {
+        recordFinalizationFailure(error);
+      }
+    }
+    if (finalizing.length > 0) {
+      try {
+        const [currentRouting, connectionIdentityKey] = await Promise.all([
+          getWakeRouting(), readExistingConnectionIdentityKey(context),
+        ]);
+        if (context.signal.aborted) return undefined;
+        await finalizeAll(finalizing.map(({ connectionId, row }) => () => finalizeConversationConnectionDelete({
+          connectionId, context, observePendingIngress, admittedConnectionRow: row, currentRouting, connectionIdentityKey,
+        })));
+      } catch (error) {
+        recordFinalizationFailure(error);
       }
     }
     connectionCursor = connectionPage.nextCursor;
   } while (connectionCursor !== undefined);
-  if (context.signal.aborted) return false;
+  if (context.signal.aborted) return undefined;
 
   // Only finalizing bindings have a numeric due key. The keyset cursor is
   // loop-local: finalization owns no persisted cursor or cleanup scheduler. A crash
   // or conflict simply resumes from current rows on the next wake.
-  let allConnectionsLoaded = false;
   let bindingCursor: string | undefined;
-  for (;;) {
-    if (context.signal.aborted) return false;
-    let bindingPage: Awaited<ReturnType<ChannelStateCollection['query']>> | undefined;
+  do {
+    if (context.signal.aborted) return undefined;
+    let bindingPage: Awaited<ReturnType<ChannelStateCollection['query']>>;
     try {
       bindingPage = await collection.query({
         index: CHANNEL_STATE_INDEX_ID.byIngressDue,
@@ -3855,11 +3827,11 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       }, { signal: context.signal });
     } catch (error) {
       recordFinalizationFailure(error);
+      break;
     }
-    if (bindingPage === undefined) break;
-    const authorizedBindings: Array<Readonly<{ bindingId: string; connectionId: string; bindingRow: StateRow }>> = [];
+    const finalizing: Array<Readonly<{ bindingId: string; connectionId: string; row: StateRow }>> = [];
     for (const stored of bindingPage.rows) {
-      if (context.signal.aborted) return false;
+      if (context.signal.aborted) return undefined;
       const row = asChannelStateRow(stored);
       if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.binding) {
         continue;
@@ -3869,147 +3841,61 @@ export async function finalizeConversationConnectionDeletesForInvocation(
       try {
         const current = readConversationBindingUpdateRow({ row, bindingId });
         if (!finalizingBindingDeleteIsAuthorized(current)) continue;
-        authorizedBindings.push({ bindingId, connectionId: current.binding.connectionId, bindingRow: row });
+        finalizing.push({ bindingId, connectionId: current.binding.connectionId, row });
       } catch (error) {
-        // Retain the canonical rows untouched; the next existing wake re-reads
-        // them rather than treating an unavailable or malformed row as deleted.
         recordFinalizationFailure(error);
       }
     }
-    const missingConnectionIds = new Set<string>();
-    for (const entry of authorizedBindings) {
-      if (!placementByConnectionId.has(entry.connectionId)) {
-        missingConnectionIds.add(entry.connectionId);
-      }
-    }
-    if (missingConnectionIds.size === 1 && !allConnectionsLoaded) {
-      const [onlyConnectionId] = missingConnectionIds;
-      if (onlyConnectionId !== undefined) {
-        try {
-          const stored = await collection.get(onlyConnectionId, { signal: context.signal });
-          const row = asChannelStateRow(stored);
-          if (row === undefined) {
-            placementByConnectionId.set(onlyConnectionId, false);
-          } else {
-            connectionRowById.set(onlyConnectionId, row);
-            const wakeRouting = await getWakeRouting();
-            placementByConnectionId.set(
-              onlyConnectionId,
-              await isConversationConnectionPlacedForInvocation(context, onlyConnectionId, row, wakeRouting),
-            );
-          }
-        } catch (error) {
-          recordFinalizationFailure(error);
-        }
-      }
-    } else if (missingConnectionIds.size >= 2 && !allConnectionsLoaded) {
-      const candidates = [...missingConnectionIds];
-      let loadFailed = false;
-      const wakeRouting = await getWakeRouting();
-      const batches: string[][] = [];
-      for (let start = 0; start < candidates.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
-        batches.push(candidates.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
-      }
-      const batchOutcomes = await Promise.all(batches.map(async (batch) => {
-        try {
-          const page = await collection.query({
-            index: CHANNEL_STATE_INDEX_ID.byKind,
-            prefixes: batch.map(connId => [CHANNEL_STATE_RECORD_KIND.connection, connId]),
-            order: 'asc',
-            limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
-          }, { signal: context.signal });
-          return { ok: true as const, page };
-        } catch (error) {
-          return { ok: false as const, error };
-        }
-      }));
-      const pendingPlacements: Array<Readonly<{ connId: string; row: StateRow; transportOrigin: ReturnType<typeof readConversationConnectionUpdateRow>['transportOrigin'] }>> = [];
-      const seenBatchConnIds = new Set<string>();
-      for (const batchOutcome of batchOutcomes) {
-        if (context.signal.aborted) return false;
-        if (!batchOutcome.ok) {
-          recordFinalizationFailure(batchOutcome.error);
-          loadFailed = true;
-          break;
-        }
-        for (const stored of batchOutcome.page.rows) {
-          if (context.signal.aborted) return false;
-          const row = asChannelStateRow(stored);
-          if (row === undefined || row.value[CHANNEL_STATE_FIELD.recordKind] !== CHANNEL_STATE_RECORD_KIND.connection) {
-            continue;
-          }
-          const connId = own(row.value, CHANNEL_STATE_FIELD.connectionId);
-          if (typeof connId !== 'string' || placementByConnectionId.has(connId) || seenBatchConnIds.has(connId)) continue;
-          seenBatchConnIds.add(connId);
-          try {
-            const current = readConversationConnectionUpdateRow({ row, connectionId: connId });
-            connectionRowById.set(connId, row);
-            pendingPlacements.push({ connId, row, transportOrigin: current.transportOrigin });
-          } catch (error) {
-            recordFinalizationFailure(error);
-          }
-        }
-      }
-      if (pendingPlacements.length > 0) {
-        const checked = await Promise.all(pendingPlacements.map(async (entry) => {
-          try {
-            return { ok: true as const, connId: entry.connId, placed: await hasCurrentConversationExecutionPlacement(context, entry.transportOrigin, wakeRouting) };
-          } catch (error) {
-            return { ok: false as const, error };
-          }
+    if (finalizing.length > 0) {
+      try {
+        await loadConnectionRows(finalizing.map(({ connectionId }) => connectionId));
+        const currentRouting = await getWakeRouting();
+        if (context.signal.aborted) return undefined;
+        await finalizeAll(finalizing.flatMap(({ bindingId, connectionId, row }) => {
+          const connectionRow = connectionRowById.get(connectionId);
+          return connectionRow == null ? [] : [() => finalizeConversationBindingDelete({
+            bindingId, context, observePendingIngress, admittedBindingRow: row, admittedConnectionRow: connectionRow, currentRouting,
+          })];
         }));
-        if (context.signal.aborted) return false;
-        for (const outcome of checked) {
-          if (outcome.ok) placementByConnectionId.set(outcome.connId, outcome.placed);
-          else recordFinalizationFailure(outcome.error);
-        }
-      }
-      if (!loadFailed) {
-        for (const connId of missingConnectionIds) {
-          if (!placementByConnectionId.has(connId)) placementByConnectionId.set(connId, false);
-        }
-      }
-    } else if (allConnectionsLoaded) {
-      for (const connId of missingConnectionIds) {
-        placementByConnectionId.set(connId, false);
-      }
-    }
-    const wakeRouting = authorizedBindings.length > 0 ? await getWakeRouting() : undefined;
-    const placedBindings = authorizedBindings.filter((entry) => placementByConnectionId.get(entry.connectionId) === true);
-    if (placedBindings.length > 0) {
-      if (context.signal.aborted) return false;
-      const bindingOutcomes = await Promise.all(placedBindings.map(async (entry) => {
-        try {
-          const more = await finalizeConversationBindingDelete({
-            bindingId: entry.bindingId,
-            context,
-            observePendingIngress,
-            admittedBindingRow: entry.bindingRow,
-            admittedConnectionRow: connectionRowById.get(entry.connectionId),
-            currentRouting: wakeRouting,
-          });
-          return { ok: true as const, more: more === true };
-        } catch (error) {
-          return { ok: false as const, error };
-        }
-      }));
-      for (const outcome of bindingOutcomes) {
-        if (outcome.ok) {
-          if (outcome.more) continueFinalization = true;
-        } else {
-          // Retain the canonical rows untouched; the next existing wake re-reads
-          // them rather than treating an unavailable or malformed row as deleted.
-          recordFinalizationFailure(outcome.error);
-        }
+      } catch (error) {
+        recordFinalizationFailure(error);
       }
     }
     bindingCursor = bindingPage.nextCursor;
-    if (bindingCursor === undefined) break;
-  }
-  if (context.signal.aborted) return false;
+  } while (bindingCursor !== undefined);
+  if (context.signal.aborted) return undefined;
   if (finalizationPluginFailure !== undefined) throw finalizationPluginFailure;
   if (finalizationFailed) throw new Error('Channels delete finalization failed.');
-  return continueFinalization;
+  return progress;
+
+  /** One read for one missing connection, one page per batch for more; null means it no longer exists. */
+  async function loadConnectionRows(connectionIds: readonly string[]): Promise<void> {
+    const missing = [...new Set(connectionIds)].filter((connectionId) => !connectionRowById.has(connectionId));
+    const [only] = missing;
+    if (only === undefined) return;
+    if (missing.length === 1) {
+      connectionRowById.set(only, asChannelStateRow(await collection.get(only, { signal: context.signal })) ?? null);
+      return;
+    }
+    const batches: string[][] = [];
+    for (let start = 0; start < missing.length; start += PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1) {
+      batches.push(missing.slice(start, start + PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1));
+    }
+    const pages = await Promise.all(batches.map((batch) => collection.query({
+      index: CHANNEL_STATE_INDEX_ID.byKind,
+      prefixes: batch.map((connectionId) => [CHANNEL_STATE_RECORD_KIND.connection, connectionId]),
+      order: 'asc',
+      limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
+    }, { signal: context.signal })));
+    for (const connectionId of missing) connectionRowById.set(connectionId, null);
+    for (const stored of pages.flatMap((page) => page.rows)) {
+      const row = asChannelStateRow(stored);
+      const connectionId = row === undefined ? undefined : own(row.value, CHANNEL_STATE_FIELD.connectionId);
+      if (row !== undefined && typeof connectionId === 'string' && connectionRowById.get(connectionId) === null) {
+        connectionRowById.set(connectionId, row);
+      }
+    }
+  }
 }
 
 export type ConversationThreadBindingCreateResult =

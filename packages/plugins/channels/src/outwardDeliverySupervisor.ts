@@ -511,10 +511,9 @@ export async function runConversationOutwardDeliveryCycle(
     try {
       // Delete custody is settled before generic redrive so a retained ready row
       // cannot race into a provider effect after connection authority is gone.
-      if (await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress, readCycleRouting)) {
-        hasPendingDeletes = true;
-        noteDeadline(now());
-      }
+      const progress = await finalizeConversationConnectionDeletesForInvocation(context, input.observePendingIngress, readCycleRouting);
+      hasPendingDeletes = progress !== undefined;
+      if (progress === 'again') noteDeadline(now());
     } catch (error) {
       // The retained finalizing row remains the recovery source for the next wake.
       hasPendingDeletes = true;
@@ -605,6 +604,8 @@ export async function runConversationOutwardDeliveryCycle(
       if ('custody' in result) noteCustody(result.custody);
       const recoveryPending = result.kind === 'settlementPending' || (result.kind === 'notAttempted' && result.reason === 'custodyUnavailable');
       if (recoveryPending) noteDeadline(now() + RECONCILIATION_INTERVAL_MS);
+      // A deletion waits for exactly this attempt; our own write wakes nobody.
+      else if (hasPendingDeletes) noteDeadline(now());
       const retryable = recoveryPending || ('custody' in result && result.custody.state === 'retryDue');
       logOutwardDeliverySupervisorDeliveryOutcome(context, 'delivery-operation', {
         connectionId: record.obligation.connectionId, bindingId: record.obligation.bindingId,

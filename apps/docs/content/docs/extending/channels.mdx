@@ -209,6 +209,10 @@ picker; account-local editing offers Session target controls only.
   Deleting a connection also turns off the webhook address made for it, unless
   something else still receives through it. If that fails, the connection is
   deleted all the same, and the page tells you where to turn the address off.
+  A connection can also be deleted when the computer that ran it is gone: any of
+  your computers finishes the removal as soon as it is on. A message that was
+  being sent at that moment isn't sent again. Until the removal has ended,
+  connecting the same bot again tells you so and creates nothing.
 - A session's **External conversations** tab lists the conversations that talk
   to that session. Open a row for **Pause**, **Resume**, **Open in Channels**
   and **Unlink**. When the machine is unavailable, the tab remains read-only.

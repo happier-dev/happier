@@ -8,6 +8,7 @@ import {
   isConversationDeliveryRetentionEligible,
   resolveConversationDeliveryCustody,
   settleConversationDeliveryAttempt,
+  settleConversationDeliveryForBindingDeletion,
   settleConversationDeliveryForConnectionDeletion,
   startConversationDeliveryAttempt,
   settleConversationDeliveryBeforeProviderEffect,
@@ -336,7 +337,7 @@ describe('Channels outward delivery custody', () => {
     });
   });
 
-  it('settles only provably no-effect custody during connection deletion', () => {
+  it('closes everything of a deleted connection except an attempt that may still run here', () => {
     const deletedReady = settleConversationDeliveryForConnectionDeletion({
       custody: createReadyConversationDeliveryCustody(),
     });
@@ -392,29 +393,19 @@ describe('Channels outward delivery custody', () => {
       },
     });
 
-    for (const custody of [
-      {
-        state: 'attempting' as const,
-        attemptCount: 1,
-        attemptId: 'attempt-1',
-
-        providerMessageIds: [],
-      },
-      {
-        state: 'partial' as const,
-        attemptCount: 1,
-        providerMessageIds: ['message-1'],
-        failedChunk: 1,
-      },
-      {
-        state: 'outcomeUnknown' as const,
-        attemptCount: 1,
-        providerMessageIds: [],
-      },
-    ]) {
-      expect(settleConversationDeliveryForConnectionDeletion({ custody })).toEqual({
-        kind: 'notDeletable',
-        reason: 'externalEffectMayExist',
+    const attempting = { state: 'attempting' as const, attemptCount: 1, attemptId: 'attempt-1', providerMessageIds: [] };
+    for (const settle of [settleConversationDeliveryForConnectionDeletion, settleConversationDeliveryForBindingDeletion]) {
+      expect(settle({ custody: attempting })).toEqual({ kind: 'notDeletable', reason: 'externalEffectMayExist' });
+      // The computer that began the attempt isn't this one and may be gone.
+      expect(settle({ custody: attempting, attemptsElsewhere: true })).toEqual({
+        kind: 'retained', custody: { state: 'resolved', outcome: 'discarded', attemptCount: 1, providerMessageIds: [] },
+      });
+      expect(settle({ custody: { state: 'partial', attemptCount: 1, providerMessageIds: ['message-1'], failedChunk: 1 } })).toEqual({
+        kind: 'retained',
+        custody: { state: 'resolved', outcome: 'discarded', attemptCount: 1, providerMessageIds: ['message-1'], failedChunk: 1 },
+      });
+      expect(settle({ custody: { state: 'outcomeUnknown', attemptCount: 1, providerMessageIds: [] } })).toEqual({
+        kind: 'retained', custody: { state: 'resolved', outcome: 'discarded', attemptCount: 1, providerMessageIds: [] },
       });
     }
   });

@@ -4586,6 +4586,12 @@ describe('Conversation provider observation ingress', () => {
       value: attemptingValue,
       now: 2_000,
     })).toMatchObject({ kind: 'blocked', connectionId: 'connection-1' });
+    // The computer that began the admission isn't this one and may be gone.
+    for (const prepare of [prepareConversationIngressObligationForConnectionDeletion, prepareConversationIngressObligationForBindingDeletion]) {
+      expect(prepare({
+        rowId: current.rowId, revision: current.revision, value: attemptingValue, now: 2_000, attemptsElsewhere: true,
+      })).toMatchObject({ kind: 'readyToSettle', connectionId: 'connection-1' });
+    }
   });
   it('admits text beyond the former UTF-8 ceiling through the schema and Session boundary', async () => {
     const input = observation({

@@ -2191,6 +2191,8 @@ function prepareConversationIngressObligationForDeletion(input: Readonly<{
   nonAdmission?: IngressNonAdmission;
   /** Connection/binding deletion terminalizes blocked custody; other owners retain it. */
   blockedBehavior?: 'retain' | 'settle';
+  /** This computer doesn't own the connection: an attempt left there may belong to a computer that is gone. */
+  attemptsElsewhere?: boolean;
 }>): ConversationIngressConnectionDeletionSettlement {
   if (!isJsonRecord(input.value)) return { kind: 'invalid' };
   const configured = SessionPullRequestConfiguredFixCustodySchema.safeParse(input.value.payload);
@@ -2215,8 +2217,8 @@ function prepareConversationIngressObligationForDeletion(input: Readonly<{
   if (obligation.value.payload.lifecycle.phase === 'terminal') {
     return { kind: 'terminal', connectionId, bindingId };
   }
-  if (obligation.value.payload.lifecycle.phase === 'blocked'
-    && input.blockedBehavior === 'settle') {
+  if ((obligation.value.payload.lifecycle.phase === 'blocked' && input.blockedBehavior === 'settle')
+    || (obligation.value.payload.lifecycle.phase === 'attempting' && input.attemptsElsewhere === true)) {
     return {
       kind: 'readyToSettle',
       connectionId,
@@ -2250,6 +2252,7 @@ export function prepareConversationIngressObligationForConnectionDeletion(input:
   revision: number;
   value: JsonValue;
   now: number;
+  attemptsElsewhere?: boolean;
 }>): ConversationIngressConnectionDeletionSettlement {
   return prepareConversationIngressObligationForDeletion({
     ...input,
@@ -2261,14 +2264,15 @@ export function prepareConversationIngressObligationForConnectionDeletion(input:
 /**
  * A finalizing binding has already revoked its authority. Work that has not
  * begun externally becomes the ordinary stale-authority terminal outcome;
- * an in-flight attempting custody remains with its incumbent recovery owner,
- * while blocked (no external effect in flight) custody is terminalized here.
+ * an attempt in flight on this computer remains with its recovery owner,
+ * while blocked custody and attempts of another computer end here.
  */
 export function prepareConversationIngressObligationForBindingDeletion(input: Readonly<{
   rowId: string;
   revision: number;
   value: JsonValue;
   now: number;
+  attemptsElsewhere?: boolean;
 }>): ConversationIngressBindingDeletionSettlement {
   return prepareConversationIngressObligationForDeletion({
     ...input,

@@ -385,6 +385,20 @@ describe('connection Create acknowledgement recovery', () => {
     expect([...collection.rows.values()].filter(row => row.value['record-kind'] === 'connection')).toHaveLength(1);
   });
 
+  it('refuses to reuse a connection that is still being removed', async () => {
+    const collection = createMutableConnectionStateCollection();
+    seedConnectionIdentityKey(collection);
+    const { context } = readyConnectionCreateContext({ stateCollection: collection });
+    const first = await createConversationConnectionForInvocation(connectionCreateInput, context);
+    if (first.kind !== 'created') throw new Error('Expected a connection.');
+    await deleteConversationConnectionForInvocation({ connectionId: first.connectionId, expectedRevision: 1 }, context);
+    const creates = collection.batch.mock.calls.length;
+    await expect(createConversationConnectionForInvocation(connectionCreateInput, context)).rejects.toMatchObject({
+      code: 'channels_connection_being_removed', retryable: true,
+    });
+    expect(collection.batch).toHaveBeenCalledTimes(creates);
+  });
+
   it('does not offer a safe retry when the canonical outcome cannot be read', async () => {
     const collection = createMutableConnectionStateCollection();
     seedConnectionIdentityKey(collection);

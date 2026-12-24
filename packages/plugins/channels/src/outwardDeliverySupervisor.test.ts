@@ -3644,13 +3644,6 @@ describe('Channels outward-delivery supervisor', () => {
     await deleteConversationBindingForInvocation({ bindingId: 'binding-healthy-500', expectedRevision: 1 }, context as never);
     query.mockClear();
     batch.mockClear();
-    const unplaced = backgroundContext({ state, deliveries, execute: vi.fn(), executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
-      executionRouting: { ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId: 'foreign-machine' } });
-    await finalizeConversationConnectionDeletesForInvocation(unplaced);
-    expect(state.rows.get('binding-healthy-500')?.deleted).not.toBe(true);
-    expect(batch).not.toHaveBeenCalled();
-
-    query.mockClear();
     await finalizeConversationConnectionDeletesForInvocation(context);
     // Candidate discovery is distinct from the finalizer's authorized relation
     // page and fresh exact rereads of the pending binding and its parent.
@@ -3667,122 +3660,79 @@ describe('Channels outward-delivery supervisor', () => {
     expect(batch).not.toHaveBeenCalled();
   });
 
-  it('skips unplaced finalizing connection deletes without per-connection state.get reads', async () => {
-    const state = new MemoryCollection();
+  it.each([
+    { scope: 'connection', computer: 'gone' }, { scope: 'connection', computer: 'this one' },
+    { scope: 'binding', computer: 'gone' }, { scope: 'binding', computer: 'this one' },
+  ] as const)('finishes a $scope deletion by itself when its computer is $computer', async ({ scope, computer }) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(100);
+    const state = new MemoryCollection({ enforceUniqueBatchRows: true });
     const deliveries = new MemoryCollection();
-    for (let index = 0; index < 3; index += 1) {
-      const connectionId = `connection-foreign-finalizing-${index}`;
-      await state.put({
-        ...connectionRow(),
-        id: connectionId,
-        'connection-id': connectionId,
-        'due-at': 1,
-        payload: {
-          ...(connectionRow().payload as Record<string, unknown>),
-          enabled: false,
-          deletionState: 'finalizingDelete',
-        },
-      }, { expectedRevision: 'absent' });
+    const reservation = await finalizingReservationRow();
+    const connectionId = scope === 'connection' ? FINALIZING_CONNECTION_ID : BINDING_DELETE_CONNECTION_ID;
+    const bindingId = scope === 'connection' ? FINALIZING_BINDING_ID : BINDING_DELETE_BINDING_ID;
+    if (scope === 'connection') {
+      await state.put({ id: 'connection-identity-key', 'record-kind': 'connection-identity-key', v: 1,
+        'created-at': 0, 'updated-at': 0,
+        payload: { connectionIdentityKey: FINALIZING_CONNECTION_IDENTITY_KEY } }, { expectedRevision: 'absent' });
+      await state.put(finalizingConnectionRow(), { expectedRevision: 'absent' });
+      await state.put(reservation, { expectedRevision: 'absent' });
+      await state.put(finalizingBindingRow(), { expectedRevision: 'absent' });
+    } else {
+      await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
+      await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
     }
-    const query = vi.spyOn(state, 'query');
-    const get = vi.spyOn(state, 'get');
-    const batch = vi.spyOn(state, 'batch');
-    const unplaced = backgroundContext({
-      state,
-      deliveries,
-      execute: vi.fn(),
-      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
-      executionRouting: {
-        ...getPluginMachineExecutionRouting(providerTransportOrigin),
-        pluginId: 'happier.channels',
-        machineId: 'foreign-machine',
-      },
-    });
-
-    await finalizeConversationConnectionDeletesForInvocation(unplaced);
-
-    const opened = (await Promise.all(query.mock.results.map(result => result.value))).flatMap(page => page.rows);
-    expect(opened).toHaveLength(3);
-    expect(get).toHaveBeenCalledTimes(0);
-    expect(batch).not.toHaveBeenCalled();
-  });
-
-  it('skips unplaced finalizing binding deletes without N sequential state.get reads across finalizing and non-finalizing connections', async () => {
-    const state = new MemoryCollection();
-    const deliveries = new MemoryCollection();
-    // 1) A finalizing connection (already read in Loop 1) with 3 finalizing bindings.
-    const finalizingConnId = 'connection-foreign-finalizing';
-    await state.put({
-      ...connectionRow(),
-      id: finalizingConnId,
-      'connection-id': finalizingConnId,
-      'due-at': 1,
-      payload: {
-        ...(connectionRow().payload as Record<string, unknown>),
-        enabled: false,
-        deletionState: 'finalizingDelete',
-      },
-    }, { expectedRevision: 'absent' });
-    for (let i = 0; i < 3; i += 1) {
-      const bindingId = `binding-foreign-finalizing-conn-${i}`;
-      await state.put({
-        ...finalizingBindingDeleteRow(),
-        id: bindingId,
-        'binding-id': bindingId,
-        'connection-id': finalizingConnId,
-        payload: {
-          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
-          connectionId: finalizingConnId,
-        },
-      }, { expectedRevision: 'absent' });
+    if (computer === 'gone') {
+      const ingress = bindingDeleteIngressObligationRow();
+      await state.put(scope === 'connection'
+        ? finalizingIngressObligationRow({ bindingId, ordinal: 1, phase: 'attempting' })
+        : { ...ingress, payload: { ...ingress.payload, lifecycle: { phase: 'attempting', attemptCount: 1, dueAt: 0 } } },
+      { expectedRevision: 'absent' });
     }
-    // 2) Two non-finalizing unplaced connections + one already-deleted connection with 4 finalizing bindings.
-    for (const connId of ['connection-foreign-active-a', 'connection-foreign-active-b']) {
-      await state.put({
-        ...connectionRow(),
-        id: connId,
-        'connection-id': connId,
-      }, { expectedRevision: 'absent' });
+    const generation = new AbortController();
+    const deliver = vi.fn();
+    const context = { ...backgroundContext({ state, deliveries, execute: vi.fn(),
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      ...(computer === 'this one' ? {} : { executionRouting: { ...getPluginMachineExecutionRouting(providerTransportOrigin),
+        pluginId: 'happier.channels', machineId: 'another-computer' } }) }), signal: generation.signal };
+    const store = createConversationOutwardDeliveryCollectionStore({ stateCollection: state as never,
+      deliveriesCollection: deliveries as never, signal: generation.signal, now: () => Date.now() });
+    const custodyIds: string[] = [];
+    for (const [index, custody] of [
+      undefined,
+      { state: 'attempting' as const, attemptCount: 1, attemptId: 'left-over', providerMessageIds: [] },
+      { state: 'outcomeUnknown' as const, attemptCount: 1, providerMessageIds: [] },
+      { state: 'partial' as const, attemptCount: 1, providerMessageIds: ['sent-part'], failedChunk: 1 },
+    ].entries()) {
+      const created = await store.ensure({
+        ...(scope === 'connection' ? finalizingOutwardObligation()
+          : bindingDeleteOutwardObligation(bindingId, 'channels:delivery:v1:left-over')),
+        source: { kind: 'sessionProjection', sessionId: 'session-1', semanticItemId: `left-over-${index}` },
+        deliveryKey: `channels:delivery:v1:left-over-${index}`,
+      });
+      if (created.kind !== 'created') throw new Error('Expected a delivery.');
+      custodyIds.push(created.record.custodyId);
+      if (custody === undefined) continue;
+      const held = await store.compareAndSwap({ custodyId: created.record.custodyId,
+        expectedRevision: created.record.revision, custody });
+      if (held.kind !== 'updated') throw new Error('Expected the delivery state.');
     }
-    const extraBindings = [
-      { id: 'binding-foreign-active-a-1', connId: 'connection-foreign-active-a' },
-      { id: 'binding-foreign-active-a-2', connId: 'connection-foreign-active-a' },
-      { id: 'binding-foreign-active-b-1', connId: 'connection-foreign-active-b' },
-      { id: 'binding-foreign-deleted-conn-1', connId: 'connection-already-deleted' },
-    ];
-    for (const b of extraBindings) {
-      await state.put({
-        ...finalizingBindingDeleteRow(),
-        id: b.id,
-        'binding-id': b.id,
-        'connection-id': b.connId,
-        payload: {
-          ...(finalizingBindingDeleteRow().payload as Record<string, unknown>),
-          connectionId: b.connId,
-        },
-      }, { expectedRevision: 'absent' });
-    }
-
-    const get = vi.spyOn(state, 'get');
-    const query = vi.spyOn(state, 'query');
-    const batch = vi.spyOn(state, 'batch');
-    const unplaced = backgroundContext({
-      state,
-      deliveries,
-      execute: vi.fn(),
-      executeAdmittedTargetedOperationWithExecutionOrigin: vi.fn(),
-      executionRouting: {
-        ...getPluginMachineExecutionRouting(providerTransportOrigin),
-        pluginId: 'happier.channels',
-        machineId: 'foreign-machine',
-      },
-    });
-
-    await finalizeConversationConnectionDeletesForInvocation(unplaced);
-
-    expect(query.mock.calls.map(([req]) => req?.index)).toContain(CHANNEL_STATE_INDEX_ID.byKind);
-    expect(get).toHaveBeenCalledTimes(0);
-    expect(batch).not.toHaveBeenCalled();
+    const supervisor = createConversationOutwardDeliverySupervisor({ runCycle: runConversationOutwardDeliveryCycle });
+    const running = supervisor.run(context);
+    try {
+      await vi.waitFor(() => {
+        expect(state.rows.get(bindingId)?.deleted).toBe(true);
+        if (scope === 'connection') {
+          expect(state.rows.get(connectionId)?.deleted).toBe(true);
+          expect(state.rows.get(reservation.id)?.deleted).toBe(true);
+        }
+      }, { interval: 0 });
+      if (scope === 'binding') expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
+      expect(custodyIds.map(id => (deliveries.rows.get(id)?.value.payload as { state?: unknown }).state))
+        .toEqual(['notSent', 'resolved', 'resolved', 'resolved']);
+      expect(custodyIds.every(id => deliveries.rows.get(id)?.value.attention === false)).toBe(true);
+      expect(deliver).not.toHaveBeenCalled();
+    } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
   it('continues selected deletion past a deleted page anchor and resumes a conflicted row on the next wake', async () => {
@@ -3797,14 +3747,13 @@ describe('Channels outward-delivery supervisor', () => {
 
     await finalizeConversationConnectionDeletesForInvocation(context);
     expect(bindingIds.filter(id => state.rows.get(id)?.deleted === true)).toHaveLength(bindingIds.length - 1);
-    expect(state.rows.get(bindingIds[0]!)?.deleted).not.toBe(true);
 
     await finalizeConversationConnectionDeletesForInvocation(context);
     expect(bindingIds.every(id => state.rows.get(id)?.deleted === true)).toBe(true);
     expect(state.rows.get(BINDING_DELETE_CONNECTION_ID)?.deleted).not.toBe(true);
   });
 
-  it('lets only the current placement finalize a binding when discovery sees the previous owner', async () => {
+  it('does not finalize a binding from an outdated read of its connection', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     const connection = bindingDeleteConnectionRow();
@@ -4219,14 +4168,6 @@ describe('Channels outward-delivery supervisor', () => {
     });
     const context = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin });
 
-    const foreignContext = backgroundContext({ state, deliveries, execute, executeAdmittedTargetedOperationWithExecutionOrigin,
-      executionRouting: { ...getPluginMachineExecutionRouting(providerTransportOrigin), pluginId: 'happier.channels', machineId: 'foreign-machine' } });
-    const beforeState = structuredClone([...state.rows]);
-    const beforeCustody = structuredClone([...deliveries.rows]);
-    await runConversationOutwardDeliveryCycle({ context: foreignContext, now: () => 10 });
-    expect([...state.rows]).toEqual(beforeState);
-    expect([...deliveries.rows]).toEqual(beforeCustody);
-
     await runConversationOutwardDeliveryCycle({ context, now: () => 10 });
     expect(deliveries.rows.get(custody.record.custodyId)?.value).toMatchObject({
       payload: { state: 'notSent', reason: 'connectionDeleted', providerMessageIds: [] },
@@ -4253,10 +4194,9 @@ describe('Channels outward-delivery supervisor', () => {
   });
 
   it.each([
-    { scope: 'connection', blocker: 'delivery', resume: 'live host' }, { scope: 'binding', blocker: 'delivery', resume: 'live host' },
-    { scope: 'connection', blocker: 'ingress', resume: 'live host' }, { scope: 'binding', blocker: 'ingress', resume: 'live host' },
-    { scope: 'connection', blocker: 'ingress', resume: 'next host start' }, { scope: 'binding', blocker: 'ingress', resume: 'next host start' },
-  ] as const)('finishes $scope deletion after $blocker custody settles on $resume without requiring another structural change', async ({ scope, blocker, resume }) => {
+    { scope: 'connection', resume: 'live host' }, { scope: 'binding', resume: 'live host' },
+    { scope: 'connection', resume: 'next host start' }, { scope: 'binding', resume: 'next host start' },
+  ] as const)('finishes $scope deletion after ingress custody settles on $resume without requiring another structural change', async ({ scope, resume }) => {
     vi.useFakeTimers();
     vi.setSystemTime(100);
     const state = new MemoryCollection({ enforceUniqueBatchRows: true });
@@ -4270,13 +4210,13 @@ describe('Channels outward-delivery supervisor', () => {
       await state.put(reservation, { expectedRevision: 'absent' });
       await state.put(finalizingBindingRow(), { expectedRevision: 'absent' });
       await state.put(finalizingIngressObligationRow({ bindingId: FINALIZING_BINDING_ID, ordinal: 1,
-        phase: blocker === 'ingress' ? 'attempting' : 'blocked' }),
+        phase: 'attempting' }),
         { expectedRevision: 'absent' });
     } else {
       await state.put(bindingDeleteConnectionRow(), { expectedRevision: 'absent' });
       await state.put(finalizingBindingDeleteRow(), { expectedRevision: 'absent' });
       const ingress = bindingDeleteIngressObligationRow();
-      await state.put(blocker === 'delivery' ? ingress : { ...ingress,
+      await state.put({ ...ingress,
         payload: { ...ingress.payload, lifecycle: { phase: 'attempting', attemptCount: 1, dueAt: 0 } },
       }, { expectedRevision: 'absent' });
     }
@@ -4293,10 +4233,8 @@ describe('Channels outward-delivery supervisor', () => {
       : bindingDeleteOutwardObligation(bindingId, 'channels:delivery:v1:binding-delete-continuation'));
     if (custody.kind !== 'created') throw new Error('Expected deletion custody.');
     const held = await store.compareAndSwap({ custodyId: custody.record.custodyId, expectedRevision: custody.record.revision,
-      custody: blocker === 'delivery'
-        ? { state: 'outcomeUnknown', attemptCount: 1, providerMessageIds: [] }
-        : { state: 'delivered', attemptCount: 1, providerMessageIds: ['settled-before-delete'] } });
-    if (held.kind !== 'updated') throw new Error('Expected unresolved delivery custody.');
+      custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['settled-before-delete'] } });
+    if (held.kind !== 'updated') throw new Error('Expected delivered custody.');
     const reads = vi.spyOn(state, 'query');
     let completedCycles = 0;
     const createSupervisor = () => createConversationOutwardDeliverySupervisor({ runCycle: async input => {
@@ -4307,7 +4245,8 @@ describe('Channels outward-delivery supervisor', () => {
     let supervisor = createSupervisor();
     let running = supervisor.run(context);
     try {
-      await vi.waitFor(() => expect(completedCycles).toBeGreaterThan(0), { interval: 0 });
+      // The first pass finds the blocker, the second re-reads it under observation.
+      await vi.waitFor(() => expect(completedCycles).toBeGreaterThan(1), { interval: 0 });
       await vi.advanceTimersByTimeAsync(0);
       expect(state.rows.get(bindingId)?.deleted).not.toBe(true);
       expect(state.rows.get(connectionId)?.deleted).not.toBe(true);
@@ -4324,18 +4263,13 @@ describe('Channels outward-delivery supervisor', () => {
         await supervisor.dispose();
       }
       const stoppedReads = reads.mock.calls.length;
-      if (blocker === 'delivery') {
-        await store.compareAndSwap({ custodyId: held.record.custodyId, expectedRevision: held.record.revision,
-          custody: { state: 'delivered', attemptCount: 1, providerMessageIds: ['settled-before-delete'] } });
-      } else {
-        const row = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
-        if (row === undefined || !isChannelStateJsonRecord(row.value.payload)) throw new Error('Expected in-flight ingress.');
-        const { 'due-at': _dueAt, ...withoutDueAt } = row.value;
-        await state.put({ ...withoutDueAt, terminal: true, attention: false,
-          payload: { ...row.value.payload, normalizedIngress: null,
-            lifecycle: { phase: 'terminal', attemptCount: 1, dueAt: null }, disposition: 'admitted' },
-        }, { expectedRevision: row.revision });
-      }
+      const row = [...state.rows.values()].find(row => row.value['record-kind'] === 'ingress-obligation');
+      if (row === undefined || !isChannelStateJsonRecord(row.value.payload)) throw new Error('Expected in-flight ingress.');
+      const { 'due-at': _dueAt, ...withoutDueAt } = row.value;
+      await state.put({ ...withoutDueAt, terminal: true, attention: false,
+        payload: { ...row.value.payload, normalizedIngress: null,
+          lifecycle: { phase: 'terminal', attemptCount: 1, dueAt: null }, disposition: 'admitted' },
+      }, { expectedRevision: row.revision });
       if (resume === 'next host start') {
         // No observer survives the old host. Startup must discover the retained
         // finalizing rows even when the blocker settled while it was stopped.
@@ -4369,7 +4303,7 @@ describe('Channels outward-delivery supervisor', () => {
     } finally { generation.abort(); await running; await supervisor.dispose(); vi.useRealTimers(); }
   });
 
-  it('retains finalizing state when custody may already have caused a provider effect', async () => {
+  it('never sends again for a deleted connection whose last attempt may have reached the provider', async () => {
     const state = new MemoryCollection();
     const deliveries = new MemoryCollection();
     const reservation = await finalizingReservationRow();

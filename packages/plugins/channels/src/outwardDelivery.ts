@@ -1745,6 +1745,8 @@ export function createConversationOutwardDeliveryCollectionScanner(
 
 export type ConversationOutwardDeliveryConnectionDeletionSettlement =
   | Readonly<{ kind: 'settled' }>
+  /** Every row was written; a fresh pass re-reads them before state cleanup. */
+  | Readonly<{ kind: 'updated' }>
   | Readonly<{ kind: 'pending' }>
   | Readonly<{ kind: 'blocked'; reason: 'externalEffectMayExist' | 'invalidRow' }>;
 
@@ -1874,27 +1876,28 @@ async function settleConversationOutwardDeliveriesForDeletion(input: Readonly<{
     cursor = page.nextCursor;
   } while (cursor !== undefined);
 
-  // A separate wake re-reads all custody after the CASes before state cleanup.
-  return { kind: 'pending' };
+  return { kind: 'updated' };
 }
 
 /**
- * Settles only the retained custody states which cannot have caused an
- * external effect during connection deletion. Terminal evidence remains under
- * the existing custody retention owner rather than being rewritten blindly.
+ * Settles the retained custody of a deleted connection. Terminal evidence
+ * remains under the existing custody retention owner rather than being
+ * rewritten blindly; only an attempt that may run on this computer blocks.
  */
 export async function settleConversationOutwardDeliveriesForConnectionDeletion(input: Readonly<{
   stateCollection: ChannelStateCollection;
   deliveriesCollection: ChannelDeliveriesCollection;
   connectionId: string;
   connectionRevision: number;
+  /** This computer doesn't own the connection, so none of its attempts runs here. */
+  attemptsElsewhere?: boolean;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryConnectionDeletionSettlement> {
   return await settleConversationOutwardDeliveriesForDeletion({
     ...input,
     settle: (custody) => {
-      const settled = settleConversationDeliveryForConnectionDeletion({ custody });
+      const settled = settleConversationDeliveryForConnectionDeletion({ custody, attemptsElsewhere: input.attemptsElsewhere });
       return settled.kind === 'notDeletable'
         ? { kind: 'blocked', reason: settled.reason }
         : settled.kind === 'retained' && settled.custody === custody
@@ -1905,9 +1908,9 @@ export async function settleConversationOutwardDeliveriesForConnectionDeletion(i
 }
 
 /**
- * A binding delete leaves its terminal delivery evidence intact. Only ready
- * and retry-due custody is suppressed; attempting, partial, and unknown
- * effects keep the retained binding visible for the canonical recovery path.
+ * A binding delete leaves its terminal delivery evidence intact. Ready and
+ * retry-due custody is suppressed; an attempt that may run on this computer
+ * keeps the retained binding until its recovery path settles it.
  */
 export async function settleConversationOutwardDeliveriesForBindingDeletion(input: Readonly<{
   stateCollection: ChannelStateCollection;
@@ -1915,13 +1918,14 @@ export async function settleConversationOutwardDeliveriesForBindingDeletion(inpu
   connectionId: string;
   bindingId: string;
   connectionRevision: number;
+  attemptsElsewhere?: boolean;
   signal: AbortSignal;
   now: () => number;
 }>): Promise<ConversationOutwardDeliveryBindingDeletionSettlement> {
   return await settleConversationOutwardDeliveriesForDeletion({
     ...input,
     settle: (custody) => {
-      const settled = settleConversationDeliveryForBindingDeletion({ custody });
+      const settled = settleConversationDeliveryForBindingDeletion({ custody, attemptsElsewhere: input.attemptsElsewhere });
       return settled.kind === 'notDeletable'
         ? { kind: 'blocked', reason: settled.reason }
         : settled.kind === 'retained' && settled.custody === custody

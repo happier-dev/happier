@@ -425,8 +425,8 @@ describe('Conversation Automation result delivery admission', () => {
       connectionRevision: connection.revision,
       signal,
       now: () => 1_700_000_000_000,
-    })).resolves.toEqual({ kind: 'pending' });
-    // A separate wake re-reads all custody after the CASes before cleanup.
+    })).resolves.toEqual({ kind: 'updated' });
+    // A separate pass re-reads all custody after the CASes before cleanup.
     await expect(settleConversationOutwardDeliveriesForConnectionDeletion({
       stateCollection: state as never,
       deliveriesCollection: deliveries as never,

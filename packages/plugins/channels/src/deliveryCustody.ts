@@ -331,11 +331,14 @@ export function isConversationDeliveryContentFree(custody: ConversationDeliveryC
 
 /**
  * Deletion settles proven no-effect work and retains finished effect evidence.
- * Finished starts lose only their uncompleted reply-binding intent; ambiguous
- * effects remain with recovery. Replaying the finalizer preserves custody.
+ * Finished starts lose only their uncompleted reply-binding intent. Nobody can
+ * review an ambiguous effect once its connection is gone, so it closes as
+ * discarded. Only an attempt that may still run on this computer holds the
+ * deletion; with `attemptsElsewhere` its computer may be gone, so it closes too.
  */
 export function settleConversationDeliveryForConnectionDeletion(input: Readonly<{
   custody: ConversationDeliveryCustody;
+  attemptsElsewhere?: boolean;
 }>): ConnectionDeletionResult {
   if (input.custody.state === 'connectionDeleted'
     || (input.custody.state === 'notSent' && input.custody.reason === 'connectionDeleted')) {
@@ -350,7 +353,7 @@ export function settleConversationDeliveryForConnectionDeletion(input: Readonly<
     && input.custody.state !== 'notDelivered'
     && input.custody.state !== 'suppressed'
     && input.custody.state !== 'notSent') {
-    return { kind: 'notDeletable', reason: 'externalEffectMayExist' };
+    return closeAmbiguousConversationDeliveryForDeletion(input);
   }
   return {
     kind: 'connectionDeleted',
@@ -370,13 +373,30 @@ function retainConversationDeliveryForRouteDeletion(custody: ConversationDeliver
     ? { ...custody, threadBindingPending: false } : custody };
 }
 
+function closeAmbiguousConversationDeliveryForDeletion(input: Readonly<{
+  custody: ConversationDeliveryCustody;
+  attemptsElsewhere?: boolean;
+}>): Readonly<{ kind: 'retained'; custody: ConversationDeliveryCustody }>
+  | Readonly<{ kind: 'notDeletable'; reason: 'externalEffectMayExist' }> {
+  const { attemptId: _attemptId, ...custody } = input.custody;
+  const resolved = resolveConversationDeliveryCustody({
+    custody: custody.state === 'attempting' && input.attemptsElsewhere === true
+      ? { ...custody, state: 'outcomeUnknown' } : custody,
+    resolution: 'discarded',
+  });
+  return resolved.kind === 'resolved'
+    ? { kind: 'retained', custody: resolved.custody }
+    : { kind: 'notDeletable', reason: 'externalEffectMayExist' };
+}
+
 /**
  * A binding delete removes only future route authority. It suppresses custody
  * proven not to have reached a provider and otherwise retains existing
- * terminal evidence; ambiguous provider effects remain with recovery.
+ * terminal evidence; ambiguous effects close as they do for a connection.
  */
 export function settleConversationDeliveryForBindingDeletion(input: Readonly<{
   custody: ConversationDeliveryCustody;
+  attemptsElsewhere?: boolean;
 }>): BindingDeletionResult {
   if (input.custody.state === 'ready' || input.custody.state === 'retryDue') {
     return {
@@ -399,7 +419,7 @@ export function settleConversationDeliveryForBindingDeletion(input: Readonly<{
     || input.custody.state === 'resolved') {
     return retainConversationDeliveryForRouteDeletion(input.custody);
   }
-  return { kind: 'notDeletable', reason: 'externalEffectMayExist' };
+  return closeAmbiguousConversationDeliveryForDeletion(input);
 }
 
 export function resolveConversationDeliveryCustody(input: Readonly<{

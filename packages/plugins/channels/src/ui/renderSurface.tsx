@@ -13148,7 +13148,7 @@ function ProviderSetupPicker(props: Readonly<{
   targetPluginId: string;
   resource: ResourcePresentation;
   onRefresh: () => void;
-  onConnectionCreated: (connectionId: string) => void;
+  onConnectionCreated: (connectionId: string, outcome: 'created' | 'rejoined') => void;
   /** Providers that already have a connection: "Connect an app" offers them once, as another connection. */
   connectedProviderPluginIds?: ReadonlySet<string>;
   /** The Connect sheet's app step, opened by the Connections header "+" or "Add…". */
@@ -13646,7 +13646,7 @@ function ProviderSetupPicker(props: Readonly<{
       setPreparedConnection(undefined);
       setProviderSetupDraft(undefined);
       setFeedback(undefined);
-      props.onConnectionCreated(outcome.connectionId);
+      props.onConnectionCreated(outcome.connectionId, outcome.kind);
     };
 
     // A newly ensured endpoint is not necessarily provider-ready yet. Keep
@@ -14298,7 +14298,18 @@ function ProviderSetupPicker(props: Readonly<{
           )}
         />
       ) : null}
-      {feedback === 'creationFailed' && createAction.execution.status === 'error' ? (
+      {feedback === 'creationFailed' && createAction.execution.status === 'error'
+        && createAction.execution.code === 'channels_connection_being_removed' ? (
+        <Banner
+          testID="channels-provider-setup-being-removed"
+          tone="warning"
+          title={props.t('plugins.channels.surface.connectionBeingRemovedTitle', 'The previous connection is still being removed')}
+          description={props.t(
+            'plugins.channels.surface.connectionBeingRemovedDescription',
+            'Try again in a moment. Nothing was created.',
+          )}
+        />
+      ) : feedback === 'creationFailed' && createAction.execution.status === 'error' ? (
         <Stack testID="channels-provider-setup-creation-failed">
           <Action.Failure execution={createAction.execution} />
         </Stack>
@@ -14516,9 +14527,10 @@ function ConnectionsContent(props: Readonly<{
   }>;
   expandedConnectionId: string | undefined;
   onExpand: (connectionId: string) => void;
-  onConnectionCreated: (connectionId: string) => void;
-  /** The connection this surface just created, while its direct next step is pending. */
+  onConnectionCreated: (connectionId: string, outcome: 'created' | 'rejoined') => void;
+  /** The connection this surface just created or found already there, while its direct next step is pending. */
   createdConnectionId?: string;
+  createdConnectionRejoined?: boolean;
   onContinueCreatedConnection?: (connectionId: string) => void;
   /** The page's sections between the connections and "Connect an app", which stays at the page's foot (lab r4). */
   beforeConnectApp?: React.ReactNode;
@@ -14723,10 +14735,15 @@ function ConnectionsContent(props: Readonly<{
           <Status
             testID="channels-connection-created-continue-status"
             tone="secondary"
-            label={props.t(
-              'plugins.channels.surface.connectionCreatedAwaitingBinding',
-              'Connection created. Add the conversation it should deliver to.',
-            )}
+            label={props.createdConnectionRejoined === true
+              ? props.t(
+                'plugins.channels.surface.connectionAlreadyConnected',
+                'This app is already connected. Add the conversation it should deliver to.',
+              )
+              : props.t(
+                'plugins.channels.surface.connectionCreatedAwaitingBinding',
+                'Connection created. Add the conversation it should deliver to.',
+              )}
           />
           <Button
             testID="channels-connection-created-continue-open"
@@ -14892,13 +14909,15 @@ function DaemonChannelsSurface(props: Readonly<{
   const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
   const refresh = channels.refreshConnections;
   const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
-  const [pendingBindingConnectionId, setPendingBindingConnectionId] = React.useState<string | undefined>();
+  const [pendingBindingConnection, setPendingBindingConnection] = React.useState<
+    Readonly<{ connectionId: string; rejoined: boolean }> | undefined
+  >();
   const [bindingCreateRequest, setBindingCreateRequest] = React.useState<
     Readonly<{ connectionId: string; requestId: number }> | undefined
   >();
-  const onConnectionCreated = React.useCallback((connectionId: string) => {
+  const onConnectionCreated = React.useCallback((connectionId: string, outcome: 'created' | 'rejoined') => {
     setExpandedConnectionId(connectionId);
-    setPendingBindingConnectionId(connectionId);
+    setPendingBindingConnection({ connectionId, rejoined: outcome === 'rejoined' });
     refresh();
   }, [refresh]);
   // The connection and binding Actions stay separate domain mutations; this
@@ -14912,7 +14931,7 @@ function DaemonChannelsSurface(props: Readonly<{
   }, []);
   const onBindingCreateOpened = React.useCallback(() => {
     setBindingCreateRequest(undefined);
-    setPendingBindingConnectionId(undefined);
+    setPendingBindingConnection(undefined);
   }, []);
   const openConversation = React.useCallback((subPath: string) => {
     void hostApi.openSurface(CHANNELS_PAGE_VIEW_ID, undefined, { subPath }).catch(() => undefined);
@@ -14957,7 +14976,8 @@ function DaemonChannelsSurface(props: Readonly<{
               setExpandedConnectionId((current) => current === connectionId ? undefined : connectionId);
             }}
             onConnectionCreated={onConnectionCreated}
-            createdConnectionId={pendingBindingConnectionId}
+            createdConnectionId={pendingBindingConnection?.connectionId}
+            createdConnectionRejoined={pendingBindingConnection?.rejoined}
             onContinueCreatedConnection={onContinueCreatedConnection}
             beforeConnectApp={(
               <SettingsConversationsSection

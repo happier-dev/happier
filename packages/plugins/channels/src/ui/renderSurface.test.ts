@@ -2234,6 +2234,40 @@ describe('Channels mounted provider setup recovery', () => {
     }
   });
 
+  it.each([
+    { name: 'the place is still being removed', shown: 'channels-provider-setup-being-removed', text: 'is still being removed' },
+    { name: 'the place was already connected', shown: 'channels-connection-created-continue-status', text: 'already connected' },
+  ])('never says a connection was created when $name', async ({ shown, text }) => {
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (request.action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
+        return { kind: 'ready', supportedTransports: ['checkpointedPull'], recommendedTransport: 'checkpointedPull',
+          overlapSafety: 'safe', replayContinuity: 'none', outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' } };
+      }
+      if (text === 'already connected') return { kind: 'rejoined', connectionId: 'connection-1' };
+      throw new PluginError({ code: 'channels_connection_being_removed', message: 'Still being removed.', retryable: true });
+    });
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'fixture-not-created', mountNonce: 'fixture-not-created' },
+      authorPlugin: { id: 'happier.channels', version: '0.0.0' }, surface: renderSurface,
+      surfaceContext: createChannelsSurfaceContext(undefined, false, true), adapter: createChannelsSemanticAdapter(),
+      handlers: { executeAction, readResource: bindingResourceReader(), selectActionInput: async () => ({
+        kind: 'submitted' as const, action: providerSetupOperation.action, input: {},
+        selection: { target: { pluginId: 'happier.channels', sourceCustody: { kind: 'development' as const, registeredRootId: 'channels-target-root-a' } },
+          point: providerSetupOperation.point, contributor: providerPortableContributor() },
+        connectedAccount: { kind: 'none' as const },
+        presentation: { connectedAccountLabel: null, machineDisplayName: null },
+      }) },
+    });
+    try {
+      await startProviderSetup(fixture);
+      await fixture.press(await fixture.getByRole('button', { name: 'Create connection' }));
+      await vi.waitFor(() => expect(document.querySelector(`[data-testid="${shown}"]`)?.textContent).toContain(text));
+      expect(document.body.textContent).not.toContain('Connection created');
+    } finally {
+      await fixture.dispose();
+    }
+  });
+
   it('shows the endpoint owner\'s typed refusal through the host failure presenter', async () => {
     const submittedProviderSetup = {
       kind: 'submitted' as const,
