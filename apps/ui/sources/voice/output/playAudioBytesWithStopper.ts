@@ -54,6 +54,11 @@ export async function playAudioBytesWithStopper(opts: {
   format: 'mp3' | 'wav';
   registerPlaybackStopper: VoicePlaybackStopperRegistrar;
   onPlaybackStarted?: () => void;
+  /**
+   * The sound belongs to the conversation that holds the phone's audio: it plays
+   * inside that session, which stays as it is, or not at all.
+   */
+  insideConversationAudio?: boolean;
 }): Promise<void> {
   const mimeType = opts.format === 'wav' ? 'audio/wav' : 'audio/mpeg';
   const nativeStatusShowsPlaybackStarted = (status: any) =>
@@ -367,13 +372,15 @@ export async function playAudioBytesWithStopper(opts: {
     });
   }
 
-  const playbackLease = await acquireVoicePlaybackAudioMode('audio-bytes');
+  const playbackLease = opts.insideConversationAudio ? null : await acquireVoicePlaybackAudioMode('audio-bytes');
   try {
     const ext = opts.format === 'wav' ? '.wav' : '.mp3';
     const { File, Paths } = await import('expo-file-system');
     const file = new File(Paths.cache, `happier-voice-${Date.now()}${ext}`);
-    if (Platform.OS === 'ios') {
+    if (Platform.OS === 'ios' || opts.insideConversationAudio) {
       const playback = createOptionalVoiceEncodedAudioPlayback();
+      // Expo's player would take the audio focus away from the conversation.
+      if (!playback && opts.insideConversationAudio) return;
       if (!playback) throw new Error('voice_native_encoded_playback_unavailable');
       let cleanupPromise: Promise<void> | null = null;
       let unsubscribe = () => {};
@@ -585,6 +592,6 @@ export async function playAudioBytesWithStopper(opts: {
       throw error;
     }
   } finally {
-    await playbackLease.release();
+    await playbackLease?.release();
   }
 }

@@ -1,4 +1,5 @@
 import { playAudioBytesWithStopper } from './playAudioBytesWithStopper';
+import { isNativeConversationAudioHeld } from '@/voice/runtime/voiceAudioMode';
 import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
 
 /** A quiet finite earcon. These values shape the sound, not an operation deadline. */
@@ -21,5 +22,8 @@ export async function playWaitingCue(registerPlaybackStopper: VoicePlaybackStopp
         const tone = Math.sin(2 * Math.PI * 440 * i / sampleRate);
         wav.setInt16(44 + i * 2, Math.round(0.08 * envelope * tone * 32767), true);
     }
-    await playAudioBytesWithStopper({ bytes, format: 'wav', registerPlaybackStopper });
+    await playAudioBytesWithStopper({
+        bytes, format: 'wav', registerPlaybackStopper,
+        insideConversationAudio: isNativeConversationAudioHeld(),
+    });
 }

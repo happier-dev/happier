@@ -1,7 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createNativeVoicePcmCaptureHarness } from '@/dev/testkit/harness/nativeVoicePcmCapture';
 import { createVoiceEncodedAudioNativeBoundary } from '@/dev/testkit/harness/voiceEncodedAudioNativeBoundary';
-import { getSharedVoiceAudioSessionCoordinator } from '@happier-dev/audio-stream-native';
+import { getSharedVoiceAudioSessionCoordinator, getSharedVoicePcmCapture } from '@happier-dev/audio-stream-native';
 import { createDeferred, type Deferred } from '@/dev/testkit';
 
 const fileDelete = vi.fn<() => Promise<void>>(async () => {});
@@ -14,9 +14,10 @@ vi.mock('expo-modules-core', async (importOriginal) => {
   return { ...actual, requireOptionalNativeModule: (name: string) =>
     name === 'HappierAudioStreamNative' ? nativeSdk : actual.requireOptionalNativeModule(name) };
 });
+const reactNative = vi.hoisted(() => ({ platform: 'ios' }));
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
-  return createReactNativeWebMock({ Platform: { OS: 'ios' } });
+  return createReactNativeWebMock({ Platform: { get OS() { return reactNative.platform; } } });
 });
 vi.mock('expo-file-system', () => ({
   Paths: { cache: 'file:///tmp/' },
@@ -28,10 +29,13 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 vi.mock('expo-audio', () => ({
-  createAudioPlayer: () => { throw new Error('expo_audio_must_not_run_on_ios'); },
+  createAudioPlayer: () => { throw new Error('expo_audio_must_not_run'); },
 }));
 
 import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
+import { playWaitingCue } from '@/voice/output/playWaitingCue';
+import { VOICE_PCM_CONVERSATION_AUDIO_SESSION } from '@/voice/runtime/nativePcmAudioSession';
+import { acquireVoiceBackgroundCallAudioMode } from '@/voice/runtime/voiceAudioMode';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
 
 describe('playAudioBytesWithStopper (native iOS)', () => {
@@ -78,6 +82,46 @@ describe('playAudioBytesWithStopper (native iOS)', () => {
 
     expect(getSharedVoiceAudioSessionCoordinator()!.getSnapshot().leaseCount).toBe(0);
     expect(fileDelete).toHaveBeenCalledOnce();
+  });
+
+  describe.each([
+    ['the provider or WebRTC holds the audio', () => acquireVoiceBackgroundCallAudioMode('openai')],
+    ['our own player holds the audio', () => getSharedVoicePcmCapture()!.acquire({
+      ownerId: 'call', format: { sampleRate: 24_000, channels: 1, frameMs: 20 },
+      audioSession: VOICE_PCM_CONVERSATION_AUDIO_SESSION, onFrame: () => {},
+    })],
+  ])('the waiting sound in a call where %s', (_name, startCall) => {
+    it('plays inside the audio session of the call and ends when Voice speaks', async () => {
+      const call = await startCall();
+      try {
+        const session = getSharedVoiceAudioSessionCoordinator()!.getSnapshot();
+        const controller = createVoicePlaybackController();
+        const cue = controller.setWaitingCue('work', playWaitingCue);
+        await Promise.race([nativeStarting.promise, cue]);
+        expect(native.start).toHaveBeenCalledOnce();
+        await controller.setWaitingCue(null, playWaitingCue);
+        await cue;
+        expect(native.stop).toHaveBeenCalledOnce();
+        expect(getSharedVoiceAudioSessionCoordinator()!.getSnapshot()).toEqual(session);
+        expect(audioSession.nativeModule.restoreAudioSession).not.toHaveBeenCalled();
+      } finally { await call.release(); }
+    });
+
+    it('stays silent, without a failure, on a phone whose app cannot play inside the call', async () => {
+      const call = await startCall();
+      const { startEncodedAudioPlayback } = nativeSdk;
+      delete nativeSdk.startEncodedAudioPlayback;
+      reactNative.platform = 'android';
+      try {
+        const session = getSharedVoiceAudioSessionCoordinator()!.getSnapshot();
+        await playWaitingCue(createVoicePlaybackController().registerStopper);
+        expect(getSharedVoiceAudioSessionCoordinator()!.getSnapshot()).toEqual(session);
+      } finally {
+        reactNative.platform = 'ios';
+        nativeSdk.startEncodedAudioPlayback = startEncodedAudioPlayback;
+        await call.release();
+      }
+    });
   });
 
   it('keeps native playback paused across an interruption candidate and resumes a false alarm', async () => {

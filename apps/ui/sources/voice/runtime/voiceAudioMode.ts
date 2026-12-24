@@ -31,6 +31,11 @@ export function hasActiveNativeVoiceAudioMode(): boolean {
   return (getOptionalSharedVoiceAudioSessionCoordinator()?.getSnapshot().leaseCount ?? 0) > 0;
 }
 
+/** A conversation holds the phone's microphone and speaker. Its own sounds play inside that session. */
+export function isNativeConversationAudioHeld(): boolean {
+  return getOptionalSharedVoiceAudioSessionCoordinator()?.getSnapshot().configuration?.mode === 'conversation';
+}
+
 const NOOP_AUDIO_MODE_LEASE: VoiceAudioModeLease = Object.freeze({ release: async () => {} });
 
 function audioSessionUnavailable(): Error {
