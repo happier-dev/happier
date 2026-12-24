@@ -911,7 +911,9 @@ separately reviewed ordered `setup.scripts` list; each entry has its exact `body
 and optional `affects` and `check`. Execution uses the existing platform shell
 under daemon-user admission. Recipes may instead declare a `script` step in
 `steps` or `removeSteps` with `shell: 'sh' | 'bash'`, exact `body`, optional
-`check: { body, unsatisfiedExitCodes }` and optional `affects`. These literal
+`check: { body, unsatisfiedExitCodes }` and optional `affects`. `affects.services`
+names services Happier already looks after, never an operating-system unit such as
+`tailscaled.service`; leave it out when the script only touches its own unit. These literal
 bodies and checks appear in the same Plan and digest and run through the existing
 administrator interpreter after ordinary approval. A successful check skips
 the body; a declared unsatisfied exit runs and verifies it. An unchecked body

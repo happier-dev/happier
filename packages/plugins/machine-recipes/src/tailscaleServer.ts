@@ -63,7 +63,7 @@ export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
     { id: 'tailscale-localapi-policy', kind: 'file', path: dropIn, owner: 'root', group: 'root', mode: 0o644,
       content: { kind: 'template', value: localApiPolicy, variables: { group: { kind: 'targetFact', fact: 'daemon.primaryGroup' } } }, requiredFacts },
     { id: 'tailscale-package', kind: 'package', manager: 'apt', packages: [{ name: 'tailscale' }], requiredFacts },
-    { id: 'tailscale-localapi-activate', kind: 'script', shell: 'sh', requiredFacts, affects: { services: [unit] },
+    { id: 'tailscale-localapi-activate', kind: 'script', shell: 'sh', requiredFacts,
       review: { title: { key: 'bundledPlugins.machineRecipes.text.restrictTailscaleLocalAdministration', fallback: 'Restrict Tailscale local administration' }, description: { key: 'bundledPlugins.machineRecipes.text.restartTailscaleWithItsLocalapiSocketReachable', fallback: 'Restart Tailscale with its LocalAPI socket reachable only by root and the daemon group.' } },
       check: { body: localApiIsPrivate, unsatisfiedExitCodes: [1, 2] },
       body: `set -eu

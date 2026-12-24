@@ -36,6 +36,24 @@ import { nativeTailscaledProfile } from '@/daemon/local/services/launch/installe
 afterEach(() => vi.restoreAllMocks());
 
 describe.runIf(process.platform === 'linux')('cold Tailscale setup credential bridge', () => {
+  it('reviews the bundled Tailscale recipe on a Machine that never had Tailscale', async () => {
+    const homeId = 'srv_home';
+    const fixture = await createNativeSoftwareInstallFixture({ scenario: 'apt', homeId, additionalPlugins: [{ files: {}, manifest: {
+      schemaVersion: 2, id: 'com.example.bundled-tailscale', version: '1.0.0', displayName: 'Tailscale server',
+      runtime: { apiVersion: 1 }, contributes: { machineRecipes: [{ id: 'tailscale-server', ...tailscaleServer }] },
+    } }] });
+    try {
+      const result = await fixture.machineSetupPlan({ input: { homeId, machineId: fixture.machine.id, mode: 'effects',
+        sources: [{ kind: 'direct', setup: { items: [{ kind: 'setupRecipe', selection: {
+          ref: { pluginId: 'com.example.bundled-tailscale', recipeId: 'tailscale-server', revision: tailscaleServer.revision },
+          inputs: { distribution: 'ubuntu-noble', joinCredential: {
+            ref: formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: 'tailscale-key' }), resourceRevision: 1 } },
+        } }] } }] }, context: fixture.context('machines.setup.plan') });
+      expect(result).toMatchObject({ recipePlans: [{ plan: { steps: expect.arrayContaining([
+        expect.objectContaining({ id: 'tailscale-localapi-activate' })]) } }] });
+    } finally { await fixture.client.shutdown(); }
+  });
+
   it.each([false, true])('publishes the Tailscale service row after reviewed first installation on the same daemon (later failure: %s)', async failLater => {
     const declaration = tailscaleServer.steps.find(step => step.kind === 'serviceUnit');
     if (!declaration) throw new Error('Expected the native Tailscale service declaration');
