@@ -44,6 +44,8 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     'atis-latch',
     // Native tool-name accounting carries no conversation content.
     'tools-used',
+    // Claude Code 2.1.353 names the account a conversation was opened with.
+    'session-owner',
     // Claude Code 2.1.353 marks when a tool call began running. The call itself is the
     // assistant's `tool_use` with the same id, which is already in the conversation.
     'call-started',
