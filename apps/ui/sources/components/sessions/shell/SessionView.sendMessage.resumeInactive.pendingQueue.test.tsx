@@ -268,7 +268,7 @@ let guestResumeHttp: Readonly<{ machine: ReturnType<typeof createPlainMachineRow
 let sessionOpenDisabled = false;
 let sessionOpenAskFirst = false;
 let resetStartAskFirst = false;
-let pendingProtocolVersion = 3;
+let pendingProtocolVersion = 5;
 let resetQuotaSnapshot: ProviderAccountUsageSnapshotV1 | null = null;
 let heldResetQuotaRead: Readonly<{ entered(): void; release: Promise<void> }> | null = null;
 let managedInspectAskFirst = false;
@@ -677,7 +677,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         sessionOpenDisabled = false;
         sessionOpenAskFirst = false;
         resetStartAskFirst = false;
-        pendingProtocolVersion = 3;
+        pendingProtocolVersion = 5;
         resetQuotaSnapshot = null;
         heldResetQuotaRead = null;
         managedInspectAskFirst = false;
@@ -717,7 +717,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         sessionOpenDisabled = false;
         sessionOpenAskFirst = false;
         resetStartAskFirst = false;
-        pendingProtocolVersion = 3;
+        pendingProtocolVersion = 5;
         for (const row of await loadPendingOutboxForSession('s1', scope())) await removePendingOutboxMessage('s1', row.localId, scope());
         clearSessionDraftValuesForSession(scope(), 's1', { reason: 'composerClear' });
         clearAgentInputLocalUiState(scope(), draftOwner);
@@ -1889,7 +1889,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(pendingWrites()).toHaveLength(1);
             expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
-            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(starts ? true : undefined);
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(starts);
             const localId = String(pendingWrites()[0]?.body.localId);
             await publishDurablePendingState(durablePendingRow(localId, 'enqueue'),
                 starts ? { requestId: localId, requestedAt: 300, status: 'waiting' } : null);
@@ -1928,7 +1928,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             await waitForSubmittedDraft(screen);
             expect(pendingWrites()).toHaveLength(1);
             expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
-            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(row.starts ? true : undefined);
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(row.starts ? true : row.policy === 'manual' ? false : undefined);
             expect(homeSends).toHaveLength(0);
             expect(resumeCalls()).toHaveLength(0);
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
@@ -2011,7 +2011,7 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(homeSends).toHaveLength(0);
             expect(pendingWrites()).toHaveLength(1);
             expect(pendingWrites()[0]?.body.requestedAction).toEqual({ v: 1, kind: 'enqueue' });
-            expect(pendingWrites()[0]?.body).not.toHaveProperty('resumeWhenAvailable');
+            expect(pendingWrites()[0]?.body.resumeWhenAvailable).toBe(false);
             expect(resumeCalls()).toHaveLength(0);
             expect(readComposerText(findAgentInput(screen))).toBe('');
             expect(modalMockState.current?.spies.alert).not.toHaveBeenCalled();
@@ -2045,10 +2045,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
     });
 
     it.each([
-        { session: 'running', starts: undefined },
-        { session: 'stopped', starts: true },
-    ] as const)('leaves a message waiting at the Home when the Home knows before the app that its Machine is away ($session)', async ({ session, starts }) => {
-        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: 'online_only' } });
+        { session: 'running', policy: 'online_only', starts: undefined },
+        { session: 'stopped', policy: 'online_only', starts: true },
+        // Its runner may already be gone, and this person starts Sessions themselves.
+        { session: 'running', policy: 'manual', starts: false },
+    ] as const)('leaves a message waiting at the Home when the Home knows before the app that its Machine is away ($session, $policy)', async ({ session, policy, starts }) => {
+        storage.setState({ settings: { ...storage.getState().settings, sessionInactiveResumePolicy: policy } });
         setMachineOnline(true);
         updateSession(session === 'running' ? { active: true, presence: 'online', agentStateVersion: 1 } : { active: false, presence: 0 });
         homeSendResult = () => offlineHomeSendRefusal;

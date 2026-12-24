@@ -852,7 +852,7 @@ type PendingMessageInput = {
 
     admissionMode?: PendingContinuationAdmissionMode;
     requestedAction: PendingRequestedActionV1;
-    resumeWhenAvailable?: true;
+    resumeWhenAvailable?: boolean;
     requestEqualityEvidenceV1?: SessionInputRequestEqualityEvidenceV1;
     diagnosticCorrelationId?: string;
     homeCloudAction?: Readonly<{ placement: HomeSessionRuntimePlacement; requestId: HomeCloudRequester['requestId'] }>;
@@ -2162,7 +2162,8 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                 ...(inputAdmissionReceipt.admittedTarget === undefined
                     || isDeepStrictEqual(inputAdmissionReceipt.admittedTarget, transactionAdmittedTarget)
                     ? { admittedInTransaction: { pending: created, session } } : {}),
-                ...(params.resumeWhenAvailable === true || recovery?.kind === 'resume' ? { resumeWhenAvailable: true as const } : {}),
+                ...(recovery?.kind === 'resume' ? { resumeWhenAvailable: true }
+                    : params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
             }) : undefined;
             const { pendingCount, pendingBlockedCount, pendingVersion, recipientCursors, badgeAttentionChanged, meaningfulActivityAt } = await applyPendingSessionStateChange({
                 tx,

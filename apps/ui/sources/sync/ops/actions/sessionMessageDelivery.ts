@@ -68,7 +68,7 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
 
 export async function deliverSessionMessageToAccountPending(
   args: Parameters<SessionMessageDelivery>[0],
-  resumeWhenAvailable?: true,
+  resumeWhenAvailable?: boolean,
 ) {
   const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
   const hostAdmissionOrigin = args.inputAdmission
@@ -214,7 +214,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
-            ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) }, resumeWhenAvailable));
+            ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) },
+          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined)));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }

@@ -600,6 +600,11 @@ async function enqueuePending(
         permissionOverride: opts.permissionOverride,
     }) : null;
 
+    // "Never automatically" also holds while the Session still looks running: its runner may already be gone.
+    const onlyQueues = !isExecutionRun && decision !== undefined && inactiveResumePolicy === null
+        && (requestedAction.kind === 'enqueue' && !isSessionRuntimeRunning(opts.session)
+            || opts.sessionInactiveResumePolicy === 'manual' && (requestedAction.kind === 'enqueue' || requestedAction.kind === 'steer_if_active'));
+
     let enqueueResult: PendingMessageSubmitResult;
     let handoffLocalId: string | undefined;
     let wakeFromUiForWhenAvailable: boolean | null = null;
@@ -623,11 +628,10 @@ async function enqueuePending(
                 ...(opts.allowedPermissionModes ? { allowedPermissionModes: opts.allowedPermissionModes } : {}),
                 ...(opts.inheritSessionExecutionOptions ? { inheritSessionExecutionOptions: true } : {}),
                 requestedAction,
-                ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true as const } : {}),
+                ...(wakeFromUiForWhenAvailable === false ? { resumeWhenAvailable: true } : onlyQueues ? { resumeWhenAvailable: false } : {}),
                 ...(inactiveResumePolicy ? { homeResume: inactiveResumePolicy === 'when_available' && !isSendCrossingStopHold(opts)
                     ? 'when_available' as const : 'while_reachable' as const }
-                    : !isExecutionRun && decision !== undefined && requestedAction.kind === 'enqueue' && !isSessionRuntimeRunning(opts.session)
-                        ? { homeResume: 'queue_only' as const } : {}),
+                    : onlyQueues ? { homeResume: 'queue_only' as const } : {}),
                 onLocalPendingProjectionCreated: opts.onOutboundHandoff
                     ? ({ localId }) => {
                         handoffLocalId = localId;

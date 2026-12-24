@@ -7332,7 +7332,7 @@ class Sync {
             targetMachineId?: string;
             signal?: AbortSignal;
             accountLifetime?: ServerAccountScopeLifetime;
-            resumeWhenAvailable?: true;
+            resumeWhenAvailable?: boolean;
             /** The models this sender may run; the message runs on the first allowed one when needed. */
             allowedModels?: readonly ProviderBoundModelRef[] | null;
             allowedPermissionModes?: readonly PermissionMode[] | null;
@@ -7380,7 +7380,7 @@ class Sync {
             isCurrent: options?.signal ? async () => !options.signal!.aborted && await isCurrent() : isCurrent,
             requestedAction: options?.requestedAction ?? { v: 1, kind: 'enqueue' },
             ...(options?.initialContent ? { initialContent: options.initialContent } : {}),
-            ...(options?.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+            ...(options?.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: options.resumeWhenAvailable } : {}),
             onLocalPendingProjectionCreated: options?.onLocalPendingProjectionCreated,
         });
         if (

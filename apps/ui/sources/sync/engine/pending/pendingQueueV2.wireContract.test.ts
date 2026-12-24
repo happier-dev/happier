@@ -71,6 +71,21 @@ describe('Pending queue server-wire serialization', () => {
         });
     });
 
+    it('tells only a Home that understands it that a message asks for no start', () => {
+        const row = {
+            localId: 'local-no-start',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hello' } } },
+            messageRole: 'user',
+            requestedAction: { v: 1, kind: 'enqueue' },
+        };
+        const body = JSON.stringify({ ...row, resumeWhenAvailable: false });
+        expect(serializePendingEnqueueBodyForServerWire(body, 'pending_input_v5')).toBe(body);
+        // Every earlier Home refuses the whole message for it.
+        for (const mode of ['pending_input_v1', 'pending_input_v3', 'pending_input_v4'] as const) {
+            expect(JSON.parse(serializePendingEnqueueBodyForServerWire(body, mode)!)).toEqual(row);
+        }
+    });
+
     it.each([
         [JSON.stringify({
             localId: 'local-1',

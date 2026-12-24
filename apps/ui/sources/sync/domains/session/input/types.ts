@@ -221,7 +221,8 @@ export interface SessionSubmitPort {
             hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
             onLocalPendingProjectionCreated?: (event: DirectMessageLocalPendingProjection) => void;
             requestedAction: PendingRequestedActionV1;
-            resumeWhenAvailable?: true;
+            /** `false`: the sender starts Sessions themselves, so Home asks for no start either. */
+            resumeWhenAvailable?: boolean;
             /** Activation intent for the Action transport if it holds input in Home, from the sender's own setting. */
             homeResume?: HomeResumeIntent;
             allowedModels?: readonly ProviderBoundModelRef[] | null;

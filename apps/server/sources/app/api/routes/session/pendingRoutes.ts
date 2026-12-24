@@ -646,7 +646,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             z.literal("queued_user_input_only"),
                         ])),
                         requestedAction: z.optional(PendingRequestedActionV1Schema),
-                        resumeWhenAvailable: z.optional(z.literal(true)),
+                        resumeWhenAvailable: z.optional(z.boolean()),
                         targetMachineId: z.optional(z.string().check(z.minLength(1))),
                     }),
                     z.strictObject({
@@ -664,7 +664,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             z.literal("queued_user_input_only"),
                         ])),
                         requestedAction: z.optional(PendingRequestedActionV1Schema),
-                        resumeWhenAvailable: z.optional(z.literal(true)),
+                        resumeWhenAvailable: z.optional(z.boolean()),
                         targetMachineId: z.optional(z.string().check(z.minLength(1))),
                     }),
                 ]),
@@ -729,7 +729,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ? DEFAULT_PENDING_REQUESTED_ACTION_V1
                 : getResolvedPendingRequestedActionSchema().parse(rawRequestedAction);
             const resumeWhenAvailable = body && typeof body === "object" && "resumeWhenAvailable" in body
-                ? (body as { resumeWhenAvailable?: true }).resumeWhenAvailable
+                ? (body as { resumeWhenAvailable?: boolean }).resumeWhenAvailable
                 : undefined;
             const targetMachineId = body && typeof body === 'object' && 'targetMachineId' in body
                 && typeof body.targetMachineId === 'string' ? body.targetMachineId : undefined;
@@ -760,7 +760,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                       ...(deliveryMode ? { deliveryMode } : {}),
                       ...(admissionMode ? { admissionMode } : {}),
                       requestedAction,
-                      ...(resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+                      ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}),
                       ...(typeof request.id === "string" ? { diagnosticCorrelationId: request.id } : {}),
                   })
                 : enqueuePendingMessage({
@@ -778,7 +778,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                       ...(deliveryMode ? { deliveryMode } : {}),
                       ...(admissionMode ? { admissionMode } : {}),
                       requestedAction,
-                      ...(resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+                      ...(resumeWhenAvailable !== undefined ? { resumeWhenAvailable } : {}),
                       ...(typeof request.id === "string" ? { diagnosticCorrelationId: request.id } : {}),
                   }));
 

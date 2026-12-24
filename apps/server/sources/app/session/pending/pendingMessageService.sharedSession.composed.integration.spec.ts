@@ -1403,6 +1403,9 @@ describe("pendingMessageService (shared sessions)", () => {
         await getOrCreateServerIdentityId();
         const owner = await createAccount("target-drain-owner");
         const session = await createSession(owner.id);
+        // The runner is alive and has reported what it does.
+        await db.session.update({ where: { id: session.id }, data: { runtimeActivityState: 'idle', runtimeActivityObservedAt: BigInt(Date.now()),
+            runtimeActivityRevision: BigInt(1) } });
         const publisherAuthority = await createCurrentPendingPublisher({ accountId: owner.id, sessionId: session.id });
         await db.machine.update({ where: { id: publisherAuthority.machineId }, data: {
             installationId: `install-${publisherAuthority.machineId}`,
@@ -9030,6 +9033,7 @@ describe("pendingMessageService (shared sessions)", () => {
         { runner: 'connected', armed: false },
         { runner: 'disconnected', armed: true },
         { runner: 'disconnected, message from a participant', armed: false },
+        { runner: 'disconnected, sender starts Sessions themselves', armed: false },
     ] as const)('asks for a start with a message while the Session still counts as running (runner $runner)', async ({ runner, armed }) => {
         const owner = await createAccount('dead-runner-owner');
         const session = await createSession(owner.id);
@@ -9045,9 +9049,12 @@ describe("pendingMessageService (shared sessions)", () => {
             // The sender sees a running Session, so it asks for no start.
             const result = await app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending`,
                 headers: { 'x-test-user-id': sender.id }, payload: { localId: 'after-the-crash', targetMachineId: machineId,
-                    messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input' } });
+                    messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ciphertext: 'original-input',
+                    ...(runner === 'disconnected, sender starts Sessions themselves' ? { resumeWhenAvailable: false } : {}) } });
             expect(result.statusCode, result.body).toBe(200);
         });
+        expect(await listPendingMessages({ actorUserId: owner.id, sessionId: session.id })).toMatchObject({ ok: true,
+            pending: [{ localId: 'after-the-crash', status: 'queued' }] });
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toMatchObject({ active: true,
             pendingActivationRequestId: armed ? 'after-the-crash' : null, pendingActivationStatus: armed ? 'waiting' : null });
     });

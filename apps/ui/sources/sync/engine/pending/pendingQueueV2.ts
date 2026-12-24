@@ -739,12 +739,14 @@ export function serializePendingEnqueueBodyForServerWire(
     if (isPlainObject(parsed.requestedAction) && parsed.requestedAction.kind === 'reset_start'
         && mode !== 'pending_input_v4' && mode !== 'pending_input_v5') throw createPendingServerUpgradeRequiredError();
     if (mode === 'indeterminate') return null;
-    if (mode === 'pending_input_v3' || mode === 'pending_input_v4' || mode === 'pending_input_v5') return canonicalBody;
-    if (mode === 'pending_input_v1') {
+    // Homes before V5 take only `true` here and would refuse the whole message for `false`.
+    if (mode === 'pending_input_v5'
+        || (mode === 'pending_input_v3' || mode === 'pending_input_v4') && parsed.resumeWhenAvailable !== false) return canonicalBody;
+    if (mode === 'pending_input_v1' || mode === 'pending_input_v3' || mode === 'pending_input_v4') {
         if (!('resumeWhenAvailable' in parsed)) return canonicalBody;
-        const v1Body = { ...parsed };
-        delete v1Body.resumeWhenAvailable;
-        return JSON.stringify(v1Body);
+        const earlierBody = { ...parsed };
+        delete earlierBody.resumeWhenAvailable;
+        return JSON.stringify(earlierBody);
     }
     const requestedActionResult = parsed.requestedAction === undefined
         ? { success: true as const, data: DEFAULT_PENDING_REQUESTED_ACTION_V1 }
@@ -1857,7 +1859,7 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
     targetMachineId?: string;
     deliveryMode?: 'external_handoff';
     requestedAction: PendingRequestedActionV1;
-    resumeWhenAvailable?: true;
+    resumeWhenAvailable?: boolean;
     nextTurnNote?: 'file_review_note.v1';
 }): Promise<Record<string, unknown>> {
     const body = await buildPendingUserMessageWriteBody(params);
@@ -1867,7 +1869,7 @@ async function buildPendingEnqueueWriteBody(params: Parameters<typeof buildPendi
         ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
         requestedAction: params.requestedAction,
         ...(params.nextTurnNote ? { nextTurnNote: params.nextTurnNote } : {}),
-        ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+        ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
     };
     return SessionExecutionRunPendingEnqueueRequestV1Schema.parse({
         v: 1,
@@ -2591,7 +2593,7 @@ async function enqueuePendingMessageV2Owned(params: {
     outboxScope: ServerAccountScope;
     serverWireMode: PendingInputServerWireMode;
     requestedAction?: PendingRequestedActionV1;
-    resumeWhenAvailable?: true;
+    resumeWhenAvailable?: boolean;
     accountLifetime?: ServerAccountScopeLifetime;
     signal?: AbortSignal;
     isCurrent?: () => boolean | Promise<boolean>;
@@ -2858,7 +2860,7 @@ async function enqueuePendingMessageV2Owned(params: {
                         deliveryMode: effectiveDeliveryMode,
                         requestedAction: effectiveRequestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
                         ...(params.hostAdmissionOrigin === 'file_review_note' ? { nextTurnNote: 'file_review_note.v1' as const } : {}),
-                        ...(params.resumeWhenAvailable === true ? { resumeWhenAvailable: true as const } : {}),
+                        ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}),
                     })),
                 },
             }, outboxScope));

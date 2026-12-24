@@ -279,7 +279,8 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     /** Access resolved for this mutation's credential in the same transaction. */
     currentAccess: Pick<EffectiveSessionAccess, 'accountId' | 'sessionId' | 'level'>;
     now?: Date;
-    resumeWhenAvailable?: true;
+    /** `false`: the sender starts Sessions themselves ("Never automatically"). */
+    resumeWhenAvailable?: boolean;
     /** This transaction wrote the row from its own target admission while holding the placement's controller locks. */
     admittedInTransaction?: Readonly<{
         pending: Prisma.SessionPendingMessageGetPayload<{ select: typeof ACTIVATION_ELIGIBILITY_SELECT }>;
@@ -365,7 +366,7 @@ export async function armPendingActivationAuthorizationInTx(params: Readonly<{
     // Home calls the activity unknown once the runner's connection ends. The daemon starts nothing
     // while that runner still lives, and the message clears this request when it is taken. A cloud
     // computer keeps its own wake rule.
-    const runnerGone = !resumeRequested && !managedTarget && admittedTarget !== undefined
+    const runnerGone = !resumeRequested && params.resumeWhenAvailable !== false && !managedTarget && admittedTarget !== undefined
         && session.runtimeActivityState === 'unknown' && params.currentAccess.level === 'owner'
         && await readManagedPendingActivationHoldReasonInTx(params.tx, { actorAccountId,
             machineId: admittedTarget.machineId, homeId: admittedTarget.homeId, resumeRequested: false }) === undefined;

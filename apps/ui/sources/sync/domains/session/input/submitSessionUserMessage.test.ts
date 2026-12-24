@@ -392,6 +392,22 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(harness.ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { policy: 'manual', action: undefined, asksForNoStart: true },
+        { policy: 'manual', action: 'steer_if_active', asksForNoStart: true },
+        // The person asks for delivery now, whatever the setting for ordinary messages says.
+        { policy: 'manual', action: 'send_now', asksForNoStart: false },
+        { policy: 'online_only', action: undefined, asksForNoStart: false },
+    ] as const)('says that a message into a running Session asks for no start only when its sender chose that ($policy, $action)', async ({ policy, action, asksForNoStart }) => {
+        const harness = createPort();
+        await submitSessionUserMessage(harness.port, {
+            ...submitOptions(createSession({ active: true })),
+            sessionInactiveResumePolicy: policy,
+            ...(action ? { requestedAction: { v: 1, kind: action } } : {}),
+        });
+        expect(harness.enqueuePendingMessage.mock.calls[0]?.[4]?.resumeWhenAvailable).toBe(asksForNoStart ? false : undefined);
+    });
+
     it('attempts one online-only UI resume only while the exact target machine is reachable', async () => {
         const session = createSession({ active: false, presence: 0 });
         const offlineHarness = createPort();
