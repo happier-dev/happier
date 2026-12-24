@@ -46,10 +46,11 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const { serverId } = account;
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    // A stored request can hold an Action that no longer exists.
-    const known = ActionIdSchema.safeParse(parsed?.request.actionId);
-    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request) || !known.success) return t('voiceSurface.approvalDetailsOnScreen');
+    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return t('voiceSurface.approvalDetailsOnScreen');
     const { request } = parsed;
+    // A stored request can hold an Action that no longer exists.
+    const known = ActionIdSchema.safeParse(request.actionId);
+    if (!known.success) return t('voiceSurface.approvalDetailsOnScreen');
     const actionId = known.data;
     const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;
     const ownWords = readOwnWords(input);
