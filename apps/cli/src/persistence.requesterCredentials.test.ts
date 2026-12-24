@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
@@ -9,6 +9,7 @@ import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCrypt
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { SessionRequesterBootstrapCredentialsV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ManagedWorkspaceRefV2WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { encodeBase64 } from '@/api/encryption';
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
 import { configuration } from '@/configuration';
@@ -16,7 +17,8 @@ import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeReq
   hasStoredSessionCredentialProvenance, isMachineCliSignIn, readStoredCredentials, readStoredCredentialsForServerId, sameSessionLaunchCredentials,
   sameStoredCredentials, type AccountEncryptionCredentials, type StoredCredentials } from '@/persistence';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
-import { createRequesterSessionCredentialCustody, retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { createRequesterSessionCredentialCustody, createWorkspaceSyncManagedTargetCredentialCustody, retireRequesterSessionCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { prepareManagedSessionProjectFilesSync } from '@/daemon/startup/prepareManagedSessionProjectFilesSync';
 import { resolveAbsentSessionControlEnvKeys, stripSessionControlEnvOverrides } from '@/session/runtime/control/sessionControlEnvironment';
 
 describe('requester Session private credential custody', () => {
@@ -118,18 +120,50 @@ describe('requester Session private credential custody', () => {
     for (const key of [secret, machineKey, contentRoot]) expect(carries(guest.contents, key)).toBe(false);
   });
 
-  it('refuses private requester custody from before ownership was recorded', async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'happier-requester-earlier-'));
+  it.each(signIns)('keeps Project files Sync keys only for the Machine\'s own person (%s)', async (_label, encryption) => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-requester-sync-keys-'));
     directories.push(directory);
-    const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine', installationId: 'installation' };
-    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'session', attribution,
-      machineAdmission: { custodianAccountId: 'owner', role: 'use' }, credentials: { token: 'guest-token', encryption: null } });
-    const { own: _currentMarker, ...oldRecord } = JSON.parse(await readFile(custody.path, 'utf8'));
-    await writeFile(custody.path, JSON.stringify(oldRecord));
-    vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', custody.path);
-    vi.stubEnv('HAPPIER_SESSION_REQUESTER_SESSION_ID', 'session');
-    expect(await readStoredCredentials()).toBeNull();
+    const store = async (accountId: string) => {
+      const custody = await createWorkspaceSyncManagedTargetCredentialCustody({ happyHomeDir: directory, relationshipId: `${accountId}-sync`,
+        attribution: { serverId: configuration.activeServerId, accountId, machineId: 'machine', installationId: 'installation' },
+        workspace: ManagedWorkspaceRefV2WriteSchema.parse({ v: 2, kind: 'managed', id: 'workspace', serverId: 'srv_home', managedId: 'managed',
+          rootPath: '/repo', controller: { machineId: 'machine', installationId: 'installation' }, createdAtMs: 1 }),
+        homeServerIdentityId: 'srv_home', machineAdmission: { custodianAccountId: 'owner' },
+        credentials: { token: `${accountId}-token`, encryption } });
+      return await readFile(custody.path, 'utf8');
+    };
+    expect(decodeStoredCredentials(JSON.parse(await store('owner')).credentials)?.encryption?.type)
+      .toBe(encryption.type === 'rotatedContent' ? 'rotatedContent' : 'dataKey');
+    const guest = await store('guest');
+    expect(decodeStoredCredentials(JSON.parse(guest).credentials)).toMatchObject({ token: 'guest-token', encryption: null });
+    for (const key of [secret, machineKey, contentRoot]) expect(carries(guest, key)).toBe(false);
   });
+
+  it.each([{ separationRequired: false, keeps: true }, { separationRequired: true, keeps: false }])(
+    'reads whose Project files Sync it is from the isolated identity (separate=$separationRequired)', async ({ separationRequired, keeps }) => {
+      const directory = await mkdtemp(join(tmpdir(), 'happier-requester-isolated-sync-'));
+      directories.push(directory);
+      const previousHome = configuration.happyHomeDir;
+      Object.assign(configuration, { happyHomeDir: directory });
+      try {
+        const attribution = { serverId: configuration.activeServerId, accountId: 'person', machineId: 'machine', installationId: 'installation' };
+        const workspace = ManagedWorkspaceRefV2WriteSchema.parse({ v: 2, kind: 'managed', id: 'workspace', serverId: 'srv_home', managedId: 'managed',
+          rootPath: '/repo', controller: { machineId: 'machine', installationId: 'installation' }, createdAtMs: 1 });
+        await prepareManagedSessionProjectFilesSync({ mode: 'keep_synced', requesterAccountId: 'person',
+          credentials: { token: 'person-token', encryption: { type: 'dataKey', publicKey, machineKey, contentRoot } },
+          targetManaged: { managedId: 'managed', controller: { machineId: 'machine', installationId: 'installation' } },
+          sourceRootPath: '/source', targetRootPath: '/repo', sourceHomeServerIdentityId: 'srv_home',
+          sourceExecutionIdentity: { kind: 'isolated', requester: attribution, separationRequired, homeServerIdentityId: 'srv_home' },
+          runtime: async request => {
+            await request.retainRelationship?.('isolated-sync', workspace);
+            return { relationshipId: 'isolated-sync' };
+          } } as Parameters<typeof prepareManagedSessionProjectFilesSync>[0]);
+        const files = (await readdir(directory, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile());
+        const stored = await Promise.all(files.map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')));
+        expect(stored.some(text => text.includes('person-token'))).toBe(true);
+        expect(stored.some(text => carries(text, machineKey))).toBe(keeps);
+      } finally { Object.assign(configuration, { happyHomeDir: previousHome }); }
+    });
 
   it('rejects caller credential-path overrides and clears inherited requester custody from ordinary children', () => {
     expect(stripSessionControlEnvOverrides({ HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE: '/forged',

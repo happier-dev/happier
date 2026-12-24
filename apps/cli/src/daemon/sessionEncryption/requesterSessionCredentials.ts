@@ -1722,6 +1722,7 @@ export type WorkspaceSyncManagedTargetCredentialBinding = WorkspaceSyncRelations
 /** Native receivers retain their real locator; only a real local SOURCE has a host identity. */
 export async function createWorkspaceSyncManagedTargetCredentialCustody(input: WorkspaceSyncManagedTargetCredentialBinding
   & Readonly<{ credentials: StoredCredentials; homeServerIdentityId?: string;
+    machineAdmission?: Readonly<{ custodianAccountId: string }>;
     sourceExecutionIdentity?: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> }>
 ): ReturnType<typeof createRequesterSessionCredentialCustody> {
   const binding: ManagedWorkspaceSyncCredentialCustodyBinding = { happyHomeDir: input.happyHomeDir,
@@ -1729,7 +1730,8 @@ export async function createWorkspaceSyncManagedTargetCredentialCustody(input: W
     scope: 'workspace_sync_relationship', endpointRole: 'managed_target' };
   const contents = JSON.stringify(WorkspaceSyncManagedTargetCustodySchema.parse({ v: 2,
     sessionId: binding.sessionId, attribution: binding.attribution, workspace: binding.workspace,
-    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCustodyCredentials(input.credentials, false),
+    scope: binding.scope, endpointRole: binding.endpointRole, credentials: await encodeRequesterCustodyCredentials(input.credentials,
+      input.machineAdmission?.custodianAccountId === input.attribution.accountId),
     ...(input.homeServerIdentityId ? { homeServerIdentityId: input.homeServerIdentityId } : {}),
     ...(input.sourceExecutionIdentity ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) }));
   return await writeRequesterCredentialCustody({ ...binding,

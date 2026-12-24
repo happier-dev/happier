@@ -921,7 +921,7 @@ export async function encodeRequesterCredentials(credentials: StoredCredentials)
   return { token: credentials.token, ...(accountXWingPublicKey ? { accountXWingPublicKey: encodeBase64(accountXWingPublicKey) } : {}) };
 }
 
-/** Local Session, Run and Sync files keep their previous formats. They are never used as request credentials. */
+/** Local Session, Run and Sync files. Keys are kept only for the Machine's own person; another person's file holds the sign-in. */
 export async function encodeRequesterCustodyCredentials(credentials: StoredCredentials, ownMachine: boolean): Promise<
   Awaited<ReturnType<typeof encodeRequesterCredentials>> & Readonly<{
     encryption?: Readonly<{ publicKey: string; machineKey: string; accountXWingPublicKey?: string }>;
@@ -929,11 +929,11 @@ export async function encodeRequesterCustodyCredentials(credentials: StoredCrede
   }>> {
   const { token, accountXWingPublicKey } = await encodeRequesterCredentials(credentials);
   const { encryption } = credentials;
-  if (!encryption || readAccountE2eeCustody(credentials) !== 'active') {
+  if (!ownMachine || !encryption || readAccountE2eeCustody(credentials) !== 'active') {
     return { token, ...(accountXWingPublicKey ? { accountXWingPublicKey } : {}) };
   }
   if (encryption.type === 'rotatedContent') {
-    return ownMachine ? { token, rotatedContent: encodeStoredCredentials(credentials).rotatedContent } : { token };
+    return { token, rotatedContent: encodeStoredCredentials(credentials).rotatedContent };
   }
   const machineKey = resolveAccountContentSecretKey(encryption);
   return { token, encryption: { machineKey: encodeBase64(machineKey),

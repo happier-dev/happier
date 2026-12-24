@@ -170,6 +170,21 @@ it('qualifies pool birth under its Account before any Session exists', async () 
     .rejects.toThrow('multi_provider_pool_launch_admission_unavailable');
 });
 
+it('starts pool work of this Machine\'s own person as their own work', async () => {
+  const home = 'srv_pool_own_person';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  const prepared = await h.daemon.multiProviderPoolLaunch.prepareRequester('requester');
+  if (!prepared) throw new Error('Missing pool launch requester');
+  try {
+    // The private Session file keeps the Account keys only for work with this admission.
+    expect(prepared.admitted.savedSecretOperationContext.machineAdmission)
+      .toMatchObject({ actorAccountId: 'requester', custodianAccountId: 'requester' });
+  } finally { await prepared.cleanupOnFailure(); }
+});
+
 it('cancels the pool-recovery internal Resume before spawning under the requester', async () => {
   const home = 'srv_requester_recovery_resume';
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {

@@ -59,7 +59,11 @@ async function withManagedProjectFilesCustody<T>(input: ManagedSessionProjectFil
     const custody = { happyHomeDir: configuration.happyHomeDir, relationshipId, attribution, credentials: input.credentials,
       ...(bootstrap?.homeServerIdentityId || input.sourceHomeServerIdentityId
         ? { homeServerIdentityId: bootstrap?.homeServerIdentityId ?? input.sourceHomeServerIdentityId } : {}) };
-    await createWorkspaceSyncManagedTargetCredentialCustody({ ...custody, workspace,
+    // Without a bootstrap this is an ordinary Session of the computer's own person, unless its isolated identity says otherwise.
+    const machineAdmission = bootstrap ? bootstrap.savedSecretOperationContext.machineAdmission
+      : input.sourceExecutionIdentity?.kind === 'isolated' && !input.sourceExecutionIdentity.separationRequired
+        ? { custodianAccountId: attribution.accountId } : undefined;
+    await createWorkspaceSyncManagedTargetCredentialCustody({ ...custody, workspace, ...(machineAdmission ? { machineAdmission } : {}),
       ...(input.sourceExecutionIdentity?.kind === 'isolated'
         && (!input.sourceWorkspace || input.sourceWorkspace.machineId === workspace.controller.machineId)
         ? { sourceExecutionIdentity: input.sourceExecutionIdentity } : {}) });

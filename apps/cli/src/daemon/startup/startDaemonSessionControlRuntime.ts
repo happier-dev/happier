@@ -13086,7 +13086,8 @@ export async function startDaemonSessionControlRuntime(
   };
   /** This computer's own signed-in Account, as the requester of work it starts itself. */
   const prepareInstalledRequester = async (accountId: string, signal?: AbortSignal,
-    machineAdmission?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1['machineAdmission']) => {
+    machineAdmission: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1['machineAdmission'] =
+      { actorAccountId: accountId, custodianAccountId: accountId }) => {
     if (accountId !== externalActionAccountId || isRuntimePublicationQuiescing()) return null;
     const readSignal = signal ?? shutdownCancellationDomains.daemonWorkSignal;
     const source = await captureFreshAgentIsolationAccountSource(readSignal);
@@ -13106,7 +13107,7 @@ export async function startDaemonSessionControlRuntime(
       verifyMachineAdmissionCurrent: async currentSignal => !currentSignal?.aborted
         && !isRuntimePublicationQuiescing() && params.getApiMachineForSessions() === machine
         && Boolean(await runtime.isCurrent?.()),
-      ...(machineAdmission ? { machineAdmission } : {}),
+      machineAdmission,
       ...(signal ? { signal } : {}),
     });
   };

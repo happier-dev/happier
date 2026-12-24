@@ -22,7 +22,8 @@ export const REQUESTER_SESSION_CREDENTIAL_FILE_ENV = 'HAPPIER_SESSION_REQUESTER_
 
 export const REQUESTER_SESSION_ID_ENV = 'HAPPIER_SESSION_REQUESTER_SESSION_ID';
 
-const IsolatedExecutionIdentitySchema = z.strictObject({
+/** Launch also names the Home in its identity; this file already holds that in `homeServerIdentityId`. */
+const IsolatedExecutionIdentitySchema = z.object({
   kind: z.literal('isolated'),
   requester: RequesterWorkAttributionV1Schema,
   separationRequired: z.boolean(),
@@ -101,7 +102,6 @@ export const WorkspaceSyncManagedTargetCustodySchema = z.strictObject({
   homeServerIdentityId: z.optional(z.string().check(z.minLength(1))),
   credentials: StoredRequesterCustodyCredentialsSchema,
 }).check(
-  z.refine(value => !value.credentials.rotatedContent),
   z.refine(value => value.sourceExecutionIdentity === undefined
     || isDeepStrictEqual(value.sourceExecutionIdentity.requester, value.attribution)),
 );
