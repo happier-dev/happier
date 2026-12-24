@@ -57,15 +57,15 @@ describe('prepareDaemonProviderLaunch runtime lease currentness', () => {
         backendTarget: {
           kind: 'backend',
           sourceKind: 'built_in',
-          backendId: 'gemini',
+          backendId: 'auggie',
         },
       },
       effectiveBackendTarget: {
         kind: 'backend',
         sourceKind: 'built_in',
-        backendId: 'gemini',
+        backendId: 'auggie',
       },
-      catalogAgentId: 'gemini',
+      catalogAgentId: 'auggie',
       profileEnvironmentVariables: {},
       daemonSpawnHooks: null,
       persistedProviderBinding: null,

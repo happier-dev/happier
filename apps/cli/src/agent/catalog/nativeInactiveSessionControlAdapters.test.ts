@@ -43,6 +43,9 @@ import {
   createNativeInactiveUsageAdapter,
 } from './nativeInactiveSessionControlAdapters';
 
+// Every invocation host supplies a logger; the Codex client writes its startup phases to it.
+const silentLogger = { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} };
+
 let releaseLaunchScope: (() => void) | undefined;
 beforeEach(() => {
   releaseLaunchScope = bindInactiveSessionControlLaunchScope(async input => {
@@ -238,7 +241,7 @@ describe('native inactive Agent session controls', () => {
       const controls = createCodexNativeSessionControls();
       const fixture = runtimeRegistryFixture({
         sessions: { ...controls, async open() { throw new Error('Catalog reads must not open a Session'); } },
-        createServices: async () => ({ ...createUnavailablePluginServices(), exec: native.exec }),
+        createServices: async () => ({ ...createUnavailablePluginServices(), logger: silentLogger, exec: native.exec }),
       });
       const adapter = createNativeInactiveCatalogAdapter({ agentId: fixture.agentId,
         native: { vendorPlugins: true, skills: false }, dependencies: { acquireRuntimeRegistryLease: fixture.acquire } });
@@ -778,7 +781,7 @@ describe('native inactive Agent session controls', () => {
       const controls = createCodexNativeSessionControls();
       const fixture = runtimeRegistryFixture({
         sessions: { ...controls, async open() { throw new Error('Quota readiness must not open a Session'); } },
-        createServices: async () => ({ ...createUnavailablePluginServices(), exec: native.exec }),
+        createServices: async () => ({ ...createUnavailablePluginServices(), logger: silentLogger, exec: native.exec }),
       });
       const adapter = createNativeInactiveUsageAdapter({ agentId: fixture.agentId,
         native: { checkNow: true, consumeResetCredit: false }, dependencies: { acquireRuntimeRegistryLease: fixture.acquire } });
@@ -831,7 +834,7 @@ describe('native inactive Agent session controls', () => {
     await withCodexNativeAttachFixture(async native => {
       const fixture = runtimeRegistryFixture({
         sessions: { ...createCodexNativeSessionControls(), async open() { throw new Error('Quota checks must not open a Session'); } },
-        createServices: async () => ({ ...createUnavailablePluginServices(), exec: native.exec }),
+        createServices: async () => ({ ...createUnavailablePluginServices(), logger: silentLogger, exec: native.exec }),
       });
       const adapter = createNativeInactiveUsageAdapter({ agentId: fixture.agentId,
         native: { checkNow: true, consumeResetCredit: false }, dependencies: { acquireRuntimeRegistryLease: fixture.acquire } });
@@ -889,7 +892,7 @@ describe('native inactive Agent session controls', () => {
         const controls = createCodexNativeSessionControls();
         const fixture = runtimeRegistryFixture({
           sessions: { ...controls, async open() { throw new Error('Quota readiness must not open a Session'); } },
-          createServices: async () => ({ ...createUnavailablePluginServices(), exec: native.exec }),
+          createServices: async () => ({ ...createUnavailablePluginServices(), logger: silentLogger, exec: native.exec }),
         });
         const adapter = createNativeInactiveUsageAdapter({ agentId: fixture.agentId,
           native: { checkNow: true, consumeResetCredit: false }, dependencies: { acquireRuntimeRegistryLease: fixture.acquire } });

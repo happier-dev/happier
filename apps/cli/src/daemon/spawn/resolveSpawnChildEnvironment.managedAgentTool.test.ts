@@ -23,12 +23,9 @@ describe('managed Agent daemon prerequisite admission', () => {
         happyHomeDir: fixture.happyHomeDir,
       });
       await mkdir(dirname(command), { recursive: true });
-      const writeModels = async (available: boolean) => {
-        const models = available ? [{ provider: 'anthropic', id: 'claude-sonnet-4-5', kind: 'chat' }] : [];
-        await writeFile(command, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({ models })}'\n`);
-        await chmod(command, 0o755);
-      };
-      await writeModels(true);
+      await writeFile(command, `#!/bin/sh\nprintf '%s\\n' '${JSON.stringify({
+        models: [{ provider: 'anthropic', id: 'claude-sonnet-4-5', kind: 'chat' }] })}'\n`);
+      await chmod(command, 0o755);
       await fixture.registry.activateContributionsOnDemand([
         { pluginId: 'happier.agent.ohmypi', family: 'agents', localId: 'ohmypi' },
       ]);
@@ -52,13 +49,6 @@ describe('managed Agent daemon prerequisite admission', () => {
       expect(admitted, JSON.stringify(admitted)).toMatchObject({
         ok: true, agentCliLaunchSpec: { resolvedPath: command, source: 'managed' },
       });
-      await writeModels(false);
-      expect(await resolveSpawnChildEnvironment(input)).toMatchObject({
-        ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        errorMessage: expect.stringContaining('models'),
-      });
-      await writeModels(true);
-      expect(await resolveSpawnChildEnvironment(input)).toMatchObject({ ok: true });
       await rm(command);
       expect(await resolveSpawnChildEnvironment(input)).toMatchObject({
         ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,

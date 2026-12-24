@@ -378,7 +378,7 @@ it.each(['enabled', 'remembered'] as const)('admits a visible native builtin pre
   expect(input.profileCatalog).toMatchObject({ status: 'ready', source: 'destination', authority: 'inactive', records: [] });
   expect(resolveCanonicalSpawnProfile(input)).toMatchObject({ ok: true, kind: 'legacy' });
   const options = { directory: '/repo', existingSessionId: 'retained', profileId,
-    backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' } } satisfies SpawnSessionOptions;
+    backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'gemini' } } satisfies SpawnSessionOptions;
   await expect(resolveSpawnLaunchProfileDefaults({ ...input, options, effectiveBackendTarget: options.backendTarget })).resolves.toMatchObject({ ok: true });
   // Supplied raw preferences are not a second decision-maker after capture.
   expect(resolveCanonicalSpawnProfile({ ...input, rawSettings: {} })).toMatchObject({ ok: true, kind: 'legacy' });

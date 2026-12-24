@@ -11,6 +11,7 @@ import { resolveAgentCliManagedCommandPathForRuntime, type AgentCliRuntimeDescri
 import {
   accountSettingsParse, PluginManifestV2Schema, ProviderConnectionIdSchema, sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
 import { readProfilesFromAccountSettings } from '@/settings/profiles/readProfilesFromAccountSettings';
@@ -174,6 +175,8 @@ describe('daemon Agent preconditions', () => {
     const processEnv = {
       HOME: fixture.happyHomeDir, USERPROFILE: fixture.happyHomeDir,
       [homeKey]: nativeHome, GOOGLE_API_KEY: 'synthetic-exported-key', EXPORTED_SETTING: 'exported',
+      // Oh My Pi signs in with its own accounts' key names, which don't include Google's general one.
+      ...(agentId === 'ohMyPi' ? { ANTHROPIC_API_KEY: 'synthetic-exported-sign-in' } : {}),
       [overrideKey]: cli, HAPPIER_JS_RUNTIME_PATH: process.execPath,
     };
     const profileEnvironmentVariables: Record<string, string> = agentId === 'gemini'
@@ -307,7 +310,7 @@ describe('daemon Agent preconditions', () => {
     const reserved = new Set(piProjection.providerOwnedEnvironmentKeys);
     const draft = { name: 'Pi DeepSeek', description: '', extraEnvironmentVariables: [] };
     const source = {
-      v: 2 as const, id: 'pi-deepseek', name: draft.name, extraEnvironmentVariables: [],
+      v: SESSION_PRESET_BODY_VERSION, id: 'pi-deepseek', name: draft.name, extraEnvironmentVariables: [],
       defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
       createdAt: 1, updatedAt: 1,
     };

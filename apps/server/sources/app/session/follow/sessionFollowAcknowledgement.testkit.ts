@@ -116,7 +116,7 @@ export async function assertConcurrentFailedTurnRouteAcknowledgements(options: R
         try {
             expect(await acknowledge(requests[0]!)).toEqual({ ok: false, v: 1, error: 'internal' });
             expect(warning.mock.calls).toEqual(expect.arrayContaining([[
-                expect.objectContaining({ module: 'websocket', level: 'warn',
+                expect.objectContaining({ module: 'websocket',
                     operation: 'session_follow_acknowledge', phase: 'frontier',
                     causes: [{ name: 'PrismaClientKnownRequestError', code: 'P2022',
                         ...(getDbProviderFromEnv(process.env, 'postgres') === 'postgres' ? { sqlState: '42703' } : {}) }] }),

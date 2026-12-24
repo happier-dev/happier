@@ -2,12 +2,17 @@ import { describe, expect, it } from 'vitest';
 
 import { readProfilesFromAccountSettings } from './readProfilesFromAccountSettings';
 import type { ProfileCatalogRecordV1, ProfileCatalogSnapshotV1 } from '@happier-dev/protocol/profiles/profileCatalogV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { getBuiltInBackendProfile } from '@happier-dev/protocol/profiles/builtInBackendProfiles';
+import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibilityV1';
 import { DEFAULT_PROVIDER_SETTINGS_V1, ProviderSettingsV1Schema } from '@happier-dev/protocol/providers/settings/v1';
 
 const activeAuthority = { source: 'destination' as const, authority: 'active' as const, controlRevision: 1,
   control: { revision: 1, record: { v: 1 as const, phase: 'active' as const, sourceSettingsVersion: 1,
     migratedLogicalRevision: 1, inventory: [] } } };
+
+// Happier's own Session Presets are offered on every Account, before anything the person saved.
+const sessionPresets = listBuiltInSessionPresets().map(({ id }) => expect.objectContaining({ id }));
 
 describe('readProfilesFromAccountSettings', () => {
   it('uses row enablement for builtin membership and Settings only for its no-entity neighbor', () => {
@@ -92,7 +97,7 @@ describe('readProfilesFromAccountSettings', () => {
     }
   });
   it('uses current authoring memory for visibility instead of a retired settings value', () => {
-    expect(readProfilesFromAccountSettings({ lastUsedProfile: 'gemini-api-key' }, undefined, { lastUsedProfile: null }).visibleProfiles).toEqual([]);
+    expect(readProfilesFromAccountSettings({ lastUsedProfile: 'gemini-api-key' }, undefined, { lastUsedProfile: null }).visibleProfiles).toEqual(sessionPresets);
     expect(readProfilesFromAccountSettings({}, undefined, { lastUsedProfile: 'gemini-api-key' }).visibleProfiles).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: 'gemini-api-key' })]),
     );
@@ -102,12 +107,12 @@ describe('readProfilesFromAccountSettings', () => {
       body: JSON.stringify({ kind: 'launch-profile.v1', profile: { v: 2, id: 'shared', name: 'Shared', createdAt: 1, updatedAt: 1 },
         secretBindings: { TOKEN: 'happier:shared-secret:v1:deploy' } }) };
     const snapshot = readProfilesFromAccountSettings({ profiles: [{ artifactId: 'published' }] }, new Map([['published', artifact]]));
-    expect(snapshot.visibleProfiles).toMatchObject([{ id: 'shared', artifactId: 'published' }]);
+    expect(snapshot.visibleProfiles).toEqual([...sessionPresets, expect.objectContaining({ id: 'shared', artifactId: 'published' })]);
     expect(snapshot.secretBindingsByProfileId).toEqual({ shared: { TOKEN: 'happier:shared-secret:v1:deploy' } });
     expect(snapshot.opaqueProfiles).toEqual([]);
   });
   it('does not advertise legacy provider-like built-ins on a fresh account', () => {
-    expect(readProfilesFromAccountSettings({}).visibleProfiles).toEqual([]);
+    expect(readProfilesFromAccountSettings({}).visibleProfiles).toEqual(sessionPresets);
   });
 
   it('returns usable legacy/slim profiles while preserving opaque rows and bindings', () => {
@@ -121,11 +126,12 @@ describe('readProfilesFromAccountSettings', () => {
       profiles: [slim, opaque],
       secretBindingsByProfileId: { future: { TOKEN: 'secret-id' } },
     });
-    // The catalog rewrites a legacy `agent:<id>` compatibility key to its
-    // canonical V2 spelling on parse, so the projected profile is not
-    // byte-identical to the stored row.
+    // Opening a row brings it to the current body version and rewrites a legacy
+    // `agent:<id>` compatibility key to its canonical spelling, so the projected
+    // profile is not byte-identical to the stored row.
     expect(result.profiles).toEqual([{
       ...slim,
+      v: SESSION_PRESET_BODY_VERSION,
       compatibilityByTargetKey: { 'agent:happier.agent.claude/claude': true },
     }]);
     expect(result.opaqueProfiles).toEqual([opaque]);

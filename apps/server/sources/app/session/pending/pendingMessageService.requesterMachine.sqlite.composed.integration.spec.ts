@@ -144,7 +144,8 @@ describe('requester Session input through the custodian Machine socket', () => {
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1 } });
-        const source = await db.session.create({ data: { accountId: sourceOwner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const source = await db.session.create({ data: { accountId: sourceOwner.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: '{"v":1}', metadataLayoutVersion: 1, ownerMetadata: '{"t":"plain","v":{"v":1}}' } });
         const destination = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
             active: true, lastActiveAt: new Date(1), publisherGeneration: 1n } });
         const grantSource = (accountId: string) => db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.id,
@@ -391,6 +392,10 @@ describe('requester Session input through the custodian Machine socket', () => {
         await db.session.update({ where: { id: source.id }, data: { seq: 7 } });
         const terminalAt = BigInt(Date.now());
         const sourceTurn = { id: 'source-original-turn', status: 'failed' as const };
+        await db.sessionMessage.create({ data: { sessionId: source.id, localId: 'source-start', seq: 6, messageRole: 'user',
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'source work' } } },
+            inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: owner.id, sessionRelationship: 'owner' },
+            acceptedTurnId: sourceTurn.id, acceptedTurnKind: 'newTurn', turnStartWitnessId: sourceTurn.id } });
         await db.sessionTurn.create({ data: { sessionId: source.id, turnId: sourceTurn.id, status: sourceTurn.status,
             startedAt: terminalAt, updatedAt: terminalAt, terminalAt } });
         const relations = SessionFollowRelationWitnessesV1Schema.parse([{ relation: 'follower' }]);
@@ -472,7 +477,7 @@ describe('requester Session input through the custodian Machine socket', () => {
                         requestedProvenance: host.provenance, inputAdmissionReceipt: claimedReceipt }),
                 } } };
             expect(await settlePendingInputAdmission({ actorUserId: owner.id, sessionId: destination.id, localId,
-                publisherAuthority, decision: { kind: 'admit', finalContent } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
+                publisherAuthority, decision: { kind: 'admit', finalContent, validation: { autonomousCheckIn: { afterTurns: 5 } } } })).toMatchObject({ ok: true, result: { status: 'accepted' } });
             const settled = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: destination.id, localId } } });
             const retry = await enqueueLate({ ...payload(important), followSources: sources });
             expect(retry.statusCode, retry.body).toBe(200);
@@ -1173,8 +1178,9 @@ describe('requester Session input through the custodian Machine socket', () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1] }, requesterExecutionIsolation: { protocolVersions: [1] } },
             operationProtocolCapabilitiesRevision: 1, active: true,
         } });
-        expect(await inTx(tx => setMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: machine.id,
-            principal: { kind: 'account', accountId: requester.id }, level: 'view', accessClass: 'restricted' }))).toMatchObject({ kind: 'saved' });
+        // A Restricted share from before new ones were switched off.
+        await db.machineGrant.create({ data: { principalKind: 'account', machineId: machine.id, accountId: requester.id,
+            accessLevel: 'view', accessClass: 'restricted', createdByAccountId: custodian.id } });
         const serverIdentityId = await getOrCreateServerIdentityId();
         const target = { kind: 'machine' as const, machineId: machine.id };
         const installedToken = await auth.createToken(custodian.id, undefined,

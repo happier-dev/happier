@@ -96,11 +96,11 @@ describe('connected-service quota spawn preflight', () => {
         });
     });
     it.each([
-        { meterModel: null, blockedModel: null, code: 'no_eligible_member', factoryAvailable: true },
-        { meterModel: 'requested-model', blockedModel: null, code: 'no_eligible_member', factoryAvailable: true },
-        { meterModel: 'other-model', blockedModel: 'requested-model', code: 'connected_service_run_model_unavailable', factoryAvailable: true },
-        { meterModel: null, blockedModel: null, code: 'resolution_unavailable', factoryAvailable: false },
-    ])('uses launch selection for a committed untracked Session ($meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, factoryAvailable }) => {
+        { meterModel: null, blockedModel: null, code: 'no_eligible_member', refusal: 'usage_limit', factoryAvailable: true },
+        { meterModel: 'requested-model', blockedModel: null, code: 'no_eligible_member', refusal: 'usage_limit', factoryAvailable: true },
+        { meterModel: 'other-model', blockedModel: 'requested-model', code: 'connected_service_run_model_unavailable', refusal: 'connected_service_run_model_unavailable', factoryAvailable: true },
+        { meterModel: null, blockedModel: null, code: 'resolution_unavailable', refusal: 'connected_service_auth_group_authority_resolution_unavailable', factoryAvailable: false },
+    ])('uses launch selection for a committed untracked Session ($meterModel, entitlement $blockedModel, factory $factoryAvailable)', async ({ meterModel, blockedModel, code, refusal, factoryAvailable }) => {
         const directory = await mkdtemp(join(tmpdir(), 'daemon-launch-quota-'));
         const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
             runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
@@ -166,7 +166,7 @@ describe('connected-service quota spawn preflight', () => {
                 providerAccountUsageStore: store,
                 createConnectedServiceLaunchAuthGroupCoordinator: factoryAvailable ? createCoordinator : undefined };
             const prepared = await prepareDaemonConnectedServices(request);
-            expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: expect.stringContaining(code) } });
+            expect(prepared).toMatchObject({ ok: false, result: { errorCode: 'SPAWN_VALIDATION_FAILED', errorDetail: { code: refusal } } });
             if (code === 'no_eligible_member' && factoryAvailable) {
                 if (prepared.ok) throw new Error('Expected pool refusal');
                 const response = SpawnSessionControlErrorResponseSchema.parse(projectSpawnSessionControlErrorResponse(prepared.result));

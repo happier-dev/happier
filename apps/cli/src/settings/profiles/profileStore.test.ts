@@ -187,7 +187,7 @@ it('loads a retained legacy Artifact through the single issued Account catalog c
   const definition = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', secretBindings: {},
     profile: { v: SESSION_PRESET_BODY_VERSION, id: 'retained-profile', name: 'Retained', createdAt: 1, updatedAt: 2 } });
   const header = buildLaunchProfileArtifactHeaderV1(definition);
-  const row = { id: 'retained-artifact', ownerAccountId: 'bob', access: 'owner', encryptionMode: 'plain',
+  const row = { id: 'retained-artifact', ownerAccountId: 'bob', access: 'owner' as const, publicAudience: 'none' as const, encryptionMode: 'plain' as const,
     header: encodePlainArtifactStoredContent(header), body: encodePlainArtifactStoredContent({ body: JSON.stringify(definition) }),
     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 2, bodyVersion: 4, seq: 4, createdAt: 1, updatedAt: 2 };
   const context = await runWithServerHttpBaseUrl('https://bob-home.test', async () => createInvocationSavedSecretOperationContextV1({
@@ -210,14 +210,21 @@ it('loads a retained legacy Artifact through the single issued Account catalog c
       complete: true, nextCursor: null, diagnostics: [], referenceGuardRevision: 'absent', transferControl: { status: 'absent' } } };
     if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: raw } } };
     if (url.pathname === '/v1/artifacts') return { status: 200, data: artifactListResponse(String(input), []) };
-    if (url.pathname === '/v1/artifacts/retained-artifact') { artifactReads.push(url.pathname); return { status: 200, data: row }; }
     throw new Error(`Unexpected issued Artifact boundary: ${url.pathname}`);
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+    const url = new URL(String(input));
+    expect(`${url.origin}${url.pathname}`).toBe('https://bob-home.test/v1/artifacts/read');
+    return artifactReadResponse(body, id => {
+      artifactReads.push(id);
+      return id === 'retained-artifact' ? row : null;
+    });
   });
   const projection = await createCliProfileStoreForOperation({ operationContext: context }).readCatalog();
   expect(projection.catalog).toMatchObject({ status: 'ready', source: 'legacy' });
   expect(projection.artifactsById.get('retained-artifact')).toMatchObject({ artifactId: 'retained-artifact',
     body: JSON.stringify(definition), revision: { headerVersion: 2, bodyVersion: 4 } });
-  expect(artifactReads).toEqual(['/v1/artifacts/retained-artifact']);
+  expect(artifactReads).toEqual(['retained-artifact']);
 });
 
 it('refuses a newer predecessor source baseline than the issued Settings capture and recovers after genuine Settings refresh', async () => {

@@ -8,6 +8,7 @@ import {
   deriveSettingsSecretsKeyV1,
   encryptSecretStringV1,
 } from '@happier-dev/protocol';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 
 function makeCredentials(): Credentials {
   return {
@@ -48,7 +49,7 @@ describe('buildProfileEnvOverlay', () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
     const result = await buildProfileEnvOverlay({ agentId: 'custom-acp',
       backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'chosen' },
-      profile: { v: 2, id: 'configured', name: 'Configured', extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'on' }],
+      profile: { v: SESSION_PRESET_BODY_VERSION, id: 'configured', name: 'Configured', extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'on' }],
         defaultPermissionModeByTargetKey: { 'agent:happier.agent.custom-acp/custom-acp:definition:chosen': 'read-only' },
         defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1 },
       processEnv: {}, promptSecretFn: null, reservedEnvironmentVariableNames: new Set(), requiredSecretRequirementNamesMissingBinding: new Set() });
@@ -59,7 +60,7 @@ describe('buildProfileEnvOverlay', () => {
     const result = await buildProfileEnvOverlay({
       agentId: 'claude',
       profile: {
-        v: 2, id: 'slim', name: 'Slim',
+        v: SESSION_PRESET_BODY_VERSION, id: 'slim', name: 'Slim',
         extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: '${TEAM_FLAG_SOURCE:-on}' }],
         defaultPermissionModeByTargetKey: { 'agent:claude': 'acceptEdits' },
         defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: { 'agent:claude': true },
@@ -81,7 +82,7 @@ describe('buildProfileEnvOverlay', () => {
     await expect(buildProfileEnvOverlay({
       agentId: 'codex',
       profile: {
-        v: 2, id: 'unsafe', name: 'Unsafe',
+        v: SESSION_PRESET_BODY_VERSION, id: 'unsafe', name: 'Unsafe',
         extraEnvironmentVariables: [{ name: 'HAPPIER_CODEX_PROVIDER_API_KEY', value: 'must-not-win' }],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
         createdAt: 1, updatedAt: 1,
@@ -93,7 +94,7 @@ describe('buildProfileEnvOverlay', () => {
     await expect(buildProfileEnvOverlay({
       agentId: 'codex',
       profile: {
-        v: 2, id: 'unsafe-requirement', name: 'Unsafe requirement',
+        v: SESSION_PRESET_BODY_VERSION, id: 'unsafe-requirement', name: 'Unsafe requirement',
         extraEnvironmentVariables: [{ name: 'TEAM_FLAG', value: 'safe' }],
         envVarRequirements: [{ name: 'CODEX_API_KEY', kind: 'secret', required: true }],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {},
@@ -185,13 +186,13 @@ describe('buildProfileEnvOverlay', () => {
 
   it('lets the daemon identify a padded SavedSecret id as a missing binding', async () => {
     const { buildProfileEnvOverlay } = await import('./buildProfileEnvOverlay.js');
-    const { readForegroundProfileRequiredSecretNamesMissingBinding } =
+    const { captureLaunchProfileSecretBindings, readForegroundProfileRequiredSecretNamesMissingBinding } =
       await import(
         '@/daemon/agentRuntime/resolveForegroundProfileSavedSecretEnvironment'
       );
     const profile = makeDeepSeekProfile();
     const missing =
-      readForegroundProfileRequiredSecretNamesMissingBinding({
+      readForegroundProfileRequiredSecretNamesMissingBinding(captureLaunchProfileSecretBindings({
         profile,
         accountSettings: {
           secrets: [{
@@ -203,7 +204,7 @@ describe('buildProfileEnvOverlay', () => {
             deepseek: { DEEPSEEK_AUTH_TOKEN: ' s1 ' },
           },
         },
-      });
+      }));
     expect(missing).toEqual(['DEEPSEEK_AUTH_TOKEN']);
     await expect(buildProfileEnvOverlay({
       agentId: 'claude',
