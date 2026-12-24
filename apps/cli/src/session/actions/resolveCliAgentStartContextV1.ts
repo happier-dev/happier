@@ -18,7 +18,9 @@ import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/ex
 export type AgentStartRunCallerBinding =
   | Readonly<{ hostSessionId: string; callingRunId: string; callingRunDepth: number;
       /** What this Run itself runs on; its children inherit that instead of the Session's selection. */
-      readAppliedChildSelection?: () => ExecutionRunAppliedParentSelection }>
+      readAppliedChildSelection?: () => ExecutionRunAppliedParentSelection;
+      /** What this Run may not do; its children get no more. */
+      limits?: AgentStartContextV1['callerLimits'] }>
   | Readonly<{ runId: string; runDepth: number; runOriginSessionId?: string }>;
 
 /** The same effective engine observation feeds birth and later report copies. */
@@ -142,7 +144,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       ? { kind: 'originless', runId: workflowRun.runId, runDepth: workflowRun.runDepth,
         ...(workflowRun.runOriginSessionId ? { runOriginSessionId: workflowRun.runOriginSessionId } : {}) }
       : { kind: 'session', sessionId: input.sessionId, starterDepth, turnDepth: input.turnDepth },
-    ...(backgroundRun ? { attachedCallerRunId: backgroundRun.callingRunId } : {}),
+    ...(backgroundRun ? { attachedCallerRunId: backgroundRun.callingRunId,
+      ...(backgroundRun.limits ? { callerLimits: backgroundRun.limits } : {}) } : {}),
     baseline: { machineId: input.machineId, directory: input.directory,
       ...(input.directParentCustody && !workflowRun ? { directParentCustody: true } : {}),
       ...(appliedTeamModelSelection ? { appliedTeamModelSelection } : {}),

@@ -8,6 +8,7 @@ import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/proto
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandlerRegistrar } from '../../api/rpc/types';
+import type { ExecutionRunHostBridge } from '../../agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { NativeAgentSessionInteractionHostBinding } from '../../agent/runtime/registry/engineRegistryTypes';
 import { ConnectedServiceAppliedParentSelectionUnavailableSchema } from '../../daemon/connectedServices/runs/materializeContract';
 
@@ -27,9 +28,13 @@ const selectionSchema = z.discriminatedUnion('status', [
     reasoningEffort: z.optional(z.strictObject({ optionId: z.string(), value: z.string() })) }),
 ]);
 
-export const SessionAgentStartSelectionRequestV1Schema = z.strictObject({ turnId: turnIdSchema });
+/** `runId` names the background Run whose Agent asks; the Session's own Agent names none. */
+export const SessionAgentStartSelectionRequestV1Schema = z.strictObject({ turnId: turnIdSchema,
+  runId: z.optional(z.string().check(z.minLength(1))) });
 export const SessionAgentStartSelectionResponseV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: AgentStartSessionCallerV1Schema.shape.sessionId, turnId: turnIdSchema, selection: selectionSchema,
+  /** Present exactly when the asked Run is held here: what it may not do. */
+  runLimits: z.optional(z.strictObject({ workspaceWrites: z.optional(z.literal('deny')), onlyTools: z.optional(z.array(z.string())) })),
 }));
 
 /** Reads the existing native owner; registration never manufactures a baseline. */
@@ -37,13 +42,14 @@ export function registerSessionAgentStartSelectionRpc(
   rpc: RpcHandlerRegistrar,
   sessionId: string | null,
   host: NativeAgentSessionInteractionHostBinding | undefined,
+  readRun?: ExecutionRunHostBridge['readAgentStartParent'],
 ): () => void {
   let active = true;
   if (sessionId) rpc.registerHandler(SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1,
     async (request: unknown, context) => {
       const parsed = SessionAgentStartSelectionRequestV1Schema.safeParse(request);
       if (!parsed.success) return { errorCode: 'RPC_INVALID_PARAMS', error: 'Invalid params' };
-      const turnId = parsed.data.turnId;
+      const { turnId, runId } = parsed.data;
       const unavailable = () => ({ sessionId, turnId, selection: { status: 'unavailable' as const } });
       const isCurrent = () => {
         // Approval can follow the proposal turn's completion. This owner-only
@@ -52,6 +58,12 @@ export function registerSessionAgentStartSelectionRpc(
         catch { return false; }
       };
       context?.signal.throwIfAborted();
+      if (runId !== undefined) {
+        const run = isCurrent() ? readRun?.(runId) : null;
+        const selected = selectionSchema.safeParse(run?.selection);
+        return run ? { sessionId, turnId, selection: selected.success ? selected.data : unavailable().selection, runLimits: run.limits }
+          : unavailable();
+      }
       if (!isCurrent() || !host?.readAppliedChildSelection) return unavailable();
       let selection: unknown;
       try { selection = await host.readAppliedChildSelection(); }

@@ -1,5 +1,6 @@
 import { isSessionModelRefSourceBound, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AcpConfigOptionOverridesV1, ConnectedServiceBindingsV2, SecretReferenceOverlayV1, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
+import { readPersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 
@@ -109,7 +110,7 @@ export function readExecutionRunAppliedChildSelection(run: ExecutionRunState | n
   const effort = sessionConfigOptionOverrides?.overrides[effortOptionId]?.value;
   return {
     status: 'applied',
-    backendTarget: runnerAgentTarget ?? run.backendTarget,
+    backendTarget: readPersistedBackendTargetRefV2(runnerAgentTarget ?? run.backendTarget),
     modelId: teamCredentialModel?.modelId ?? modelSelection?.modelId ?? modelId ?? null,
     ...(modelSelection ? { modelSelection } : {}),
     ...(teamCredentialModel ? { teamCredentialModel } : {}),

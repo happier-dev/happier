@@ -6,7 +6,7 @@ import { resolveConnectedServiceBindingsForChild, type ConnectedServiceBindingsV
 export class AgentStartBaselineSelectionErrorV1 extends Error {
     readonly code = 'execution_run_child_choice_required';
     constructor() {
-        super('Choose a child credential route; direct Team credential custody cannot be inherited.');
+        super("Choose an account for this Run. Its starter runs on a Team credential that can't be passed on.");
         this.name = 'AgentStartBaselineSelectionErrorV1';
     }
 }

@@ -20,6 +20,8 @@ export type ExecutionRunControllerOccurrenceV1 = Readonly<{
   readActiveTurnAdmissionWitness: () => AgentInvocationTurnAdmissionWitness | null;
   /** What a Run started by this Run's Agent inherits. */
   readAppliedChildSelection?: () => import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelection;
+  /** What this Run may not do, and so neither what its Agent starts. */
+  readStartLimits?: () => import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartCallerLimitsV1;
 }>;
 
 export type PendingVoiceAgentTranscriptTurn = {

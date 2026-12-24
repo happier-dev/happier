@@ -127,6 +127,13 @@ export function readAgentStartCallerWorkDepthV1(caller: AgentStartCallerV1): num
     : caller.kind === 'originless' ? caller.runDepth : 0;
 }
 
+/** What a calling Run may not do. Starts from its Agent are held to the same. */
+export type AgentStartCallerLimitsV1 = Readonly<{
+  workspaceWrites?: 'deny';
+  /** The Run may use these tools and no others. */
+  onlyTools?: readonly string[];
+}>;
+
 export type AgentStartContextV1 = Readonly<{
   /** Host-only present-user start; role binding still runs, agent restrictions do not. */
   initiator?: 'user';
@@ -139,6 +146,7 @@ export type AgentStartContextV1 = Readonly<{
   caller: AgentStartCallerV1;
   /** Host-proven Run caller inside the admitted Session. */
   attachedCallerRunId?: string;
+  callerLimits?: AgentStartCallerLimitsV1;
   baseline: AgentStartBaselineV1;
   ledSubtreeSessionIds: readonly string[];
   workDepthLimit: number;
@@ -383,11 +391,10 @@ export function admitAgentStartV1(
     const profileId = directKind && roleId === undefined && effectiveFacts.profileId === undefined
       ? baseline.configuration?.profileId
       : effectiveFacts.profileId;
+    const workspaceWrites = context.callerLimits?.workspaceWrites ?? materialized?.workspaceWrites ?? role?.workspaceWrites;
     return { ok: true, stamped: {
       workDepth, ...stampedReach, engine: stampedEngine,
-      ...((materialized?.workspaceWrites ?? role?.workspaceWrites) !== undefined
-        ? { workspaceWrites: materialized?.workspaceWrites ?? role?.workspaceWrites }
-        : {}),
+      ...(workspaceWrites !== undefined ? { workspaceWrites } : {}),
       ...(intent ? { intent } : {}),
       ...(typeof profileId === 'string' ? { profileId } : {}),
       ...(roleId ? { roleId } : {}),

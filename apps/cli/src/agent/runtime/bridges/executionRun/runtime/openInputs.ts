@@ -273,7 +273,7 @@ function resolveExecutionRunChildSelectionInput(input: ExecutionRunChildSelectio
         : undefined;
     if (inheritedTeam?.deliveryMode === 'direct') {
         throw childSelectionRefusal('execution_run_child_choice_required',
-            'Choose a child credential route; direct Team credential custody cannot be inherited.');
+            "Choose an account for this Run. Its starter runs on a Team credential that can't be passed on.");
     }
     const sameAgentBrokeredTeam = sameAgent && inheritedTeam?.deliveryMode === 'brokered' ? inheritedTeam : undefined;
     if (sameAgentBrokeredTeam && modelId !== undefined && modelId !== sameAgentBrokeredTeam.modelId) {

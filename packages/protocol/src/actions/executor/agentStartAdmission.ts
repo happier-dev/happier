@@ -1123,6 +1123,23 @@ export function stampAgentStartSelectionV1(input: Readonly<Record<string, unknow
         throw error;
     }
 }
+/** Holds a start from a Run's Agent to that Run's limits; a request for more is narrowed, not refused. */
+export function limitAgentStartToCallerV1<Input extends Readonly<Record<string, unknown>>>(input: Input, kind: 'spawn_new' | 'execution_run',
+    context: Pick<AgentStartContextV1, 'callerLimits'> | undefined): Input {
+    const { onlyTools, workspaceWrites } = context?.callerLimits ?? {};
+    if (!onlyTools && !workspaceWrites) return input;
+    const configuration = kind === 'spawn_new' ? input.configuration as SessionSpawnNewActionAuthoringInputV2['configuration'] : undefined;
+    const requested = input.allowedTools ?? configuration?.allowedTools;
+    return { ...input,
+        ...(onlyTools ? { unlistedTools: 'deny',
+            allowedTools: Array.isArray(requested) ? requested.filter(tool => onlyTools.includes(tool)) : [...onlyTools] } : {}),
+        // A Run takes the write limit from its admission stamp; a new Session is born with it.
+        ...(kind === 'spawn_new' && workspaceWrites ? { configuration: { ...(configuration ?? {
+            mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'inherited' },
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+        }), workspaceWrites } } : {}),
+    };
+}
 /** A Role start that names no model of its own and runs its caller's, on the caller's Agent. */
 function takesCallerModel(input: Readonly<Record<string, unknown>>, engine: RoleEngineV1, baseline: AgentStartContextV1['baseline']): boolean {
     const caller = baseline.configuration;

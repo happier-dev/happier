@@ -27,6 +27,10 @@ it('publishes the live Session applied selection after its proposal turn complet
   try {
     await expect(read('selection-turn')).resolves.toEqual({ sessionId, turnId: 'selection-turn', selection });
     expect(nativeReads).toBe(1);
+    // A Run this host doesn't hold is refused; the Session's own selection never stands in for it.
+    await expect(rpc.invokeLocal('session.agentStart.selection.read.v1', { turnId: 'selection-turn', runId: 'run-gone' }))
+      .resolves.toEqual({ sessionId, turnId: 'selection-turn', selection: { status: 'unavailable' } });
+    expect(nativeReads).toBe(1);
     await expect(read('foreign-turn')).resolves.toMatchObject({ selection });
     turnId = null;
     await expect(read('selection-turn')).resolves.toMatchObject({ selection });

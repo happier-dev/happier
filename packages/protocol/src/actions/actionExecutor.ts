@@ -686,7 +686,7 @@ import {
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, openCrewRunStartV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
-  resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
+  resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
 import { readCrewRunRowSelectorV1, readAgentMachineDriveActionV1 } from './agentStartActions.js';
@@ -4714,13 +4714,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 : nestedStartField ? readRecord(request[nestedStartField]) : request;
             // Fan-out inherits only after each concrete child target and route
             // are known. Role projection still precedes downstream admission.
-            const stampedInput = start.kind === 'spawn_new'
+            const selectedInput = start.kind === 'spawn_new'
               ? stampAgentStartSelectionV1(startInput, admission.stamped, start.kind, startContext!)
               : !ctx.startedCrewRunRow && admission.stamped.roleId && admission.stamped.engine
                 ? projectAgentStartSelectionV1(startInput, { ...admission.stamped, engine: admission.stamped.engine }, start.kind,
                     startContext!.caller.kind === 'session' ? startContext!.baseline
                       : { machineId: startContext!.baseline.machineId, directory: startContext!.baseline.directory })
                 : startInput;
+            // Other Runs are limited where the native start is dispatched.
+            const stampedInput = start.kind === 'spawn_new' || nestedStartField
+              ? limitAgentStartToCallerV1(selectedInput, start.kind, startContext ?? undefined) : selectedInput;
             // A child that names no Preset takes over its parent's, which is only known now. Its launch needs it opened too.
             if (start.kind === 'spawn_new' && startInput.profileId === undefined && typeof stampedInput.profileId === 'string'
               && !ctx.admittedPresetSecretBindingsV1) {

@@ -282,6 +282,13 @@ export function writePersistedBackendTargetRefV2(
   return parsedTarget;
 }
 
+/** The stored spelling of any accepted target, for every Agent a plugin contributes as well as the bundled ones. */
+export function readPersistedBackendTargetRefV2(input: BackendTargetRefV2Input): PersistedBackendTargetRefV2 {
+  if (typeof input === 'string' && BackendTargetKeyV2Schema.safeParse(input).success) return parseBackendTargetKeyV2(input);
+  return parseBackendTargetKeyV2(buildBackendTargetKeyV2(typeof input === 'object' && input.kind === 'agent' && 'identity' in input
+    ? PersistedAgentTargetRefV1Schema.parse(input) : readBackendTargetRefV2(input)));
+}
+
 export function convertBackendTargetRefV2ToV1(target: BackendTargetRefV2): BackendTargetRefV1 {
   const parsedTarget = BackendTargetRefV2Schema.parse(target);
   if (parsedTarget.sourceKind === 'configured' || parsedTarget.configuredBackendId) {

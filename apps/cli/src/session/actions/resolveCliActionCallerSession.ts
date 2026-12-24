@@ -7,6 +7,7 @@ import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetada
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
+import type { AgentStartRunCallerBinding } from './resolveCliAgentStartContextV1';
 import type { CliSessionActionTransport } from '../transport/cliActionTransport';
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionOwnerWorkspaceV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
@@ -67,6 +68,8 @@ type CallerSessionFacts = Readonly<{
   machineId: string | null;
   directory: string | null;
   readAppliedChildSelection?: () => Promise<ExecutionRunAppliedParentSelection>;
+  /** The background Run whose Agent called, read from that Session's host; null when the host no longer holds it. */
+  readCallingRun?: () => Promise<AgentStartRunCallerBinding | null>;
 }>;
 
 export function projectCliRawSessionCallerFacts(
@@ -124,27 +127,36 @@ export async function resolveCliActionCallerSession(params: Readonly<{
   const source = params.context.sessionInputSource;
   const turnId = source && typeof source === 'object' && 'sourceTurnId' in source
     && typeof source.sourceTurnId === 'string' ? source.sourceTurnId : undefined;
-  const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> => {
+  const readSelectionResponse = async (runId?: string) => {
     params.context.signal?.throwIfAborted();
-    if (!turnId || !backendTarget || !params.callSessionRpcForTransport) return { status: 'unavailable' };
+    if (!turnId || !params.callSessionRpcForTransport) return null;
     try {
       const response = await params.callSessionRpcForTransport(transport,
-        SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId }, params.context.signal, null);
+        SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1, { turnId, ...(runId ? { runId } : {}) }, params.context.signal, null);
       params.context.signal?.throwIfAborted();
       const { SessionAgentStartSelectionResponseV1Schema } = await import('./agentStartSelectionRpc');
       const parsed = SessionAgentStartSelectionResponseV1Schema.safeParse(response);
-      if (!parsed.success || parsed.data.sessionId !== sessionId || parsed.data.turnId !== turnId) {
-        return { status: 'unavailable' };
-      }
-      if (parsed.data.selection.status === 'applied'
-        && buildBackendTargetKeyV2(parsed.data.selection.backendTarget) !== buildBackendTargetKeyV2(backendTarget)) {
-        return { status: 'unavailable' };
-      }
-      return parsed.data.selection;
-    } catch { params.context.signal?.throwIfAborted(); return { status: 'unavailable' }; }
+      return parsed.success && parsed.data.sessionId === sessionId && parsed.data.turnId === turnId ? parsed.data : null;
+    } catch { params.context.signal?.throwIfAborted(); return null; }
   };
+  const readAppliedChildSelection = async (): Promise<ExecutionRunAppliedParentSelection> => {
+    const selection = backendTarget ? (await readSelectionResponse())?.selection : undefined;
+    return !selection || !backendTarget || selection.status === 'applied'
+      && buildBackendTargetKeyV2(selection.backendTarget) !== buildBackendTargetKeyV2(backendTarget)
+      ? { status: 'unavailable' } : selection;
+  };
+  const caller = params.context.actionCaller;
+  const callingRunId = params.context.runtimeRunId;
+  const readCallingRun = !isBoundSession && caller?.kind === 'session' && callingRunId
+    ? async (): Promise<AgentStartRunCallerBinding | null> => {
+      const answer = await readSelectionResponse(callingRunId);
+      // The witness of a Run's turn carries the Run's own depth.
+      return answer?.runLimits ? { hostSessionId: sessionId, callingRunId, callingRunDepth: caller.starterDepth,
+        readAppliedChildSelection: () => answer.selection, limits: answer.runLimits } : null;
+    } : undefined;
   return { sessionId, ...projectCliRawSessionCallerFacts(transport.rawSession, metadata),
-    backendTarget, ...(!isBoundSession && params.context.actionCaller?.kind === 'session' ? { readAppliedChildSelection } : {}) };
+    backendTarget, ...(!isBoundSession && caller?.kind === 'session' ? { readAppliedChildSelection } : {}),
+    ...(readCallingRun ? { readCallingRun } : {}) };
 }
 
 /** The caller's workspace is resolved before signing, never from the relay host. */

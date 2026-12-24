@@ -9,7 +9,7 @@ vi.mock('node:fs', async (importOriginal) => {
 import { CallToolResultSchema } from '@modelcontextprotocol/core';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
@@ -21,8 +21,18 @@ import { createSessionRoleContext } from '@/session/roles/sessionRoleContext';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { applySessionCrewRowEditV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { SessionSetupBodyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
+import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
+import { createCliAgentStartContext } from '@/session/actions/cliActionDeps/agentStart';
+import { resolveCliActionCallerSession } from '@/session/actions/resolveCliActionCallerSession';
+import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
+import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { withAdmittedSessionRun } from './testkit/admittedSessionRun.composed';
 
 const accountChanges = [
@@ -52,93 +62,113 @@ const registerHomeRoutes: NonNullable<Parameters<typeof withAdmittedSessionRun>[
     active: true, share: null, metadata: JSON.stringify(createTestMetadata({ machineId: 'admitted-machine' })) }) }));
 };
 
+/** A person's own Role that may delegate but not change the workspace. */
+const readRoleSources = createRoleSourceReader({ readPluginRoles: () => [{ pluginId: 'test.roles', localId: 'careful', role: { name: 'Careful',
+  instructions: roleInstructionsFromTextV1('Do not change the workspace.'), runsAs: { kind: 'background_run', intent: 'delegate' },
+  workspaceWrites: 'deny', secondOpinion: 'off', enabled: true } }] });
+
+type Fixture = Parameters<Parameters<typeof withAdmittedSessionRun>[0]['run']>[0];
+const accountTools: NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> = { async executeAccountAction(operation) {
+  const { witness } = operation;
+  return await createActionExecutor({}).execute(operation.actionId, operation.input, { surface: 'mcp', defaultSessionId: 'admitted-session',
+    runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
+    ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}) });
+} };
+
+/** The tools of the Session's own Agent, in a turn the named Account asked for. */
+const openSessionAgent = async ({ session, directory, credentials, agentIdentity }: Fixture, accountId: string) => {
+  const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
+  // The Session's own turn: the Home's receipt names who sent the message, and the native host admits it.
+  const turn = createNativeAgentSessionOperations({
+    async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {},
+  }, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    context: {} as AgentSessionRuntimeContext, cwd: directory, connectedAccounts: [],
+    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  });
+  await turn.sendTurnPrompt('Start a Run for this.', { localId: 'message-1', turnId: 'turn-1', userMessageSeq: 1, userMessageSeqs: [1],
+    agentStartCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 },
+    causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+    actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'message-1', persona, messageRole: 'user', origin: null,
+      inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
+        sessionRelationship: accountId === 'alice' ? 'owner' : 'sharedEditor' } }) });
+  // The Session runs on its Agent's default, so a child that takes the Session's model instead of its Run's shows.
+  const readAppliedChildSelection = async () => ({ status: 'applied' as const, backendTarget: { kind: 'agent' as const, identity: agentIdentity },
+    modelId: null, connectedServices: null });
+  const roles = createSessionRoleContext({ readMetadata: () => session.getMetadataSnapshot(), readRoleSources, readAppliedChildSelection,
+    readOrganization: async () => ({ manager: null, origin: null }), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }) });
+  const tools = createHappierMcpServer(applyRunnerMcpSessionContext(session, {
+    getSessionRoleContext: () => roles, readRoleSources,
+    getBackendTarget: () => ({ kind: 'agent', identity: agentIdentity }),
+    getPermissionMode: () => 'yolo',
+    getActiveTurnAdmissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
+    getActiveTurnPermissionWitness: () => turn.readActiveTurnAdmissionWitness?.() ?? null,
+  }), { authorityScope: 'account', credentials, sessionCredentials: credentials });
+  const client = new Client({ name: 'session-agent', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await tools.mcp.connect(serverTransport);
+  await client.connect(clientTransport);
+  return { client, async close() { await client.close(); await tools.mcp.close(); await turn.resetOrDisposeRuntime(); } };
+};
+
+/** Every Run's Agent does this with the tools it was given, then finishes. */
+const serveRunAgents = (fixture: Fixture, work: (tools: Client, opened: AgentSessionOpenRequest) => Promise<void>) => {
+  const failures: unknown[] = [];
+  fixture.nativeOpen.mockImplementation(async opened => {
+    let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+    let sequence = 0;
+    const emit = (event: Record<string, unknown>) => listener?.({ ...event, sessionId: opened.sessionId, sequence: ++sequence,
+      emittedAtMs: Date.now() } as AgentSessionRuntimeEvent);
+    return {
+      watch(next) { listener = next; emit({ kind: 'provider-session-id', providerSessionId: `native-${opened.sessionId}` });
+        return { dispose() { listener = undefined; } }; },
+      async send(request) {
+        const { turnId } = request.delivery;
+        emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+        emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+        void (async () => {
+          const bridge = opened.mcpServers?.happier;
+          if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
+          const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
+            bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
+          try { await work(tools.client, opened); }
+          finally { await tools.close(); }
+        })().catch(error => { failures.push(error); }).finally(() => {
+          emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Done.', deliverables: [] }) });
+          emit({ kind: 'turn-complete', turnId });
+        });
+        return { status: 'admitted' };
+      },
+      async cancel(request) { emit({ kind: 'turn-cancelled', turnId: request.turnId, cause: request.reason });
+        return { status: 'requested', turnId: request.turnId }; },
+      async dispose() {},
+    } satisfies AgentSessionRuntime;
+  });
+  return failures;
+};
+
 it.each([
   { sender: 'a guest', accountId: 'guest', refused: true },
   { sender: 'the owner', accountId: 'alice', refused: false },
 ])('a Run keeps the person who asked for it: $sender', async ({ accountId, refused }) => {
-  await withAdmittedSessionRun({ resume: true, accountSettings: { workDepthLimit: 2 }, tools: { async executeAccountAction(operation) {
-    const { witness } = operation;
-    return await createActionExecutor({}).execute(operation.actionId, operation.input, { surface: 'mcp', defaultSessionId: 'admitted-session',
-      runtimeAccountId: 'alice', serverId: 'home', ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
-      ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}) });
-  } }, parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
-    const { session, directory, credentials } = fixture;
-    const persona = { serverId: session.getServerBinding().serverId, sessionId: session.sessionId };
-    // The Session's own turn: the Home's receipt names who sent the message, and the native host admits it.
-    const parentTurn = createNativeAgentSessionOperations({
-      async send() { return { status: 'admitted' }; }, watch: () => ({ dispose() {} }), dispose() {},
-    }, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
-      context: {} as AgentSessionRuntimeContext, cwd: directory, connectedAccounts: [],
-      capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
-      cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
-    });
-    await parentTurn.sendTurnPrompt('Start a Run for this.', { localId: 'message-1', turnId: 'turn-1', userMessageSeq: 1, userMessageSeqs: [1],
-      agentStartCaller: { kind: 'session', sessionId: session.sessionId, starterDepth: 0, turnDepth: 0 },
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
-      actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({ requestRef: 'message-1', persona, messageRole: 'user', origin: null,
-        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId, sessionRelationship: refused ? 'sharedEditor' : 'owner' } }) });
-    // The Session runs on its Agent's default and the first Run on a model of its own, so a child that takes the Session's shows.
-    const readAppliedChildSelection = async () => ({ status: 'applied' as const, backendTarget: { kind: 'agent' as const, identity: fixture.agentIdentity },
-      modelId: null, connectedServices: null });
-    const readRoleSources = createRoleSourceReader({});
-    const roles = createSessionRoleContext({ readMetadata: () => session.getMetadataSnapshot(), readRoleSources, readAppliedChildSelection,
-      readOrganization: async () => ({ manager: null, origin: null }), readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }) });
-    const parentTools = createHappierMcpServer(applyRunnerMcpSessionContext(session, {
-      getSessionRoleContext: () => roles, readRoleSources,
-      getBackendTarget: () => ({ kind: 'agent', identity: fixture.agentIdentity }),
-      getPermissionMode: () => 'yolo',
-      getActiveTurnAdmissionWitness: () => parentTurn.readActiveTurnAdmissionWitness?.() ?? null,
-      getActiveTurnPermissionWitness: () => parentTurn.readActiveTurnAdmissionWitness?.() ?? null,
-    }), { authorityScope: 'account', credentials, sessionCredentials: credentials });
-    const parent = new Client({ name: 'session-agent', version: '1' });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await parentTools.mcp.connect(serverTransport);
-    await parent.connect(clientTransport);
-
-    // What the Agent of each Run does with the tools it was given. The first Run starts two more; theirs would pass the depth limit.
+  await withAdmittedSessionRun({ resume: true, accountSettings: { workDepthLimit: 2 }, tools: accountTools,
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes, async run(fixture) {
+    const parent = await openSessionAgent(fixture, accountId);
+    // The first Run starts two more; theirs would pass the depth limit.
     const runs: { depth: number; model: string | null | undefined; replies: Awaited<ReturnType<typeof call>>[]; children: Awaited<ReturnType<typeof call>>[] }[] = [];
-    const failures: unknown[] = [];
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy the Account.',
       permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
-    fixture.nativeOpen.mockImplementation(async opened => {
-      let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
-      let sequence = 0;
-      const emit = (event: Record<string, unknown>) => listener?.({ ...event, sessionId: opened.sessionId, sequence: ++sequence,
-        emittedAtMs: Date.now() } as AgentSessionRuntimeEvent);
-      return {
-        watch(next) { listener = next; emit({ kind: 'provider-session-id', providerSessionId: `native-${opened.sessionId}` });
-          return { dispose() { listener = undefined; } }; },
-        async send(request) {
-          const { turnId } = request.delivery;
-          emit({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
-          emit({ kind: 'turn-start', turnId, startedBy: 'host' });
-          void (async () => {
-            const bridge = opened.mcpServers?.happier;
-            if (!bridge || !('command' in bridge)) throw new Error(`Missing Run tools: ${JSON.stringify(opened.mcpServers)}`);
-            const tools = await connectSessionMcpClient({ ...await readSessionMcpContextFromEnvironment(bridge.env ?? {}),
-              bearerToken: bridge.env?.[SESSION_MCP_BEARER_ENV] });
-            try {
-              const run: (typeof runs)[number] = { depth: runs.length, model: opened.configuration?.model.value, replies: [], children: [] };
-              if (run.depth > 2) return;
-              runs.push(run);
-              for (const [actionId, input] of accountChanges) run.replies.push(await call(tools.client, actionId, input));
-              for (const choice of run.depth === 0 ? [{}, { modelId: 'chosen-model' }] : [{}]) {
-                run.children.push(await call(tools.client, 'execution.run.start', { ...start, ...choice }));
-              }
-            } finally { await tools.close(); }
-          })().catch(error => { failures.push(error); }).finally(() => {
-            emit({ kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({ summary: 'Done.', deliverables: [] }) });
-            emit({ kind: 'turn-complete', turnId });
-          });
-          return { status: 'admitted' };
-        },
-        async cancel(request) { emit({ kind: 'turn-cancelled', turnId: request.turnId, cause: request.reason });
-          return { status: 'requested', turnId: request.turnId }; },
-        async dispose() {},
-      } satisfies AgentSessionRuntime;
+    const failures = serveRunAgents(fixture, async (tools, opened) => {
+      const run: (typeof runs)[number] = { depth: runs.length, model: opened.configuration?.model.value, replies: [], children: [] };
+      if (run.depth > 2) return;
+      runs.push(run);
+      for (const [actionId, input] of accountChanges) run.replies.push(await call(tools, actionId, input));
+      for (const choice of run.depth === 0 ? [{}, { modelId: 'chosen-model' }] : [{}]) {
+        run.children.push(await call(tools, 'execution.run.start', { ...start, ...choice }));
+      }
     });
     try {
-      const started = await call(parent, 'execution.run.start', { ...start, modelId: 'run-model' });
+      const started = await call(parent.client, 'execution.run.start', { ...start, modelId: 'run-model' });
       expect(started, JSON.stringify([started.text, fixture.readHomeBoundary(), fixture.daemonObservations])).toMatchObject({ isError: false });
       await vi.waitFor(() => { expect([failures, runs.map(run => run.children.map(child => child.isError ? child.text : 'started'))])
         .toEqual([[], [['started', 'started'], [expect.stringContaining('work_depth_exceeded')], [expect.stringContaining('work_depth_exceeded')]]]); }, { timeout: 60_000 });
@@ -154,13 +184,100 @@ it.each([
         expect.soft((await readRetainedExecutionRunRecord(runId))?.state).toMatchObject({ launch: {
           actionRequestAttributionV1: { requester: { accountId } } } });
       }
-    } finally {
-      await parent.close();
-      await parentTools.mcp.close();
-      await parentTurn.resetOrDisposeRuntime();
-    }
+    } finally { await parent.close(); }
   } });
 }, 120_000);
+
+/** The daemon's side of starting a Session: it asks the caller's own host over the private RPC. Only that socket and the launch are replaced. */
+const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][]):
+  NonNullable<Parameters<typeof withAdmittedSessionRun>[0]['tools']> => ({ async executeAccountAction(operation) {
+  const { credentials, rpc, session, agentIdentity } = readFixture();
+  const { witness } = operation;
+  const agentsBackendsList: NonNullable<ActionExecutorDeps['agentsBackendsList']> = async () => ({ items: [{ enabled: true,
+    targetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: agentIdentity }), label: 'Agent' }] }) as never;
+  const resolveAgentStartContext = createCliAgentStartContext({ token: credentials.token, credentials, sessionId: 'daemon',
+    actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }) }, {
+    prepareAccountRoleOverrides: async () => {}, readReadyAccountRoleOverrides: async () => ({ status: 'ready', overrides: {} }), readRoleSources,
+    resolveActionCallerSession: async context => await resolveCliActionCallerSession({ context, credentials, boundSessionId: 'daemon',
+      resolveTransportForSession: id => resolveSessionTransportContext({ reason: 'requester-binding', credentials, idOrPrefix: id }),
+      callSessionRpcForTransport: async (_transport, method, input) => await rpc.invokeLocal(method, input) }),
+  }, () => ({ agentsBackendsList }) as ActionExecutorDeps);
+  return await createActionExecutor({ resolveAgentStartContext, agentsBackendsList, sessionSpawnNew: async input => {
+    spawned.push(input);
+    return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+  } } as unknown as ActionExecutorDeps).execute(operation.actionId, operation.input, { surface: 'mcp', authority: 'account_automation',
+    defaultSessionId: session.sessionId, runtimeAccountId: 'alice', serverId: 'home', bypassApprovals: true,
+    ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
+    ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
+    callerPermissionMode: witness.callerPermissionMode ?? null, causalPermissionAuthority: witness.causalPermissionAuthority ?? null,
+    sessionInputSource: { sourceSessionId: session.sessionId, sourceTurnId: witness.turnId, via: 'action' } });
+} });
+
+/** Runs `roads` from the Agent of one Run and returns what each started. */
+const startFromRun = async (caller: Readonly<Record<string, unknown>>,
+  readRoads: (fixture: Fixture, start: Readonly<Record<string, unknown>>) => readonly (readonly [string, unknown])[]) => {
+  const opened: AgentSessionOpenRequest['configuration'][] = [];
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  const crew = applySessionCrewRowEditV1({}, 'admitted-session', { kind: 'upsert', row: { rowId: 'helper', label: 'Helper', as: 'subagent',
+    job: 'Help out.', setup: { kind: 'custom', setup: SessionSetupBodyV1Schema.parse({}) } } });
+  await withAdmittedSessionRun({ resume: true, tools: startSessionInDaemon(() => fixture, spawned),
+    parentMetadata: { ...crew, machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); }, async run(current) {
+    fixture = current;
+    // The Session's launch hands its tools the reader of its own Roles.
+    Object.assign(fixture.session, { readRoleSources });
+    const parent = await openSessionAgent(fixture, 'alice');
+    const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Change the workspace.',
+      permissionMode: 'yolo', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' };
+    const roads = readRoads(fixture, start);
+    const replies: Awaited<ReturnType<typeof call>>[] = [];
+    const failures = serveRunAgents(fixture, async (tools, request) => {
+      opened.push(request.configuration);
+      if (opened.length === 1) for (const [actionId, input] of roads) replies.push(await call(tools, actionId, input));
+    });
+    try {
+      const started = await call(parent.client, 'execution.run.start', { ...start, ...caller });
+      expect(started, started.text).toMatchObject({ isError: false });
+      await vi.waitFor(() => { expect([failures, replies.map(reply => reply.isError ? reply.text : 'started'), opened.length + spawned.length])
+        .toEqual([[], roads.map(() => 'started'), 1 + roads.length]); }, { timeout: 150_000 });
+    } finally { await parent.close(); }
+  } });
+  return { runs: opened.slice(1), sessions: spawned };
+};
+
+it.each([
+  { limit: 'no write access', caller: { roleId: 'plugin:test.roles/careful' }, child: {},
+    run: { workspaceWrites: 'deny' }, session: { configuration: expect.objectContaining({ workspaceWrites: 'deny' }) } },
+  { limit: 'a short tool list', caller: { allowedTools: ['Read', 'mcp__happier__*'], unlistedTools: 'deny' }, child: { allowedTools: ['Read', 'Bash'] },
+    run: { allowedTools: ['Read'], unlistedTools: 'deny' }, session: { allowedTools: ['Read'], unlistedTools: 'deny' } },
+])('a Run with $limit cannot start anything that may do more', async ({ caller, child, run, session }) => {
+  const { runs, sessions } = await startFromRun(caller, ({ agentIdentity }, start) => [
+    ['execution.run.start', { ...start, ...child }],
+    ['execution.run.ensure_or_start', { start: { ...start, ...child } }],
+    ['execution.run.start', { ...start, ...child, crewRowId: 'helper' }],
+    // Delegating names no tools, so the child gets the caller's own list.
+    ['subagents.delegate.start', { backendTargetKeys: [buildBackendTargetKeyV2({ kind: 'agent', identity: agentIdentity })],
+      instructions: 'Change the workspace.', permissionMode: 'yolo' }],
+    ['session.spawn_new', { creationKey: 'limited-session', directory: { kind: 'managed' }, ...child }],
+  ]);
+  expect(runs).toEqual([run, run, run, 'allowedTools' in run ? { ...run, allowedTools: caller.allowedTools } : run].map(row => expect.objectContaining(row)));
+  expect(sessions).toEqual([expect.objectContaining(session)]);
+}, 180_000);
+
+it('a Role, a Crew row and a new Session started by a Run\'s Agent take that Run\'s Agent and model', async () => {
+  const { runs, sessions } = await startFromRun({ modelId: 'run-model' }, (_fixture, { backendTarget, ...start }) => [
+    ['execution.run.start', { ...start, backendTarget, roleId: 'scout' }],
+    // A row that names no Agent runs like its starter; naming one takes that Agent's own default.
+    ['execution.run.start', { ...start, crewRowId: 'helper' }],
+    ['session.spawn_new', { creationKey: 'inherited-session', directory: { kind: 'managed' } }],
+  ]);
+  expect(runs.map(run => run?.model.value)).toEqual(['run-model', 'run-model']);
+  // The Session these Runs belong to is on another Agent.
+  expect(sessions).toEqual([expect.objectContaining({ manager: { sessionId: 'admitted-session' },
+    agentTarget: expect.objectContaining({ identity: expect.objectContaining({ pluginId: 'test.c42.attribution' }) }),
+    modelSelection: expect.objectContaining({ ref: expect.objectContaining({ modelId: 'run-model' }) }) })]);
+}, 180_000);
 
 it('a Run\'s later turns act for the person each one came from, on every road that starts them', async () => {
   await withAdmittedSessionRun({ resume: true, tools: { async executeAccountAction(operation) {

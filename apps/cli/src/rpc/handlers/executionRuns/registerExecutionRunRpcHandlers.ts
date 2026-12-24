@@ -193,7 +193,8 @@ export function registerExecutionRunRpcHandlers(
   rpc: RpcHandlerRegistrar,
   ctx: ExecutionRunRpcHandlerContext,
 ): ExecutionRunRpcHandlerRegistration {
-  const disposeAgentStartSelection = registerSessionAgentStartSelectionRpc(rpc, ctx.sessionId, ctx.sessionInteractionHost);
+  const disposeAgentStartSelection = registerSessionAgentStartSelectionRpc(rpc, ctx.sessionId, ctx.sessionInteractionHost,
+    runId => host.readAgentStartParent(runId));
   const policy = resolveExecutionRunPolicy({
     override: ctx.policy,
   });

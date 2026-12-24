@@ -4753,14 +4753,20 @@ and override reads retain `role_source_incomplete` and
 `role_overrides_unavailable`. The diagnostic carries reason codes and phase only,
 and the start-failure projection retains it through RPC normalization.
 
-A Run that the Agent of a background Run starts in the same Session inherits
-from that calling Run: its Agent, model, accounts and effort as the Run's launch
-record names them, never the Session's. The Run host and the start context read
-the same projection. The caller's requester and work depth stay in force, and a
-child cannot inherit a Team credential the Run holds directly. A side question
-still reads the Session, whose conversation it continues. Starts that name a
-Role or Crew, and new Sessions that would inherit a model, keep refusing with
-`engine_unavailable` when a background Run's Agent asks.
+A Run, Role, Crew row or new Session that the Agent of a background Run starts
+inherits from that calling Run: its Agent, model, accounts and
+effort as the Run's launch record names them, never the Session's. A Session
+start executes in the daemon, which asks the calling Session's host for that Run
+over the private start-selection RPC; a host that no longer holds the Run
+refuses with `caller_run_unavailable`. The caller's requester and work depth
+stay in force, and a child cannot inherit a Team credential the Run holds
+directly. A side question still reads the Session, whose conversation it
+continues.
+
+The start is also held to the calling Run's limits: denied workspace writes stay
+denied, and a Run confined to its listed tools passes on at most those. A request
+for more is narrowed, not refused. A Workflow started by a Run's Agent does not
+carry these two limits yet.
 
 A fresh Session Start with no selected Role can proceed while the caller's
 applied engine is unconfirmed when the input selects a different Agent or

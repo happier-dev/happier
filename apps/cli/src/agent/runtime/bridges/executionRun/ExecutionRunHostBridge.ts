@@ -138,6 +138,8 @@ import {
   type ExecutionRunOccurrenceWitnessReaderV1,
   type RegisterExecutionRunOccurrence,
 } from './runOccurrenceWitness';
+import { readExecutionRunStartLimits } from './rolePolicy';
+import type { AgentStartCallerLimitsV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
 import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
@@ -1008,6 +1010,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? controller.backend.readActiveTurnAdmissionWitness?.() ?? null
         : this.voiceAgentManager.readCurrentRuntimeOccurrence(controller.voiceAgentId)?.activeTurnAdmissionWitness ?? null,
       readAppliedChildSelection: () => readExecutionRunAppliedChildSelection(this.runs.get(runId)),
+      readStartLimits: () => this.readStartLimits(runId),
     });
     const unsubscribeRuntimeEvents = controller.kind === 'backend'
       ? controller.backend.subscribeRuntimeEvents?.(event => {
@@ -3125,6 +3128,16 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const callingRunId = params.intent === 'side_question' ? undefined : params.workerUpdateParentRunId;
     return callingRunId ? () => readExecutionRunAppliedChildSelection(this.runs.get(callingRunId))
       : this.sessionInteractionHost?.readAppliedChildSelection;
+  }
+
+  private readStartLimits(runId: string): AgentStartCallerLimitsV1 {
+    return readExecutionRunStartLimits(this.runs.get(runId), this.sessionInteractionHost?.session.getMetadataSnapshot());
+  }
+
+  /** The same facts the Run's own tools use, for a daemon that carries out a start for its Agent. */
+  readAgentStartParent(runId: string): Readonly<{ selection: ExecutionRunAppliedParentSelection; limits: AgentStartCallerLimitsV1 }> | null {
+    const run = this.runs.get(runId);
+    return run ? { selection: readExecutionRunAppliedChildSelection(run), limits: this.readStartLimits(runId) } : null;
   }
 
   async readAppliedBackendTarget(sessionId: string): ReturnType<NonNullable<ExecutionRunHostBridgeContract['readAppliedBackendTarget']>> {

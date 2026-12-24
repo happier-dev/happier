@@ -35,7 +35,7 @@ import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSe
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
-import { actionStartTargetUnavailableV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, limitAgentStartToCallerV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
@@ -297,8 +297,9 @@ export async function startExecutionRunWithSelectionV1(
   const { approvalProfileId, ...startInput } = input;
   const request = leaveProfileToHost ? startInput : { ...startInput,
     approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, inheritedProfile) };
-  const admitted = current && !context.startedCrewRunRow
-    ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current, sessionId) : request;
+  const admitted = limitAgentStartToCallerV1(current && !context.startedCrewRunRow
+    ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current, sessionId) : request,
+    'execution_run', current);
   // The refusal-only baseline cannot admit other selections that previously
   // needed a full snapshot. An explicit Account default is already independent.
   if (resolved?.baseline.directParentCustody
