@@ -915,7 +915,17 @@ readers need no new friendship with the commenter. For a new encrypted passage
 thread in the signed-in App, the keyholder prepares recipient envelopes from
 the Doc's admitted audience. Home validates those envelopes against the initial
 Discussion grants and commits them with the first message. Later grants and
-key repair use the Discussion's existing census and envelope owner. Exact and paged
+key repair use the Discussion's existing census and envelope owner.
+
+A comment on a Doc or a Design belongs to that item. `Discussion.anchorArtifactId`
+names it, and whoever can open the item reads all its comments, also those written
+before they had access. `discussions/access.ts` takes these readers from the item's
+present access, not from grants copied when the comment was written. Whoever loses
+the item loses its comments too, including the person who started the thread; when
+the item is deleted, its threads stay with the people who started them. People
+invited to a Discussion by name keep it. On an encrypted Account a new reader may
+see a comment before its key arrives. The App then says that some earlier comments
+can't be read yet. Exact and paged
 message reads recheck source access, including roots outside the requested
 page, so source revocation or unavailable material withholds the quoted
 content. List/get summaries use the same source admission and omit the latest
