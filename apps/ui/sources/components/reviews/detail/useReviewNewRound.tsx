@@ -3,6 +3,7 @@ import { isPersonOnlyReviewRoundV1, type ReviewArtifactV1 } from '@happier-dev/p
 import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewNewRoundScopeV1';
 import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useWorkflowInlineRunInvocations } from '@/components/workflows/run/useWorkflowInlineRunControls';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -25,19 +26,22 @@ function readPullRequest(round: Round | undefined, scope: ServerAccountScope | n
 
 type RoundStartResult = Readonly<{ refusal: ReviewNewRoundRefusalV1 | null; failure?: string }>;
 
+/** The preparation stopped and nothing more follows on its own; waiting for approval is not one of these. */
+const STOPPED_PREPARE_LIFECYCLES: ReadonlySet<string> = new Set(['failed', 'needs_attention', 'outcome_uncertain']);
+
 /** The round is recorded once its Workflow has prepared it; until then only the Run can say why it did not start. */
 export function projectReviewNewRoundWorkflowResult(invocations: readonly WorkflowInvocationDetailV1[]): RoundStartResult | null {
     const prepare = invocations.find(({ progress }) => progress.invocationPath.blockId === 'prepare'
         && progress.invocationPath.scope.length === 0);
-    const failed = prepare?.index.lifecycle === 'failed' ? prepare
+    const failed = prepare && STOPPED_PREPARE_LIFECYCLES.has(prepare.index.lifecycle) ? prepare
         : invocations.find(({ index }) => index.parentRecordId === null && index.lifecycle === 'failed');
     if (failed && prepare?.index.lifecycle !== 'completed') {
         const reason = failed.progress.reason;
         const refusal = ReviewNewRoundRefusalV1Schema.safeParse(reason?.failureCause?.errorCode ?? reason?.code);
         if (refusal.success) return { refusal: refusal.data };
-        return { refusal: null, failure: resolveActionExecutionErrorMessage({
-            errorCode: reason?.failureCause?.errorCode ?? reason?.code, error: reason?.message, details: reason?.details,
-        }, reason?.message ?? t('common.error')) };
+        const errorCode = reason?.failureCause?.errorCode ?? reason?.code;
+        return { refusal: null, failure: resolveActionExecutionErrorMessage({ errorCode, error: reason?.message, details: reason?.details },
+            reason?.message ?? (errorCode ? describeKnownWorkflowRunFailure(errorCode)?.message : undefined) ?? t('common.error')) };
     }
     if (prepare?.index.lifecycle === 'completed' || prepare?.index.lifecycle === 'cancelled'
         || invocations.some(({ index }) => index.parentRecordId === null && index.lifecycle === 'cancelled')) {

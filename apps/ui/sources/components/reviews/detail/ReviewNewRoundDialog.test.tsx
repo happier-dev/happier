@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import type { CustomModalChromeConfig } from '@/modal/types';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog } from './ReviewNewRoundDialog';
+import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { projectReviewNewRoundWorkflowResult } from './useReviewNewRound';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowInvocationDetailV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -45,14 +46,28 @@ it('handles a scope refusal from a newer producer in Action replies and Workflow
 it('keeps the reason a round could not start, and none once it was prepared', () => {
   const index = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
   const message = 'The selected Connected Account is no longer available for this Action form';
-  const prepare = (lifecycle: 'failed' | 'completed') => WorkflowInvocationDetailV1Schema.parse({
+  const prepare = (lifecycle: 'failed' | 'needs_attention' | 'outcome_uncertain' | 'waiting_for_approval' | 'completed') => WorkflowInvocationDetailV1Schema.parse({
     index: createWorkflowInvocationIndexFixture({ lifecycle }), parentRevision: 1, progress: {
       kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
       invocationPath: { blockId: 'prepare', scope: [] },
-      ...(lifecycle === 'failed' ? { reason: { code: 'plugin_action_form_connected_account_options_unavailable', message } } : {}),
+      ...(lifecycle !== 'completed' ? { reason: { code: 'plugin_action_form_connected_account_options_unavailable', message } } : {}),
     } });
-  expect(projectReviewNewRoundWorkflowResult([prepare('failed')])).toEqual({ refusal: null, failure: message });
+  // A step whose folder is gone or whose outcome is unknown stops as well: nothing more follows on its own.
+  for (const stopped of ['failed', 'needs_attention', 'outcome_uncertain'] as const) {
+    expect(projectReviewNewRoundWorkflowResult([prepare(stopped)])).toEqual({ refusal: null, failure: message });
+  }
+  expect(projectReviewNewRoundWorkflowResult([prepare('waiting_for_approval')])).toBeNull();
   expect(projectReviewNewRoundWorkflowResult([prepare('completed')])).toEqual({ refusal: null });
+});
+
+it('names a stopped preparation that carries only its code', () => {
+  const index = createWorkflowInvocationIndexFixture({ lifecycle: 'needs_attention' });
+  const prepare = WorkflowInvocationDetailV1Schema.parse({ index, parentRevision: 1, progress: {
+    kind: 'happier.workflow-progress.v1', blockKind: 'step', logicalInvocationRecordId: index.id, attempt: index.attempt,
+    invocationPath: { blockId: 'prepare', scope: [] }, reason: { code: 'workspace_unavailable' },
+  } });
+  expect(projectReviewNewRoundWorkflowResult([prepare])).toEqual({ refusal: null,
+    failure: describeKnownWorkflowRunFailure('workspace_unavailable')?.message });
 });
 
 function Harness(props: Readonly<{ paid?: boolean; onStart: (accepted: boolean) => Promise<{ ok: true } | { ok: false; message: string }> }>) {
