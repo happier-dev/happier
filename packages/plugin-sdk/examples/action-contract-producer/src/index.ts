@@ -438,7 +438,7 @@ const plugin = definePlugin({
                   : null,
             providerIdentity:
               resource.sourcePresentation?.kind === 'provider'
-                ? resource.sourcePresentation.provider.identity
+                ? resource.sourcePresentation.provider?.identity ?? null
                 : null,
             readinessKind: resource.readiness?.kind ?? null,
           })),

@@ -455,7 +455,8 @@ export const TeamCredentialResourceSourcePresentationV1Schema = lazyZodSchema(()
   }),
   z.strictObject({
     kind: z.literal('provider'),
-    provider: TeamCredentialProviderPresentationV1Schema,
+    /** Null for a provider the sharer set up by hand: it is current, but no plugin declares it. */
+    provider: z.nullable(TeamCredentialProviderPresentationV1Schema),
   }),
 ]));
 

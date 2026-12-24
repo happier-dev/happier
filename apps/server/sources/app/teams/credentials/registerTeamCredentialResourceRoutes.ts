@@ -168,6 +168,10 @@ async function readTeamCredentialProviderConnectionPresentation(
         || offer.credentialSlotId !== input.source.credentialSlotId) {
         return { status: 'changed' } as const;
     }
+    // A provider set up by hand has no plugin declaration. It is as current as a declared one.
+    if (connection.contributionKey === null) {
+        return { status: 'current', sourcePresentation: { kind: 'provider' as const, provider: null } } as const;
+    }
     const contribution = parseProviderContributionIdentityV1(connection.contributionKey);
     if (contribution === null) return { status: 'unknown' } as const;
     return {

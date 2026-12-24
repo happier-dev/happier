@@ -2883,7 +2883,7 @@ describe("Team credential resource routes (SQLite integration)", () => {
             revision: 1,
             runtime: { health: "available" as const, modelCount: 1, checkedAt: 1 },
         };
-        let describedConnections = [providerConnection];
+        let describedConnections: Array<Omit<typeof providerConnection, "contributionKey"> & { contributionKey: string | null }> = [providerConnection];
         let brokerRefusal: "application_unavailable" | "model_unavailable" | "source_unavailable" | null = null;
         app.forwardRpcForUser = vi.fn(async (input: Readonly<{ method: string }>) => {
             if (input.method.endsWith("daemon.providers.connections.describe")) {
@@ -3067,6 +3067,17 @@ describe("Team credential resource routes (SQLite integration)", () => {
             }
         }
         brokerRefusal = null;
+
+        // A provider the person set up by hand names no catalog provider. Its share still works, so it says so.
+        describedConnections = [{ ...providerConnection, contributionKey: null, displayName: "My gateway", providerName: "My gateway" }];
+        for (const viewer of [custodian, manager]) {
+            const custom = await post("/v1/teams/credential-resources/get", viewer.id, { resourceId: resource.id });
+            expect(custom.statusCode, custom.body).toBe(200);
+            expect(custom.json()).toMatchObject({
+                readiness: { kind: "available" }, recoveryAction: null,
+                sourcePresentation: { kind: "provider", provider: null },
+            });
+        }
 
         for (const driftedConnections of [
             [{ ...providerConnection, teamCredentialSourceOffer: {

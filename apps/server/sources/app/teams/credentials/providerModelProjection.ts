@@ -229,7 +229,8 @@ export function projectAdmittedTeamCredentialProviderModels(
                     : "available",
             });
             if (!candidate.success) return [];
-            if (authority?.provider) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
+            // Only a provider a plugin declares has an identity; one set up by hand is as present without it.
+            if (authority) sourcePresentation ??= { kind: 'provider', provider: authority.provider ?? null };
             return [candidate.data];
     });
     if (admitted.rows.length > 0 && sourceRowCount === 0) {
