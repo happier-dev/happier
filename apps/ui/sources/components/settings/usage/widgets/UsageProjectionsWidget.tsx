@@ -381,6 +381,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           testID={`${props.testID}.none`}
           slice={props.slice}
           noPlansConnected={projection.noPlansConnected}
+          promise={t('usage.board.plans.capacitySignInTitle')}
           onRetry={props.model.refresh}
         />
       </View>

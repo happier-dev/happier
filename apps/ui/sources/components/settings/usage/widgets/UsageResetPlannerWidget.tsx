@@ -136,7 +136,7 @@ export function UsageResetPlannerWidget(props: UsageBodyProps) {
           testID={`${props.testID}.none`}
           slice={props.slice}
           noPlansConnected={projection.noPlansConnected}
-          promise={layoutId === null ? t('usage.board.plans.resetsNoneConnected') : undefined}
+          promise={t('usage.board.plans.resetsNoneConnected')}
           onRetry={props.model.refresh}
         />
       </View>

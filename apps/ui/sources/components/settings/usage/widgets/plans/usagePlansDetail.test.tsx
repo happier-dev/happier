@@ -2645,8 +2645,6 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   const { UsagePageCaptionHost } = await import('../usageBodyKit');
   const screen = await renderScreen(wrap(<UsagePageCaptionHost layoutId="plans" period={null} metric={null} basisSaid={false}>
     <UsageCapacityWidget {...body} id="usage_capacity" testID="cap" />
-    <UsageProjectionsWidget {...body} id="usage_projections" testID="proj" />
-    <UsageResetPlannerWidget {...body} id="usage_resets" testID="resets" />
     <UsagePlanFitWidget {...body} id="usage_plan_fit" testID="fit" />
   </UsagePageCaptionHost>));
   const cause = t('usage.board.plans.capacitySignInTitle');
@@ -2657,10 +2655,16 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   expect(titles).toEqual([cause, t('usage.board.plans.planFitNoneConnected')]);
   expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.scene ?? null)).toEqual(['connectAccount', null]);
 
-  await screen.update(wrap(
-    <UsageResetPlannerWidget {...body} id="usage_resets" testID="home-resets" />,
-  ));
-  expect(screen.findHostByTestId('home-resets.none')).not.toBeNull();
+  // A view without Limits, as someone may arrange Overview, and Home: neither card stands as a title alone.
+  const alone = <>
+    <UsageProjectionsWidget {...body} id="usage_projections" testID="proj" />
+    <UsageResetPlannerWidget {...body} id="usage_resets" testID="resets" />
+  </>;
+  for (const place of [<UsagePageCaptionHost layoutId="overview" period={null} metric={null} basisSaid={false}>{alone}</UsagePageCaptionHost>, alone]) {
+    await screen.update(wrap(place));
+    expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.title))
+      .toEqual([cause, t('usage.board.plans.resetsNoneConnected')]);
+  }
 });
 
 it('asks whose order to show when several Machines are in scope, instead of calling the order unreadable (QA U2)', async () => {
