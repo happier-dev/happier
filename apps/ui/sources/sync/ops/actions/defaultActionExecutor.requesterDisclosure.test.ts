@@ -14,6 +14,7 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExec
     ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { createEmptyActionAutomationPortV1 } from '../../../../../../packages/protocol/src/actions/executor/actionAutomationAdmission.testkit';
 import { buildApprovalOriginFailure, type ApprovalStaleReason } from '@happier-dev/protocol/approvals/approvalStaleReason';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
@@ -504,6 +505,63 @@ describe('requester credential disclosure at the human Action front door', () =>
         for (const request of harness.requestsFor(mintPath).slice(mintsBeforeHosted)) {
             expect(ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.input).workflowRequesterConfirmation).toBeUndefined();
         }
+    });
+
+    // The window here can't list the steps' Actions, only the receiving computer works them out. The computer runs the real
+    // Action executor; its Run storage and the network are outside this process.
+    it('starts a confirmed Workflow with a message step on another person\'s Machine', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+        const actionId = 'workflow.run.start';
+        const serverUrl = 'https://workflow-message.test';
+        const serverId = await addHomeWithMachineAccessClass({ name: 'Workflow message Home', serverUrl,
+            serverIdentityId: 'srv_workflow_message', accountId: 'bob', currentAccount: true });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        const runId = '44444444-4444-4444-8444-444444444448';
+        const started: unknown[] = [];
+        const receiver = createActionExecutor({
+            actionAutomations: createEmptyActionAutomationPortV1('bob'),
+            prepareHostReviewedChildren: async () => ({ children: [
+                { action: 'session.message.send', role: 'tell', input: { sessionId: 'own-session', message: 'Done' } }] }),
+            workflowAction: async (args: { input: unknown }) => {
+                started.push(args.input);
+                return { admission: 'created', run: { sourceArtifactId: null, ownerAccountId: 'bob', visibleTeamId: null, id: runId,
+                    origin: { kind: 'direct' }, state: 'queued', revision: 0, attentionRequired: false, failureUnseen: false,
+                    invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null, machineId: 'alice-machine',
+                    workflowCustodyState: 'pending', originDeliveryAckRevision: null, availability: { pause: true, resumeBoundary: false,
+                        restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+                    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } };
+            },
+        } as unknown as ActionExecutorDeps);
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId: 'srv_workflow_message', accountId: 'bob',
+            custodian: { accountId: 'alice', displayName: 'Alice' }, machineId: 'alice-machine', installationId: 'alice-installation',
+            actionId, tokenEpoch: 0, failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+            async execute(input, { target, invocation, authorization, requestId }) {
+                const result = await receiver.execute(actionId, input, { surface: 'ui', authority: 'present_user', actionCaller: invocation.caller,
+                    presentUserConfirmation: invocation.presentUserConfirmation, interactivePresentation: 'unavailable', serverId: 'srv_workflow_message',
+                    serverIdentityId: 'srv_workflow_message', runtimeAccountId: 'bob', actionRequestId: requestId, externalActionTarget: target,
+                    actionsSettings: { v: 1, actions: {} }, externalActionExecutionAuthorization: authorization });
+                return result.ok ? result.result : result;
+            } });
+        answerMachineAccessClass(serverId, boundary.machine);
+        harness.answer(serverId, '/v1/machines/alice-machine/access', { body: { machineId: 'alice-machine',
+            custodian: { accountId: 'alice', displayName: 'Alice' }, access: { ...boundary.machine.access, effectiveAccessClass: 'full' },
+            canManage: false, grants: [], ownDirectGrant: true, ownAccessSources: [] } });
+        for (const path of [`/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
+            harness.answer(serverId, path, { select: async (_input, { init }) => {
+                const response = await boundary.handle(new URL(path, serverUrl), init);
+                return { status: response!.status, body: await response!.json() };
+            } });
+        }
+        const prompts: unknown[] = [];
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation: async ({ preview }) => { prompts.push(preview); return true; } });
+        const result = await createFrontDoorActionExecute(executor)(actionId, { runId, source: { kind: 'inline', definition: { version: 1, blocks: [
+            { kind: 'action', id: 'tell', actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: 'own-session' },
+                message: { kind: 'literal', value: 'Done' } } }] } } },
+        { surface: 'ui', serverId, actionRequestId: 'message-workflow-start', externalActionTarget: { kind: 'machine', machineId: 'alice-machine' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId } } });
+        expect(prompts).toHaveLength(1);
+        expect(started).toHaveLength(1);
     });
 
     // GUARDS 16:04 / P03 16:04: the Home refuses a missing, replayed or stale requester confirmation before any effect.

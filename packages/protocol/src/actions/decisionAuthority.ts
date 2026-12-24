@@ -104,9 +104,10 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
   let preview = review.preview;
   if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && preview != null) {
     // Home signs the reviewed requester disclosure with the exact Workflow Start. The summary and
-    // disclosure copy are App presentation. Keep the operands and structured host review in this digest.
+    // disclosure copy are App presentation. The steps' Actions follow from the operands, and only the receiving
+    // computer lists them. Keep the operands and the rest of the structured host review in this digest.
     const { requesterCredentialDisclosure: _disclosure, requesterDisclosureSummary: _copy,
-      summary: _summary, ...reviewed } = readRecord(preview);
+      summary: _summary, hostReviewedChildren: _steps, ...reviewed } = readRecord(preview);
     preview = reviewed;
   }
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {

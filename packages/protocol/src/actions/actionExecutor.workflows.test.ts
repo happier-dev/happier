@@ -17,7 +17,7 @@ import { createPqAccountForeignMachineFailure } from '../sessions/creation/sessi
 import { WorkflowActionFailureV1Schema } from '../workflows/workflowProgressV1.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../workflows/builtins/planWithAPanel.js';
 import { workflowDefinitionPreviewStepsV1 } from '../workflows/workflowStepLabel.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, ActionIdSchema, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { resolveExternalActionTargetFromInputV1 } from './externalActionTargetSelectors.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from './workflowTriggerActionIds.js';
 import { evaluateMetricAnomaly } from '../workflows/workflowMetricAnomalyV1.js';
@@ -29,6 +29,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionAp
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import type { ActionExecutorContext } from './executor/types.js';
+import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from './actionCatalog.js';
 
 function workflowWithIngressBoundary(resolveIngressContext: NonNullable<Parameters<typeof createWorkflowActionExecutor>[0]['resolveIngressContext']>) {
   const unexpected = (): never => { throw new Error('unexpected_workflow_effect'); };
@@ -570,6 +571,67 @@ describe('createActionExecutor (Workflow family)', () => {
       ok: true, result: { run: { id: input.runId }, admission: 'created' },
     });
     expect(workflowAction).toHaveBeenCalledOnce();
+  });
+
+  // On another person's computer the App shows the window before it sends the start, and the App doesn't work out the
+  // steps' Actions. The computer does, and has no window, so asking again there would end the start.
+  it.each([
+    ['another person\'s computer', 'custodian', undefined], ['another person\'s computer', 'custodian', 'ask'],
+    ['their own computer', 'requester', undefined],
+  ] as const)('starts a pressed Workflow with a message step on %s (custodian %s, message set to %s)', async (_where, custodianAccountId, choice) => {
+    const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const input = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: {}, blocks: [
+      { kind: 'action', id: 'tell', name: 'Send a message to a Session', actionId: 'session.message.send', input: {
+        sessionId: { kind: 'literal', value: 'own-session' }, message: { kind: 'literal', value: 'Done' } } },
+    ] } } });
+    const target = { kind: 'machine', machineId: 'controller', project: { machineId: 'controller', directory: '/repo' } } as const;
+    const admitted: unknown[] = [];
+    const unexpected = (): never => { throw new Error('unexpected_workflow_effect'); };
+    const definitions = createWorkflowDefinitionActions({
+      artifactStore: { list: unexpected, read: unexpected, create: unexpected, update: unexpected, delete: unexpected },
+      encodeListCursor: row => row.artifactId, assertDefinitionWriteAllowed: unexpected });
+    // The Home's Run storage and the computer's folder are outside this process; the Run owner and the Action executor are real.
+    const workflowAction = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions,
+      runs: createWorkflowAccountRunActionOwner({ definitions, resolveAccountId: async () => 'requester',
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        storage: { execute: async operation => {
+          if (operation.operation === 'get') throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+          if (operation.operation !== 'admit') return unexpected();
+          admitted.push(operation);
+          return { kind: 'created', run: { sourceArtifactId: null, ownerAccountId: 'requester', visibleTeamId: null, id: runId,
+            origin: { kind: 'direct' }, state: 'queued', revision: 0, attentionRequired: false, failureUnseen: false,
+            invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null, machineId: target.machineId,
+            workflowCustodyState: 'pending', originDeliveryAckRevision: null, availability: { pause: true, resumeBoundary: false,
+              restoreWorkspace: false, cancel: true, inspectExecution: false, disabledReasons: [] },
+            createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' } };
+        } },
+        normalizeAbsolutePath: path => path, randomBytes: unexpected,
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+          readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } }),
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId: target.machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      }) });
+    const receiver = createActionExecutor({ workflowAction, actionAutomations: createEmptyActionAutomationPortV1('requester'),
+      prepareHostReviewedChildren: async request => await workflowAction.prepareStartApproval({ actionId,
+        input: WorkflowRunStartRequestV1Schema.parse(request.input), context: request.context }, {}) });
+    const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified', binding: {
+      serverIdentityId: 'home', accountId: 'requester', custodianAccountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      machineId: target.machineId, installationId: 'installed', actionId, requestId: 'start-press', target,
+      accountEncryptionMode: 'plain', requestEnvelopeDigest: 'A'.repeat(43),
+      ...(custodianAccountId === 'requester' ? {} : { admittedMachineRole: 'use', workflowRequesterConfirmation: { runId,
+        inputDigest: computeActionInputApprovalDigestV1(actionId, input),
+        requesterDisclosure: { custodianAccountId, effectiveAccessClass: 'full' } } }),
+    } });
+    const press = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'start-press',
+      serverId: 'home', runtimeAccountId: 'requester', callerPermissionMode: 'default', externalActionTarget: target } satisfies ActionExecutorContext;
+    const window = await prepareApprovalRequest({ actionId, input, actionArgs: input, context: press, deps: {} });
+    if (!window || 'ok' in window) throw new Error('Expected the App to prepare its window');
+    const result = await receiver.execute(actionId, input, { ...(custodianAccountId === 'requester' ? press
+      : bindPresentUserActionConfirmationV1(actionId, input, press, computeActionReviewDigestV1(actionId, window))),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: choice ? { 'session.message.send': { approvalRequiredSurfaces: ['ui'] } } : {} }),
+      externalActionExecutionAuthorization, interactivePresentation: 'unavailable' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId } } });
+    expect(admitted).toHaveLength(1);
   });
 
   it('preserves a receiving host review before Workflow admission', async () => {

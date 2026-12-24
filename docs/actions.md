@@ -12216,7 +12216,9 @@ another Account’s Machine, it displays the requester credential disclosure.
 Home signs the exact Run input, custodian and effective access class. The
 receiving Action compares the operands and structured host facts using the
 carried review digest. Localized summary and disclosure copy stay in the
-preview. A changed structured review still requires confirmation.
+preview, and so do the steps' Actions: they follow from the operands, and only the
+receiving computer lists them. Any other changed structured review still requires
+confirmation. A step the person set to Ask asks when it runs.
 
 In unreleased 0.3, an exact witnessed `workflow.run.start` approval can retain
 its reviewed child Action ids and materialized inputs in the Run's private
