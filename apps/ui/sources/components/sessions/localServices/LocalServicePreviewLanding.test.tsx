@@ -96,6 +96,21 @@ describe('LocalServicePreviewLanding', () => {
     expect(screen.findAllHostsByTestId('scene-planet').length).toBeGreaterThan(0);
   });
 
+  it('comes back to this preview after signing in', async () => {
+    const { LocalServicePreviewLanding } = await import('./LocalServicePreviewLanding');
+    const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+    const screen = await renderScreen(
+      <InjectedAuthProvider credentials={null}>
+        <LocalServicePreviewLanding exposureId="exp-1" />
+      </InjectedAuthProvider>,
+    );
+    routerMock.value?.spies.replace.mockClear();
+    await screen.pressByTestIdAsync('local-service-preview-landing-sign-in-cta');
+    const route = String(routerMock.value?.spies.replace.mock.calls.at(-1)?.[0]);
+    expect(JSON.parse(new URL(route, 'https://app.test').searchParams.get('onboardingDestination')!))
+      .toEqual(['/preview-link/exp-1', getActiveServerId() || null, false, null]);
+  });
+
   it('retries an unreachable preview with the shared Retry', async () => {
     const screen = await renderLanding('preview_unreachable');
     expect(screen.getTextContent()).toContain('common.retry');

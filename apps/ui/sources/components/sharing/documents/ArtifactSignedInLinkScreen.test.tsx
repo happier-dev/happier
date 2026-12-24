@@ -203,6 +203,36 @@ describe('authenticated template link opening', () => {
         await screen.unmount();
     });
 
+    it('signs in from the link and opens it afterwards without reopening it', async () => {
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+        const { router } = await import('expo-router');
+        const replace = vi.mocked(router.replace);
+        replace.mockClear();
+        const secret = 'd'.repeat(43);
+        resolveNativeAppLinkHref(`happier://share/artifact/later#k=${secret}`);
+        const signedOut = await renderScreen(<InjectedAuthProvider credentials={null}>
+            <ArtifactSignedInLinkScreen lookupId="later" /></InjectedAuthProvider>, { wrapper: React.StrictMode });
+        expect(signedOut.findByTestId('artifact-signed-in-link-open')).toBeNull();
+        await signedOut.pressByTestIdAsync('artifact-signed-in-link-sign-in');
+        await signedOut.pressByTestIdAsync('artifact-signed-in-link-sign-in');
+        const route = String(replace.mock.calls.at(-1)?.[0]);
+        expect(JSON.parse(new URL(route, 'https://app.test').searchParams.get('onboardingDestination')!))
+            .toEqual(['/share/artifact/later', getActiveServerId() || null, false, null]);
+        expect(route).not.toContain(secret);
+        await signedOut.unmount();
+        await Promise.resolve();
+
+        home = await createPlainArtifactHomeFixture('https://signed-in-later.test', { currentAccount: true,
+            handleRequest: async path => path === '/v1/artifact-signed-in-links/later/join'
+                ? Response.json({ error: 'artifact_not_found' }, { status: 404 }) : null });
+        const signedIn = await renderScreen(<ArtifactSignedInLinkScreen lookupId="later" serverId={home.home.id} />);
+        await vi.waitFor(() => expect(signedIn.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(false));
+        await signedIn.pressByTestIdAsync('artifact-signed-in-link-open');
+        await vi.waitFor(() => expect(home!.requests.filter(request => request.path.endsWith('/later/join')).length).toBeGreaterThan(0));
+        await signedIn.unmount();
+    });
+
     it.each([false, true])('shows the encrypted-Account reason to a Plain opener without offering a copy (effect replay: %s)', async replay => {
         const joinBodies: unknown[] = [];
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',

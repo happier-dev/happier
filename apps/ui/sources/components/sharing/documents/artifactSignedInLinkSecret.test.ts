@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { captureArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { resolveNativeAppLinkHref } from '@/utils/url/nativeAppLink';
-import { takeNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
+import { takePendingArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { redirectSystemPath } from '@/app/+native-intent';
 
 describe('signed-in Artifact link fragment custody', () => {
@@ -18,25 +18,25 @@ describe('signed-in Artifact link fragment custody', () => {
             expect(routed).toBe('/share/artifact/intent-invite?server=https%3A%2F%2Fhome.test');
             expect(routed).not.toContain(secret);
             expect(routed).not.toContain('#');
-            const captured = takeNativeArtifactSignedInLinkSecret('intent-invite');
+            const captured = takePendingArtifactSignedInLinkSecret('intent-invite');
             expect(await captured?.consumeSecret('intent-invite')).toBe(secret);
-            expect(takeNativeArtifactSignedInLinkSecret('intent-invite')).toBeNull();
+            expect(takePendingArtifactSignedInLinkSecret('intent-invite')).toBeNull();
             expect(await captured?.consumeSecret('intent-invite')).toBeNull();
         });
     it('strips an initial fragment even when its lookup id is malformed', () => {
         expect(redirectSystemPath({ path: `happier://share/artifact/%invalid#k=${'g'.repeat(43)}`, initial: true }))
             .toBe('/share/artifact/%invalid');
-        expect(takeNativeArtifactSignedInLinkSecret('%invalid')).toBeNull();
+        expect(takePendingArtifactSignedInLinkSecret('%invalid')).toBeNull();
     });
     it.each(['happier://share/artifact/native-invite', '/share/artifact/native-invite', 'share/artifact/native-invite'])(
         'hands %s to the addressed native opening once without putting the key in its route', async path => {
         const secret = 'b'.repeat(43);
         expect(resolveNativeAppLinkHref(`${path}?server=https%3A%2F%2Fhome.test#k=${secret}`))
             .toBe('/share/artifact/native-invite?server=https%3A%2F%2Fhome.test');
-        expect(await takeNativeArtifactSignedInLinkSecret('other')?.consumeSecret('other')).toBeUndefined();
-        const captured = takeNativeArtifactSignedInLinkSecret('native-invite');
+        expect(await takePendingArtifactSignedInLinkSecret('other')?.consumeSecret('other')).toBeUndefined();
+        const captured = takePendingArtifactSignedInLinkSecret('native-invite');
         expect(await captured?.consumeSecret('native-invite')).toBe(secret);
-        expect(takeNativeArtifactSignedInLinkSecret('native-invite')).toBeNull();
+        expect(takePendingArtifactSignedInLinkSecret('native-invite')).toBeNull();
         expect(await captured?.consumeSecret('native-invite')).toBeNull();
     });
 

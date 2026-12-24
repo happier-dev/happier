@@ -194,7 +194,7 @@ describe('PublicShareViewerScreen (e2ee)', () => {
             }) });
         const screen = await renderScreen(<PublicShareViewerScreen />);
         try {
-            await flushHookEffects({ cycles: 1, turns: 2 });
+            await vi.waitFor(() => expect(transcriptListSpy).toHaveBeenCalled());
             const rows: import('@happier-dev/session-core/messages').Message[] =
                 transcriptListSpy.mock.calls.at(-1)?.[0].messages ?? [];
             expect(rows).toEqual([expect.objectContaining({ tool: expect.objectContaining({

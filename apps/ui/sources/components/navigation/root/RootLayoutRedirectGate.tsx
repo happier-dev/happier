@@ -6,6 +6,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
 import { isPublicRouteForUnauthenticated, PROTECTED_DESTINATION_PARAM, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
+import { resolveSignInRouteReturningTo } from '@/auth/routing/signInRouteReturningTo';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 import {
     isSessionRouteInAuthRecoverySubtree,
@@ -238,15 +239,13 @@ export function RootLayoutRedirectGate({ children }: { children: React.ReactNode
         // A terminal link in hand is what this sign-in is for: Home resumes it, so no other destination is kept.
         const path = getPendingTerminalConnect() ? null : admitProtectedPath(pathname);
         const homeId = queryHomeId ?? (homeIdInPath ? routeHomeId : null) ?? (activeServerSnapshot.serverId || null);
-        const entry = resolveWebServerEntrySignInRoute();
         const value = admitDestinationValue(path, param => firstRouteParam(globalSearchParams[param]));
         if (value?.importJson !== undefined) holdWorkflowImportLink();
-        const intent = [path, homeId, Boolean(queryHomeId), accountId];
         // A bare link on a fresh device awaits the Home chosen in this attempt.
         // The auth operation and the destination's own access policy still own access.
         const href = path
-            ? withInternalRouteQueryParams(entry, { [PROTECTED_DESTINATION_PARAM]: JSON.stringify(value ? [...intent, ...Object.values(value)] : intent) })
-            : entry;
+            ? resolveSignInRouteReturningTo({ path, homeId, explicitHome: Boolean(queryHomeId), accountId, value })
+            : resolveWebServerEntrySignInRoute();
         return queryHomeId
             ? <UnauthenticatedDestinationHome serverId={queryHomeId} href={href} />
             : <Redirect href={href as never} />;

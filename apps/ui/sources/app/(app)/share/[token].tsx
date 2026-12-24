@@ -24,7 +24,10 @@ import { SessionTranscriptSourceProvider } from '@/components/sessions/transcrip
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import type { Message } from "@happier-dev/session-core/messages";
-import { readHomeTransportFailure, serverFetch } from '@/sync/http/client';
+import { acquireHomeAuthenticationTransport } from '@/auth/enrollment/homeEnrollmentTransport';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { createServerFetchAtEndpoint, readHomeTransportFailure, serverFetch } from '@/sync/http/client';
+import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { isDemoRuntimeInstalled } from '@/sync/domains/state/demoRuntimeInstallation';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
@@ -117,14 +120,44 @@ type PublicShareDataset = Readonly<{
 type PublicShareProblem =
     | Readonly<{ kind: 'gone' }>
     | Readonly<{ kind: 'error' | 'transcript_unavailable' | 'metadata_privacy_upgrade_required'; reason: string }>
-    | Readonly<{ kind: 'unavailable'; code: NonNullable<ReturnType<typeof readHomeTransportFailure>> }>;
+    | Readonly<{ kind: 'unavailable' }>;
 
 const PUBLIC_SHARE_MESSAGES_ACCESS_TOKEN_HEADER = 'x-public-share-messages-access-token';
 
-function fetchPublicShare(path: string, headers: HeadersInit): Promise<Response> {
-    const init = { method: 'GET', headers };
-    if (isDemoRuntimeInstalled()) return runtimeFetch(path, init);
-    return serverFetch(path, init, { includeAuth: false, retry: 'none' });
+type PublicShareReader = Readonly<{
+    read: (path: string, headers: HeadersInit) => Promise<Response>;
+    /** Called once every answer has been read. */
+    close: () => Promise<void>;
+}>;
+
+/**
+ * Reads a public link from the Home in use. A saved Home publishes its transport only with a sign-in, so
+ * without one this visit admits the Home itself, as sign-in and Team invitations do. A signed-in person's
+ * bearer only ever travels over that published transport.
+ */
+async function openPublicShareReader(signedIn: boolean): Promise<PublicShareReader> {
+    const close = async () => {};
+    if (isDemoRuntimeInstalled()) return { read: (path, headers) => runtimeFetch(path, { method: 'GET', headers }), close };
+    const snapshot = getActiveServerSnapshot();
+    const target = signedIn || isServerRuntimeTransportPublished(snapshot) ? null
+        : resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: snapshot.serverId });
+    if (!target) {
+        return { read: (path, headers) => serverFetch(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' }), close };
+    }
+    const admitted = await acquireHomeAuthenticationTransport({
+        serverIdentityId: target.serverIdentityId, canonicalServerUrl: target.canonicalServerUrl, certificateScope: 'home',
+    });
+    const request = createServerFetchAtEndpoint({
+        endpointUrl: target.endpointUrl,
+        ...admitted.transport,
+        runtimeOrigin: admitted.transport.runtimeOrigin ?? undefined,
+        serverId: target.serverId,
+        credentials: null,
+    });
+    return {
+        read: (path, headers) => request(path, { method: 'GET', headers }, { includeAuth: false, retry: 'none' }),
+        close: () => admitted.close().catch(() => {}),
+    };
 }
 
 export function resolvePublicShareTokenParam(
@@ -333,17 +366,26 @@ export default memo(function PublicShareViewerScreen() {
         setConsentInfo(null);
         setDataset(null);
 
+        const failUnavailable = () => {
+            if (!isCurrentLoad()) return;
+            setProblem({ kind: 'unavailable' });
+            setIsLoading(false);
+        };
+        let reader: PublicShareReader;
+        try {
+            reader = await openPublicShareReader(authHeader !== null);
+        } catch {
+            failUnavailable();
+            return;
+        }
+
         const read = async (path: string, headers: HeadersInit): Promise<Response | null> => {
             let response: Response;
             try {
-                response = await fetchPublicShare(path, headers);
+                response = await reader.read(path, headers);
             } catch (cause) {
-                const code = readHomeTransportFailure(cause);
-                if (!code) throw cause;
-                if (isCurrentLoad()) {
-                    setProblem({ kind: 'unavailable', code });
-                    setIsLoading(false);
-                }
+                if (!readHomeTransportFailure(cause)) throw cause;
+                failUnavailable();
                 return null;
             }
 
@@ -511,6 +553,8 @@ export default memo(function PublicShareViewerScreen() {
             if (!isCurrentLoad()) return;
             setProblem({ kind: 'error', reason: t('errors.operationFailed') });
             setIsLoading(false);
+        } finally {
+            await reader.close();
         }
     }, [authHeader, tokenParam]);
 
@@ -541,8 +585,10 @@ export default memo(function PublicShareViewerScreen() {
             datasetRef.current === current
             && loadGenerationRef.current === current.loadGeneration
         );
+        let reader: PublicShareReader | null = null;
         try {
-            const response = await fetchPublicShare(buildPublicShareMessagesPath({
+            reader = await openPublicShareReader(authHeader !== null);
+            const response = await reader.read(buildPublicShareMessagesPath({
                 token: current.tokenParam,
                 withConsent: consentedRef.current,
                 beforeSeq: current.nextBeforeSeq,
@@ -599,6 +645,8 @@ export default memo(function PublicShareViewerScreen() {
                 return { loaded: 0, hasMore: true, status: 'not_ready' };
             }
             return { loaded: 0, hasMore: true, status: 'retryable_error' };
+        } finally {
+            await reader?.close();
         }
     }, [authHeader, tokenParam]);
 

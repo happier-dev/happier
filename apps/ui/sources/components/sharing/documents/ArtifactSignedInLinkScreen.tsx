@@ -1,18 +1,22 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
+import { router as appRouter } from 'expo-router';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { HostedJoinedArtifact } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
 import { getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { resolveArtifactOpenRoute } from '@/components/artifacts/artifactBrowserModel';
+import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { resolveSignInRouteReturningTo } from '@/auth/routing/signInRouteReturningTo';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { captureArtifactSignedInLinkSecret, takeNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
+import { captureArtifactSignedInLinkSecret, holdArtifactSignedInLinkSecret, takePendingArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { describeBotTemplateOpenRefusal, readBotTemplateOpenRefusal, type BotTemplateOpenRefusal } from '@/components/sessions/bots/templates/botTemplateOpenRefusal';
 import { presentActionExecutionFailure, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
@@ -38,16 +42,18 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
             return captureArtifactSignedInLinkSecret({ lookupId: props.lookupId, url: window.location.href,
                 replaceUrl: path => window.history.replaceState(window.history.state, '', path) });
         }
-        return takeNativeArtifactSignedInLinkSecret(props.lookupId);
+        return takePendingArtifactSignedInLinkSecret(props.lookupId);
     });
+    const signedOut = useOptionalAuth()?.isAuthenticated === false;
     const secretMounted = React.useRef(false);
+    const heldForSignIn = React.useRef(false);
     React.useEffect(() => {
         secretMounted.current = true;
         return () => {
             secretMounted.current = false;
             // React replays effects on the same mounted surface in development.
             // Retire custody only after that synchronous replay can reclaim it.
-            queueMicrotask(() => { if (!secretMounted.current) secret?.dispose(); });
+            queueMicrotask(() => { if (!secretMounted.current && !heldForSignIn.current) secret?.dispose(); });
         };
     }, [secret]);
     const [opened, setOpened] = React.useState<OpenedRecipient | null>(null);
@@ -61,6 +67,13 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
         const retirement = opened.binding.onRetire(discardOpened);
         return () => retirement.dispose();
     }, [opened, openedCurrent]);
+    const signIn = () => {
+        if (!secret) return;
+        heldForSignIn.current = true;
+        holdArtifactSignedInLinkSecret(props.lookupId, secret);
+        appRouter.replace(resolveSignInRouteReturningTo({
+            path: `/share/artifact/${encodeURIComponent(props.lookupId)}`, homeId: getActiveServerId() || null }) as never);
+    };
     const open = async () => {
         if (!execution.ready || !secret || pending || failure) return;
         setPending(true);
@@ -114,7 +127,8 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
             detail={presented ? t('botTemplates.reopenLink') : undefined}
             diagnosticCode={typedFailure?.errorCode}
             diagnosticDetail={presented?.technicalDetails.filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')}
-            action={secret && !openingFailure ? { testID: 'artifact-signed-in-link-open', label: t('common.open'), invitation: true,
+            action={secret && signedOut && !openingFailure ? { testID: 'artifact-signed-in-link-sign-in', label: t('localServices.publicPreview.landing.signInCta'),
+                invitation: true, onPress: signIn } : secret && !openingFailure ? { testID: 'artifact-signed-in-link-open', label: t('common.open'), invitation: true,
                 busy: pending, disabled: !execution.ready || pending, onPress: () => { void open(); } } : undefined} />
     </ItemList>;
 }

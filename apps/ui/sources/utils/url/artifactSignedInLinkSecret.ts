@@ -22,7 +22,13 @@ export function captureArtifactSignedInLinkSecret(input: Readonly<{
 }
 
 type CapturedSecret = ReturnType<typeof captureArtifactSignedInLinkSecret>;
-let nativeOpening: Readonly<{ lookupId: string; captured: CapturedSecret }> | null = null;
+/** An opening whose page isn't mounted yet: a native link, or one waiting in this App's memory for its sign-in. */
+let pendingOpening: Readonly<{ lookupId: string; captured: CapturedSecret }> | null = null;
+
+export function holdArtifactSignedInLinkSecret(lookupId: string, captured: CapturedSecret): void {
+    if (pendingOpening?.captured !== captured) pendingOpening?.captured.dispose();
+    pendingOpening = { lookupId, captured };
+}
 
 /** Recognize Artifact routes even when unusable; their fragments never reach routing. */
 export function captureNativeArtifactSignedInLinkSecret(url: string, href: string): boolean {
@@ -31,14 +37,13 @@ export function captureNativeArtifactSignedInLinkSecret(url: string, href: strin
     if (!match) return false;
     let lookupId: string;
     try { lookupId = decodeURIComponent(match[1]!); } catch { return true; }
-    nativeOpening?.captured.dispose();
-    nativeOpening = { lookupId, captured: captureArtifactSignedInLinkSecret({ lookupId, url, replaceUrl: () => {} }) };
+    holdArtifactSignedInLinkSecret(lookupId, captureArtifactSignedInLinkSecret({ lookupId, url, replaceUrl: () => {} }));
     return true;
 }
 
-export function takeNativeArtifactSignedInLinkSecret(lookupId: string): CapturedSecret | null {
-    if (nativeOpening?.lookupId !== lookupId) return null;
-    const captured = nativeOpening.captured;
-    nativeOpening = null;
+export function takePendingArtifactSignedInLinkSecret(lookupId: string): CapturedSecret | null {
+    if (pendingOpening?.lookupId !== lookupId) return null;
+    const captured = pendingOpening.captured;
+    pendingOpening = null;
     return captured;
 }
