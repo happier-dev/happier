@@ -13,6 +13,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import type { SessionRuntimeControls } from '@/rpc/handlers/sessionControls';
@@ -159,8 +160,14 @@ it('opens a managed Gateway Run from its cold captured Account after registratio
   // A different ambient Account must never supply this Session's catalog.
   setActiveAccountSettingsSnapshot(fixture.snapshot);
   const ambient = getActiveAccountSettingsSnapshot();
-  const prepare = async () => {
-    const snapshot = await ports.resolveAccountSettingsSnapshot!();
+  const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+  // The opened Session's runtime publishes the holder of its own Account.
+  const account = { resolveAccountSettingsSnapshot: createExecutionRunAccountSettingsSnapshotResolver({
+    machineId: fixture.machineId, serverHttpBaseUrl: serverUrl, readCredentials: async () => ({ token, encryption: null }),
+    isOwnerCurrent: () => true, onSettings: () => undefined,
+  }) };
+  const prepare = async (waitSignal?: AbortSignal) => {
+    const snapshot = await ports.resolveAccountSettingsSnapshot!({ signal: waitSignal });
     const operation = ports.resolveAccountSettingsSnapshot?.readOperationContext?.();
     if (!operation) throw new Error('Expected the actual Session Account holder');
     return prepareExecutionRunProviderLaunch({
@@ -179,10 +186,17 @@ it('opens a managed Gateway Run from its cold captured Account after registratio
     } : undefined,
     });
   };
+  // Without published controls a Run waits for them and ends with its own signal.
+  const expectNoOpenWithoutControls = async () => {
+    const run = new AbortController();
+    const waiting = expect(prepare(run.signal)).rejects.toBeDefined();
+    run.abort(new Error('Run ended'));
+    await waiting;
+  };
   try {
-    await expect(prepare()).rejects.toBeDefined();
+    await expectNoOpenWithoutControls();
     expect(opens).toBe(0);
-    client.setSessionRuntimeControls({ managedProviderRunServices: services });
+    client.setSessionRuntimeControls({ ...account, managedProviderRunServices: services });
     expect(ports.prepareManagedEndpoint).toBeTypeOf('function');
     expect(ports.resolveManagedPurposeBindingIntent).toBeTypeOf('function');
     const first = await prepare();
@@ -194,7 +208,7 @@ it('opens a managed Gateway Run from its cold captured Account after registratio
     const request = () => fetch(`${endpointUrl}/responses`, { method: 'POST',
       headers: { authorization: `Bearer ${first.environment.RUN_PROVIDER_TOKEN}` }, body: '{}' });
     expect(await (await request()).json()).toEqual({ output_text: 'C111_GATEWAY_OK' });
-    client.setSessionRuntimeControls({ managedProviderRunServices: { ...services } });
+    client.setSessionRuntimeControls({ ...account, managedProviderRunServices: { ...services } });
     await expect(first.revalidateBeforeCommit()).resolves.toMatchObject({ ok: false });
     await first.cleanupOnExit?.();
     expect(closes).toBe(1);
@@ -204,20 +218,20 @@ it('opens a managed Gateway Run from its cold captured Account after registratio
     await expect(second.revalidateBeforeCommit()).resolves.toMatchObject({ ok: false });
     await second.cleanupOnExit?.();
     expect(closes).toBe(2);
-    await expect(prepare()).rejects.toBeDefined();
+    await expectNoOpenWithoutControls();
     expect(opens).toBe(2);
     let enteredOpen!: () => void;
     let finishOpen!: () => void;
     const opening = new Promise<void>(resolve => { enteredOpen = resolve; });
     const release = new Promise<void>(resolve => { finishOpen = resolve; });
-    client.setSessionRuntimeControls({ managedProviderRunServices: { ...services, openBinding: async input => {
+    client.setSessionRuntimeControls({ ...account, managedProviderRunServices: { ...services, openBinding: async input => {
       enteredOpen();
       await release;
       return await services.openBinding(input);
     } } });
     const staleOpening = prepare();
     await opening;
-    client.setSessionRuntimeControls({ managedProviderRunServices: { ...services } });
+    client.setSessionRuntimeControls({ ...account, managedProviderRunServices: { ...services } });
     finishOpen();
     await expect(staleOpening).rejects.toBeDefined();
     expect(closes).toBe(3);
