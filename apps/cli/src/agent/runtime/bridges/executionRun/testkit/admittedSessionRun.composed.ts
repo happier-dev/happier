@@ -225,7 +225,7 @@ const agentNativeHomeLaunch = { stateSharingDescriptor: { providerSupportStatus:
   state: { supported: true, modes: ['isolated'], entries: [], symlinkUnavailableDegradePolicy: 'block_continuity' },
   authIsolation: { mode: 'materialized_home', secretEntries: [] },
   nativeHome: { environmentKey: AGENT_HOME_KEY, defaultRelativePath: '.attribution-agent' } } } as const;
-const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOptions) => definePlugin({
+const createTestAgentPlugin = (skills: boolean, options?: Omit<AdmittedSessionRunOptions, 'run'>) => definePlugin({
   id: skills ? 'test.skills.own-set' : 'test.c42.attribution', version: '0.0.0', displayName: 'Attribution test Agent',
   entrypoints: { daemon: './daemon.mjs' },
   ...(options?.agentNativeHome ? { hostAccess: { required: [{ id: 'native-home', capability: 'environment',
@@ -260,6 +260,7 @@ const createTestAgentPlugin = (skills: boolean, options?: AdmittedSessionRunOpti
 });
 const testAgentPlugin = createTestAgentPlugin(false);
 const skillsAgentPlugin = createTestAgentPlugin(true);
+const nativeHomeAgentPlugin = createTestAgentPlugin(false, { agentNativeHome: true });
 const testAgentIdentity = { pluginId: testAgentPlugin.manifest.id, localId: 'agent' };
 let directory: string;
 let admittedRuntimeFixture: Awaited<ReturnType<typeof createAuthoredAdmittedPluginRuntimeFixture>> | undefined;
@@ -355,7 +356,10 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, session: 'run-attribution-terminal' })).toString('base64url')}.signature`;
   const installationId = options?.parentRuntime ? readOrCreateInstallationIdentitySync().installationId : 'admitted-installation';
   const attribution = { serverId: configuration.activeServerId, accountId, machineId: 'admitted-machine', installationId };
-  const agentPlugin = options ? createTestAgentPlugin(skillsScenario, options) : skillsScenario ? skillsAgentPlugin : testAgentPlugin;
+  // Custody that names no computer owner doesn't make the computer the child's own: its Run needs a separate Agent home.
+  const agentNativeHome = options ? options.agentNativeHome : source === 'protected child' && !skillsScenario;
+  const agentPlugin = options ? createTestAgentPlugin(skillsScenario, options) : skillsScenario ? skillsAgentPlugin
+    : agentNativeHome ? nativeHomeAgentPlugin : testAgentPlugin;
   const agentIdentity = { pluginId: agentPlugin.manifest.id, localId: 'agent' };
   // Vitest is not a Session runner. Substitute only that OS observation while
   // retaining its real PID and process generation for authority and markers.
@@ -946,7 +950,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           export function activate(api) {
             api.agents.register('agent', leaf.createRuntime, {
               sessionRunnerFactory: { module: './agent-runtime.mjs', export: 'createRuntime', runtimeApiVersion: 1 },
-              ${options?.agentNativeHome ? `connectedAccountLaunch: ${JSON.stringify(agentNativeHomeLaunch)},` : ''}
+              ${agentNativeHome ? `connectedAccountLaunch: ${JSON.stringify(agentNativeHomeLaunch)},` : ''}
             });
             return () => onDispose();
           }
