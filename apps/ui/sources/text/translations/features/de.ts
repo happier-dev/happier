@@ -25093,7 +25093,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         occurrenceRound: ({ number }) => `Runde ${number}`,
         confirmingWaitDetails: "Es wird geprüft, ob dieser Schritt noch auf deine Antwort wartet…",
         evidenceStale: 'Zeigt die zuletzt bekannten Details. Happier konnte nicht bestätigen, dass sie aktuell sind.',
-        pauseAtBoundary: 'An der nächsten Grenze pausieren',
+        pauseAtBoundary: 'Nach diesem Schritt pausieren',
         pausePending: 'Beendet die laufende Arbeit und pausiert dann.',
         paused: 'Neue Arbeit beginnt erst, wenn du fortsetzt.',
         resume: 'Fortsetzen',

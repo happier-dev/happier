@@ -25654,7 +25654,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         occurrenceRound: ({ number }) => `Tour ${number}`,
         confirmingWaitDetails: "Vérification que cette étape attend toujours votre réponse…",
         evidenceStale: 'Affichage des derniers détails connus. Happier n’a pas pu confirmer qu’ils sont à jour.',
-        pauseAtBoundary: 'Mettre en pause à la prochaine limite',
+        pauseAtBoundary: 'Mettre en pause après cette étape',
         pausePending: 'Termine le travail en cours, puis se met en pause.',
         paused: 'Aucun nouveau travail ne démarre avant la reprise.',
         resume: 'Reprendre',

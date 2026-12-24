@@ -25516,7 +25516,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         occurrenceRound: ({ number }) => `Ronda ${number}`,
         confirmingWaitDetails: "Comprobando si este paso sigue esperando tu respuesta…",
         evidenceStale: 'Mostrando los últimos detalles conocidos. Happier no pudo confirmar que sean actuales.',
-        pauseAtBoundary: 'Pausar en el siguiente límite',
+        pauseAtBoundary: 'Pausar después de este paso',
         pausePending: 'Terminando el trabajo actual y luego pausando.',
         paused: 'No empieza ningún trabajo nuevo hasta que reanudes.',
         resume: 'Reanudar',

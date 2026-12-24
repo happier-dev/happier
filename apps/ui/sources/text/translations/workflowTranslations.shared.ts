@@ -960,7 +960,7 @@ export const en = {
         occurrenceRound: ({ number }: { number: string }) => `Round ${number}`,
         confirmingWaitDetails: 'Checking that this step is still waiting for your answer…',
         evidenceStale: 'Showing the last known details. Happier could not confirm they are current.',
-        pauseAtBoundary: 'Pause at boundary',
+        pauseAtBoundary: 'Pause after this step',
         pausePending: 'Finishing current work, then pausing.',
         paused: 'No new work starts until you resume.',
         resume: 'Resume',

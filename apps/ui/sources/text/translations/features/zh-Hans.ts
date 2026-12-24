@@ -25453,7 +25453,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         occurrenceRound: ({ number }) => `第 ${number} 轮`,
         confirmingWaitDetails: "正在确认此步骤是否仍在等待你的回答…",
         evidenceStale: '显示的是最后一次已知的详情。Happier 无法确认它们是否是最新的。',
-        pauseAtBoundary: '在下一个边界暂停',
+        pauseAtBoundary: '在此步骤后暂停',
         pausePending: '完成当前工作后暂停。',
         paused: '在你继续之前不会开始新的工作。',
         resume: '继续',

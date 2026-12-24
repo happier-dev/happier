@@ -25577,7 +25577,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         occurrenceRound: ({ number }) => `Giro ${number}`,
         confirmingWaitDetails: "Verifica se questo passaggio è ancora in attesa della tua risposta…",
         evidenceStale: 'Mostra gli ultimi dettagli noti. Happier non ha potuto confermare che siano aggiornati.',
-        pauseAtBoundary: 'Metti in pausa al prossimo confine',
+        pauseAtBoundary: 'Metti in pausa dopo questo passaggio',
         pausePending: 'Completa il lavoro in corso, poi va in pausa.',
         paused: 'Nessun nuovo lavoro parte finché non riprendi.',
         resume: 'Riprendi',

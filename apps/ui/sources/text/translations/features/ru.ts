@@ -25616,7 +25616,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
         occurrenceRound: ({ number }) => `Раунд ${number}`,
         confirmingWaitDetails: "Проверяем, ждёт ли этот шаг вашего ответа…",
         evidenceStale: 'Показаны последние известные данные. Happier не смог подтвердить, что они актуальны.',
-        pauseAtBoundary: 'Приостановить на ближайшей границе',
+        pauseAtBoundary: 'Приостановить после этого шага',
         pausePending: 'Завершает текущую работу, затем приостанавливается.',
         paused: 'Новая работа не начнётся, пока вы не продолжите.',
         resume: 'Продолжить',
