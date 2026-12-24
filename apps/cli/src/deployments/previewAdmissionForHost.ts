@@ -3,6 +3,7 @@ import type { ActionExecutorContext, DeploymentEnvironmentGetResultV1, Deploymen
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentContentV1, DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1,
     DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { DeploymentEnvironmentListResultV1Schema, type DeploymentEnvironmentListInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentPreviewDataSelectionV1, DeploymentPreviewForkEligibilityV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
@@ -79,6 +80,13 @@ export function refusePreviewForkEligibilityForHost(
     forkEligibility: Exclude<DeploymentPreviewForkEligibilityV1, { kind: 'eligible' }>,
 ) {
     return { ok: false as const, errorCode: 'deployment_access_denied', error: 'deployment_access_denied', details: { forkEligibility } };
+}
+
+/** Whether an Environment's own content belongs to the pull request its preview was prepared for. */
+export function isPreviewOfPreparedPullRequestForHost(prepared: Pick<DeploymentEnvironmentContentV1, 'previewProvenance'>,
+    environment: Pick<DeploymentEnvironmentContentV1, 'previewProvenance'>): boolean {
+    return prepared.previewProvenance !== undefined
+        && sameStrictJsonValue(prepared.previewProvenance, environment.previewProvenance);
 }
 
 /** Private PR provenance is admitted on the controller, including E2EE Accounts.

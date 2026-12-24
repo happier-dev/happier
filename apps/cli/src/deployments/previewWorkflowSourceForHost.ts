@@ -102,9 +102,9 @@ export async function resolveDeploymentPreviewWorkflowSourceForHost(input: Pick<
         readEnvironment: async reference => { selectedTemplate = await readEnvironment(reference, input.expectedOwner); return selectedTemplate; },
         readTargetLink: async ({ targetLinkId }) => {
             const header = selectedTemplate?.targetLinks.find(link => link.id === targetLinkId);
-            if (!header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
+            if (!selectedTemplate || !header) throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
             const opened = readDeploymentTargetLinkForHost(header, await open(header.contentArtifactId, input.expectedOwner), context,
-                selectedTemplate?.environment.owner);
+                selectedTemplate.environment);
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
             return { header, provider: DeploymentTargetLinkProviderContentV1Schema.parse(opened.content) };
         },

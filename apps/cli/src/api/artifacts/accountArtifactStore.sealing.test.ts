@@ -287,7 +287,7 @@ it('seals an executable archive as authored by the publishing Account', async ()
 
 it('opens a saved personal deployment target link automatically after sealing with the authoring Account root', async () => {
   const f = await fixture('e2ee');
-  const header = { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Target link' };
+  const header = { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Target link', environmentId: 'staging' };
   const ref = { contentArtifactId: f.stored.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
   const open = async (sealAsOwner?: false) => {
     await f.run(() => f.store.create({ artifactId: ref.contentArtifactId, header, body: '{}', sealAsOwner }));
@@ -297,12 +297,22 @@ it('opens a saved personal deployment target link automatically after sealing wi
     return await f.run(() => f.store.read(ref.contentArtifactId, { prepareRecipients: false }));
   };
   const older = await open(false);
-  expect(readDeploymentTargetLinkForHost(ref, older, { authority: 'present_user' })).toMatchObject({ ok: true });
-  expect(() => readDeploymentTargetLinkForHost(ref, older, { authority: 'account_automation' }))
+  expect(readDeploymentTargetLinkForHost(ref, older, { authority: 'present_user' }, { id: 'staging' })).toMatchObject({ ok: true });
+  expect(() => readDeploymentTargetLinkForHost(ref, older, { authority: 'account_automation' }, { id: 'staging' }))
     .toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
   const saved = await open();
   expect(readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '')).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
-  expect(readDeploymentTargetLinkForHost(ref, saved, { authority: 'account_automation' })).toMatchObject({ ok: true });
+  if (!saved) throw new Error('Expected saved target link');
+  expect(readDeploymentTargetLinkForHost(ref, saved, { authority: 'account_automation' }, { id: 'staging' })).toMatchObject({ ok: true });
+  for (const authority of ['account_automation', 'present_user'] as const)
+    for (const owner of [undefined, { kind: 'team' as const, teamId: 'team' }])
+      expect(() => readDeploymentTargetLinkForHost(ref, saved, { authority }, { id: 'production', owner }))
+        .toThrow(expect.objectContaining({ code: 'target_mismatch' }));
+  // A link saved before links named their Environment keeps working for a person.
+  const unnamed = { ...saved, header: { kind: header.kind, title: header.title } };
+  expect(readDeploymentTargetLinkForHost(ref, unnamed, { authority: 'present_user' }, { id: 'staging' })).toMatchObject({ ok: true });
+  expect(() => readDeploymentTargetLinkForHost(ref, unnamed, { authority: 'account_automation' }, { id: 'staging' }))
+    .toThrow(expect.objectContaining({ code: 'saved_content_authorship_required' }));
   await expect(f.run(() => f.store.read(ref.contentArtifactId, { prepareRecipients: false,
     expectedOwner: { kind: 'account', accountId: 'another-account' } }))).resolves.toBeNull();
 });

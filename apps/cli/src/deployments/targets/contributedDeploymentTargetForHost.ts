@@ -41,6 +41,7 @@ import type { OwnServerDeploymentTransition, OwnServerDeploymentTargetHostInput 
 import { readDeploymentSourceIntentForHost } from '../readDeploymentSourceIntentForHost';
 import { readDeploymentTargetV1 } from './deploymentTargetCatalog';
 import { admitDeploymentTargetRoleForHost, type DeploymentTargetRoleEnvironment } from './admitDeploymentTargetRoleForHost';
+import type { TargetLinkEnvironment } from '../readTargetLinkForHost';
 import { projectDeploymentException, projectDeploymentFailure as failure, projectDeploymentReceiptFailure,
     readProviderTeardownAbsenceFailure } from '../deploymentFailure';
 import { readDeploymentObservationTargetFailure } from '../readObservationForHost';
@@ -90,7 +91,7 @@ type Host = Readonly<{
     readEnvironment(request: Readonly<{ environmentId: string; targetLinkId?: string; context: ActionExecutorContext }>,
         metadata?: EnvironmentMetadata): Promise<DeploymentEnvironmentDetailV1>;
     readEnvironmentMetadata(request: Pick<ScopeRequest, 'environmentId' | 'context'>): Promise<EnvironmentMetadata>;
-    readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
+    readTargetLink(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environment: TargetLinkEnvironment): Promise<DeploymentTargetRoleEnvironment['targetLinks'][number]>;
     readReceipt(request: Readonly<{ environmentId: string; deploymentId: string; context: ActionExecutorContext }>): Promise<DeploymentReceiptDetailV1>;
     readPreparedDeploymentContent(request: Readonly<{ input: ReturnType<typeof DeploymentDeployInputV1Schema.parse>; context: ActionExecutorContext }>):
         Promise<Readonly<{ ok: true; content: DeploymentContentV1 }> | ActionExecuteFailure>;
@@ -664,7 +665,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const expectsPreparedCandidate = request.actionId === 'deployments.deploy'
                 && (observed.receipt ? observed.receipt.deployment.state === 'queued' : request.receipt.state === 'queued');
             const [targetLinkResult, receiptResult, preparedCandidateResult] = await Promise.allSettled([
-                host.readTargetLink(observed.link, request.context),
+                host.readTargetLink(observed.link, request.context, { id: request.input.environmentId }),
                 observed.receipt !== undefined
                     ? Promise.resolve(observed.receipt)
                     : host.readReceipt({ environmentId: request.input.environmentId,
@@ -943,7 +944,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 } };
             }
             const role = address.kind === 'build' ? 'logs.build' : 'logs.runtime';
-            const environment = { environment: metadata.environment, targetLinks: [await host.readTargetLink(link, request.context)] };
+            const environment = { environment: metadata.environment, targetLinks: [await host.readTargetLink(link, request.context, { id: address.environmentId })] };
             return await withRole<HostReviewedChildrenPreparationV1 | ActionExecuteFailure | null>({ environmentId: address.environmentId, targetLinkId,
                 context: request.context }, environment, role, async scope => {
                 const input = DeploymentTargetRoleInputSchemasV1[role].parse({ ...scope.common,

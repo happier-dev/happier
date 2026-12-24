@@ -285,7 +285,8 @@ export function createOwnServerDomainNative(host: Readonly<{
                 prefetched ? unwrapSettled(prefetched[1]!) : await host.open(environmentRef.contentArtifactId, context), context);
             if (!environment.ok) return refuse(environment.error, undefined, environment.failureCause);
             const link = readDeploymentTargetLinkForHost(linkRef,
-                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context), context);
+                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context), context,
+                { id: job.input.environmentId });
             if (!link.ok) return refuse(link.error, undefined, link.failureCause);
             environmentContent = environment.content;
             members = job.topology.members.map(member => ({ ...member, state: 'active' }));

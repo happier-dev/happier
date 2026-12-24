@@ -148,6 +148,7 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
     it('honors BOTH linkCoordinatesForPlugin and includeTelemetryFunnel through daemon and CLI', async () => {
         const detail = createDeploymentEnvironmentDetailV1();
         detail.environment.serverId = 'home';
+        const environmentId = detail.environment.id;
         const link = createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'capture-a' });
         const pluginLink = createDeploymentTargetLinkHeaderV1({
             id: 'plugin-link',
@@ -180,7 +181,7 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
         const encryptionCurrentness = createAccountEncryptionCurrentnessFixture({ mode: 'plain' });
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const url = new URL(String(config.url));
-            if (url.pathname === `/v1/deployments/environments/${detail.environment.id}`) {
+            if (url.pathname === `/v1/deployments/environments/${environmentId}`) {
                 return {
                     status: 200,
                     data: {
@@ -195,7 +196,8 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
                     status: 200,
                     data: {
                         id: pluginLink.contentArtifactId,
-                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }),
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel',
+                            environmentId: detail.environment.id }),
                         headerVersion: 1,
                         body: encodePlainArtifactStoredContent({
                             body: JSON.stringify({
@@ -268,7 +270,8 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
                     status: 200,
                     data: {
                         id: pluginLink.contentArtifactId,
-                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel' }),
+                        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Vercel',
+                            environmentId: detail.environment.id }),
                         headerVersion: 1,
                         body: encodePlainArtifactStoredContent({
                             body: JSON.stringify({
@@ -360,5 +363,11 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
             telemetryFunnel: detail.content.telemetryFunnel,
             targetLinkCoordinates: [{ targetLinkId: pluginLink.id, providerIdentity: { providerResourceId: 'prj_vercel_1' } }],
         });
+
+        // 3. A Home that answers with another Environment and its own link gives no coordinates.
+        detail.environment.id = 'production';
+        await expect(cliDeps.deploymentAction!('deployments.environments.get', { serverId: 'home', environmentId,
+            linkCoordinatesForPlugin: 'happier.deploy.vercel' }, { runtimeAccountId: 'owner' }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'target_mismatch' });
     });
 });

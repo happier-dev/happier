@@ -36,7 +36,7 @@ type Host = Readonly<{
     serverHttpBaseUrl: string;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     readEnvironment(request: { environmentId: string; context: ActionExecutorContext }): Promise<Environment>;
-    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables'> | null>;
+    readRuntimeTargetLinkContent?(link: DeploymentTargetLinkHeaderV1, context: ActionExecutorContext, environmentId: string): Promise<Pick<DeploymentTargetLinkContentV1, 'ownedTelemetryDestinations' | 'ownedVariables'> | null>;
     readProject(environment: Environment, context: ActionExecutorContext, readDefault: boolean): Promise<{ name: string; telemetryMachineId?: string }>;
     readMachine(machineId: string, context: ActionExecutorContext): Promise<{ metadata: Readonly<{ installationPublicKey?: string }> | null;
         installationPublicKey?: string | null; encryptionMode?: 'plain' | 'e2ee'; deploymentApp?: Machine['deploymentApp'] } | null>;
@@ -185,7 +185,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             if (machineId === null && previousMachineId === null && owned.length === 0
                 && !capabilitiesChanged && !pinChanged && eventsPublicKey === undefined) {
                 if (!platformPlugin) return success(input.expectedRevision);
-                const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context) : null;
+                const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context, input.environmentId) : null;
                 if (worker) {
                     if (linkContent && (linkContent.ownedTelemetryDestinations ?? []).length === 0) {
                         return success(input.expectedRevision);
@@ -227,7 +227,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 if (!worker && machineId === previousMachineId && !input.rotate && !capabilitiesChanged && !pinChanged && owned.length === set.length
                     && eventsPublicKey === undefined && sameBindingIntent(existing, set)) {
                     if (!platformPlugin) return success(input.expectedRevision);
-                    const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context) : null;
+                    const linkContent = runtimeLink ? await host.readRuntimeTargetLinkContent?.(runtimeLink, context, input.environmentId) : null;
                     const ownedVariables = linkContent?.ownedVariables ?? [];
                     const acknowledged = linkContent !== null && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.every(name =>
                         ownedVariables.some(variable => variable.key === name && variable.desiredRevision === current.environment.revision));

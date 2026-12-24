@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
 import { computeDeploymentEnvironmentUpdateInputDigestV1, createDeploymentEnvironmentContentArtifactIdV1,
@@ -636,16 +636,18 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             ...(original.previewDataTargets ? { previewDataTargets: original.previewDataTargets } : {}) }
             : deploymentFailure('deployment_conflict');
     }
+    const hostedEnvironmentId = randomUUID();
     const input: Omit<DeploymentEnvironmentCreateStorageInputV1, 'projectSourceId' | 'newProject'> & { projectSourceId: string }
         = 'contentArtifactId' in request ? request : {
             ...request,
+            preparedEnvironmentId: hostedEnvironmentId,
             ...await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
                 DeploymentEnvironmentContentV1Schema.parse({
                     name: request.name,
                     retainPreviousDeployments: request.retainPreviousDeployments ?? DEFAULT_DEPLOYMENT_RETAIN_PREVIOUS_DEPLOYMENTS_V1,
                     definition: { kind: 'repository', ref: request.definition.ref },
                     intendedPlatform: request.intendedPlatform, bindings: [],
-                }), request.name),
+                }), request.name, hostedEnvironmentId),
         };
     // An acknowledged intent keeps its result after the source advances. New copies capture an exact, independently writable revision.
     if (input.copyFrom && copied?.ok && (copied.row.revision !== input.copyFrom.expectedRevision

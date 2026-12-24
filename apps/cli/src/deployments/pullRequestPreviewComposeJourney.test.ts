@@ -133,18 +133,23 @@ describe('accepted preview Workflow data-create composition', () => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode }) };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 0 } };
-            const id = path === '/v1/artifacts/preview-content' ? 'preview-content' : 'template-content';
-            expect(path).toBe(`/v1/artifacts/${id}`);
+            const id = path.slice('/v1/artifacts/'.length);
+            const savedFor = { 'preview-content': preparedPreviewEnvironmentId, 'environment-content': 'environment-A', 'template-content': 'template-A' }[id];
+            expect(savedFor, path).toBeDefined();
             return { status: 200, data: { id, ownerAccountId: 'account-A', access: 'owner', publicAudience: 'none',
                 encryptionMode: mode, dataEncryptionKey: key.mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER : key.dataEncryptionKey,
                 header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'PR 17',
-                    environmentId: id === 'preview-content' ? preparedPreviewEnvironmentId : 'template-A' }),
-                body: encode({ body: JSON.stringify(id === 'preview-content' ? content : templateContent) }),
+                    environmentId: savedFor }),
+                body: encode({ body: JSON.stringify(id === 'template-content' ? templateContent : content) }),
                 headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
         });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (request.method === 'GET' && new URL(request.url!).pathname === '/v1/deployments/environments/template-A')
                 return { status: 200, data: templateMetadata };
+            // This Home answers with the Environment an earlier attempt made.
+            if (request.method === 'GET' && new URL(request.url!).pathname === '/v1/deployments/environments/environment-A')
+                return { status: 200, data: { ok: true, targetLinks: [], environment: createDeploymentEnvironmentHeaderV1({ id: 'environment-A',
+                    owner: { kind: 'account', accountId: 'account-A' }, projectSourceId: 'repository-source', contentArtifactId: 'environment-content' }) } };
             expect(request.method).toBe('POST');
             expect(new URL(request.url!).pathname).toBe('/v1/deployments/environments');
             environmentWrites.push(request.data);

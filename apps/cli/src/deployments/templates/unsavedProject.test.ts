@@ -1,5 +1,5 @@
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createPrepareDeploymentBindingsForHost } from '../secrets/prepareDeploymentBindingsForHost';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
@@ -174,8 +174,12 @@ it.each([
             expect(stored.projectSourceId).toBeUndefined();
             expect(stored.buildMachineId).toBe(linked ? 'target' : undefined);
             expect(stored.firstTargetLink?.machines).toEqual(linked ? [{ machineId: 'target', installationId: identity.installationId }] : undefined);
+            environment.environment.id = link.environmentId = String(stored.preparedEnvironmentId);
             if (stored.firstTargetLink) {
                 link.contentArtifactId = stored.firstTargetLink.contentArtifactId;
+                expect(stored.preparedEnvironmentId).toBeDefined();
+                expect(decodePlainArtifactStoredContent(String(documents.get(link.contentArtifactId)?.header)))
+                    .toMatchObject({ environmentId: stored.preparedEnvironmentId });
                 environment.targetLinks = [{ targetLink: link }];
                 environment.environment.runtimeTargetLinkId = link.id;
             }

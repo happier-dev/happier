@@ -132,6 +132,7 @@ it.each((['create', 'existing'] as const).flatMap(kind => [true, false].map(refu
                 current.environment.contentHeaderVersion = Number(body.contentHeaderVersion);
                 current.environment.contentBodyVersion = Number(body.contentBodyVersion);
             }
+            if (body.preparedEnvironmentId) current.environment.id = link.targetLink.environmentId = String(body.preparedEnvironmentId);
             if (body.firstTargetLink) {
                 const first = readCarrierMutation(body.firstTargetLink);
                 link.targetLink.contentArtifactId = String(first.contentArtifactId);

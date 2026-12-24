@@ -1050,6 +1050,7 @@ it('applies admitted Project defaults and preserves Team content audience throug
             environment.environment.revision++;
             if (path === '/v1/deployments/environments') {
                 const policy = DeploymentEnvironmentCreateInputV1Schema.parse(body);
+                environment.environment.id = link.targetLink.environmentId = String(policy.preparedEnvironmentId);
                 environment.environment.deployerMode = policy.deployerMode;
                 environment.environment.deployerPrincipals = policy.deployerPrincipals;
             }

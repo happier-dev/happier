@@ -565,7 +565,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                     expectedRevision: input.environment.expectedRevision, ...artifact });
             } else {
                 const firstTargetLink = input.target ? {
-                    ...await createContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'runtimeLink'),
+                    ...await createContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'runtimeLink', preparedEnvironmentId),
                     machines: [{ machineId: input.machineId, installationId: input.target.installationId }],
                 } : undefined;
                 await commit('deployments.environments.create', { serverId: input.serverId, projectSourceId: input.projectSourceId, newProject: input.newProject,
@@ -582,7 +582,7 @@ export function createDeploymentTemplateInstantiationForHost(host: Host) {
                 const linked = await host.storage('deployments.targets.link', { serverId: input.serverId,
                     environmentId: environmentId!, expectedRevision: revision!, requestKey: context.actionRequestId!,
                     targetId: 'own-server', role: 'runtime', machines: [{ machineId: input.machineId, installationId: input.target.installationId }],
-                    ...await createContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'runtimeLink') }, context);
+                    ...await createContent({}, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, 'runtimeLink', preparedEnvironmentId) }, context);
                 if ('ok' in linked && !linked.ok && 'errorCode' in linked) return refuse(linked);
                 const result = DeploymentTargetLinkResultV1Schema.parse(linked);
                 if (!result.ok) return refuseActionFailure(result);

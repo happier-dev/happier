@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeploymentPreparationEnvironmentIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -18,6 +18,7 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     artifacts: Pick<ArtifactStore, 'create' | 'accessGrants' | 'readForUpdate'>;
     owner: DeploymentEnvironmentDetailV1['environment']['owner'];
     content: Parameters<ArtifactStore['create']>[0];
+    /** Environment and target link content names the Environment it was saved for. */
     environmentId?: string;
     /** Link jobs publish an immutable identity; native candidates may replace a head before receipt. */
     publication?: 'create';
@@ -26,7 +27,8 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     // A signed native root retains its issued candidate through pending wake.
     // It may already have an unadmitted head: preserve its real CAS rather than
     // treating idempotent create's old response as freshly prepared content.
-    const content = input.content.header.kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 && input.environmentId
+    const { kind } = input.content.header;
+    const content = input.environmentId && (kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)
         ? { ...input.content, header: { ...input.content.header, environmentId: input.environmentId } }
         : input.content;
     const resource = content.artifactId && input.publication !== 'create' ? await input.artifacts.readForUpdate(content.artifactId, {

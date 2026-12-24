@@ -149,7 +149,7 @@ export async function resolveEnvironmentCreatePreviewForHost(
                 }))));
             for (let index = 0; index < managedTargetLinks.length; index += 1) {
                 const targetLink = managedTargetLinks[index]!;
-                const opened = readDeploymentTargetLinkForHost(targetLink, readArtifacts[index] ?? null, context, template.environment.owner);
+                const opened = readDeploymentTargetLinkForHost(targetLink, readArtifacts[index] ?? null, context, template.environment);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const provider = DeploymentTargetLinkProviderContentV1Schema.safeParse(opened.content);
                 if (!provider.success) return refuse('deployment_content_unavailable');

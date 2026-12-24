@@ -92,6 +92,11 @@ details; this list is the overview.
   it stored them before, and become the Account's own at that moment.
 - **Sharing a Run includes its steps.** The recipient gets the keys of the
   Sessions the Run's steps created.
+- **Turning encryption on takes over what is stored.** Everything the Home had
+  stored for the Account until then is encrypted as the person's own content.
+- **Whether an item belongs to a Team is the Home's answer.** Automatic
+  deploys follow that answer each time. Only two steps compare it with the owner
+  that was saved: reading a preview's template, and choosing its preview.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics.

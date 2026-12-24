@@ -154,11 +154,13 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     const artifacts = tokenArtifacts ?? createCredentialedAccountArtifactStore(credentials);
     const open = async (artifactId: string, current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
+        allowHostedDeploymentRead: current.authority !== 'account_automation',
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
     const openMany = async (artifactIds: readonly string[], current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.readArtifactContents(artifactIds, {
         signal: current.signal,
+        allowHostedDeploymentRead: current.authority !== 'account_automation',
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
@@ -335,7 +337,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 const settled = openedLinks.get(targetLink.id);
                 if (!settled) return { targetLink };
                 if (settled.status === 'rejected') throw settled.reason;
-                const content = readDeploymentTargetLinkForHost(targetLink, settled.value, context, detail.environment.owner);
+                const content = readDeploymentTargetLinkForHost(targetLink, settled.value, context, detail.environment);
                 if (!content.ok) return refuse(content.error, undefined, content.failureCause);
                 return { targetLink, content: content.content };
             });

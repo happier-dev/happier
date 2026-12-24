@@ -973,6 +973,7 @@ describe('hosted deployment admission', () => {
             if (!content.ok) throw new Error(content.error);
             const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(decodePlainArtifactStoredContent(content.artifact.body));
             expect(JSON.parse(body)).toMatchObject({ name: 'Staging', definition: { kind: 'repository', ref: 'staging' } });
+            expect(decodePlainArtifactStoredContent(content.artifact.header)).toMatchObject({ environmentId });
             expect((await post(path, request)).json()).toMatchObject({ environmentId, replayed: true });
             expect((await post(path, request, other)).json()).toMatchObject({ ok: false });
             expect(await db.machine.count()).toBe(0);
@@ -2353,6 +2354,9 @@ describe('hosted deployment admission', () => {
             });
             expect(hosted.statusCode, hosted.body).toBe(200);
             const hostedLink = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: hosted.json().targetLinkId } });
+            const hostedContent = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: account.id, artifactId: hostedLink.contentArtifactId }));
+            if (!hostedContent.ok) throw new Error(hostedContent.error);
+            expect(decodePlainArtifactStoredContent(hostedContent.artifact.header)).toMatchObject({ environmentId: env.environmentId });
             const rotated = await createRotatedE2eeAccount({ existingAccountId: account.id, seed: 155 });
             const currentRecipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id);
             if (!currentRecipient) throw new Error('Expected the current Account Artifact recipient');

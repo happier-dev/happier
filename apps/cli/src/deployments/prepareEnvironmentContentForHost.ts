@@ -68,6 +68,7 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
             request.context.signal?.throwIfAborted();
             const open = (id: string, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(id, {
                 signal: request.context.signal, prepareRecipients: false, includeSharedAudience: false, ...(expectedOwner ? { expectedOwner } : {}),
+                allowHostedDeploymentRead: request.context.authority !== 'account_automation',
                 authorizationHeaders: async transport => {
                     const headers = await host.resolveRequestHeaders(request.context, request.actionId, transport);
                     if (!headers) throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });

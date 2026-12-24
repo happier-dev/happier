@@ -163,6 +163,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             };
             const loaded = request.bindingContent?.loaded ?? await readMetadata();
             if (request.bindingContent) await assertAuthority();
+            if (loaded.environment.id !== input.environmentId) return refuse('target_mismatch');
             if (!loaded.environment.capabilities.manageBindings) return refuse('deployment_access_denied');
             if (loaded.environment.revision !== input.expectedRevision) return refuse('deployment_conflict');
             const targetLinkId = loaded.environment.runtimeTargetLinkId;
@@ -173,7 +174,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const platformBindingWrite = platformLink && !request.buildMachineId && !request.environmentUpdate && !backupBindingsChild;
             const managedPlatformBindings = platformBindingWrite && isManagedDeploymentDataRoleBindingPatchV1(input);
             const open = (id: string) => artifacts.read(id, { signal: context.signal, prepareRecipients: false,
-                includeSharedAudience: false, authorizationHeaders: headers });
+                includeSharedAudience: false, authorizationHeaders: headers,
+                allowHostedDeploymentRead: context.authority !== 'account_automation' });
             if ('copyRestoreSeal' in input) {
                 // A cross-Machine Data Move: seal the source's existing backup credential for the destination's data
                 // installation through the same seal owner. Content, captures and every other grant stay unchanged.
@@ -326,7 +328,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 if (readRetainedOperationalEnvironmentBindingGrantsV1({ previousBindings: current.content.bindings,
                     bindings: candidate.content.bindings, existingGrants: [], writer: 'variables' }) === null) return refuse('deployment_invalid');
                 if (platformLinkSettled.status === 'rejected') throw platformLinkSettled.reason;
-                const opened = readDeploymentTargetLinkForHost(platformLink, platformLinkSettled.value, context, loaded.environment.owner);
+                const opened = readDeploymentTargetLinkForHost(platformLink, platformLinkSettled.value, context,
+                    { id: input.environmentId, owner: loaded.environment.owner });
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 const synchronized = await host.preparePlatformBindings({ input, environment: loaded, content: candidate.content,
                     previousContent: current.content, targetLink: platformLink, linkContent: opened.content, context,
@@ -349,7 +352,8 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
                 const artifactId = binding && (binding.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 || telemetryChild)
                     ? createDeploymentLinkContentArtifactIdV1({ ...binding, actionId: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
                         deploymentLinkAdmission: { environmentId: input.environmentId } }) : undefined;
-                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner, assertCurrent,
+                const createTargetLinkArtifact = () => createDeploymentArtifactForHost({ artifacts, owner: loaded.environment.owner,
+                    environmentId: input.environmentId, assertCurrent,
                     ...(artifactId ? { publication: 'create' as const } : {}), content: { ...(artifactId ? { artifactId } : {}),
                         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: candidate.content.name },
                         body: JSON.stringify(synchronized.linkContent), signal: context.signal, beforeWrite: assertCurrent, authorizationHeaders: headers } });

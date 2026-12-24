@@ -7375,6 +7375,7 @@ describe('installed deployment storage and target composition', () => {
                 if (request.method === 'POST' && path === '/v1/deployments/environments') {
                     const body = isRecord(request.data) ? request.data : {};
                     createdEnvironmentBody = body;
+                    detail.environment.id = link.environmentId = String(body.preparedEnvironmentId);
                     detail.environment.contentArtifactId = String(body.contentArtifactId);
                     detail.environment.contentHeaderVersion = Number(body.contentHeaderVersion);
                     detail.environment.contentBodyVersion = Number(body.contentBodyVersion);

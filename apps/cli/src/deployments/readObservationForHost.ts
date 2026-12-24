@@ -60,7 +60,7 @@ export async function readDeploymentObservationForHost(
             reason => ({ status: 'rejected' as const, reason }),
         )];
     if (linkOutcome?.status === 'rejected') throw linkOutcome.reason;
-    const link = readDeploymentTargetLinkForHost(targetLink, linkOutcome?.value ?? null, context);
+    const link = readDeploymentTargetLinkForHost(targetLink, linkOutcome?.value ?? null, context, { id: input.environmentId });
     if (!link.ok) return link;
     if (!link.content.credentialPrincipal) return { ok: false, error: 'deployment_content_unavailable' };
     const opened = receipt && await openDeploymentReceiptForHost(receipt, context, {

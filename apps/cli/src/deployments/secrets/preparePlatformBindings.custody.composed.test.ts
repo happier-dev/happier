@@ -103,6 +103,7 @@ it('refuses both artifact writes until all selected secrets open and keeps the p
         environment.contentArtifactId = accepted.contentArtifactId;
         environment.revision++;
         link.contentArtifactId = accepted.targetLinkContent.contentArtifactId;
+        expect(stored.get(link.contentArtifactId)?.header).toMatchObject({ environmentId: environment.id });
         link.revision++;
         const second = await save([mode('second-edit')], { keepTheirs: [], useOurs: [] });
         expect(second).toHaveProperty('contentArtifactId');

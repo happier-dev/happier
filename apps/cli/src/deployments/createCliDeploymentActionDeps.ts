@@ -546,7 +546,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         const open = params.openLinkArtifact;
         if (!open) return failure('client_required');
         const targetLinkCoordinates = await Promise.all(liveLinks.map(async link => {
-          const opened = readDeploymentTargetLinkForHost(link, await open(link.contentArtifactId, context), context, detail.environment.owner);
+          const opened = readDeploymentTargetLinkForHost(link, await open(link.contentArtifactId, context), context,
+            { id: linkDemand.environmentId, owner: detail.environment.owner });
           if (!opened.ok) return refuseDeploymentArtifactRead(opened);
           const { providerIdentity } = opened.content;
           if (!providerIdentity) return refuseDeploymentArtifactRead({ ok: false, error: 'deployment_content_unavailable',

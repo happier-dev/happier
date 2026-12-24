@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { readHomeRequestArtifactReference } from '../homeRequestBody.testkit';
+import { readHomeRequestArtifactReference, readHomeRequestBody } from '../homeRequestBody.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DeploymentTemplateInstantiateInputV1Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
@@ -139,6 +139,7 @@ it('retains the signed allocated-Source refusal and partial creation through tem
             if (path === '/v1/deployments/environments' && request.method === 'POST') {
                 Object.assign(environment.environment, readHomeRequestArtifactReference(request.data));
                 Object.assign(link, readHomeRequestArtifactReference(request.data, 'firstTargetLink'));
+                environment.environment.id = link.environmentId = String(readHomeRequestBody(request.data).preparedEnvironmentId);
                 return { status: 200, data: { ok: true, environmentId: environment.environment.id, revision: 1 } };
             }
             if (path === `/v1/deployments/environments/${environment.environment.id}/bindings`) {

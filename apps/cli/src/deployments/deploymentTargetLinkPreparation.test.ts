@@ -185,7 +185,8 @@ it.each(['upload', 'gitIntegration'] as const)('completes titled native Create (
         expect(creates).toBe(1);
         expect(associations).toBe(1);
         expect([...fixture.rows.values()].map(row => decodePlainStoredContent(row.header)))
-            .toContainEqual(expect.objectContaining({ kind: 'deployment-target-link.v1', title: input.title }));
+            .toContainEqual(expect.objectContaining({ kind: 'deployment-target-link.v1', title: input.title,
+                environmentId: input.environmentId }));
         expect([...fixture.rows.values()].map(row => {
             const stored = decodePlainStoredContent(row.body);
             return stored && typeof stored === 'object' && 'body' in stored && typeof stored.body === 'string'

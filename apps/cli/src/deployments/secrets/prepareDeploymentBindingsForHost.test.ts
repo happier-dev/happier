@@ -1403,3 +1403,45 @@ it.each(['plain', 'e2ee'] as const)(
         expect(admittedDataRoleLinkIds).toEqual([[activeDataLink.id], [retiredDataLink.id]]);
     },
 );
+
+it.each(['another_environment', 'unencrypted_content'] as const)('does not save the %s a Home answers with as this Environment\'s variables', async answer => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    const serverId = 'srv_bindings_answer', serverHttpBaseUrl = 'https://home.test';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const machineKey = new Uint8Array(32).fill(49);
+    const credentials: StoredCredentials = { token, encryption: { type: 'dataKey', machineKey,
+        publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot: deriveAccountContentRootV2(machineKey) } };
+    const currentness = await createAccountSealCurrentnessFixture(credentials, serverId);
+    const resource = await createResourceDataKey({ suite: 'self', purpose: 'artifact', credentials, mode: 'e2ee' });
+    if (resource.mode === 'plain') throw new Error('Expected an encrypted fixture');
+    const environment = { ...detail.environment, serverId, buildMachineId: undefined, runtimeTargetLinkId: undefined,
+        ...(answer === 'another_environment' ? { id: 'production' } : {}) };
+    const encrypted = answer === 'another_environment';
+    const encode = (value: unknown) => encrypted ? encodeBase64(encryptWithDataKey(value, resource.dataKey)) : encodePlainArtifactStoredContent(value);
+    const content = { id: environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+        encryptionMode: encrypted ? 'e2ee' : 'plain', dataEncryptionKey: encrypted ? resource.dataEncryptionKey : ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encode({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production', environmentId: environment.id }),
+        body: encode({ body: JSON.stringify(detail.content) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(url, serverHttpBaseUrl);
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness };
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 0 } };
+        return pathname === `/v1/artifacts/${content.id}` ? { status: 200, data: content } : { status: 404, data: {} };
+    });
+    const saved = vi.spyOn(axios, 'post').mockImplementation(async (_url, body: unknown) => {
+        const id = body && typeof body === 'object' && 'id' in body ? body.id : undefined;
+        return { status: 200, data: { id, headerVersion: 1, bodyVersion: 1 } };
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async () => ({ status: 200, data: { ok: true, environment, targetLinks: [] } }));
+    const prepare = createPrepareDeploymentBindingsForHost({ credentials, serverId, serverHttpBaseUrl, machineId: 'machine-a',
+        accountArtifacts: createCredentialedAccountArtifactStore(credentials, { serverIdentityId: serverId }),
+        resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }) });
+    const save = (authority: 'account_automation' | 'present_user') => prepare({ input: { serverId, environmentId: detail.environment.id,
+        expectedRevision: environment.revision, set: [{ purpose: 'variable', phase: 'runtime', name: 'LOG_LEVEL',
+            source: { kind: 'value', value: 'debug' } }], remove: [] }, context: { surface: 'cli', authority } });
+    expect(await save('account_automation')).toMatchObject({ ok: false,
+        errorCode: encrypted ? 'target_mismatch' : 'artifact_account_mode_mismatch' });
+    expect(saved).not.toHaveBeenCalled();
+    // A person can still edit content an Environment without a computer kept unencrypted.
+    if (!encrypted) expect(await save('present_user')).toHaveProperty('contentArtifactId');
+});

@@ -1339,6 +1339,15 @@ The Home lists candidate previews of a pull request. The claim updates or remove
 only an Environment whose own content (`previewProvenance`) names this template,
 repository and pull request. When a closed pull request has candidates and none
 matches, nothing is removed and the Run fails with `target_mismatch`.
+After a preview Create, the daemon opens the Environment the Home answered with
+and compares its `previewProvenance` with the prepared one. A repeated Create may
+answer with the first Environment. Any other Environment ends with
+`target_mismatch`, before variables are saved or anything is deployed.
+A target link's private content names its Environment too (`environmentId` in the
+header). A link that names another Environment ends with `target_mismatch`, for a
+person and for an automatic step. On an encrypted Account, an automatic step also
+refuses a personal link saved before links carried this name and asks the person
+to create the Environment again. A person can still press Deploy with such a link.
 Account labels and references are available during setup. Credential material
 stays with the Connected Account owner. The review explains that a reachable Home
 also receives pull request events for the selected repository. The next reviewed

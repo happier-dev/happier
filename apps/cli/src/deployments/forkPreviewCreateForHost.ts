@@ -11,10 +11,10 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, DEP
 import { DeploymentReceiptAcceptedResultV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import type { DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { readHostAdmittedReviewedParentV1, readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
-import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost } from './readEnvironmentForHost';
-import { preparePreviewForkEligibilityForHost } from './previewAdmissionForHost';
+import { isPreviewOfPreparedPullRequestForHost, preparePreviewForkEligibilityForHost } from './previewAdmissionForHost';
 import type { EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentDomainInventoryForHost } from './targets/ownServer/domainRouteSelection';
@@ -43,7 +43,7 @@ export async function admitForkPreviewDeploymentForHost(input: Readonly<{
     if (!opened.ok) return refuseDeploymentArtifactRead(opened);
     if (opened.content.definition.kind !== 'repository' || !input.sha
         || opened.content.definition.ref !== input.sha
-        || !sameStrictJsonValue(opened.content.previewProvenance, input.environment.content.previewProvenance))
+        || !isPreviewOfPreparedPullRequestForHost(opened.content, input.environment.content))
         return refuse('credential_scope_denied');
 }
 
@@ -114,7 +114,7 @@ export async function prepareForkPreviewCreateForHost(input: Readonly<{
     if (existing && (existing.environment.protection !== 'nonProduction'
         || existing.environment.previewTemplateEnvironmentId !== preview.templateEnvironmentId
         || existing.environment.previewPullRequestId !== preview.pullRequestId
-        || !sameStrictJsonValue(existing.content.previewProvenance, provenance)
+        || !isPreviewOfPreparedPullRequestForHost(content, existing.content)
         || existing.content.bindings.some(binding => binding.purpose !== 'variable'
             || binding.source.kind !== 'value' && binding.source.kind !== 'deploymentFact') || existing.content.template
         || existing.targetLinks.some(row => row.role === 'data'))) return refuse('deployment_access_denied');

@@ -169,6 +169,7 @@ import { createDaemonApprovalExecutionAuthorizationPreparer } from '@/daemon/ext
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, createDeploymentCandidatePublicationV1, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import type { DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import { createVaultRepositoryPasswordCustody } from '@/deployments/backups/vaultRepositoryPassword';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -354,7 +355,7 @@ describe('own-server target at the Action host boundary', () => {
     for (const { scenario, sourceKind } of [
         ...(['iroh_publication_refused', 'iroh_publication_loopback', 'iroh_publication_host_network', 'private_publication_matching_restore', 'private_publication_refused', 'private_publication_withdrawal_refused', 'private_publication_failed_attempt', 'private_publication_forward_withdrawal', 'private_network_cross_host'] as const)
             .map(scenario => ({ scenario, sourceKind: 'stored' as const })),
-        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
+        ...(['promote_repository_production', 'promote_repository_production_rebuild', 'promote_archive_custody', 'promote_cleanup_refused', 'promote_build_refused', 'promote_source_demoted', 'promote_destination_demoted', 'admitted_placement_changed', 'adopted_origin', 'adopted_origin_changed', 'adopted_generation_changed', 'adopted_generation_admission_changed', 'adopted_installation_changed', 'adopted_other_environment', 'routing_review', 'review_receipt_scope', 'runtime_reads', 'runtime_failed_logs', 'runtime_health', 'runtime_stage', 'cleanup_without_candidate', 'cleanup_source_failure', 'cleanup_native_candidate', 'transition_provenance_reason', 'transition_log_reason', 'retained_health', 'retained_health_first_deploy', 'retained_health_remote', 'retained_health_denied', 'member_cost', 'member_child_cost', 'member_health', 'member_health_changed', 'member_source_environment', 'joining_current', 'joining_current_successor', 'candidate_first_deploy', 'candidate_start_first', 'candidate_start_first_unknown', 'candidate_start_first_restore', 'candidate_start_first_restore_unknown', 'candidate_start_first_restore_refused', 'candidate_start_first_restore_candidate', 'candidate_start_first_restore_unhealthy', 'candidate_start_first_restore_join_recovery', 'candidate_pending_check_zero', 'candidate_direct_url', 'candidate_backup_required', 'candidate_backup_configured', 'candidate_backup_configured_failure', 'candidate_backup_configured_native_failure', 'candidate_check_nonzero', 'canonical_home_prepare', 'canonical_home_build', 'public_restore', 'standalone_public_restore', 'standalone_public_restore_upload', 'standalone_public_restore_volume_upload', 'standalone_public_restore_volume', 'standalone_public_restore_snapshot_confirmed', 'standalone_public_restore_stale_input', 'public_copy', 'public_restore_drill', 'public_preview_copy', 'public_preview_copy_review', 'public_preview_copy_review_changed_policy', 'public_preview_copy_review_changed_permission', 'public_preview_copy_review_link', 'public_preview_copy_failure', 'public_preview_configure_failure', 'public_preview_companion_copy', 'public_preview_companion_create_failure', 'public_preview_companion_main_deleted', 'public_preview_companion_connect_failure', 'native_preview_cleanup', 'native_preview_cleanup_failure', 'native_preview_cleanup_crash_failure', 'native_preview_cleanup_companion', 'native_preview_cleanup_companion_failure', 'public_backup', 'public_backup_restore', 'public_backup_restore_unverified', 'public_backup_restore_local', 'public_backup_restore_sftp', 'public_backup_retention', 'public_backup_recorded_health', 'public_backup_probe', 'public_backup_inventory_concurrency', 'required_project_secret'] as const).map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['telemetry_delivery', 'telemetry_own_collector', 'telemetry_no_header'] as const)
             .map(scenario => ({ scenario, sourceKind: 'repository' as const })),
         ...(['stop_first_route_direct', 'stop_first_route_tunnel', 'stop_first_replaces_start_first'] as const)
@@ -548,7 +549,7 @@ describe('own-server target at the Action host boundary', () => {
             environment.environment.createdByAccountId = 'c12345678901234567890';
         }
         const accountId = environment.environment.createdByAccountId;
-        const sourceContext = { authority: 'present_user' as const,
+        const sourceContext = { authority: scenario === 'adopted_other_environment' ? 'account_automation' as const : 'present_user' as const,
             machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId: 'machine-a',
                 installationId: 'installation-a', role: 'use' as const, encryptionMode: 'plain' as const },
             verifyMachineAdmissionCurrent: async () => true };
@@ -979,6 +980,16 @@ describe('own-server target at the Action host boundary', () => {
                     // Withdrawal happens before the independent attachment
                     // read, not after an admitted observer has begun its work.
                     if (scenario === 'retained_health_denied') environment.environment.capabilities.read = false;
+                }
+                if (scenario === 'adopted_other_environment') {
+                    // Home answers this preview's link row with the Account's own content for an adopted Environment.
+                    const row = environment.targetLinks[0]!;
+                    const { contentArtifactId: artifactId, contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion } = row.targetLink;
+                    const opened = readDeploymentTargetLinkForHost(row.targetLink, { artifactId, revision: { headerVersion, bodyVersion },
+                        header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Production', environmentId: 'adopted-production' },
+                        body: JSON.stringify(row.content), access: 'owner', encryptionMode: 'e2ee', authoredBy: 'account' }, context, environment.environment);
+                    if (!opened.ok) throw new Error(opened.error);
+                    return structuredClone({ ...environment, targetLinks: [{ ...row, content: opened.content }] });
                 }
                 return structuredClone(previewEnvironments.get(environmentId) ?? (publicCopy && environmentId === promotionSource.environment.id
                     ? promotionSource : environment));
@@ -4664,9 +4675,19 @@ describe('own-server target at the Action host boundary', () => {
                 expect((await docker.readInvocations()).some(call => call.args.some(arg => ['up', 'stop', 'down'].includes(arg)))).toBe(false);
                 return;
             }
+            if (scenario === 'adopted_other_environment') {
+                environment.environment.purpose = 'preview';
+                await docker.seedComposeGeneration('preexisting-compose-project');
+            }
             if (scenario === 'adopted_origin_changed') {
                 await expect(target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext }))
                     .rejects.toMatchObject({ code: 'native_failed', details: { reason: 'native_origin_changed' } });
+                expect((await docker.readInvocations()).some(call => call.args.includes('up') || call.args.includes('stop') || call.args.includes('down'))).toBe(false);
+                return;
+            }
+            if (scenario === 'adopted_other_environment') {
+                await expect(target.review({ actionId: request.actionId, input: request.input, content: receipt.content, context: sourceContext }))
+                    .rejects.toMatchObject({ code: 'target_mismatch' });
                 expect((await docker.readInvocations()).some(call => call.args.includes('up') || call.args.includes('stop') || call.args.includes('down'))).toBe(false);
                 return;
             }

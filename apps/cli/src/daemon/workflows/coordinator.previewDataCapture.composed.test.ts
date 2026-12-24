@@ -197,11 +197,12 @@ describe('Workflow preview data creation capture composition', () => {
             if (!found) throw new Error('Unknown fixture environment');
             return found;
         });
+        const createdPreview = () => [...environments.values()].find(item => item.environment.purpose === 'preview')!;
         app.post('/v1/deployments/targets/list', async () => ({ ok: true, items: [], nextCursor: null, coverage: 'complete' }));
         app.post('/v1/deployments/environments', async request => {
             const input = DeploymentEnvironmentCreateInputV1Schema.parse(request.body);
             if (!input.firstTargetLink || !input.previewDataTargetLinks?.length) throw new Error('Real host preview bootstrap required');
-            const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment-A', serverId: 'home', createdByAccountId: accountId,
+            const environment = createDeploymentEnvironmentHeaderV1({ id: input.preparedEnvironmentId ?? 'environment-A', serverId: 'home', createdByAccountId: accountId,
                 owner: { kind: 'account', accountId }, projectSourceId: input.projectSourceId, controllerMachineId: machineId, revision: 3,
                 buildMachineId: input.buildMachineId,
                 contentArtifactId: input.contentArtifactId, contentHeaderVersion: input.contentHeaderVersion,
@@ -542,7 +543,7 @@ describe('Workflow preview data creation capture composition', () => {
                     'secret-save', 'secret-save', 'link', 'bind']);
                 expect(bindingWrites).toHaveLength(1);
                 expect(bindingWrites[0]?.grants).toHaveLength(2);
-                const childEnvironment = environments.get('environment-A')!.environment;
+                const childEnvironment = createdPreview().environment;
                 const read = readDeploymentEnvironmentArtifactV1(childEnvironment, await open(childEnvironment.contentArtifactId));
                 if (!read.ok) throw new Error('Bound Environment could not be opened');
                 const refs = read.content.bindings.flatMap(binding => binding.source.kind === 'secret' ? [binding.source.ref] : []);
@@ -564,13 +565,13 @@ describe('Workflow preview data creation capture composition', () => {
             expect(providerRequests).toEqual([{ pathname: '/v1/projects/parent-project-A/branches',
                 body: { branch_name: 'pr-17', git_branch: event.headRef, persistent: false, with_data: false }, authorization: 'Bearer original-A' }]);
             const captured = progress.find(row => row.invocationPath.blockId === 'preview-data-0')?.execution;
-            expect(captured).toMatchObject({ kind: 'action', actionId, input: { environmentId: 'environment-A', targetLinkId: 'preview-data' },
+            expect(captured).toMatchObject({ kind: 'action', actionId, input: { environmentId: createdPreview().environment.id, targetLinkId: 'preview-data' },
                 output: { kind: 'deployment_data_created', source: { pluginId: supabase.manifest.id, localId: 'database' },
                     deleteAction: { pluginId: supabase.manifest.id, localId: 'branches-delete' },
                     providerIdentity: { providerAccountId: 'organization-A', providerResourceId: 'parent-project-A', providerEnvironment: 'child-project-A' },
                     providerEnvironment: { kind: 'native', selection: { branchId: 'child-project-A' } }, operands: {} } });
             expect(JSON.stringify(captured)).not.toContain('provider-private-echo');
-            const child = environments.get('environment-A')!;
+            const child = createdPreview();
             const linked = child.targetLinks.find(link => link.id === 'preview-data')!;
             const actualProvider = readDeploymentTargetLinkArtifactV1(linked, await open(linked.contentArtifactId));
             expect(actualProvider).toMatchObject({ ok: true, content: { credentialPrincipal: provider.credentialPrincipal,

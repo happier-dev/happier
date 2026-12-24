@@ -241,14 +241,16 @@ export async function readPlainDeploymentTargetLinkContentInTx(tx: Tx, actorAcco
     return (await readPlainDeploymentContentsInTx(tx, actorAccountId, [plainDeploymentTargetLinkReadInput(owner, reference)]))[0]!;
 }
 
-/** Called only after Home approves the machine-free Environment and its provider operands. */
+/** Called only after Home approves the machine-free Environment and its provider operands.
+ * Environment and target link content names the Environment it was saved for. */
 export async function createHostedDeploymentStoredContentInTx(tx: Tx, ownerAccountId: string,
     kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1,
-    content: object, title: string,
+    content: object, title: string, environmentId?: string,
 ) {
     const result = await createArtifactTx(tx, {
         actorUserId: ownerAccountId, artifactId: randomUUID(), kind: `v1:other:${kind}`, hostedDeploymentContent: true,
-        header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title })),
+        header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title,
+            ...(environmentId === undefined ? {} : { environmentId }) })),
         body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: JSON.stringify(content) })),
         dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
     });

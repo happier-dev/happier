@@ -501,7 +501,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const content = 'hostedProvider' in input
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
-            input.hostedProvider.v, input.title ?? input.targetId)
+            input.hostedProvider.v, input.title ?? input.targetId, input.environmentId)
         : deploymentContentReference(input);
     const link = replacesPreviewData && previous
         ? await tx.deploymentTargetLink.update({ where: { id: previous.id }, data: {

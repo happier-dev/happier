@@ -218,9 +218,12 @@ function fixture(scenario: Readonly<{ inventory: 'complete' | 'partial'; product
                 coverage: scenario.inventory } };
         }
         mutations.push(`${request.method} ${path}`);
-        if (scenario.allowCreate && request.method === 'POST' && path === '/v1/deployments/environments')
+        if (scenario.allowCreate && request.method === 'POST' && path === '/v1/deployments/environments') {
+            const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = DeploymentEnvironmentCreateInputV1Schema.parse(request.data);
+            forkEnvironment = { ...forkEnvironment, contentArtifactId, contentHeaderVersion, contentBodyVersion };
             return { status: 200, data: { ok: true, environmentId: forkEnvironment.id,
                 revision: forkEnvironment.revision, runtimeTargetLinkId: forkEnvironment.runtimeTargetLinkId } };
+        }
         if (scenario.allowCreate && request.method === 'POST' && path.endsWith('/secret-launch-admission')) {
             const admitted = { ...installation, xWingPublicKey: (await machineSecretGrantTestKeys(keys.secretKey)).wire.xWingPublicKey };
             return { status: 200, data: { ok: true, grants: [], bindingPreparation: {

@@ -119,7 +119,9 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             const opened = readDeploymentTargetLinkForHost(input,
                 await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => host.artifacts.read(input.contentArtifactId, {
                     signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                    authorizationHeaders: host.artifactAuthorization(context) })), context, current.environment.owner);
+                    allowHostedDeploymentRead: context.authority !== 'account_automation',
+                    authorizationHeaders: host.artifactAuthorization(context) })), context,
+                { id: input.environmentId, owner: current.environment.owner });
             if (!opened.ok) throw createActionExecuteFailureError({ ok: false, errorCode: opened.error, error: opened.error });
             if (opened.content.providerResourceOrigin === undefined) return input;
             content = normalizeDeploymentTargetLinkOriginV1(opened.content);
@@ -136,7 +138,7 @@ export async function prepareTargetLinkForHost(request: Readonly<{ input: LinkIn
             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_content_unavailable', error: 'deployment_content_unavailable' });
         }
         const created = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => createDeploymentArtifactForHost({
-            artifacts: host.artifacts, owner: current.environment.owner, assertCurrent: () => host.assertCurrent(context), publication: 'create',
+            artifacts: host.artifacts, owner: current.environment.owner, environmentId: input.environmentId, assertCurrent: () => host.assertCurrent(context), publication: 'create',
             content: { ...(binding?.actionId === 'deployments.targets.link' && admission
                     ? { artifactId: createDeploymentLinkContentArtifactIdV1({ ...binding, deploymentLinkAdmission: admission }) } : {}),
         header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title },

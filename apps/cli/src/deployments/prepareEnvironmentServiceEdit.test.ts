@@ -154,6 +154,31 @@ describe('Environment update single-service definition edit', () => {
     expect(body.definition.document).toContain('image: nginx:1');
   });
 
+  it('updates unencrypted Environment content on an encrypted Account for a person and not automatically', async () => {
+    const { detail, created, updates, deps } = await createServiceEditHarness('e2ee', 4);
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      const response = await get(url, config);
+      if (!String(url).endsWith(`/${detail.environment.contentArtifactId}`)) return response;
+      return { ...response, data: { ...response.data, encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: detail.content.name }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }) } };
+    });
+    const update = (authority: 'present_user' | 'account_automation') => deps.deploymentAction!('deployments.environments.update', {
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: 4,
+      contentArtifactId: detail.environment.contentArtifactId,
+      contentHeaderVersion: detail.environment.contentHeaderVersion,
+      contentBodyVersion: detail.environment.contentBodyVersion,
+      patch: { serviceEdit: { service: 'database', change: { kind: 'postgresSharedPreloadLibraries', add: ['pg_stat_statements'] } } },
+    }, { authority });
+    expect(await update('account_automation')).toMatchObject({ ok: false, errorCode: 'artifact_account_mode_mismatch' });
+    expect(created.size).toBe(0);
+    expect(updates).toHaveLength(0);
+    expect(await update('present_user')).toMatchObject({ ok: true });
+  });
+
   it('refuses with deployment_conflict and writes nothing when expectedRevision does not match current revision', async () => {
     const { detail, created, updates, deps } = await createServiceEditHarness('plain', 5);
     const result = await deps.deploymentAction!('deployments.environments.update', {

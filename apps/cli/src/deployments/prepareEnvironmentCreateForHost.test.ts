@@ -163,6 +163,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     });
     const sourceDataArtifact = await runWithServerHttpBaseUrl('https://home.test', () => createDeploymentArtifactForHost({
         artifacts: createArtifactStore(credentials), owner: { kind: 'account', accountId: 'owner' },
+        environmentId: template.environment.id,
         async assertCurrent() {}, content: { header: { kind: 'deployment-target-link.v1', title: 'Parent data' },
             body: JSON.stringify(providerContent) } }));
     const sourceDataLink = createDeploymentTargetLinkHeaderV1({ id: 'template-data', environmentId: template.environment.id,
@@ -220,6 +221,10 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const copiedData = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(childData.contentArtifactId,
         { prepareRecipients: false, includeSharedAudience: false }));
     expect(readDeploymentTargetLinkArtifactV1(childData, copiedData)).toMatchObject({ ok: true, content: providerContent });
+    const runtimeLink = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(prepared.firstTargetLink!.contentArtifactId,
+        { prepareRecipients: false, includeSharedAudience: false }));
+    expect(prepared.preparedEnvironmentId).toBeDefined();
+    for (const link of [copiedData, runtimeLink]) expect(link?.header.environmentId).toBe(prepared.preparedEnvironmentId);
     const artifact = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => store.read(prepared.contentArtifactId,
         { prepareRecipients: false, includeSharedAudience: false }));
     const opened = readDeploymentEnvironmentArtifactV1(prepared, artifact);
