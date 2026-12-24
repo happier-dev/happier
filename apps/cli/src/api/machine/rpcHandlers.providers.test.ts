@@ -302,7 +302,8 @@ describe('machine provider RPC registration', () => {
       status: 'error',
       error: { code: 'provider_feature_disabled' },
     });
-    expect(h.services.cancelModelLoad).toHaveBeenCalledWith(request);
+    // No other person's Account came with this call, so the load belongs to the Machine's own Account.
+    expect(h.services.cancelModelLoad).toHaveBeenCalledWith(request, undefined);
     expect(h.services.loadModel).toHaveBeenCalledTimes(1);
   });
 
@@ -428,7 +429,7 @@ describe('machine provider RPC registration', () => {
     expect(h.services.probe).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a' });
     expect(h.services.models).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a' }, undefined);
     expect(h.services.loadModel).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a', modelId: 'm' });
-    expect(h.services.cancelModelLoad).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a', modelId: 'm' });
+    expect(h.services.cancelModelLoad).toHaveBeenCalledWith({ connectionId: 'pc_1', machineId: 'machine-a', modelId: 'm' }, undefined);
   });
 
   it.each([['guest', 0], ['owner', 1]] as const)('reads the owner\'s connection catalog for %s %i times', async (actorAccountId, reads) => {
