@@ -14,6 +14,7 @@ import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffec
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
+import { captureAgentNativeLaunchAuthorityForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 
 import { createApiSessionSocketStub, bindApiSessionSocketPairMock } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
@@ -134,7 +135,15 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath,
                 args: ['-e', `require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
         });
-        binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session,
+        // The Session's own admitted Exec service supplies attach authority for the Machine's person.
+        const exec = createStablePluginExecService({ signal: externalAbort.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => { throw new Error('Attach launches its resolved native client'); },
+            resolvePath: async () => root, prepareAgentNativeLaunch: async () => undefined,
+            requesterIdentity: { kind: 'isolated', separationRequired: false, requester: {
+                serverId: 'home', accountId: 'owner', machineId: 'machine-local', installationId: 'installation' } },
+        });
+        const readNativeAttachLaunchAuthority = () => captureAgentNativeLaunchAuthorityForHost(exec, 'attach');
+        binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session, readNativeAttachLaunchAuthority,
             agentId: 'opencode', topology: 'shared', remoteWritable: true, startingMode: 'remote',
             // Only the daemon HTTP notification is substituted; the real report
             // owner still receives and settles the published metadata.
@@ -155,7 +164,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             }
             // This binding was finally disposed; subsequent presentation checks
             // belong to a fresh Session-scoped binding.
-            binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session,
+            binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session, readNativeAttachLaunchAuthority,
                 agentId: 'opencode', topology: 'shared', remoteWritable: true, startingMode: 'remote',
                 reportSessionMetadataToDaemon: opts => reportSessionToDaemonIfRunning(opts, {
                     notifyDaemonSessionStartedFn: async () => ({ status: 'ok' }),

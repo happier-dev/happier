@@ -25,8 +25,8 @@ function toolPlugin() {
   return {
     manifest: createPluginManifestV2Fixture({ id: 'acme.tools', contributes: {
       actions: [{ id: 'echo', title: 'Echo', scopes: ['global'], surfaces: ['agent', 'mcp'],
-        execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema: { type: 'object' } }],
-      tools: [{ id: 'echo-tool', name: 'acme_echo', title: 'Echo', action: 'echo', surfaces: ['agent', 'mcp'] }],
+        execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema: { type: 'object' },
+        tool: { name: 'acme_echo', title: 'Echo' } }],
     } }),
     files: { 'daemon.mjs': 'export function activate(api) { api.actions.register("echo", async () => ({ok: true})); }' },
   };

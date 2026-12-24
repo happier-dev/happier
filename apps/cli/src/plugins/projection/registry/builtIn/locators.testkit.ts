@@ -11,11 +11,14 @@ export function createBundledPluginPublicationFsFixture(
     failures: readonly BundledPluginPublicationFailure[] = [],
 ): typeof import('node:fs') {
     const bytes = JSON.stringify(failures);
-    parseBundledPluginPublicationFailures(bytes);
-    const readFileSync = (...args: Parameters<typeof actual.readFileSync>) => (
-        String(args[0]).replaceAll('\\', '/').endsWith(`/${BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH}`)
-            ? bytes
-            : actual.readFileSync(...args)
-    );
+    const readFileSync = (...args: Parameters<typeof actual.readFileSync>) => {
+        if (!String(args[0]).replaceAll('\\', '/').endsWith(`/${BUNDLED_PLUGIN_PUBLICATION_FAILURES_RELATIVE_PATH}`)) {
+            return actual.readFileSync(...args);
+        }
+        // Checked at the read: the policy module itself imports the mocked `node:fs`,
+        // so it is not evaluated yet while a mock factory builds this fixture.
+        parseBundledPluginPublicationFailures(bytes);
+        return bytes;
+    };
     return { ...actual, readFileSync: readFileSync as typeof actual.readFileSync };
 }

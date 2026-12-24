@@ -23,6 +23,9 @@ export default defineConfig({
   test: {
     ...resolveVitestWorkers(),
     environment: 'node',
+    // Claude's own `CLAUDE_CONFIG_DIR` outranks the directories a test sets, so a run started
+    // from an Agent Session would read and write that person's real conversations.
+    env: { CLAUDE_CONFIG_DIR: '' },
     // The SDK Worker is loaded by Node outside Vitest's source aliases.
     execArgv: [`--conditions=${SOURCE_CONDITION}`],
     hookTimeout: 60_000,
