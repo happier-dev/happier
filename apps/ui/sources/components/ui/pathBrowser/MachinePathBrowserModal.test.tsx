@@ -470,7 +470,7 @@ describe('MachinePathBrowserModal', () => {
         const some = await renderInModalChrome(<MachinePathBrowserModal machineId={other.id} serverId={homeId}
             selectionMode="directory" allowMachineChange machineIds={[other.id]} onResolve={vi.fn()} onClose={vi.fn()} />);
         await flushHookEffects();
-        expect(machineField(some)?.machines?.map(machine => machine.id)).toEqual([other.id]);
+        expect(machineField(some)?.machines?.map((machine: Readonly<{ id: string }>) => machine.id)).toEqual([other.id]);
     });
 
     it('loads root children on the selected Home before confirming a folder, without selecting the disclosure target', async () => {
