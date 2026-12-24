@@ -85,14 +85,21 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             select: { accountId: true },
         })) !== null;
 
-    const memberships = await tx.teamMembership.findMany({
-        where: { accountId: input.accountId, status: "active" },
+    const currentMemberships = await tx.teamMembership.findMany({
+        where: { accountId: input.accountId },
         select: {
-            team: { select: { id: true, name: true, authenticationPolicy: true } },
+            status: true,
+            team: { select: { id: true, name: true, authenticationPolicy: true, admissionMode: true } },
         },
         orderBy: { teamId: "asc" },
     });
-    const teamPresentations = new Map(memberships.map(({ team }) => [team.id, { id: team.id, name: team.name }]));
+    const memberships = currentMemberships.filter(({ status }) => status === "active");
+    // A Team that admits people as they sign in keeps a suspended person's company sign-in on their
+    // Account: released, it would bring the same person back as a new, active member.
+    const suspendedTeams = currentMemberships
+        .filter(({ status, team }) => status === "suspended" && team.admissionMode === "jit")
+        .map(({ team }) => team);
+    const teamPresentations = new Map([...memberships, ...suspendedTeams.map(team => ({ team }))].map(({ team }) => [team.id, { id: team.id, name: team.name }]));
     const managed = await readIdentityProviderInstancePresentationsByIdsInTx(tx, {
         ids: identities.map(({ provider }) => provider),
     });
@@ -101,7 +108,7 @@ export async function buildLinkedIdentityManagementProjectionInTx(
         ...(input.homeGovernancePolicy ? { homeGovernancePolicy: input.homeGovernancePolicy } : {}),
     });
     const connectionsByTeam = await listTeamIdentityConnectionsForTeamsInTx(tx, {
-        teamIds: memberships.map(({ team }) => team.id),
+        teamIds: [...teamPresentations.keys()],
     });
     const effectiveHome = homeAvailability.effectiveHome;
     const descriptors = effectiveHome.status === "ready" ? homeAvailability.providerDescriptors
@@ -201,7 +208,10 @@ export async function buildLinkedIdentityManagementProjectionInTx(
             const presentation = teamPresentations.get(team.id);
             return currentlyUsable && !usableAfterRemoval && presentation ? [presentation] : [];
         });
-        const uniqueRequiredTeams = [...new Map(requiredByTeams.map((team) => [team.id, team])).values()]
+        const suspendedIn = suspendedTeams.filter(team => connectionsByTeam.get(team.id)
+            ?.some(connection => connection.providerInstanceId === identity.provider))
+            .map(team => ({ id: team.id, name: team.name }));
+        const uniqueRequiredTeams = [...new Map([...requiredByTeams, ...suspendedIn].map((team) => [team.id, team])).values()]
             .sort((left, right) => left.id.localeCompare(right.id));
 
         const currentProvidesLogin = effectiveDecisions?.some((decision) =>

@@ -112,6 +112,26 @@ describe("Account linked-identity management", () => {
             .rejects.toMatchObject({ reason: "last_login_method" });
     });
 
+    it("keeps the company sign-in on a suspended member's Account where the Team admits people as they sign in", async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1", HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test" });
+        const member = await db.account.create({ data: { publicKey: "suspended-member-key" } });
+        const team = await db.team.create({ data: { name: "Joins by signing in", admissionMode: "jit" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member", status: "suspended" } });
+        const provider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: team.id, kind: "oidc", displayName: "Company", enabled: true, config: providerConfig } });
+        await db.teamIdentityConnection.create({ data: {
+            teamId: team.id, providerInstanceId: provider.id, enabled: true, externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] } } });
+        await db.accountIdentity.create({ data: {
+            accountId: member.id, provider: provider.id, providerUserId: "suspended-subject", profile: {} } });
+
+        // Released, the same company person would join again as a new, active member.
+        await expect(unlinkIdentity({ accountId: member.id, provider: provider.id }))
+            .rejects.toMatchObject({ reason: "required_by_team" });
+        await db.teamMembership.update({ where: { id: membership.id }, data: { status: "active" } });
+        await expect(unlinkIdentity({ accountId: member.id, provider: provider.id })).resolves.toBeUndefined();
+    });
+
     it("projects only the viewer's exact managed source and requiring Teams", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1",
