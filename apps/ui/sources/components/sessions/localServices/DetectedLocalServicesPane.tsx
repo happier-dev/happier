@@ -877,6 +877,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                 <ConstrainedScreenContent>
                     {pageHeader}
                     {scopeBar}
+                    {props.effectReview ? <View style={styles.effectReview}>{props.effectReview}</View> : null}
                     {props.viewBody(openApp, rows)}
                 </ConstrainedScreenContent>
             </ScrollView>

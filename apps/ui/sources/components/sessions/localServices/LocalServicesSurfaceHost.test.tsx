@@ -553,6 +553,59 @@ describe('LocalServicesSurfaceHost', () => {
     } finally { await screen.unmount(); storage.setState(previous, true); }
   });
 
+  it('restarts every running dev server of the checkout when capture is turned on from its page', async () => {
+    const homeId = await home.addHome({ localServicesEnabled: true, name: 'Capture Home', serverUrl: 'https://capture-turn-on.test',
+      serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'capture-account', currentAccount: true });
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
+    const scope = { serverId, accountId: 'capture-account' };
+    const previous = storage.getState();
+    storage.setState({ profileScope: scope, projectAccountRows: createProjectAccountRowsFixture(scope, { workspaceRefs: [
+      { id: 'accepted', serverId, machineId: 'machine-a', rootPath: '/repo', createdAtMs: 1, projectKey: 'accepted-project' },
+    ] }) });
+    const appliedRuntime = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+    appliedRuntime.publishAppliedActiveServerSnapshot((await import('@/sync/domains/server/serverRuntime')).getActiveServerSnapshot());
+    const capture = { pluginId: DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId, id: DATABASE_CAPTURE_RESOURCE_REF_V1.contributionId };
+    pluginProjectionState.scoped = { ...pluginProjectionState.scoped, machineId: 'machine-a', serverId,
+      pluginUiProjection: { resourcesById: { [buildQualifiedPluginContributionKey({ pluginId: capture.pluginId, localId: capture.id })]: capture } } };
+    const service = (name: string, serviceState: 'running' | 'stopped') => LocalServiceLaunchTargetV1Schema.parse({
+      id: `project-service:${name}`, source: 'managed_service',
+      sourceClass: { kind: 'managed_service', managedServiceId: `declared-${name}` }, machineId: 'machine-a', workspaceId: 'accepted',
+      workspace: { serverId, machineId: 'machine-a', workspaceId: 'accepted', rootPath: '/repo' }, cwd: '/repo',
+      declaration: { workspaceRefId: 'accepted', selection: { kind: 'manifest', name } },
+      title: name, confidence: 'high', state: 'available', serviceState, actions: ['manage'] });
+    const requests: Parameters<RuntimeActionExecute>[0][] = [];
+    const runtimeActionExecute: RuntimeActionExecute = async request => {
+      requests.push(request);
+      return { ok: true, result: { v: 1, requestId: (request.input as { requestId: string }).requestId, action: 'restart_managed', status: 'succeeded', auditEvents: [] } };
+    };
+    const { TelemetryCaptureFixtureProvider } = await import('@/dev/testkit/fixtures/telemetryCaptureFixtures');
+    // The Machine's capture is the boundary: off until it is configured on, with nothing captured yet.
+    let enabled = false;
+    const invoke = async (call: Readonly<{ actionId: string }>) => {
+      const source = { kind: 'worktree', serverId, machineId: 'machine-a', projectId: 'accepted-project', workspaceId: 'accepted' };
+      if (call.actionId.endsWith('/capture/configure')) { enabled = true; return { ok: true, enabled }; }
+      return call.actionId.endsWith('/capture/status')
+        ? { ok: true, source, coverage: { lostObservations: 0, reason: null }, enabled }
+        : { ok: true, source, items: [] };
+    };
+    const screen = await renderScreen(<TelemetryCaptureFixtureProvider invoke={invoke}><LocalServicesSurfaceHost machineId="machine-a" serverId={serverId} workspaceRoot="/repo"
+      runtimeActionExecute={createRuntimeBoundary(runtimeActionExecute)}
+      workspaceRefId="accepted" scope="workspace" inventoryState={buildLocalServiceInventoryState({ rows: [] })}
+      launcherState={applyLocalServiceLauncherSnapshot(createLocalServiceLauncherState(), { v: 1, machineId: 'machine-a', updatedAt: 1,
+        targets: [service('web', 'running'), service('api', 'running'), service('idle', 'stopped')] })}
+      testID="capture-on" /></TelemetryCaptureFixtureProvider>);
+    try {
+      await flushHookEffects();
+      await import('./LocalServiceCaptureView');
+      act(() => { screen.pressByTestId('capture-on-view:traces'); });
+      await waitForHomeGovernance(() => expect(screen.findByTestId('capture-on-capture-turn-on'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('capture-on-capture-turn-on');
+      await waitForHomeGovernance(() => expect(requests.filter(value => value.actionId === 'localServices.actions.restartManaged')
+        .map(value => (value.input as { target: { managedServiceId: string } }).target.managedServiceId).sort()).toEqual(['declared-api', 'declared-web']));
+    } finally { await screen.unmount(); appliedRuntime.publishAppliedActiveServerRuntimeAvailability(false); storage.setState(previous, true); }
+  });
+
   it('threads the explicit sessionId into the pane so this-session grouping uses it (§5.6)', async () => {
     const screen = await renderScreen(
       <LocalServicesSurfaceHost

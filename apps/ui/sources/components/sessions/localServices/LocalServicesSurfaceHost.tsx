@@ -205,10 +205,21 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
     // Capture is not "on" while a service of this checkout was started through listeners an earlier daemon held, and
     // its Restart is offered here: the Machine scope's feed spans other checkouts, which these capture views are not about.
     const listenersLost = React.useMemo(() => scope === 'workspace' ? resolveListenersLostService(launcherState) : null, [scope, launcherState]);
-    const restartListenersLost = entryActions.handlers.onRestartManagedService;
-    const restartLostService = React.useMemo(() => listenersLost && restartListenersLost && isLocalServiceSupervisorControlled(listenersLost.target)
-        ? { name: listenersLost.target.title, run: async () => restartListenersLost(listenersLost.target) } : undefined,
-    [listenersLost, restartListenersLost]);
+    const restartManagedService = entryActions.handlers.onRestartManagedService;
+    const restartLostService = React.useMemo(() => listenersLost && restartManagedService && isLocalServiceSupervisorControlled(listenersLost.target)
+        ? { name: listenersLost.target.title, run: async () => restartManagedService(listenersLost.target) } : undefined,
+    [listenersLost, restartManagedService]);
+    // Capture reaches a dev server only through its launch: turning it on restarts the ones this checkout has running.
+    const restartRunningServices = (serviceRows: readonly ServiceRow[]) => {
+        if (!checkout || !restartManagedService) return undefined;
+        const targets = serviceRows.flatMap(row => row.status === 'running' && isLocalServiceSupervisorControlled(row.target)
+            && row.target.workspace && resolveWorkspaceRefByAddress([checkout], row.target.workspace).kind === 'resolved'
+            ? [row.target] : []);
+        return targets.length === 0 ? undefined : {
+            name: targets.map(target => target.title).join(', '),
+            run: async () => { for (const target of targets) await restartManagedService(target); },
+        };
+    };
     const viewBody = worktree && shownView !== 'servers' ? (
         openApp: LocalServiceOpenApp | null,
         serviceRows: readonly ServiceRow[],
@@ -233,7 +244,7 @@ export function LocalServicesSurfaceHost(props: LocalServicesSurfaceHostProps): 
                     />
                 ) : null}
                 occurrenceFault={listenersLost?.fault}
-                restartSelectedService={restartLostService}
+                restartSelectedService={restartLostService ?? restartRunningServices(serviceRows)}
                 testID={`${props.testID}-capture`}
             />
         </React.Suspense>
