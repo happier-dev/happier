@@ -68,6 +68,13 @@ export function isDeploymentServiceRunningWithoutCheckV1(status: DeploymentHealt
     return status === 'unknown' && reason === DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1;
 }
 
+/** Every workload runs and nothing says otherwise, but at least one has no check to prove it healthy. */
+export function isDeploymentRunningWithoutCheckV1(aggregate: DeploymentEnvironmentHealthAggregateV1): boolean {
+    return aggregate.status === 'unknown' && !aggregate.savedChecksUnavailable
+        && aggregate.members.length > 0 && aggregate.members.every(member => member.evidence.every(evidence =>
+            evidence.status === 'up' || isDeploymentServiceRunningWithoutCheckV1(evidence.status, evidence.reason)));
+}
+
 /** An admitted private member failure can count toward Production downtime while retaining its unknown cause. */
 export function isProductionPrivateProbeUnknownV1(protection: DeploymentEnvironmentHeaderV1['protection'],
     status: DeploymentHealthStatusV1, reason: string | undefined): boolean {

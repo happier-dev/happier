@@ -1,6 +1,6 @@
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentEnvironmentDetailV1, DeploymentReceiptDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
+import { isDeploymentRunningWithoutCheckV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentHealthAggregateLeaseV1 } from '@happier-dev/deployments';
 import type { DeploymentDatabasesServiceV1 } from '@happier-dev/plugin-sdk';
 import type { StoredCredentials } from '@/persistence';
 import type { ProjectManagedServiceHandle, EnvironmentProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -457,16 +457,23 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         const signal = AbortSignal.any([controller.signal, health.retirementSignal]);
         let initialObservation = true;
         let mayHaveOpenNotice = false;
+        let onlyStopped = false;
+        // Without a check nothing can say healthy again, so running ends an outage that was only a stop.
+        const isRecovered = (value: ReturnType<typeof health.snapshot>) => value.authoritativeRecovery
+            || onlyStopped && isDeploymentRunningWithoutCheckV1(value);
         const observation = health.observe(aggregate => {
-            const recovered = aggregate.authoritativeRecovery;
+            const recovered = isRecovered(aggregate);
             // Unknown cannot recover an earlier outage. Expected native Stop
             // retains actual down evidence without an actionable outage count.
             if (!currentHealth() || !recovered && aggregate.down === 0 && aggregate.degraded === 0) return;
             // The first known state decides about an alert left open before this observer, not a reading still unknown.
             const isInitial = initialObservation;
             initialObservation = false;
-            if (!recovered) mayHaveOpenNotice = true;
-            else if (!isInitial && !mayHaveOpenNotice) return;
+            if (!recovered) {
+                mayHaveOpenNotice = true;
+                onlyStopped = aggregate.degraded === 0 && aggregate.members.every(member => member.evidence.every(evidence =>
+                    evidence.status !== 'down' || evidence.expectedDown === 'stop' || evidence.reason === 'stopped'));
+            } else if (!isInitial && !mayHaveOpenNotice) return;
             pending = pending.catch(() => {}).then(async () => {
                 if (!currentHealth()) return;
                 const fresh = admittedEnvironment;
@@ -500,7 +507,7 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     title,
                     type: !recovered && aggregate.protection === 'production' ? 'blocked' : 'update',
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-                    environmentHealth: aggregate,
+                    environmentHealth: recovered ? { ...aggregate, authoritativeRecovery: true } : aggregate,
                     ...recovery,
                     body: [...aggregate.members.flatMap(member => member.evidence.filter(evidence => evidence.status !== 'up' && evidence.expectedDown !== 'stop')
                         .map(evidence => {
@@ -512,10 +519,10 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     ].join(' '),
                     signal,
                 }));
-                if (recovered && currentHealth() && health.snapshot().authoritativeRecovery) mayHaveOpenNotice = false;
+                if (recovered && currentHealth() && isRecovered(health.snapshot())) mayHaveOpenNotice = false;
                 if (!committed.changed || !committed.healthOpening || !currentHealth()) return;
                 const current = health.snapshot();
-                if (recovered ? !current.authoritativeRecovery : current.down === 0 && current.degraded === 0) return;
+                if (recovered ? !isRecovered(current) : current.down === 0 && current.degraded === 0) return;
                 if (alertDelivery?.kind === 'available') await deliver({ receipt: committed, signal,
                     controllerMachineId: fresh.environment.controllerMachineId, alerts: alertDelivery.alerts });
             });
@@ -537,13 +544,17 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
         if (!serviceRows) return;
         let initialObservation = true;
         let mayHaveOpenNotice = false;
+        let stopped = false;
         const observe = (row: MachineServiceRowV1, readDelivery = readAlertDelivery) => {
             const { health, native } = row;
-            if (!isCurrent() || !health || health.status === 'unknown' || health.expectedDown === 'stop') return;
+            // As above: a service without a check recovers from a stop by running again.
+            const runsAgain = stopped && isDeploymentServiceRunningWithoutCheckV1(health?.status, health?.reason);
+            if (!isCurrent() || !health || health.status === 'unknown' && !runsAgain || health.expectedDown === 'stop') return;
             // As above: a service that starts unread still closes the alert it left open.
             const isInitial = initialObservation;
             initialObservation = false;
-            const recovered = health.status === 'up';
+            const recovered = runsAgain || health.status === 'up';
+            stopped = !recovered && health.reason === 'stopped';
             if (!recovered) mayHaveOpenNotice = true;
             else if (!isInitial && !mayHaveOpenNotice) return;
             const isObservationCurrent = () => isCurrent() && serviceRows.read(handle).health === health;

@@ -92,14 +92,14 @@ function createServiceHarness(params: Readonly<{
         },
     };
 
-    const setHealth = (handle: EnvironmentHandle, status: ServiceHealthStatus) => {
+    const setHealth = (handle: EnvironmentHandle, status: ServiceHealthStatus, reason?: string) => {
         const current = rows.get(handle)!;
         const next: MachineServiceRowV1 = {
             ...current,
-            health: { status },
+            health: { status, ...(reason ? { reason } : {}) },
             native: {
-                phase: status === 'up' ? 'running' : 'running',
-                readiness: status === 'up' ? 'ready' : 'not_ready',
+                phase: reason === 'stopped' ? 'stopped' : 'running',
+                readiness: status === 'up' ? 'ready' : reason ? 'not_reported' : 'not_ready',
             },
         } as unknown as MachineServiceRowV1;
         rows.set(handle, next);
@@ -505,6 +505,51 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(http.counts.artifact404Gets, 'the other 9 healthy services issue 0 404 GETs').toBe(0);
         } finally {
             attachment.dispose();
+            http.restore();
+        }
+    });
+
+    it.each([
+        { down: 'stopped', closes: true },
+        { down: undefined, closes: false },
+    ] as const)('closes a service and an Environment alert when a service without a health check runs again only after a stop ($down)', async ({ down, closes }) => {
+        const http = createHttpHarness(accountId);
+        const environment = createDeploymentEnvironmentDetailV1();
+        const targetLink = environment.targetLinks[0]!.targetLink;
+        const member = targetLink.members[0]!;
+        const harness = createServiceHarness({ environmentId: environment.environment.id, machineId: member.machineId,
+            serverId: environment.environment.serverId, serviceNames: ['db'] });
+        const database = (status: 'down' | 'unknown', reason?: string, observedAtMs = 1) => ({ environment: environment.environment, targetLink,
+            observations: [{ environmentId: environment.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
+                machineId: member.machineId, installationId: member.installationId, role: 'runtime' as const, observedAtMs,
+                source: { kind: 'native' as const }, services: [{ serviceId: 'db', observation: { status, observedAtMs, ...(reason ? { reason } : {}) } }] }] });
+        const lifetime = new AbortController();
+        const health = createDeploymentHealthAggregateLeaseV1({ initial: database('unknown', 'running_unverified'),
+            isCurrent: () => !lifetime.signal.aborted, retirementSignal: lifetime.signal });
+        const attachment = attachDeploymentServiceHealthNotices({
+            credentials: { token, encryption: null }, serverId: environment.environment.serverId,
+            homeServerIdentityId: environment.environment.serverId, serverHttpBaseUrl, machineId: member.machineId, environment,
+            handles: harness.handles, health,
+            serviceRows: harness.serviceRows as unknown as Parameters<typeof attachDeploymentServiceHealthNotices>[0]['serviceRows'],
+            readEnvironment: async () => environment,
+            readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+        });
+        const phases = () => http.readStoredHeaders().map(header => header.healthPhase);
+        try {
+            await attachment.settled();
+            harness.setHealth(harness.handles[0]!, 'down', down);
+            health.adopt(database('down', down, 2));
+            await attachment.settled();
+            expect(phases()).toEqual(['open', 'open']);
+
+            harness.setHealth(harness.handles[0]!, 'unknown', 'running_unverified');
+            health.adopt(database('unknown', 'running_unverified', 3));
+            await attachment.settled();
+            expect(phases()).toEqual(closes ? ['recovered', 'recovered'] : ['open', 'open']);
+        } finally {
+            lifetime.abort();
+            attachment.dispose();
+            health.dispose();
             http.restore();
         }
     });
