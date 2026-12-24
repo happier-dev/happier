@@ -3101,8 +3101,8 @@ describe('SessionView (direct sessions)', () => {
     expect(buttons.some(button => button.text === 'approvals.technicalDetails')).toBe(false);
     vi.mocked(router.push).mockClear();
     await act(async () => { buttons.find(button => button.text === actionKey)?.onPress?.(); });
-    // The page of the Agent's own Machine where it signs in, never the Home Account's `/restore`.
-    expect(vi.mocked(router.push).mock.calls).toEqual([[`/machines/machine-1/agents?serverId=${serverId}`]]);
+    // The page of the Agent's own Machine, opened at that Agent, never the Home Account's `/restore`.
+    expect(vi.mocked(router.push).mock.calls).toEqual([[`/machines/machine-1/agents?serverId=${serverId}&agentId=codex`]]);
   }
 
   it('leads the runner banner Restart refused with agent_signed_out to the Machine Agent setup', async () => {
