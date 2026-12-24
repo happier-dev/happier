@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { admitHostedPresetSandbox, issueHostedPresetControllerJobCapabilityInTx } from '@/app/machines/managed/hostedPresetController';
@@ -37,7 +38,7 @@ function signedInServer(name: HostedServerProviderName, web: ReturnType<typeof c
         const content = ManagedMachinePresetStoredContentV1Schema.parse(presetContent?.content);
         if (content.t !== 'plain' || !content.v.launch || !isManagedOpaquePresetMachineV1(managed)) throw new Error('Expected the plain preset');
         web.servers.set(serverId, { id: serverId, managedId: managed.id, power: 'on', userData: '' });
-        const nativeResource = name === 'hetzner' ? { serverId, owned: { volumeIds: [], primaryIpIds: [7] } } : { dropletId: serverId, ownedVolumeIds: [] };
+        const nativeResource: JsonObject = name === 'hetzner' ? { serverId, owned: { volumeIds: [], primaryIpIds: [7] } } : { dropletId: serverId, ownedVolumeIds: [] };
         const nativeResult = { kind: 'bound' as const, resource: { contributionRef: hostedServerProviders[name].provider, schemaVersion: 1,
             origin: 'created' as const, value: nativeResource } };
         const correlation = { homeId, requestId: job.requestId, managedId: managed.id, expectedIntentRevision: managed.intentRevision };
