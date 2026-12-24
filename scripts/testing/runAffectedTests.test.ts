@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, readFile, cp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { planAffectedTestCommands, selectAffectedTests, selectGraphUnitTests } from './runAffectedTests.ts';
+import { addCoreJourneys, CORE_JOURNEYS, planAffectedTestCommands, selectAffectedTests, selectGraphUnitTests } from './runAffectedTests.ts';
 
 test('selected journey tests run under the runner that owns their suite', () => {
   const commands = planAffectedTestCommands({
@@ -30,6 +30,15 @@ test('owner unit tests go through the root unit lane and an empty selection runs
   assert.deepEqual(planAffectedTestCommands({ journeyFiles: [], unitFiles: [] }), []);
   const [unit] = planAffectedTestCommands({ journeyFiles: [], unitFiles: ['apps/server/sources/a.spec.ts'] });
   assert.deepEqual(unit, { id: 'owner unit', rootUnitFiles: ['apps/server/sources/a.spec.ts'], args: [] });
+});
+
+test('CI adds the core journeys to every product change and to nothing else', async () => {
+  const selected = ['packages/tests/suites/ui-e2e/session.subroutes.spec.ts', CORE_JOURNEYS[0]];
+  assert.deepEqual(addCoreJourneys(selected, ['apps/server/sources/main.ts']), [selected[0], ...CORE_JOURNEYS]);
+  for (const file of ['docs/testing.md', 'apps/ui/README.md', 'apps/cli/src/a.test.ts', 'packages/tests/suites/a.test.ts']) {
+    assert.deepEqual(addCoreJourneys(selected, [file]), selected);
+  }
+  for (const file of CORE_JOURNEYS) await readFile(new URL(`../../${file}`, import.meta.url));
 });
 
 test('sandbox journeys reach the installed provisioner and managed ingress across spawned processes', async () => {

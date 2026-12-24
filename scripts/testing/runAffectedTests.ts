@@ -39,6 +39,13 @@ const DBW_CORE_LAYER = `${TESTS_DIR}/suites/core-layer/databaseWorkbench.`;
 const DBW_NATIVE_DEPLOYMENT = 'apps/cli/src/deployments/deploymentComposeJourney.composed.integration.spec.ts';
 const AGENT_PREFIX = `${TESTS_DIR}/suites/agents/`;
 const MATRIX_FILE = `${AGENT_PREFIX}provider.matrix.test.ts`;
+/** Sign in, connect a computer, send and read a reply, reconnect: CI runs these for every product change. */
+export const CORE_JOURNEYS = [
+  FIRST_OPEN_BROWSER_SPEC,
+  BROWSER_SIGN_OUT_JOURNEY,
+  `${TESTS_DIR}/suites/core-e2e/reconnect.multiDevice.test.ts`,
+  `${TESTS_DIR}/suites/core-e2e/session.continuity.fakeClaude.serverRestart.slow.e2e.test.ts`,
+];
 type ProviderMatrixEntry = { preset: string; tier: 'smoke' | 'extended'; scenarios: string[] };
 
 const VITEST_CONFIG_NAMES = ['vitest.config.ts', 'vitest.config.mts', 'vitest.config.mjs', 'vitest.config.js'];
@@ -442,6 +449,13 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
   return { journeyFiles, unitFiles, fullUnitOwners, unitTotals, ...providerSelection };
 }
 
+/** The import graph stops at process boundaries, so a product change also gets the core journeys. */
+export function addCoreJourneys(journeyFiles: readonly string[], changedFiles: readonly string[]): string[] {
+  const productChanged = changedFiles.some(file => /^(?:apps\/(?:cli|server|ui)|packages)\//u.test(file)
+    && !file.startsWith(`${TESTS_DIR}/`) && !/\.md$|\.(?:test|spec)\.[cm]?[jt]sx?$/iu.test(file));
+  return productChanged ? [...new Set([...journeyFiles, ...CORE_JOURNEYS])] : [...journeyFiles];
+}
+
 export async function runAffectedTests(args: readonly string[], rootDir = process.cwd()): Promise<void> {
   const { files: changedFiles } = readAffectedFileSelection(rootDir, args);
   if (changedFiles.length === 0 && !allowsEmptyAffectedFileSelection(args)) throw new Error(AFFECTED_TEST_USAGE);
@@ -468,8 +482,9 @@ export async function runAffectedTests(args: readonly string[], rootDir = proces
   if (args.includes('--plan')) {
     // CI: one JSON line for the journey jobs; UI specs come pre-sharded by the UI shard owner.
     const { listUiE2eSpecs, planSelectedUiE2eShards } = await import('../ci/select-ui-e2e-shard.mjs');
-    const ui = selection.journeyFiles.filter(file => file.startsWith(UI_E2E_PREFIX));
-    const core = selection.journeyFiles.filter(file => !ui.includes(file) && file !== DBW_NATIVE_DEPLOYMENT).sort();
+    const journeyFiles = addCoreJourneys(selection.journeyFiles, changedFiles);
+    const ui = journeyFiles.filter(file => file.startsWith(UI_E2E_PREFIX));
+    const core = journeyFiles.filter(file => !ui.includes(file) && file !== DBW_NATIVE_DEPLOYMENT).sort();
     process.stdout.write(`${JSON.stringify({
       agentFiles: selection.agentFiles,
       providerMatrix: selection.providerMatrix,
