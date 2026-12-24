@@ -1486,7 +1486,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
             {outcomeActions}
             {props.run.availability.pause && props.onPause !== undefined ? (
                 // Pause is the quiet one beside the bordered Stop (lab run-A): two outlines side by side would
-                // say the two are equals. It reads what it does, "Pause at boundary" (07 §2.3 item 6).
+                // say the two are equals. It reads what it does, "Pause after this step" (07 §2.3 item 6).
                 <SectionActionButton
                     testID={`${testIDPrefix}-pause`}
                     disabled={operationPending}

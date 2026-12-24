@@ -621,7 +621,7 @@ async function layoutPopoverContent(
 }
 
 describe('WorkflowRunContent', () => {
-  it('labels the run Pause control with what it does, "Pause at boundary" (07 §2.3 item 6)', async () => {
+  it('labels the run Pause control with what it does, "Pause after this step" (07 §2.3 item 6)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'running', availability: { cancel: true, pause: true } }),
       onPause: vi.fn(),
