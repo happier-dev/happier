@@ -15,6 +15,7 @@ export * from './registryActionsV1.js';
 export * from './registryHostV1.js';
 export * from './registryBotTemplateUpdatePointerV1.js';
 export * from './formats/index.js';
+export { appCatalogRefVersionV1 } from './formats/registryAppCatalogV1.js';
 export * from './formats/registryMarketplaceCatalogBindingV1.js';
 export * from './registryBrowserExtensionV1.js';
 export { chromeWebStoreRegistryAdapterV1 } from './formats/chromeWebStore.js';

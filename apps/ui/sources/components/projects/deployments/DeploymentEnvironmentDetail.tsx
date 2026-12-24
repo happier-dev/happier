@@ -1178,11 +1178,13 @@ export const DeploymentEnvironmentDetail = React.memo(
         ...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {}) });
     } : null;
     const templateRef = detail.content.template?.templateRef;
+    const latestTemplate = catalogUpdate.upstream?.state === 'update_available' ? catalogUpdate.upstream.latest : undefined;
     const openTemplateUpdate = lifetime && templateRef && detail.environment.capabilities.manage
       && detail.environment.capabilities.manageBindings ? async () => {
         const { showDeploymentTemplateUpdateSheet } = await import('./DeploymentDatabasePage');
         showDeploymentTemplateUpdateSheet({
-          detail, lifetime, review: props.review, machineName, catalogFilters: {}, template: templateRef,
+          detail, lifetime, review: props.review, machineName, catalogFilters: {},
+          template: { sourceId: templateRef.sourceId, itemId: templateRef.itemId, ...(latestTemplate ? { latest: latestTemplate } : {}) },
           onNavigate: destination => openTab(destination.tab),
           ...(props.onOpenRecoveryDestination ? { onOpenRecovery: props.onOpenRecoveryDestination } : {}),
         });

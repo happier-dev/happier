@@ -529,6 +529,7 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
         variables: [], generatedSecrets: [], domains: [], volumes: [],
       } }] }));
     const observedChecks: string[] = [];
+    let observedVersion: string | undefined;
     const boundaryTrace: string[] = [];
     const boundary = await answerExternalActionAccountForHome(homes, serverId, { actionId: 'registries.updates.check',
       machineId: member.machineId, installationId: member.installationId, tokenEpoch: 0, requesterInvocation: 'none', execute: async raw => {
@@ -539,6 +540,9 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
           readEnvironment: async () => detail, readSources: async () => [{ ...source, origin: { kind: 'user' }, removable: true }] });
         observedChecks.push(...checked.results.map(result => result.upstream.state === 'unchecked'
           ? `${result.upstream.state}:${result.upstream.reason.state}` : result.upstream.state));
+        for (const { upstream } of checked.results) {
+          if (upstream.state === 'update_available' && upstream.latest?.kind === 'content') observedVersion = upstream.latest.digest;
+        }
         return checked;
       } });
     const handle = boundary.handle.bind(boundary);
@@ -610,6 +614,14 @@ it.each(['update_available', 'removed_from_source', 'unchecked', 'cold', 'settin
       await waitForContent(screen, `${banner}.action`);
       await screen.pressByTestIdAsync(`${banner}.action`);
       await waitForContent(screen, state === 'update_available' || state === 'cold' || state === 'settings_first' ? 'project-deployments.add.review' : 'project-deployments.template.sources.view');
+      if (state === 'update_available') {
+        // The review opens on the version the notice found, never on whatever the source holds by then.
+        const { DeploymentAddReview } = await import('./DeploymentAddReview');
+        expect(observedVersion).toMatch(/^sha256:/);
+        expect(screen.findAllByType(DeploymentAddReview)[0]?.props.item).toMatchObject({
+          sourceId: source.id, itemId: 'app', version: observedVersion,
+        });
+      }
       expect(homes.artifacts(serverId).list()).toEqual([]);
     } finally {
       releaseMachineList();

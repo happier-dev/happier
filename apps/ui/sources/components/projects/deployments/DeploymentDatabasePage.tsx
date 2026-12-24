@@ -58,6 +58,7 @@ import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet
 import { StoreRegistryItemPicker } from '@/components/store/StoreKindPage';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
+import { appCatalogRefVersionV1, type RegistryContentRefV1 } from '@happier-dev/protocol/registries';
 import { StoreMachineScopeContext } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildPluginsHomeRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
@@ -811,15 +812,18 @@ export function showDeploymentAddSheet(input: DeploymentAddSheetInput): void {
 
 /** Updating reuses Add's pinned registry read and the same template Action, without another instance or deploy. */
 export function showDeploymentTemplateUpdateSheet(input: DeploymentAddSheetInput & Readonly<{
-  template: Readonly<{ sourceId: string; itemId: string }>;
+  /** `latest`: the exact content the update check found, so the review opens on that version. */
+  template: Readonly<{ sourceId: string; itemId: string; latest?: RegistryContentRefV1 }>;
 }>): void {
-  showDeploymentSheet({ component: DeploymentAddSheet, props: { ...input, update: input.template },
+  const { sourceId, itemId, latest } = input.template;
+  showDeploymentSheet({ component: DeploymentAddSheet,
+    props: { ...input, update: { sourceId, itemId, ...(latest ? { version: appCatalogRefVersionV1(latest) } : {}) } },
     title: t('projects.deployments.overviewStatus.catalogUpdateReview'), testID: 'project-deployments.template.update' });
 }
 
 /** Choose (Store's own catalog list, its row press routed here) → review with preflight → Add. */
 type AddSheetProps = DeploymentAddSheetInput & CustomModalInjectedProps & Readonly<{
-  update?: Readonly<{ sourceId: string; itemId: string }>;
+  update?: Readonly<{ sourceId: string; itemId: string; version?: string }>;
   /** The managed-database way in: one more choice on the chooser step, gone once an app is chosen. */
   managedEntry?: React.ReactNode;
 }>;
@@ -871,7 +875,8 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
   repositoryDestination?: Extract<DeploymentTemplateInstantiateInputV1['destination'], { kind: 'repositoryPullRequest' }>;
 }>) {
   const [chosen, setChosen] = React.useState<RegistryCatalogItemSummary | null>(() => props.update && props.detail.content
-    ? { kind: 'app', sourceId: props.update.sourceId, itemId: props.update.itemId, title: props.detail.content.name } : null);
+    ? { kind: 'app', sourceId: props.update.sourceId, itemId: props.update.itemId, title: props.detail.content.name,
+      ...(props.update.version ? { version: props.update.version } : {}) } : null);
   const select = React.useCallback((item: RegistryCatalogItemSummary) => setChosen(item), []);
   const { detail } = props;
   const { controllerMachineId } = detail.environment;
