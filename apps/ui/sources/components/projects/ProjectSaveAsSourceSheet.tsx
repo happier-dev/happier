@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
 
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -164,7 +164,9 @@ export function useProjectRowCreationActions(host: RowCreationHost) {
   const newSession = React.useCallback(
     async (ref: WorkspaceRefV1) => {
       const result = await newSessionHere(ref);
-      if (!result.ok && result.errorCode === 'action_account_scope_changed') return;
+      if (!result.ok && (result.errorCode === 'action_account_scope_changed'
+        // The person's own No opens nothing and needs no explanation.
+        || isActionApprovalDeclinedErrorCode(result.errorCode))) return;
       if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) return;
       const outcome = result.ok ? SessionAuthoringOpenResultV1Schema.safeParse(result.result) : null;
       if (outcome?.success && (outcome.data.kind === 'opened' || outcome.data.kind === 'stale')) return;

@@ -43,7 +43,7 @@ import { resolveSettledMachineDisplayNames } from '@/utils/sessions/machineDispl
 import { useProjectMachineDisplays } from './useProjectMachineDisplays';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
-import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCreatedResult,
+import { ActionApprovalRequestCreatedResultSchema, isActionApprovalDeclinedErrorCode, type ActionApprovalRequestCreatedResult,
     type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { buildProjectNewSessionOrigin, buildProjectNewSessionSeed } from './detail/projectRouteState';
@@ -61,7 +61,14 @@ type ProjectHideUndo = Readonly<{ isCurrent(): boolean; undo(): Promise<boolean>
 const SESSION_FOLDER_KEY_PREFIX = 'session-folder:';
 const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
 
+/** The person's own No changed nothing and needs no explanation. */
+function alertProjectSaveFailure(result: Readonly<{ ok: boolean; errorCode?: string }>): void {
+    if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
+    Modal.alert(t('common.error'), t('common.saveError'));
+}
+
 function alertProjectRemovalFailure(failure: ActionExecuteFailure, fallbackMessage?: string): void {
+    if (isActionApprovalDeclinedErrorCode(failure.errorCode)) return;
     const presentation = presentWorkspaceSyncFailure(failure, undefined, fallbackMessage);
     alertActionFailure({
         reason: presentation?.message ?? fallbackMessage ?? t('projects.actions.removeStopSyncingFailed'),
@@ -251,7 +258,7 @@ export function useProjectsListModel() {
         if (!lifetime.isCurrent()) return false;
         const receipt = result.ok ? ProjectVisibilitySetOutputV1Schema.safeParse(result.result) : null;
         if (!receipt?.success || !receipt.data.ok) {
-            Modal.alert(t('common.error'), t('common.saveError'));
+            alertProjectSaveFailure(result);
             return false;
         }
         if (hidden) {
@@ -264,7 +271,7 @@ export function useProjectsListModel() {
                 if (!lifetime.isCurrent()) return false;
                 const restoredReceipt = restored.ok ? ProjectVisibilitySetOutputV1Schema.safeParse(restored.result) : null;
                 const ok = restoredReceipt?.success === true && restoredReceipt.data.ok;
-                if (!ok) Modal.alert(t('common.error'), t('common.saveError'));
+                if (!ok) alertProjectSaveFailure(restored);
                 setProjectHideUndo(current => current === undo ? null : current);
                 return ok;
             } };
@@ -323,7 +330,7 @@ export function useProjectsListModel() {
         });
         rememberApproval(result);
         if (!result.ok) {
-            Modal.alert(t('common.error'), t('common.saveError'));
+            alertProjectSaveFailure(result);
         }
     }, [activeServer.serverId, pinnedIdSet, rememberApproval]);
 
@@ -335,7 +342,7 @@ export function useProjectsListModel() {
         for (const ref of refs) {
             const result = await updateProjectWorkspace({ serverId: ref.serverId, workspaceId: ref.id, projectKey });
             rememberApproval(result);
-            if (!result.ok) { Modal.alert(t('common.error'), t('common.saveError')); return; }
+            if (!result.ok) { alertProjectSaveFailure(result); return; }
             // A checkout the person separated is a Project they made: it stays in the list (the one visibility write).
             if (projectKey === 'self') await setProjectHidden({ serverId: ref.serverId, projectKey: ref.id }, false);
         }
@@ -368,7 +375,7 @@ export function useProjectsListModel() {
         }, lifetime);
         rememberApproval(result);
         if (!result.ok) {
-            Modal.alert(t('common.error'), t('common.saveError'));
+            alertProjectSaveFailure(result);
         }
     }, [activeServer.serverId, rememberApproval]);
 
@@ -382,7 +389,7 @@ export function useProjectsListModel() {
         });
         rememberApproval(result);
         if (!result.ok) {
-            Modal.alert(t('common.error'), t('common.saveError'));
+            alertProjectSaveFailure(result);
         }
     }, [activeServer.serverId, rememberApproval]);
 

@@ -4,12 +4,12 @@ import { readActionFailureDetails } from '@/dev/testkit/fixtures/actionFailureDe
 import { t } from '@/text';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { IModal } from '@/modal';
-import { createMachineFixture, createSessionListRenderableSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture, createMachineFixture, createSessionListRenderableSessionFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountWorkspaceRefV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { buildProjectAccountRowPhysicalKeyV1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, ProjectAccountWorkspaceRefV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeWorkspaceSyncPolicyDigest, WorkspaceSyncRelationshipV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { readNewSessionDraftProjectionFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -76,8 +76,18 @@ beforeEach(async () => {
             key: { kind: 'project-organization', serverId, projectKey: 'anchor' }, value: { hidden: false } } },
     }];
     homes.answer(serverId, 'POST /v1/account/project-rows/list', { select: () => ({ body: { status: 'listed', coverage: 'complete', rows } }) });
+    homes.answer(serverId, 'POST /v1/account/project-rows/read', { select: input => {
+        const { key } = ProjectAccountRowReadRequestV1Schema.parse(input);
+        const row = rows.find(candidate => JSON.stringify(candidate.key) === JSON.stringify(key));
+        return { body: row ? { status: 'present', row } : { status: 'absent' } };
+    } });
     homes.answer(serverId, mutationPath, { select: input => {
         const request = ProjectAccountRowMutationRequestV1Schema.parse(input);
+        // The Home writes only against the revisions the writer read.
+        for (const item of [...request.mutations, ...request.expectedRefs]) {
+            const stored = rows.find(row => JSON.stringify(row.key) === JSON.stringify(item.key))?.revision;
+            if ((stored ?? 'absent') !== item.expectedRevision) return { body: { status: 'conflict', key: item.key, revision: stored ?? -1 } };
+        }
         const changed = request.mutations.map(item => ({ key: item.key, revision: (rows.find(row => JSON.stringify(row.key) === JSON.stringify(item.key))?.revision ?? -1) + 1, content: item.content }));
         rows = [...rows.filter(row => !changed.some(item => JSON.stringify(item.key) === JSON.stringify(row.key))), ...changed];
         return { body: { status: 'updated', rows: changed, cursor: 1 } };
@@ -390,12 +400,13 @@ describe('Projects model Action admission', () => {
     it('never dims a retained checkout as offline while its Machine presence is withdrawn', async () => {
         const { withdrawMachinePresenceForScope, captureMachinePresenceObservation } =
             await import('@/sync/domains/machines/reachability/machineReachability');
-        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ id: 'machine', activeAt: Date.now() });
         storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
         const hook = await renderHook(() => useProjectsListModel());
         const scope = { serverId, accountId: 'account-a' };
         await act(async () => withdrawMachinePresenceForScope(scope));
-        expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBeUndefined();
+        // Losing the connection is no news about the Machine: its last answer stands.
+        expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);
         await act(async () => captureMachinePresenceObservation(scope)([machine.id]));
         expect(hook.getCurrent().treeProjects[0]?.checkouts[0]?.offline).toBe(false);
         const { recordMachineRequestFailed, recordMachineRequestSucceeded } =
@@ -438,24 +449,28 @@ describe('Projects model Action admission', () => {
             return { ...model, rowCreation: useProjectRowCreationActions(model) };
         });
         const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
-        await act(async () => { await hook.getCurrent().rowCreation.newSession(ref); });
+        // The person's own Ask is answered in place and leaves nothing in the Inbox.
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const refused = holdNativeConfirmation();
+        await act(async () => {
+            const opening = hook.getCurrent().rowCreation.newSession(ref);
+            await vi.waitFor(() => expect(refused.presented).toHaveLength(1), { timeout: 10_000 });
+            expect(routerPush).not.toHaveBeenCalled();
+            refused.settle(false);
+            await opening;
+        });
         expect(listNewSessionDraftProjections(scope)).toEqual(before);
         expect(routerPush).not.toHaveBeenCalled();
         expect(storage.getState().sessions).toBe(sessionsBefore);
-        expect(hook.getCurrent().projectActionApproval).toMatchObject({ actionId: 'session.authoring.open' });
+        expect(hook.getCurrent().projectActionApproval).toBeNull();
         expect(alerts).not.toHaveBeenCalled();
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const executor = createDefaultActionExecutor();
-        const rejectedId = hook.getCurrent().projectActionApproval?.artifactId;
-        if (!rejectedId) throw new Error('Expected canonical authoring approval custody');
-        expect(await executor.execute('approval.request.decide', { artifactId: rejectedId, decision: 'reject' }, { surface: 'ui', serverId }))
-            .toMatchObject({ ok: true, result: { status: 'rejected' } });
-        expect(listNewSessionDraftProjections(scope)).toEqual(before);
-        await act(async () => { await hook.getCurrent().rowCreation.newSession(ref); });
-        const approvedId = hook.getCurrent().projectActionApproval?.artifactId;
-        if (!approvedId || approvedId === rejectedId) throw new Error('Expected a fresh exact authoring request');
-        expect(await executor.execute('approval.request.decide', { artifactId: approvedId, decision: 'approve' }, { surface: 'ui', serverId }))
-            .toMatchObject({ ok: true, result: { status: 'executed' } });
+        const agreed = holdNativeConfirmation();
+        await act(async () => {
+            const opening = hook.getCurrent().rowCreation.newSession(ref);
+            await vi.waitFor(() => expect(agreed.presented).toHaveLength(1), { timeout: 10_000 });
+            agreed.settle(true);
+            await opening;
+        });
         // Project placement is opener context: the composer opens on it, but no Account draft exists until the person writes.
         expect(routerPush).toHaveBeenCalledTimes(1);
         const draftId = String(routerPush.mock.calls[0]?.[0]?.params?.draftId);
@@ -478,7 +493,8 @@ describe('Projects model Action admission', () => {
     });
 
     it('expires a checkout online state without another Machine notification and recovers on heartbeat', async () => {
-        const machine = createMachineFixture({ id: 'machine', activeAt: Date.now() });
+        // An older daemon reports no presence of its own, so the app ages its last heartbeat.
+        const machine = createAnsweredMachineFixture({ id: 'machine', activeAt: Date.now(), presenceProtocolVersion: undefined });
         storage.setState({ machines: { machine }, machineListByServerId: { [serverId]: [machine] } });
         vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
         const hook = await renderHook(() => useProjectsListModel());
@@ -486,7 +502,7 @@ describe('Projects model Action admission', () => {
         expect(online()).toBe(true);
         await act(async () => { vi.advanceTimersByTime(60_001); });
         expect(online()).toBe(false);
-        const heartbeat = { ...machine, activeAt: Date.now() };
+        const heartbeat = createAnsweredMachineFixture({ ...machine, activeAt: Date.now() });
         await act(async () => { storage.setState({ machines: { machine: heartbeat }, machineListByServerId: { [serverId]: [heartbeat] } }); });
         expect(online()).toBe(true);
         await hook.unmount();
@@ -510,23 +526,29 @@ describe('Projects model Action admission', () => {
 
     it('denied unlinked Forget leaves the accepted ref intact; granted Forget retires it', async () => {
         await homes.requireUiApproval(serverId, 'projects.workspace.forget');
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
         const hook = await renderHook(() => useProjectsListModel());
         const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
-        await act(async () => { expect(await hook.getCurrent().removeProject(ref)).toMatchObject({ kind: 'approval_request_created' }); });
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        const denied = holdNativeConfirmation();
+        await act(async () => {
+            const removal = hook.getCurrent().removeProject(ref);
+            await vi.waitFor(() => expect(denied.presented).toHaveLength(1), { timeout: 10_000 });
+            expect(homes.requestsFor(mutationPath)).toEqual([]);
+            denied.settle(false);
+            expect(await removal).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        });
         expect(homes.requestsFor(mutationPath)).toEqual([]);
+        expect(alerts).not.toHaveBeenCalled();
         expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).not.toBeNull();
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const executor = createDefaultActionExecutor();
-        const deniedId = hook.getCurrent().projectActionApproval?.artifactId;
-        if (!deniedId) throw new Error('Expected the canonical approval receipt');
-        const denial = await executor.execute('approval.request.decide', { artifactId: deniedId, decision: 'reject' }, { surface: 'ui', serverId });
-        expect(denial, JSON.stringify(denial)).toMatchObject({ ok: true, result: { status: 'rejected' } });
-        expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).not.toBeNull();
-        await act(async () => { await hook.getCurrent().removeProject(ref); });
-        const grantedId = hook.getCurrent().projectActionApproval?.artifactId;
-        if (!grantedId || grantedId === deniedId) throw new Error('Expected a new canonical approval request');
-        await act(async () => { expect(await executor.execute('approval.request.decide', { artifactId: grantedId, decision: 'approve' }, { surface: 'ui', serverId }))
-            .toMatchObject({ ok: true, result: { status: 'executed' } }); });
+        expect(hook.getCurrent().projectActionApproval).toBeNull();
+        const granted = holdNativeConfirmation();
+        await act(async () => {
+            const removal = hook.getCurrent().removeProject(ref);
+            await vi.waitFor(() => expect(granted.presented).toHaveLength(1), { timeout: 10_000 });
+            granted.settle(true);
+            expect(await removal).toMatchObject({ ok: true });
+        });
         expect(rows.find(row => row.key.kind === 'workspace-ref')?.content).toBeNull();
         await hook.unmount();
     });
@@ -576,14 +598,29 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
+    it('shows no error when the person says No to their own Project change', async () => {
+        await homes.requireUiApproval(serverId, 'projects.workspace.update');
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        const hook = await renderHook(() => useProjectsListModel());
+        const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
+        const question = holdNativeConfirmation();
+        await act(async () => {
+            const pinning = hook.getCurrent().togglePinned(ref.id);
+            await vi.waitFor(() => expect(question.presented).toHaveLength(1), { timeout: 10_000 });
+            question.settle(false);
+            await pinning;
+        });
+        expect(homes.requestsFor(mutationPath)).toEqual([]);
+        expect(alerts).not.toHaveBeenCalled();
+        await hook.unmount();
+    });
+
     it.each([false, true])('keeps linked Forget intact on Stop approval or refusal (disabled=%s)', async disabled => {
-        if (disabled) {
-            const settings = { ...storage.getState().settings, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1, actions: {
-                'workspace.sync.relationship.terminate': { disabledSurfaces: ['ui'] },
-            } }) };
-            storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settings, 1);
-            homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 1 } });
-        } else await homes.requireUiApproval(serverId, 'workspace.sync.relationship.terminate');
+        // Forget itself is already allowed here; the question under test is the one that stops the sync.
+        await homes.setActionPolicy(serverId, 'projects.workspace.forget', 'ui', 'allowed');
+        if (disabled) await homes.setActionPolicy(serverId, ['workspace.sync.relationship.terminate'], 'ui', 'off');
+        else await homes.requireUiApproval(serverId, 'workspace.sync.relationship.terminate');
         const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
         const target = { id: 'target', serverId, machineId: 'other', rootPath: '/target', projectKey: 'anchor', createdAtMs: 1 };
         const targetKey = { kind: 'workspace-ref' as const, serverId, id: 'target' };
@@ -601,26 +638,31 @@ describe('Projects model Action admission', () => {
             relationships: [relationship],
         });
         const before = [...rows];
-        vi.spyOn((await import('@/modal')).Modal, 'confirm').mockResolvedValue(true);
+        const { holdNativeConfirmation } = await import('@/dev/testkit/harness/nativeConfirmation');
+        const stop = disabled ? null : holdNativeConfirmation();
         const hook = await renderHook(() => useProjectsListModel());
         const ref = hook.getCurrent().groups.projectGroups.flatMap(group => group.items).find(item => item.id === 'ref');
         if (!ref) throw new Error('Expected the source workspace fixture');
         expect(storage.getState().projectAccountRows?.relationships).toHaveLength(1);
         let outcome: unknown;
-        await act(async () => { outcome = await hook.getCurrent().removeProject(ref); });
+        await act(async () => {
+            const removal = hook.getCurrent().removeProject(ref);
+            if (stop) {
+                await vi.waitFor(() => expect(stop.presented).toHaveLength(1), { timeout: 10_000 });
+                expect(rows).toEqual(before);
+                stop.settle(false);
+            }
+            outcome = await removal;
+        });
         if (disabled) {
             expectRemovalFailureDetails(alerts, outcome);
             expect(rows).toEqual(before);
             await hook.unmount();
             return;
         }
-        if (!outcome || typeof outcome !== 'object' || !('ok' in outcome) || outcome.ok !== true) {
-            throw new Error(`Expected relationship Action admission: ${JSON.stringify(outcome)}`);
-        }
-        expect(outcome).toMatchObject({ kind: 'approval_request_created' });
-        expect(hook.getCurrent().projectActionApproval).toMatchObject({
-            actionId: 'workspace.sync.relationship.terminate',
-        });
+        // The person said No to stopping the sync: the checkout and its link both stay, without an error.
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+        expect(alerts).not.toHaveBeenCalled();
         expect(rows).toEqual(before);
         expect(homes.requestsFor(mutationPath)).toEqual([]);
         await hook.unmount();
@@ -628,9 +670,9 @@ describe('Projects model Action admission', () => {
 
     it('includes group and direct Account grants in the shared admitted Add composition', async () => {
         const shared = [
-            { id: 'group-source', revision: 1, name: 'Group source', repository, createdByAccountId: 'owner',
+            { id: 'group-source', revision: 1, name: 'Group source', repository, createdByAccountId: 'owner', owner: { kind: 'account' as const, accountId: 'owner' },
                 audience: [{ principal: { kind: 'group', teamId: 'team', groupId: 'group' }, level: 'view' }] },
-            { id: 'account-source', revision: 1, name: 'Direct source', repository, createdByAccountId: 'owner',
+            { id: 'account-source', revision: 1, name: 'Direct source', repository, createdByAccountId: 'owner', owner: { kind: 'account' as const, accountId: 'owner' },
                 audience: [{ principal: { kind: 'account', accountId: 'account-a' }, level: 'view' }] },
         ];
         homes.answer(serverId, `/v1/projects/sources?serverId=${encodeURIComponent(serverId)}&query=`, {
@@ -712,8 +754,8 @@ describe('Projects model failed census refresh', () => {
         expect(hook.getCurrent().rowsUnconfirmed).toBeNull();
         expect(hook.getCurrent().staleRows).toEqual({ asOf: expect.any(Number) });
 
-        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        await act(async () => { expect(await createDefaultActionExecutor().execute('projects.list', { serverId })).toMatchObject({ ok: true }); });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { expect(await sync.refreshProjectAccountRows()).toEqual({ status: 'ready' }); });
         expect(hook.getCurrent().staleRows).toBeNull();
         expect(hook.getCurrent().treeProjects).toHaveLength(1);
         await hook.unmount();
@@ -721,6 +763,7 @@ describe('Projects model failed census refresh', () => {
 });
 
 it('shows the Forget refusal when the Home reports a link newer than the Project list', async () => {
+    await homes.setActionPolicy(serverId, 'projects.workspace.forget', 'ui', 'allowed');
     const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
     const hook = await renderHook(() => useProjectsListModel());
     try {
@@ -744,7 +787,8 @@ it('shows the Forget refusal when the Home reports a link newer than the Project
         await act(async () => { outcome = await model.removeProject(ref); });
         expect(storage.getState().projectAccountRows?.relationships).toEqual([relationship]);
         expect(rows).toEqual(before);
-        expect(homes.requestsFor(mutationPath)).toEqual([]);
+        // The first write named the graph it had read, so the Home refused it; the fresh read then refused the removal.
+        expect(homes.requestsFor(mutationPath)).toHaveLength(1);
         const details = alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
         expect(details?.onPress).toBeTypeOf('function');
         const failure = ActionExecuteFailureSchema.parse(outcome);
