@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { executeItemShareActionV1 } from '@happier-dev/protocol/actions/executor/itemShares';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -56,12 +57,17 @@ export async function createSharedSavedSecretForOperation(input: Readonly<{
             ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}),
             accountMode: storage.mode, resourceId: randomUUID(), displayName: input.name, kind: 'other', value: input.value,
             serverHttpBaseUrl: input.operationContext?.serverHttpBaseUrl, signal: input.signal });
-        const home = createAccountServerActionDeps({ credentials, token: credentials.token,
-            isCredentialCurrent: async () => { await assertCurrent(); return true; } }).homeDomainAction;
+        const { homeDomainAction: home, itemShareRecord } = createAccountServerActionDeps({ credentials, token: credentials.token,
+            isCredentialCurrent: async () => { await assertCurrent(); return true; } });
         if (!home) throw new PluginError({ code: 'plugin_secret_custody_unavailable', message: 'Resource creation is unavailable' });
         await assertCurrent();
-        const result = await home({ actionId: 'secrets.shared.create', input: { ...prepared, ...input.audience },
-            context: { surface: 'cli', signal: input.signal }, signal: input.signal });
+        const actionId = 'secrets.shared.create' as const;
+        const context = { surface: 'cli' as const, signal: input.signal };
+        const createInput = { ...prepared, ...input.audience };
+        // This runs below Action admission, so it keeps the sharer's record itself.
+        const result = await executeItemShareActionV1({ actionId, input: createInput,
+            openRecord: async itemKind => await itemShareRecord?.({ actionId, itemKind }, context) ?? { mode: 'needs_key' },
+            callHome: () => home({ actionId, input: createInput, context, signal: input.signal }) });
         const failure = ActionExecuteFailureSchema.safeParse(result);
         if (failure.success) throw new PluginError({ code: failure.data.errorCode, message: 'Shared resource creation did not settle',
             ...(failure.data.errorCode === 'outcome_unknown'

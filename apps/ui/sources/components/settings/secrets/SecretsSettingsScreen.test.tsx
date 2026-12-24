@@ -569,7 +569,10 @@ describe('Saved Secrets request budget (G1)', () => {
         const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+        const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+        const { recordItemShare } = await import('@/sync/ops/teams/shareRecordTransport');
         const { SecretsSettingsScreen } = await import('./SecretsSettingsScreen');
+        const kv = createAccountKvHttpFixture();
         const accountId = 'account-owner';
         const ownerRecovery = new Uint8Array(32).fill(17);
         const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -586,7 +589,7 @@ describe('Saved Secrets request budget (G1)', () => {
         } });
         await harness.selectHomes([serverId]);
         connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId, credentials,
-            request: (input, init) => harness.request(input, init) });
+            request: async (input, init) => await kv.handleFetch(input, init) ?? await harness.request(input, init) });
         const scope = getActiveServerAccountScope();
         const encryption = getSyncSingleton().encryption;
         if (!scope || !encryption) throw new Error('Expected the active custodian Account');
@@ -635,6 +638,8 @@ describe('Saved Secrets request budget (G1)', () => {
             ...lateRecipient.projection, envelopeStatus: 'missing',
         }] }] } });
         harness.answer(scope.serverId, repairPath, { body: { resourceId, revision: 3 } });
+        await recordItemShare(scope, 'saved_secret', { id: resourceId,
+            audience: { accountIds: [recipientAccountId], teamIds: [], groupIds: [] } });
         try {
             publishHomeAccountChange(scope.serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1], { changeKinds: ['account'] });
             const lateRepair = repairFromTeam();

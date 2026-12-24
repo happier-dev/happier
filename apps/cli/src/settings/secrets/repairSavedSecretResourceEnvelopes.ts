@@ -8,6 +8,7 @@ import { SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnve
 import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
+import { readItemShareAdmissions } from '@/api/client/readShareRecord';
 import { getRandomBytes } from '@/api/encryption';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -17,12 +18,15 @@ import type { StoredCredentials } from '@/persistence';
 import { readSavedSecretCatalogForOperation } from './savedSecretCatalogRead';
 import type { SavedSecretOperationContextV1 } from './savedSecretOperationContext';
 
+export type SavedSecretRecipientPreparation = Readonly<{ preparation?: Readonly<{ status: 'pending' }> }>;
+const PENDING: SavedSecretRecipientPreparation = { preparation: { status: 'pending' } };
+
 /** Existing resource census/repair transport, using the same owed-ready custody decision as the UI. */
 export async function repairSavedSecretResourceEnvelopesForOperation(input: Readonly<{
     credentials: StoredCredentials; expectedScopeKey: string; resourceId: string; expectedRevision: number;
     signal?: AbortSignal; assertCurrent(): Promise<void>;
     operationContext?: SavedSecretOperationContextV1;
-}>): Promise<void> {
+}>): Promise<SavedSecretRecipientPreparation> {
     await input.assertCurrent();
     const snapshot = await readSavedSecretCatalogForOperation({ expectedScopeKey: input.expectedScopeKey,
         references: [{ ref: formatSharedSavedSecretRefV1(input.resourceId) }], refreshCatalog: true,
@@ -31,7 +35,7 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
     });
     await input.assertCurrent();
     const resource = snapshot.savedSecretResources?.find(row => row.resourceId === input.resourceId);
-    if (!resource || resource.revision !== input.expectedRevision || resource.encryptionMode !== 'e2ee' || !resource.resourceDataKey) return;
+    if (!resource || resource.revision !== input.expectedRevision || resource.encryptionMode !== 'e2ee' || !resource.resourceDataKey) return PENDING;
     const resourceDataKey = new Uint8Array(resource.resourceDataKey);
     try {
         const base = input.operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
@@ -47,9 +51,9 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
             });
             const response = await axios.get(`${base}${request.path}`, { headers, signal: input.signal, validateStatus: () => true });
             await input.assertCurrent();
-            if (response.status !== 200) return;
+            if (response.status !== 200) return PENDING;
             const census = SavedSecretResourceEnvelopeCensusResponseV1Schema.parse(response.data);
-            if (census.resourceId !== input.resourceId || census.revision !== input.expectedRevision) return;
+            if (census.resourceId !== input.resourceId || census.revision !== input.expectedRevision) return PENDING;
             recipients.push(...census.recipients);
             cursor = census.nextCursor ?? undefined;
         } while (cursor);
@@ -57,17 +61,24 @@ export async function repairSavedSecretResourceEnvelopesForOperation(input: Read
             serverUrl: base, token: input.credentials.token, signal: input.signal,
         }));
         const accountId = readAccountIdFromToken(input.credentials.token);
-        if (!accountId) return;
+        if (!accountId) return PENDING;
+        const admits = (await readItemShareAdmissions({ credentials: input.credentials, serverBaseUrl: base,
+            signal: input.signal }, 'saved_secret'))(input.resourceId);
         const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
-            recipients, resourceDataKey, randomBytes: getRandomBytes, homeId, purpose: 'saved-secret',
+            recipients, resourceDataKey, randomBytes: getRandomBytes, homeId, purpose: 'saved-secret', admits,
             actor: accountId ? { accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) } : null,
         });
-        if (keyEnvelopes.length === 0) return;
+        const delivered = new Set(keyEnvelopes.map(envelope => envelope.recipientAccountId));
+        const waiting = recipients.some(({ account, envelopeStatus }) => envelopeStatus !== 'prepared'
+            && account.accountId !== accountId && !delivered.has(account.accountId));
+        if (keyEnvelopes.length === 0) return waiting ? PENDING : {};
         await input.assertCurrent();
         const repair = SavedSecretResourceEnvelopeRepairInputV1Schema.parse({ resourceId: input.resourceId,
             expectedRevision: input.expectedRevision, keyEnvelopes });
         const response = await axios.post(`${base}/v1/account/saved-secrets/resources/envelopes/repair`, repair,
             { headers, signal: input.signal, validateStatus: () => true });
-        if (response.status === 200) SavedSecretResourceEnvelopeRepairOutputV1Schema.parse(response.data);
+        if (response.status !== 200) return PENDING;
+        SavedSecretResourceEnvelopeRepairOutputV1Schema.parse(response.data);
+        return waiting ? PENDING : {};
     } finally { resourceDataKey.fill(0); }
 }

@@ -1,3 +1,4 @@
+import { HOME_READABLE_ITEM_RECIPIENTS_V1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
 import { randomBytes } from "node:crypto";
 import type { VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import {
@@ -133,6 +134,7 @@ export async function sealGeneratedAccountPrivateLabelInTx(tx: Tx, params: Reado
             randomBytes: random,
             homeId,
             actor: null,
+            admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
             freshKey: true,
         });
         if (prepared.length !== recipients.length) return null;

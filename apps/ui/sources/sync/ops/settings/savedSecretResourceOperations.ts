@@ -1,4 +1,6 @@
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import type { ItemRecipientAdmissionV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImportSourceReferencesV1, listSavedSecretReferenceCatalogRefsV1, promotePersonalSavedSecretReference,
     promoteLegacyInferenceSavedSecretReferenceV1, promoteLegacyVoiceSavedSecretReferenceV1,
@@ -6,7 +8,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
     deriveSavedSecretImportResourceIdV1, hasLegacySavedSecretSourceV1, readSavedSecretTransferSourceV1, type SavedSecretUnreadableImportV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, sealSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, isHostedWorkerConsentAllowedOnE2eeAccount, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceContentV1, type SavedSecretResourceSourceV1, type SavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema, type SharedSavedSecretUpdateInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
@@ -105,7 +107,7 @@ export type SavedSecretResourceUpdateResult = SavedSecretResourceOperationResult
         failure?: Exclude<SavedSecretResourceOperationResult, Readonly<{ ok: true }>>['failure'] }>;
 
 type SavedSecretUpdateApprovalHandlers = Readonly<{
-    onApprovalSucceeded?: (value: SavedSecretMutationOutput) => void | Promise<void>;
+    onApprovalSucceeded?: (value: SavedSecretMutationOutput & SavedSecretRecipientPreparation) => void | Promise<void>;
     onApprovalFailed?: (code: string, result: Exclude<SavedSecretResourceUpdateResult, Readonly<{ ok: true }>>) => void;
 }>;
 
@@ -317,6 +319,7 @@ async function repairSavedSecretResourceEnvelopesBestEffort(params: Readonly<{
     resourceId: string;
     expectedRevision: number;
     resourceDataKey: Uint8Array;
+    storedContent: SavedSecretResourceStoredContentV1 | null;
 }>): Promise<SavedSecretRecipientPreparation> {
     try {
         const census = await readSavedSecretResourceRecipientReadiness(params);
@@ -324,8 +327,11 @@ async function repairSavedSecretResourceEnvelopesBestEffort(params: Readonly<{
             return SAVED_SECRET_RECIPIENT_PREPARATION_PENDING;
         }
         const unavailable = census.recipients.filter(recipient => recipient.readiness.status === 'unavailable');
-        const repaired = await writeSavedSecretResourceRecipientEnvelopes({ ...params, recipients: census.recipients });
-        if (repaired && unavailable.length === 0) return {};
+        const admits = (await readItemShareAdmissions(params.scope, 'saved_secret'))(params.resourceId);
+        const repaired = await writeSavedSecretResourceRecipientEnvelopes({ ...params, admits, recipients: census.recipients });
+        const unrecorded = census.recipients.some(recipient => recipient.envelopeStatus !== 'prepared'
+            && recipient.account.accountId !== params.scope.accountId && !admits(recipient.account.accountId));
+        if (repaired && unavailable.length === 0 && !unrecorded) return {};
         const skippedRecipientAccountIds = unavailable.flatMap(recipient =>
             recipient.signedXWingRecipient ? [] : [recipient.account.accountId]);
         return skippedRecipientAccountIds.length > 0
@@ -343,11 +349,13 @@ async function writeSavedSecretResourceRecipientEnvelopes(params: Readonly<{
     resourceId: string;
     expectedRevision: number;
     resourceDataKey: Uint8Array;
+    storedContent: SavedSecretResourceStoredContentV1 | null;
     recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
+    admits: ItemRecipientAdmissionV1;
     signal?: AbortSignal;
 }>): Promise<boolean> {
     const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
-        recipients: params.recipients, resourceDataKey: params.resourceDataKey, randomBytes: getRandomBytes,
+        recipients: params.recipients, admits: params.admits, resourceDataKey: params.resourceDataKey, randomBytes: getRandomBytes,
         purpose: 'saved-secret', homeId: getServerProfileById(params.scope.serverId)?.serverIdentityId,
         actor: {
             accountId: params.scope.accountId,
@@ -367,6 +375,9 @@ async function writeSavedSecretResourceRecipientEnvelopes(params: Readonly<{
         },
     });
     if (keyEnvelopes.length === 0) return true;
+    // An old envelope doesn't say what it belongs to: only a key that opens this Secret's own content is sent on.
+    if (!openSavedSecretResourceStoredContentV1({ resourceId: params.resourceId, mode: 'e2ee',
+        storedContent: params.storedContent, resourceDataKey: params.resourceDataKey })) return false;
     const repaired = await requestHomeDomain({
         scope: params.scope,
         path: '/v1/account/saved-secrets/resources/envelopes/repair',
@@ -398,6 +409,7 @@ async function repairCatalogedSavedSecretResourceEnvelopesBestEffort(params: Rea
             resourceId: params.resource.resourceId,
             expectedRevision: params.expectedRevision,
             resourceDataKey,
+            storedContent: params.resource.storedContent,
         });
     } finally {
         resourceDataKey.fill(0);
@@ -495,6 +507,7 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
     // A browser refuses the preference on an earlier Home at another origin; other people's envelopes are still repaired.
     if (!catalog.ok && ownEnvelopeOwed && !signal?.aborted) catalog = await readSavedSecretCatalog(params.scope, signal);
     if (!catalog.ok) return;
+    const admissions = await readItemShareAdmissions(params.scope, 'saved_secret', signal);
     for (const census of owed.value.resources) {
         if (signal?.aborted) return;
         const resource = catalog.resources.find((candidate): candidate is HealthySavedSecretResourceMaterialV1 => (
@@ -509,11 +522,8 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
         if (!resourceDataKey) continue;
         try {
             if (signal?.aborted) return;
-            // An old envelope doesn't say what it belongs to: only a key that opens this Secret's own content is sealed on.
-            if (!openSavedSecretResourceStoredContentV1({ resourceId: census.resourceId, mode: 'e2ee',
-                storedContent: resource.storedContent, resourceDataKey })) continue;
             await writeSavedSecretResourceRecipientEnvelopes({ scope: params.scope, resourceId: census.resourceId,
-                expectedRevision: census.revision, resourceDataKey, recipients: census.recipients, ...(signal ? { signal } : {}) }).catch(() => false);
+                expectedRevision: census.revision, resourceDataKey, storedContent: resource.storedContent, recipients: census.recipients, admits: admissions(census.resourceId), ...(signal ? { signal } : {}) }).catch(() => false);
         } finally {
             resourceDataKey.fill(0);
         }
@@ -1193,7 +1203,7 @@ export async function createSavedSecretResource(params: Readonly<{
             const finishCreated = async (revision: number): Promise<Extract<SavedSecretCreationResult, { ok: true }>> => {
                 publishReceipt(revision);
                 const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
-                    scope: params.scope, resourceId, expectedRevision: revision, resourceDataKey,
+                    scope: params.scope, resourceId, expectedRevision: revision, resourceDataKey, storedContent: prepared.input.storedContent,
                 }) : {};
                 return { ok: true, resourceRef, revision, ...preparation };
             };
@@ -1332,7 +1342,7 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
     const resourceRef = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
     // Written by the commit callback below; held in a box so the compiler
     // cannot narrow it back to its initial null at the zeroizing `finally`.
-    const promotionDataKey: { value: Uint8Array | null } = { value: null };
+    const promotionDataKey: { value: Uint8Array | null; storedContent?: SavedSecretResourceStoredContentV1 } = { value: null };
     const sentSettings: { raw: Readonly<Record<string, unknown>> | null } = { raw: null };
 
     try {
@@ -1479,6 +1489,7 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
                 if (!storedContent) {
                     return { status: 'rejected', error: new Error('saved_secret_encryption_unavailable') };
                 }
+                promotionDataKey.storedContent = storedContent;
                 const keyEnvelopes = prepared.accountMode === 'e2ee' && encryption && preparedResourceDataKey
                     ? [await sealOwnerSavedSecretResourceEnvelope(
                         context,
@@ -1585,12 +1596,13 @@ async function promoteSavedSecretSourceResourceInContext(context: ProfileAccount
         } });
         if (mutation?.status === 'invalid') requireOneShotAccountSettingsMutationApplied(mutation);
         if (mutation?.status === 'applied') {
-            if (promotionDataKey.value) {
+            if (promotionDataKey.value && promotionDataKey.storedContent) {
                 await repairSavedSecretResourceEnvelopesBestEffort({
                     scope: params.scope,
                     resourceId,
                     expectedRevision: 1,
                     resourceDataKey: promotionDataKey.value,
+                    storedContent: promotionDataKey.storedContent,
                 }).catch(() => undefined);
             }
             const after = await verifyAppliedSource(mutation.settingsVersion);
@@ -2174,14 +2186,12 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
             context!.accountLifetime.isCurrent());
         const onApprovalSucceeded = async (value: SavedSecretMutationOutput) => {
             publishReceipt(value);
-            if (convertedResourceDataKey && encryption) {
-                await repairApprovedSavedSecretResourceEnvelopesBestEffort({
-                    scope: scope,
-                    resourceId: prepared.input.resourceId,
-                    expectedRevision: value.revision,
-                }).catch(() => undefined);
-            }
-            await params.onApprovalSucceeded?.(value);
+            const preparation = encryption ? await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+                scope: scope,
+                resourceId: prepared.input.resourceId,
+                expectedRevision: value.revision,
+            }) : {};
+            await params.onApprovalSucceeded?.({ ...value, ...preparation });
         };
         const currentMode = (await fetchAccountEncryptionMode(context.credentials, { request: context.request })).mode;
         context.assertCurrent();
@@ -2201,15 +2211,14 @@ export async function updateSavedSecretResourceInContext(context: ProfileAccount
             return projectSavedSecretResourceUpdateFailure(outcome.failure);
         }
         publishReceipt(outcome.value);
-        if (convertedResourceDataKey) {
-            await repairSavedSecretResourceEnvelopesBestEffort({
-                scope: scope,
-                resourceId: prepared.input.resourceId,
-                expectedRevision: outcome.value.revision,
-                resourceDataKey: convertedResourceDataKey,
-            }).catch(() => undefined);
-        }
-        return { ok: true };
+        const preparation = convertedResourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
+            scope: scope,
+            resourceId: prepared.input.resourceId,
+            expectedRevision: outcome.value.revision,
+            resourceDataKey: convertedResourceDataKey,
+            storedContent: prepared.input.storedContent,
+        }) : {};
+        return { ok: true, ...preparation };
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) throw error;
         return projectSavedSecretResourceUpdateError(error);
@@ -2233,6 +2242,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
     }>
 ) & SavedSecretApprovalHandlers<SavedSecretMutationOutput & SavedSecretRecipientPreparation>): Promise<SavedSecretResourceOperationResult> {
     let resourceDataKey: Uint8Array | null = null;
+    let storedContent: SavedSecretResourceStoredContentV1 | null = null;
     try {
         if (!params.automationScope && params.encryptionMode === 'e2ee') {
             const opened = await withProfileAccount(params.scope, undefined, async (context) => {
@@ -2257,11 +2267,12 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
                     dataKey?.fill(0);
                     return { ok: false as const, reason: 'changed' as const };
                 }
-                return dataKey ? { ok: true as const, dataKey }
+                return dataKey ? { ok: true as const, dataKey, storedContent: resource.storedContent }
                     : { ok: false as const, reason: 'unavailable' as const, failure: { code: 'credential_unavailable' } };
             }, 'identity');
             if (!opened.ok) return opened;
             resourceDataKey = opened.dataKey;
+            storedContent = opened.storedContent;
         }
 
         const finishApproved = async (value: SavedSecretMutationOutput) => {
@@ -2289,7 +2300,7 @@ export async function setSavedSecretResourceGrants(params: Readonly<{
             return projectSavedSecretResourceOperationFailure(outcome.failure);
         }
         const preparation = resourceDataKey ? await repairSavedSecretResourceEnvelopesBestEffort({
-            scope: params.scope, resourceId: params.resourceId, expectedRevision: outcome.value.revision, resourceDataKey,
+            scope: params.scope, resourceId: params.resourceId, expectedRevision: outcome.value.revision, resourceDataKey, storedContent,
         }) : {};
         return { ok: true, ...preparation };
     } catch (error) {

@@ -26,6 +26,7 @@ import {
   resolveVerifiedResourceRecipientV1,
   sealAccountRecipientDataKey,
 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import type { ItemRecipientAdmissionV1 } from '../../teams/itemShareRecordV1.js';
 import { computeContentPublicKeyFingerprint } from '../../machines/identity/contentPublicKeyFingerprint.js';
 import type {
   SavedSecretResourceEnvelopeCensusRecipientV1,
@@ -138,17 +139,20 @@ export async function sealSavedSecretResourceRecipientEnvelopesV1(params: Readon
   homeId?: string | null;
   freshKey?: boolean;
   actor: AccountResourceSealActorV1 | null;
+  /** The Home names who is owed a key. This decides who may have it, so an unrecorded recipient stays owed. */
+  admits: ItemRecipientAdmissionV1;
 }>): Promise<readonly Readonly<{ recipientAccountId: string; encryptedDataKey: string; recipientContentPublicKeyFingerprint: string }>[]> {
   const prepared = [];
   for (const row of params.recipients) {
+    const accountId = row.account.accountId;
+    const isOwnAccount = params.actor?.accountId === accountId;
+    if (!isOwnAccount && !params.admits(accountId)) continue;
     if (!params.freshKey && row.envelopeStatus === 'prepared') continue;
     if (!row.signedXWingRecipient && row.readiness.status !== 'available' && !params.freshKey) continue;
     if (!params.homeId || !row.signedXWingRecipient) {
       throw new AccountRecipientKeyUnavailableError(!row.signedXWingRecipient && row.readiness.status === 'unavailable'
         ? row.readiness.reason : 'encryption_setup_required');
     }
-    const accountId = row.account.accountId;
-    const isOwnAccount = params.actor?.accountId === accountId;
     const xWingPublicKey = isOwnAccount ? await params.actor?.readXWingPublicKey?.() : null;
     const recipient = isOwnAccount
       ? (await requireOwnAccountSealRecipientV1({

@@ -1,3 +1,4 @@
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
@@ -165,6 +166,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
+          admits: UNRECORDED_ITEM_RECIPIENTS_V1,
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });

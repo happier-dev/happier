@@ -567,6 +567,8 @@ export const SharedSavedSecretDeleteInputV1Schema = lazyZodSchema(() => z.strict
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
 }));
 
+/** A settled change whose recipients still wait for a key: what a caller shows instead of a plain success. */
+export const SavedSecretRecipientPreparationV1Schema = lazyZodSchema(() => z.strictObject({ status: z.literal('pending') }));
 export const SharedSavedSecretMutationOutputV1Schema = lazyZodSchema(() => z.strictObject({
   resourceId: z.string().check(z.minLength(1)),
   revision: z.number().check(z.int(), z.nonnegative()),

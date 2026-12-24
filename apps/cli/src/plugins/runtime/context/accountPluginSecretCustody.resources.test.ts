@@ -1,5 +1,6 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import axios from 'axios';
+import { z } from 'zod/mini';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +52,8 @@ vi.mock('@/persistence', async original => ({ ...await original<typeof import('@
 
 afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.resetAllMocks(); vi.unstubAllGlobals(); });
 
+const KvMutateRequestSchema = z.strictObject({ mutations: z.array(z.strictObject({ key: z.string(), value: z.string(), version: z.number() })) });
+
 describe('plugin resource custody through real Account and resource wiring', () => {
     it.each(['plain', 'e2ee'] as const)('sets, opens, replaces and unbinds after source migration: %s', async mode => {
         const token = `e30.${Buffer.from(JSON.stringify({ sub: 'plugin-owner' })).toString('base64url')}.signature`;
@@ -71,6 +74,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const recipientPublicKey = tweetnacl.box.keyPair.fromSecretKey(recipientSeed).publicKey;
         const repairedEnvelopes: ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>[] = [];
         const resourcesWithTeamGrant = new Set<string>();
+        const kvRows = new Map<string, { key: string; value: string; version: number }>();
         const stored = () => material ? { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material,
             payload: raw, randomBytes: length => new Uint8Array(length).fill(8) }) } : { t: 'plain' as const, v: raw };
         vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_fixture_home' } } })));
@@ -99,6 +103,10 @@ describe('plugin resource custody through real Account and resource wiring', () 
             if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 3 } };
             if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
             if (path === '/v1/artifacts') return { status: 200, data: [] };
+            if (path.startsWith('/v1/kv/')) {
+                const row = kvRows.get(decodeURIComponent(path.slice('/v1/kv/'.length)));
+                return row ? { status: 200, data: row } : { status: 404, data: { error: 'not_found' } };
+            }
             if (absentCatalogs.has(path)) return { status: 200, data: { status: 'absent' } };
             throw new Error(`Unexpected fixture read: ${path}`);
         });
@@ -144,6 +152,14 @@ describe('plugin resource custody through real Account and resource wiring', () 
                 const input = SavedSecretResourceEnvelopeRepairInputV1Schema.parse(body);
                 repairedEnvelopes.push(input);
                 return { status: 200, data: { resourceId: input.resourceId, revision: input.expectedRevision } };
+            }
+            if (path === '/v1/kv') {
+                const { mutations } = KvMutateRequestSchema.parse(body);
+                return { status: 200, data: { success: true, results: mutations.map(({ key, value, version: expected }) => {
+                    expect(expected).toBe(kvRows.get(key)?.version ?? -1);
+                    kvRows.set(key, { key, value, version: expected + 1 });
+                    return { key, version: expected + 1 };
+                }) } };
             }
             throw new Error(`Unexpected fixture write: ${path}`);
         });

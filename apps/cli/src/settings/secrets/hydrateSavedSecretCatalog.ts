@@ -647,6 +647,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
         recipients: census.recipients, resourceDataKey, purpose: 'saved-secret', randomBytes,
         homeId, freshKey: true,
         actor: { accountId: input.accountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(input.credentials) },
+        admits: () => false,
       });
     }
     input.signal?.throwIfAborted();

@@ -37,6 +37,7 @@ import {
   TEAM_CREDENTIAL_EXTERNAL_KEY_CREATE_ACTION_ID_V1,
 } from '../teams/credentials/actionIdsV1.js';
 import { executeTeamCredentialShareAction } from './executor/teamCredentialShare.js';
+import { executeItemShareActionV1 } from './executor/itemShares.js';
 import { admitDeploymentHomeInputV1 } from './executor/deploymentHomeAdmission.js';
 import { readSessionStopConfirmationFailure } from './executor/session/stopConfirmation.js';
 import { createTodoLinkedEvidenceReaderV1 } from './executor/taskLinkedEvidence.js';
@@ -7848,7 +7849,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               ? { kind: 'delete' as const, input: parsed.data as z.infer<typeof TeamCredentialResourceDeleteInputV1Schema>, callHome } : null;
         const result = share ? await executeTeamCredentialShareAction({ ...share, readResource: readCredentialResource,
           openRecord: async () => await deps.teamCredentialShareRecord?.({ actionId }, ctx) ?? { mode: 'needs_key' },
-        }) : await callHome(parsed.data);
+        }) : await executeItemShareActionV1({ actionId, input: parsed.data, callHome: () => callHome(parsed.data),
+          openRecord: async itemKind => await deps.itemShareRecord?.({ actionId, itemKind }, ctx) ?? { mode: 'needs_key' },
+        });
         const failure = readActionFailureEnvelope(result);
         return failure ?? { ok: true, result };
       }

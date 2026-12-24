@@ -776,6 +776,29 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         }));
     });
 
+    it('starts the records of what the person shared empty when a Plain Account becomes encrypted', async () => {
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const documents = [
+            ['workspace:item-shares:saved_secret:v1', { v: 1, kind: 'item_shares', itemKind: 'saved_secret',
+                items: [{ id: 'secret', audience: { accountIds: ['stranger'], teamIds: [], groupIds: [] } }] },
+            { v: 1, kind: 'item_shares', itemKind: 'saved_secret', items: [] }],
+            ['workspace:team-credential-shares:v1', { v: 1, kind: 'team_credential_shares', shares: [{ stranger: true }] },
+                { v: 1, kind: 'team_credential_shares', shares: [] }],
+        ] as const;
+        const workspace = await Promise.all(documents.map(async ([key, value], index) => ({ key, version: index + 4,
+            value: await encodeAccountStoredJsonContent({ mode: 'plain', value, encryption: null }) })));
+        const { workspace: directive } = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption, workspace,
+            machines: [], todos: [], artifacts: [], sessions: [],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials });
+        if (directive?.action !== 'migrate') throw new Error('Missing Workspace migration');
+        // The Home checks that every row is answered at its version.
+        expect(directive.items.map(item => [item.key, item.expectedVersion])).toEqual(workspace.map(row => [row.key, row.version]));
+        for (const [index, [, , empty]] of documents.entries()) {
+            expect(await decodeAccountStoredJsonContent({ encoded: directive.items[index]!.value, expectedMode: 'e2ee', encryption })).toEqual(empty);
+        }
+    });
+
     it('round-trips canonical shared and handoff workspace tabs across Account modes with their exact CAS versions', async () => {
         const encryption = await Encryption.create(new Uint8Array(32).fill(7));
         const record = { v: 1, tabsById: { tab: { id: 'tab', target: { kind: 'session', params: { sessionId: 'private-session' } }, pinned: true } }, order: ['tab'], pairs: [] };

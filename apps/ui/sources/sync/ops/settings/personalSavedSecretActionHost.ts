@@ -141,7 +141,7 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                     }
                     refusal(result.reason);
                 }
-                return { revision: args.expectedUpdatedAt + 1 };
+                return { revision: args.expectedUpdatedAt + 1, ...(result.preparation ? { preparation: result.preparation } : {}) };
             },
             delete: async args => {
                 const result = await deleteSavedSecretResource({ scope, resourceId: args.secretId, expectedRevision: args.expectedUpdatedAt,

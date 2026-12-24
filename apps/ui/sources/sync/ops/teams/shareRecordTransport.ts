@@ -1,0 +1,55 @@
+import { itemShareRecordUnavailableV1, type ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, type ItemRecipientAdmissionV1,
+    type ItemShareChangeV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+
+import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
+import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
+import { createAccountKvJsonTransport, type AccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+
+export type ShareRecordAccount = Pick<Awaited<ReturnType<typeof captureActionAccountTransport>>, 'accountLifetime' | 'credentials' | 'request'>;
+
+/** One of the person's own share records, for the captured Home and Account only. A Plain Account keeps none. */
+export async function openShareRecordTransport(account: ShareRecordAccount, key: string, signal?: AbortSignal,
+): Promise<Readonly<{ mode: 'plain' | 'needs_key' }> | Readonly<{ mode: 'e2ee'; transport: AccountKvJsonTransport }>> {
+    const { credentials, accountLifetime } = account;
+    const request: ShareRecordAccount['request'] = (path, init, options) => account.request(path, { ...init, signal }, options);
+    try {
+        const storage = await resolveAccountStorageContext(credentials, { request, usage: 'identity', acceptsRotatedContentRoot: true });
+        if (storage.mode === 'plain') return { mode: 'plain' };
+    } catch (error) {
+        if (classifyAccountStorageReadFailure(error, signal) === 'encryption-material-unavailable') return { mode: 'needs_key' };
+        throw error;
+    }
+    return { mode: 'e2ee', transport: createAccountKvJsonTransport({ credentials, key, request,
+        shouldContinue: () => !signal?.aborted && accountLifetime.isCurrent() }) };
+}
+
+/** Whom the person chose for their items of one kind. */
+export async function openItemShareRecord(account: ShareRecordAccount, itemKind: ItemShareKindV1, signal?: AbortSignal): Promise<ItemShareRecordHost> {
+    const record = await openShareRecordTransport(account, buildItemSharesKvKeyV1(itemKind), signal);
+    return record.mode === 'e2ee' ? { mode: 'e2ee', store: createItemShareStoreV1(itemKind, record.transport) } : record;
+}
+
+async function withItemShareRecord<T>(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal: AbortSignal | undefined,
+    use: (host: ItemShareRecordHost) => Promise<T>): Promise<T> {
+    const account = await captureActionAccountTransport(scope, signal);
+    try { return await use(await openItemShareRecord(account, itemKind, signal)); }
+    finally { account.dispose(); }
+}
+
+/** One read for a whole delivery pass. A record this device can't read admits nobody, so a later pass or device delivers. */
+export async function readItemShareAdmissions(scope: ServerAccountScope, itemKind: ItemShareKindV1, signal?: AbortSignal,
+): Promise<(id: string) => ItemRecipientAdmissionV1> {
+    const document = await withItemShareRecord(scope, itemKind, signal, async host => host.mode === 'e2ee' ? await host.store.read() : null)
+        .catch(() => null);
+    return id => admitItemRecipientsV1(document, id);
+}
+
+/** Records an audience the person saw and confirmed, or says that the record can't be read or saved. */
+export async function recordItemShare(scope: ServerAccountScope, itemKind: ItemShareKindV1, change: ItemShareChangeV1, signal?: AbortSignal): Promise<void> {
+    await withItemShareRecord(scope, itemKind, signal, async host => { if (host.mode === 'e2ee') await host.store.set([change]); })
+        .catch(() => { throw createActionExecuteFailureError(itemShareRecordUnavailableV1()); });
+}

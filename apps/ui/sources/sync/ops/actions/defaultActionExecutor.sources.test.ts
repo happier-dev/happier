@@ -40,6 +40,8 @@ import { SharedSavedSecretCreateInputV1Schema, SharedSavedSecretListOutputV1Sche
     SHARED_SAVED_SECRET_ACTION_PATHS_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { DeploymentBindingsSetInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference } from '@happier-dev/protocol/actions/actionSettings';
 import { ProjectSourcesUpdateInputV1Schema, ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -328,6 +330,14 @@ async function openMoveScenario(options: Readonly<{ failure?: 'source-conflict' 
         return { body: { resourceId: input.resourceId, revision: 1 } };
     } });
     if (mode === 'e2ee') {
+        const kv = createAccountKvHttpFixture();
+        for (const [method, path] of [['GET', `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1('saved_secret'))}`], ['POST', '/v1/kv']]) {
+            homes.answer(serverId, `${method} ${path}`, { select: async (_raw, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected the Account key-value boundary');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
         homes.answer(serverId, '/v1/account/saved-secrets/resources/envelope-census', options.failure === 'secret-preparation-pending'
             ? { status: 503, body: { error: 'temporarily_unavailable' } }
             : { select: (_raw, request) => {

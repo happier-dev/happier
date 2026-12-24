@@ -184,9 +184,16 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
             }
             if (currentScopeKey.current !== requestedScopeKey) return;
         }
-        const finish = async () => {
+        // A recipient without a key can't use the changed secret: show the person who, where they can finish sharing.
+        const showWaitingRecipients = (settled: Pick<Extract<SavedSecretResourceUpdateResult, { ok: true }>, 'preparation'>) => {
+            if (settled.preparation && requestedScopeKey && !editorDirtyRef.current) {
+                setAccessSelection({ scopeKey: requestedScopeKey, ref: entry.ref });
+            }
+        };
+        const finish: NonNullable<Parameters<typeof catalog.updateResource>[0]['onApprovalSucceeded']> = async (value) => {
             if (currentScopeKey.current !== requestedScopeKey) return;
             setSharedMutationPending(false);
+            showWaitingRecipients(value);
         };
         const request: Parameters<typeof catalog.updateResource>[0] = {
             resourceId: parsed.id,
@@ -217,6 +224,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                 alertSavedSecretOperationFailure(result.reason, 'failure' in result ? result.failure : undefined);
                 return;
             }
+            showWaitingRecipients(result);
             return true;
         };
         return await settleResult(await catalog.updateResource(request));

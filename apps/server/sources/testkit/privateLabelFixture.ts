@@ -1,3 +1,4 @@
+import { HOME_READABLE_ITEM_RECIPIENTS_V1 } from "@happier-dev/protocol/teams/itemShareRecordV1";
 import {
     PrivateLabelStoredV1Schema,
     sealPrivateLabelV1,
@@ -87,6 +88,7 @@ export async function prepareCurrentE2eePrivateLabelForAccount(
         purpose: "private-label",
         homeId,
         actor: null,
+        admits: HOME_READABLE_ITEM_RECIPIENTS_V1,
         freshKey: true,
         randomBytes: tweetnacl.randomBytes,
     }));

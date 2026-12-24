@@ -10,6 +10,7 @@ import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invoc
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { StoredCredentials } from '@/persistence';
+import type { SavedSecretRecipientPreparation } from './repairSavedSecretResourceEnvelopes';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import axios from '@/api/client/credentialAxios';
@@ -134,18 +135,19 @@ async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, 
     const { scopeKey, assertCurrent } = owner;
     const { update, convertingToE2ee } = await prepareOwnedSavedSecretResourceUpdate(owner, resource, input);
     const receipt = SharedSavedSecretMutationOutputV1Schema.parse(assertMutationSucceeded(await input.executeMutation(update)));
+    let preparation: SavedSecretRecipientPreparation = {};
     if (convertingToE2ee) {
         const { repairSavedSecretResourceEnvelopesForOperation } = await import('./repairSavedSecretResourceEnvelopes');
-        await repairSavedSecretResourceEnvelopesForOperation({ credentials: input.credentials, expectedScopeKey: scopeKey,
+        preparation = await repairSavedSecretResourceEnvelopesForOperation({ credentials: input.credentials, expectedScopeKey: scopeKey,
             resourceId: receipt.resourceId, expectedRevision: receipt.revision,
             signal: input.signal, assertCurrent,
             ...(input.operationContext ? { operationContext: input.operationContext } : {}),
-        }).catch(() => undefined);
+        }).catch(() => ({ preparation: { status: 'pending' as const } }));
     }
-    return receipt;
+    return { ...receipt, ...preparation };
 }
 /** The admitted native credential settler and personal Action share this one resource update owner. */
-export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecretUpdateForOperationInput): Promise<ReturnType<typeof SharedSavedSecretMutationOutputV1Schema.parse>> {
+export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecretUpdateForOperationInput): Promise<ReturnType<typeof SharedSavedSecretMutationOutputV1Schema.parse> & SavedSecretRecipientPreparation> {
     return withOwnedSavedSecretOperation(input, input.signal, async owner => updateOwnedSavedSecretResource(owner, await owner.findOwned(input.resourceId, input.expectedRevision), {
         ...input,
         executeMutation: input.executeMutation ?? (async value => {
@@ -398,7 +400,8 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                         const receipt = await updateOwnedSavedSecretResource(owner, await findOwned(resource.resourceId, resource.revision), { ...params, resourceId: resource.resourceId,
                             expectedRevision: resource.revision, nextSource, signal: context.signal,
                             executeMutation: mutate });
-                        results.push({ ...identity, status: 'exported', updatedAt: receipt.revision });
+                        results.push({ ...identity, status: 'exported', updatedAt: receipt.revision,
+                            ...(receipt.preparation ? { preparation: receipt.preparation } : {}) });
                     } catch (error) {
                         if (error instanceof Error && error.name === 'AbortError') throw error;
                         const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'secret_unavailable';

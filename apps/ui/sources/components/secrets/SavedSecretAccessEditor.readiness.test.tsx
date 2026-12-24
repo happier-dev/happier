@@ -59,13 +59,16 @@ async function mount(options: { mode?: 'plain' | 'e2ee'; ask?: boolean; handleRe
     const closed = vi.fn();
     const converted = vi.fn();
     const scope = account.scope;
+    let show: (row: typeof decoded) => void = () => {};
     function Host() {
         const [open, setOpen] = React.useState(true);
-        return open ? <SavedSecretAccessEditor target={{ kind: 'shared', entry: decoded }} scope={scope}
+        const [row, setRow] = React.useState(decoded);
+        show = setRow;
+        return open ? <SavedSecretAccessEditor target={{ kind: 'shared', entry: row }} scope={scope}
             onClose={() => { setOpen(false); closed(); }} onSaved={async () => {}} onMakeHomeManaged={converted} /> : null;
     }
     const screen = await renderScreen(<Host />);
-    return { screen, closed, converted, account };
+    return { screen, closed, converted, account, changeUnderneath: () => act(async () => show({ ...decoded, revision: 4 })) };
 }
 
 describe('SavedSecretAccessEditor recipient readiness', () => {
@@ -163,6 +166,24 @@ describe('SavedSecretAccessEditor recipient readiness', () => {
         await screen.pressByTestIdAsync('saved-secret-recipient-make-home-managed');
         expect(converted).toHaveBeenCalledOnce();
         expect(account.request.mock.calls.filter(([, init]) => init?.method === 'POST' && String(init?.body).includes('resource-a'))).toEqual([]);
+    });
+
+    it.each(['edited', 'changed underneath'])('offers Finish sharing only for the saved audience (%s)', async change => {
+        const recipients = [recipient('account-ready', 'Ready', AVAILABLE, 'missing')];
+        let revision = 3;
+        const { screen, changeUnderneath } = await mount({ mode: 'e2ee', handleRequest: async path => path.startsWith('/v1/account/saved-secrets/resources/envelope-census?')
+            ? Response.json({ resourceId: 'resource-a', revision, recipients, nextCursor: null }) : null });
+        const finishDisabled = () => screen.findAllByType(RoundButton).find(button => button.props.testID === 'saved-secret-recipient-finish-sharing')?.props.disabled;
+        await vi.waitFor(() => expect(finishDisabled()).toBe(false));
+        if (change === 'changed underneath') {
+            revision = 4;
+            await changeUnderneath();
+            await vi.waitFor(() => expect(finishDisabled()).toBe(true));
+            return;
+        }
+        await screen.pressByTestIdAsync('saved-secret-access-grant-account:account-ready');
+        await screen.pressByTestIdAsync('saved-secret-access-remove:account:account-ready');
+        expect(finishDisabled()).toBe(true);
     });
 
     it('shows a recipient census permission refusal in the sharing editor', async () => {

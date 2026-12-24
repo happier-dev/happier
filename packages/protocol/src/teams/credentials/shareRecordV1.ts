@@ -9,6 +9,7 @@ import { ProviderConnectionIdSchema, ProviderLocalIdSchema } from '../../provide
 import { ShareStatementV1Schema, shareStatementNamesRecipientV1 } from '../shareStatementV1.js';
 import { TeamCredentialAllowedRoutesV1Schema, type TeamCredentialRouteV1 } from './deliveryV1.js';
 import type { TeamCredentialSourceBindingV1 } from './sourceBindingV1.js';
+import { editShareRecordV1, type ShareRecordTransportV1 } from '../shareRecordStoreV1.js';
 
 /** The `workspace:` namespace follows the persisted Account mode and its conversion. */
 export const TEAM_CREDENTIAL_SHARES_KV_KEY_V1 = 'workspace:team-credential-shares:v1';
@@ -40,6 +41,7 @@ export const TeamCredentialSharesV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), kind: z.literal('team_credential_shares'), shares: z.array(TeamCredentialShareEntryV1Schema),
 }));
 export type TeamCredentialSharesV1 = z.infer<typeof TeamCredentialSharesV1Schema>;
+export const emptyTeamCredentialSharesV1 = (): TeamCredentialSharesV1 => ({ v: 1, kind: 'team_credential_shares', shares: [] });
 
 /** A pool is shared as the accounts the person saw in it. */
 export function projectTeamCredentialShareSourceV1(source: TeamCredentialSourceBindingV1,
@@ -116,35 +118,22 @@ export class TeamCredentialSharesUnreadableError extends Error {
   }
 }
 
-type Row = Readonly<{ value: unknown; version: number }>;
-
-/** Edits one share and rebases on another device's write, so neither is lost. */
-export function createTeamCredentialShareStoreV1(transport: Readonly<{
-  read(): Promise<Row>;
-  compareAndSet(value: unknown, version: number): Promise<Readonly<{ success: true; version: number }> | (Row & Readonly<{ success: false }>)>;
-}>) {
+/** Edits one share of the record. */
+export function createTeamCredentialShareStoreV1(transport: ShareRecordTransportV1) {
   const parse = (value: unknown): TeamCredentialSharesV1 => {
-    if (value === null) return { v: 1, kind: 'team_credential_shares', shares: [] };
+    if (value === null) return emptyTeamCredentialSharesV1();
     const parsed = TeamCredentialSharesV1Schema.safeParse(value);
     if (!parsed.success) throw new TeamCredentialSharesUnreadableError();
     return parsed.data;
   };
   /** `expected` limits the write to an entry no other device has changed since; it resolves false otherwise. */
-  const edit = async (resourceId: string, next: TeamCredentialShareEntryV1 | null,
-    expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>): Promise<boolean> => {
-    let row = await transport.read();
-    // Every conflict means another device's write landed.
-    for (;;) {
-      const current = parse(row.value);
-      const existing = current.shares.find(share => share.resourceId === resourceId);
-      if (next ? sameStrictJsonValue(existing, next) : !existing) return true;
-      if (expected && (expected.entry ? !sameStrictJsonValue(existing, expected.entry) : existing)) return false;
-      const result = await transport.compareAndSet({ ...current,
-        shares: [...current.shares.filter(share => share.resourceId !== resourceId), ...(next ? [next] : [])] }, row.version);
-      if (result.success) return true;
-      row = result;
-    }
-  };
+  const edit = (resourceId: string, next: TeamCredentialShareEntryV1 | null,
+    expected?: Readonly<{ entry: TeamCredentialShareEntryV1 | null }>): Promise<boolean> => editShareRecordV1(transport, parse, current => {
+    const existing = current.shares.find(share => share.resourceId === resourceId);
+    if (next ? sameStrictJsonValue(existing, next) : !existing) return true;
+    if (expected && (expected.entry ? !sameStrictJsonValue(existing, expected.entry) : existing)) return false;
+    return { ...current, shares: [...current.shares.filter(share => share.resourceId !== resourceId), ...(next ? [next] : [])] };
+  });
   return {
     read: async () => parse((await transport.read()).value),
     put: async (share: TeamCredentialShareEntryV1) => { await edit(share.resourceId, TeamCredentialShareEntryV1Schema.parse(share)); },

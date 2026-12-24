@@ -166,6 +166,40 @@ request header. The Home then returns the retained envelope only on Saved Secret
 The app opens it through recovery history and reseals the same data key. If that read is refused,
 the app repeats it without the header, so other people's envelopes are still repaired.
 
+### The owner's record of shared items (0.3 development contract)
+
+An encrypted Account records whom its owner chose for each shared item, in one encrypted
+Account KV document per kind of item: `workspace:item-shares:<kind>:v1`
+([`itemShareRecordV1.ts`](../packages/protocol/src/teams/itemShareRecordV1.ts)). It follows
+the Key-value store envelope and Account conversion rules. An entry names the item and the
+chosen Accounts, Teams and Groups. Saved Secrets are the first kind.
+
+- **Deciding.** The census says who is owed an envelope; `admitItemRecipientsV1` says who
+  may have one. An entry that names a Team or Group admits the roster the Home reports for
+  it. An item without an entry gets no new recipients, and prepared envelopes stay. The
+  owner's own envelope needs no entry. A repair pass reads the document once.
+- **Writing.** The Action executor writes the entry when the owner creates, promotes or
+  shares a secret: it removes people before the Home is asked and adds them after the Home
+  accepted. A clear refusal restores the previous entry. After an unknown outcome only what
+  both versions allow stays. While the record is damaged nobody can be added; ending a share
+  with everybody still works.
+- **Account conversion.** A Plain Account keeps no document. When it becomes encrypted, the
+  records of shared items and of Team credentials start empty.
+- **Finish sharing.** Pressed in the sharing editor, it records the audience the editor shows
+  and then delivers. It is off while the audience has unsaved changes. An Agent's
+  `secrets.shared.repair` delivers to recorded recipients only.
+- **Not recorded.** A share made on a Plain Account, without the Account key, or by the Home
+  alone stays unrecorded: the secret shows its recipients as waiting until the owner presses
+  Finish sharing. The same holds for such a Home-managed secret when it becomes encrypted.
+  Changing the secret returns `preparation: pending`, and the App then opens the sharing
+  editor. Ending a share without the Account key, or while the record can't be opened,
+  removes it on the Home and leaves the entry in the record, so then only the Home keeps it
+  ended.
+- **An older copy.** The Home can return an older genuine record, as for Team credentials.
+  A person removed since is then admitted again if the Home also lists them.
+- **Private labels and Machine presets** use the same sealer and have no document yet; the
+  Home's census decides for them.
+
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account
 it accepts a Plain write only when the update carries the owner's confirmed

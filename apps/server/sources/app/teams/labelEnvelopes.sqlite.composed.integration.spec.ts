@@ -135,7 +135,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
       const repaired = await sealSavedSecretResourceRecipientEnvelopesV1({
         recipients: item.recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
         purpose: 'private-label', homeId: await getOrCreateServerIdentityId(),
-        actor: { accountId: owner.accountId, readXWingPublicKey: async () => owner.currentRecipient.publicKey },
+        actor: { accountId: owner.accountId, readXWingPublicKey: async () => owner.currentRecipient.publicKey }, admits: () => true,
       });
       expect(repaired.map(row => row.recipientAccountId).sort()).toEqual([...readerIds].sort());
       const recipients = repaired.map(row => ({
@@ -428,7 +428,7 @@ describe('Team label envelope repair for credential, external-key and Pool label
         resourceDataKey: dataKey,
         purpose: 'private-label',
         homeId,
-        actor: { accountId: a.accountId, readXWingPublicKey: async () => a.currentRecipient.publicKey },
+        actor: { accountId: a.accountId, readXWingPublicKey: async () => a.currentRecipient.publicKey }, admits: () => true,
         randomBytes: tweetnacl.randomBytes,
       });
       const recipients = sealedRecipients.map((row) => ({

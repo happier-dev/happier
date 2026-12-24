@@ -54,7 +54,7 @@ describe('savedSecretResourceContentV1', () => {
     await expect(sealSavedSecretResourceRecipientEnvelopesV1({
       homeId: 'srv_12345678901234567890123456789012', freshKey: true, recipients: [row],
       resourceDataKey: new Uint8Array(32).fill(18), randomBytes: deterministicRandomBytes,
-      purpose: 'saved-secret', actor: { accountId: 'secret-owner' },
+      purpose: 'saved-secret', actor: { accountId: 'secret-owner' }, admits: () => false,
     })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 
@@ -80,7 +80,7 @@ describe('savedSecretResourceContentV1', () => {
       envelopeStatus: 'stale', signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
     });
     const dataKey = new Uint8Array(32).fill(18);
-    const params = { actor: null, recipients: [row], resourceDataKey: dataKey, randomBytes: deterministicRandomBytes, purpose: 'saved-secret' as const };
+    const params = { actor: null, admits: () => true, recipients: [row], resourceDataKey: dataKey, randomBytes: deterministicRandomBytes, purpose: 'saved-secret' as const };
     const [prepared] = await sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId });
     const kem = await loadXWingDraft11();
     const [current, old] = await Promise.all([
@@ -107,6 +107,12 @@ describe('savedSecretResourceContentV1', () => {
     await expect(sealSavedSecretResourceRecipientEnvelopesV1({
       ...params, homeId, recipients: [{ ...row, envelopeStatus: 'prepared' }],
     })).resolves.toEqual([]);
+    // Another person the owner didn't choose stays owed; the owner's own copy never asks.
+    const admits = () => false;
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, admits,
+      actor: { accountId: 'somebody-else' } })).resolves.toEqual([]);
+    await expect(sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, admits,
+      actor: { accountId, readXWingPublicKey: async () => current.publicKey } })).resolves.toHaveLength(1);
   });
 
   it.each([false, true])('withdraws Cloud consent in place with another purpose present %s', anotherPurpose => {

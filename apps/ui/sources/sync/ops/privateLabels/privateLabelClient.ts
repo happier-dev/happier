@@ -1,3 +1,4 @@
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
@@ -157,6 +158,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
                         recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
                         actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
+                        admits: UNRECORDED_ITEM_RECIPIENTS_V1,
                         resourceDataKey: dataKey,
                         randomBytes: getRandomBytes,
                     });
@@ -227,7 +229,8 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                 readPolicy: { kind: 'team-resource' }, dataKey }) === null) return null;
             const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: input.recipients,
                 resourceDataKey: dataKey, randomBytes: getRandomBytes, purpose: 'private-label', homeId: context.homeId,
-                actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) } });
+                actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
+                admits: UNRECORDED_ITEM_RECIPIENTS_V1 });
             assertContextCurrent(context, input.signal);
             if (!prepared.length || prepared.length !== input.recipients.length) return null;
             return { content: input.label.content, recipients: prepared.map(recipient => ({

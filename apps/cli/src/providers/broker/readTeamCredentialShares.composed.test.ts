@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import tweetnacl from 'tweetnacl';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, it, onTestFinished } from 'vitest';
@@ -9,6 +13,7 @@ import { createTeamCredentialShareStoreV1, projectTeamCredentialShareSourceV1, T
 import { TeamCredentialSourceBindingV1Schema } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 import { createAccountKvHttpFixture } from '../../../../ui/sources/dev/testkit/fixtures/accountKvHttpFixture';
 import { createCliAccountKvJsonTransport } from '@/api/client/accountKvJsonTransport';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import type { StoredCredentials } from '@/persistence';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { readTeamCredentialShares } from './readTeamCredentialShares';
@@ -41,7 +46,12 @@ async function openHome(replaced?: Readonly<{ history: unknown; currentness: Rea
       response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
     } else if (replaced && incoming.url === ACCOUNT_RECOVERY_HISTORY_PATH_V1) {
       response.end(JSON.stringify(replaced.history));
-    } else if (!await storage.handle(incoming, response)) { response.statusCode = 404; response.end('{}'); }
+    } else {
+      // An admitted read carries its proof in the body; the Home answers it as the read it is.
+      if (incoming.headers[EXTERNAL_ACTION_HTTP_BODY_HEADER_V1] && incoming.url?.startsWith('/v1/kv/')) incoming.method = 'GET';
+      if (await storage.handle(incoming, response)) return;
+      response.statusCode = 404; response.end('{}');
+    }
   });
   await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
   onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
@@ -50,7 +60,7 @@ async function openHome(replaced?: Readonly<{ history: unknown; currentness: Rea
   const encrypted: StoredCredentials = { token, encryption: { type: 'legacy', secret } };
   const store = (key: string, credentials = encrypted) => createCliAccountKvJsonTransport({ credentials, key, serverBaseUrl,
     resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${token}` }) });
-  return { rows, store, token, setMode: (next: typeof mode) => { mode = next; },
+  return { rows, store, token, serverBaseUrl, setMode: (next: typeof mode) => { mode = next; },
     setCurrentness: (next: NonNullable<typeof currentness>) => { currentness = next; },
     rowReads: () => storage.readRequests().filter(read => read.method === 'GET').length,
     admission: (credentials: StoredCredentials = encrypted) => createTeamCredentialShareAdmission({
@@ -126,4 +136,25 @@ it('opens the record on a computer paired again after the recovery key was repla
     encryption: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator } });
   await expect(admission.admit(request)).resolves.toMatchObject({ binding: source });
   expect(home.rows.get(TEAM_CREDENTIAL_SHARES_KV_KEY_V1)).toEqual(stored);
+});
+
+it('edits the older record for a request sent to a computer paired again after the recovery key was replaced', async () => {
+  const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId: 'sharer' });
+  const home = await openHome({ history: account.history, currentness: account.originalCurrentness });
+  await createTeamCredentialShareStoreV1(home.store(TEAM_CREDENTIAL_SHARES_KV_KEY_V1,
+    { token: home.token, encryption: { type: 'legacy', secret: account.original } })).put(share);
+  home.setCurrentness(account.currentness);
+  const installationId = randomUUID();
+  const actionId = 'teams.credentials.create';
+  const target = { kind: 'machine' as const, machineId: 'own-computer' };
+  const deps = createAccountServerActionDeps({ token: home.token, serverId: homeId, serverIdentityId: homeId, serverHttpBaseUrl: home.serverBaseUrl,
+    credentials: { token: home.token, encryption: { type: 'rotatedContent', contentRoot: account.contentRoot, recoveryLocator: account.locator } },
+    externalActionMachineRequestPrivateKey: tweetnacl.sign.keyPair().secretKey, externalActionMachineInstallationId: installationId });
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admission', binding: { accountId: 'sharer',
+    custodianAccountId: 'sharer', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee', serverIdentityId: homeId,
+    machineId: target.machineId, installationId, actionId, requestId: 'request', target, requestEnvelopeDigest: 'a'.repeat(43) } });
+  const record = await deps.teamCredentialShareRecord!({ actionId }, { surface: 'agent', actionRequestId: 'request',
+    externalActionTarget: target, externalActionExecutionAuthorization: authorization });
+  if (record.mode !== 'e2ee') throw new Error(`Unexpected record host: ${record.mode}`);
+  expect((await record.store.read()).shares).toEqual([share]);
 });

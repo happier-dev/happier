@@ -356,7 +356,7 @@ describe("Saved Secret resource audience lifecycle (SQLite integration)", () => 
             const repair = async (census: Awaited<ReturnType<typeof readCensus>>, accountId: string) => {
                 const keyEnvelopes = await sealSavedSecretResourceRecipientEnvelopesV1({
                     recipients: census.recipients, resourceDataKey: dataKey, randomBytes: tweetnacl.randomBytes,
-                    purpose: "saved-secret", homeId: owner.homeId, actor: { accountId: owner.id },
+                    purpose: "saved-secret", homeId: owner.homeId, actor: { accountId: owner.id }, admits: () => true,
                 });
                 expect(keyEnvelopes.map(envelope => envelope.recipientAccountId)).toEqual([accountId]);
                 const response = await app.inject({ method: "POST",

@@ -37,6 +37,7 @@ export async function sealOwnerSavedSecretResourceEnvelope(
         recipients: census.data.recipients, resourceDataKey, purpose: 'saved-secret',
         randomBytes: getRandomBytes, homeId: context.serverIdentityId, freshKey: true,
         actor: { accountId: context.accountId, readXWingPublicKey: () => encryption.readOwnAccountXWingPublicKey() },
+        admits: () => false,
     });
     context.assertCurrent();
     if (!prepared) throw new AccountRecipientKeyUnavailableError('encryption_setup_required');

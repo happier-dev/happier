@@ -13,6 +13,7 @@ import { createUiPluginCollectionSharingActionDeps } from './pluginCollectionSha
 import { requireActionSuccess } from './actionResult';
 import { createPrivateLabelActionOpener, createPrivateLabelActionPreparer } from '@/sync/ops/privateLabels/privateLabelClient';
 import { openTeamCredentialShareRecord } from '@/sync/ops/teams/teamCredentialShareRecord';
+import { openItemShareRecord } from '@/sync/ops/teams/shareRecordTransport';
 import { openMachinePoolActionOutputV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { createMachinePoolPrivateLabelClientForAccount, openMachinePoolPrivateViewV1 } from '@/sync/ops/machinePoolPrivateLabelProjection';
 import { resolveAmbientConnectedAccountModelForModelIntent, resolveAmbientTeamCredentialModelForModelIntent } from '@happier-dev/agents/session/state/metadataReaders';
@@ -4767,6 +4768,8 @@ function deferActionPort<T>(create: () => T): () => T {
     ...(homeDomainAction ? { homeDomainAction } : {}),
     ...(accountContext ? { teamCredentialShareRecord: (_request: unknown, context: ActionExecutorContext) =>
       openTeamCredentialShareRecord(accountContext, context.signal),
+    itemShareRecord: ({ itemKind }: Parameters<NonNullable<ActionExecutorDeps['itemShareRecord']>>[0], context: ActionExecutorContext) =>
+      openItemShareRecord(accountContext, itemKind, context.signal),
     privateLabelOpen: createPrivateLabelActionOpener(accountContext),
       privateLabelPrepare } : {}),
     ...(accountContext && homeDomainAction ? {

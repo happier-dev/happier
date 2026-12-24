@@ -1,3 +1,4 @@
+import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '../../teams/itemShareRecordV1.js';
 import tweetnacl from 'tweetnacl';
 import { ManagedMachinePresetRecipientsV1Schema, type ManagedMachinePresetRecipientV1, type ManagedMachinePresetRecipientsV1 } from './managedMachinePresetContentCarrierV1.js';
 export { ManagedMachinePresetRecipientV1Schema, ManagedMachinePresetRecipientsV1Schema, type ManagedMachinePresetRecipientV1, type ManagedMachinePresetRecipientsV1 } from './managedMachinePresetContentCarrierV1.js';
@@ -286,7 +287,8 @@ function sealEncryptedPresetContentForRecipients(
       };
     };
     if (homeId !== undefined && actor !== undefined) {
-      return sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, actor, purpose: 'machine-preset', freshKey: true })
+      return sealSavedSecretResourceRecipientEnvelopesV1({ ...params, homeId, actor, purpose: 'machine-preset', freshKey: true,
+        admits: UNRECORDED_ITEM_RECIPIENTS_V1 })
         .then(finish).finally(() => dataKey.fill(0));
     }
     throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
@@ -822,7 +824,7 @@ export function rewrapManagedMachinePresetRecipientsV1(
       if (params.homeId !== undefined) {
         return sealSavedSecretResourceRecipientEnvelopesV1({
           ...input, purpose: 'machine-preset', homeId: params.homeId,
-          actor,
+          actor, admits: UNRECORDED_ITEM_RECIPIENTS_V1,
         })
           .then(finish).catch(() => null).finally(() => dataKey.fill(0));
       }

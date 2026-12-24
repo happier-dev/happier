@@ -8,6 +8,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { AccountEncryptionModeSchema } from '../../features/payload/capabilities/encryptionCapabilities.js';
 import { isRpcError } from '../../rpc/errors.js';
 import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
+import { SavedSecretRecipientPreparationV1Schema } from './savedSecretResourceActionsV1.js';
 import { SavedSecretResourceSourceV1Schema, SavedSecretExternalSourceV1Schema, type SavedSecretExternalSourceV1 } from './savedSecretResourceContentSchemaV1.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -108,11 +109,11 @@ export const PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
     /** Secrets an earlier version saved that aren't in `secrets`: still to be brought over, or impossible to open. */
     older: z.optional(z.array(z.strictObject({ secretId: z.optional(identity()), name: z.string(), status: z.enum(['pending', 'unreadable']) }))) })),
   'secrets.create': lazyZodSchema(() => z.strictObject({ secretId: identity(), secretRef: identity() })),
-  'secrets.update': lazyZodSchema(() => z.strictObject({ secretId: identity(), updatedAt: revision() })),
+  'secrets.update': lazyZodSchema(() => z.strictObject({ secretId: identity(), updatedAt: revision(), preparation: z.optional(SavedSecretRecipientPreparationV1Schema) })),
   'secrets.delete': lazyZodSchema(() => z.strictObject({ deleted: z.literal(true) })),
   'secrets.link': lazyZodSchema(() => z.strictObject({ secrets: z.array(linkedSecret()) })),
   'secrets.export': lazyZodSchema(() => z.strictObject({ results: z.array(z.discriminatedUnion('status', [
-    z.strictObject({ ...linkedSecret().shape, status: z.literal('exported'), updatedAt: revision() }),
+    z.strictObject({ ...linkedSecret().shape, status: z.literal('exported'), updatedAt: revision(), preparation: z.optional(SavedSecretRecipientPreparationV1Schema) }),
     z.strictObject({ ...linkedSecret().shape, status: z.literal('failed'), code: identity(), repair: z.optional(z.enum(['install', 'unlock', 'configure', 'retry'])) }),
   ])) })),
 };
@@ -134,7 +135,7 @@ export type PersonalSavedSecretActionPortV1 = Readonly<{
   link?(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.link']>): Promise<z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.link']>>;
   export?(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.export']>): Promise<z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.export']>>;
   create(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.create']>): Promise<Readonly<{ secretId: string; secretRef: string }>>;
-  update(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.update']>): Promise<Readonly<{ revision: number }>>;
+  update(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.update']>): Promise<Readonly<{ revision: number; preparation?: Readonly<{ status: 'pending' }> }>>;
   delete(input: z.infer<typeof PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.delete']>): Promise<void>;
 }>;
 export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecretActionPortV1) {
@@ -175,7 +176,8 @@ export function createPersonalSavedSecretActionExecuteV1(port: PersonalSavedSecr
         const input = PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw);
         if (input.name === undefined && input.value === undefined && input.source === undefined) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_request', error: 'invalid_request', effectAttempted: false });
         const result = await port.update(input);
-        return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse({ secretId: input.secretId, updatedAt: result.revision });
+        return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse({ secretId: input.secretId, updatedAt: result.revision,
+          ...(result.preparation ? { preparation: { status: result.preparation.status } } : {}) });
       }
       case 'secrets.delete':
         await port.delete(PERSONAL_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[actionId].parse(raw));

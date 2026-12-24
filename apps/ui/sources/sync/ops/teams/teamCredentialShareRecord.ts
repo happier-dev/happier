@@ -6,32 +6,21 @@ import { createTeamCredentialShareStoreV1, readTeamCredentialShareStateV1, TEAM_
 import type { TeamCredentialResourceSummaryV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
-import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
-import { createAccountKvJsonTransport } from '@/sync/ops/account/accountKvJsonTransport';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
+import { openShareRecordTransport, type ShareRecordAccount } from './shareRecordTransport';
 
 /** The App carries the Action out itself, so it can always record it or say why not. */
 type AppShareRecordHost = Exclude<TeamCredentialShareRecordHost, Readonly<{ mode: 'no_record' }>>;
-type Account = Pick<Awaited<ReturnType<typeof captureActionAccountTransport>>, 'accountLifetime' | 'credentials' | 'request'>;
 
 /** The person's own record of shared accounts, for the captured Home and Account only. */
-export async function openTeamCredentialShareRecord(account: Account, signal?: AbortSignal): Promise<AppShareRecordHost> {
-    const { credentials, accountLifetime } = account;
-    const request: Account['request'] = (path, init, options) => account.request(path, { ...init, signal }, options);
-    try {
-        const storage = await resolveAccountStorageContext(credentials, { request, usage: 'identity', acceptsRotatedContentRoot: true });
-        if (storage.mode === 'plain') return { mode: 'plain' };
-    } catch (error) {
-        if (classifyAccountStorageReadFailure(error, signal) === 'encryption-material-unavailable') return { mode: 'needs_key' };
-        throw error;
-    }
-    return { mode: 'e2ee', accountId: accountLifetime.scope.accountId, store: createTeamCredentialShareStoreV1(createAccountKvJsonTransport({
-        credentials, key: TEAM_CREDENTIAL_SHARES_KV_KEY_V1, request, shouldContinue: () => !signal?.aborted && accountLifetime.isCurrent() })) };
+export async function openTeamCredentialShareRecord(account: ShareRecordAccount, signal?: AbortSignal): Promise<AppShareRecordHost> {
+    const record = await openShareRecordTransport(account, TEAM_CREDENTIAL_SHARES_KV_KEY_V1, signal);
+    return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: account.accountLifetime.scope.accountId,
+        store: createTeamCredentialShareStoreV1(record.transport) } : record;
 }
 
 async function withRecord<T>(scope: ServerAccountScope, signal: AbortSignal | undefined,
-    use: (host: AppShareRecordHost, account: Account) => Promise<T>): Promise<T> {
+    use: (host: AppShareRecordHost, account: ShareRecordAccount) => Promise<T>): Promise<T> {
     const account = await captureActionAccountTransport(scope, signal);
     try { return await use(await openTeamCredentialShareRecord(account, signal), account); }
     finally { account.dispose(); }

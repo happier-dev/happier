@@ -23,6 +23,7 @@ import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTranspor
 import { presentActionExecutionFailure, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { isTeamActionApprovalPendingError, runTeamAction } from '@/sync/ops/teams/teamActionClient';
+import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { t } from '@/text';
 import {
@@ -329,6 +330,10 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
         if (!parsed || parsed.kind !== 'shared_resource') return;
         setFinishingSharing(true);
         try {
+            // The press confirms the people this editor shows.
+            const { accountGrants, teamGrants, groupGrants } = savedSecretGrantInputs(baselineDraft);
+            await recordItemShare(props.scope, 'saved_secret', { id: parsed.id,
+                audience: { accountIds: accountGrants, teamIds: teamGrants, groupIds: groupGrants } });
             const outcome = await runTeamAction({
                 scope: props.scope,
                 actionId: 'secrets.shared.repair',
@@ -437,7 +442,7 @@ export const SavedSecretAccessEditor = React.memo(function SavedSecretAccessEdit
                                         display="secondary"
                                         title={t('secrets.catalog.recipientFinishSharing')}
                                         loading={finishingSharing}
-                                        disabled={busy}
+                                        disabled={busy || dirty || movedUnderEditor}
                                         onPress={() => { void finishSharing(state.revision); }}
                                     />
                                 ) : null}

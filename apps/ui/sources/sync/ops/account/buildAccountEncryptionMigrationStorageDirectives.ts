@@ -19,6 +19,8 @@ import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol
 import { AccountEncryptionMigrateReviewCommentsDirectiveSchema, type AccountEncryptionMigrateArtifactsDirective, type AccountEncryptionMigrateMachinesDirective, type AccountEncryptionMigratePrivateLabelsDirectiveV1, type AccountEncryptionMigrateReviewCommentsDirective, type AccountEncryptionMigrateSessionsDirective, type AccountEncryptionMigrateSessionOrganizationDirective, type AccountEncryptionMigrateTodosDirective, type AccountEncryptionMigrateWorkspaceDirective, type AccountEncryptionMigrateAutomationsDirective, type AccountEncryptionMigrateAutomationsInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
 import { WorkspaceTabsV1StoredSchema } from '@happier-dev/protocol/workspace/workspaceTabsV1';
 import { classifyAccountJsonKvModeKey } from '@happier-dev/protocol/account/accountJsonKv';
+import { emptyItemSharesForKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { emptyTeamCredentialSharesV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } from '@happier-dev/protocol/teams/credentials/shareRecordV1';
 import { admitAccountWritePolicy, createAccountScopedStoredContentHistoryReader } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ReviewCommentAccountEncryptionMigrationInventoryResponseV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { SessionOrganizationAccountEncryptionMigrationInventory } from '@happier-dev/protocol/sessions/organization/accountEncryptionMigrationInventory';
@@ -311,6 +313,10 @@ async function buildMachineDirective(params: Readonly<{
     return { action: 'migrate', items };
 }
 
+/** A Plain Account keeps no record of what the person shared, so nothing stored under these keys becomes one. */
+const emptyShareRecordForKvKey = (key: string) => key === TEAM_CREDENTIAL_SHARES_KV_KEY_V1
+    ? emptyTeamCredentialSharesV1() : emptyItemSharesForKvKeyV1(key);
+
 async function buildWorkspaceDirective(params: Readonly<{
     fromMode: 'plain' | 'e2ee';
     toMode: 'plain' | 'e2ee';
@@ -322,7 +328,8 @@ async function buildWorkspaceDirective(params: Readonly<{
     const items = [];
     for (const row of params.rows) {
         if (classifyAccountJsonKvModeKey(row.key) !== 'workspace') throw new Error('Invalid Account JSON KV migration key');
-        const decoded = await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
+        const decoded = (params.fromMode === 'plain' ? emptyShareRecordForKvKey(row.key) : null)
+            ?? await decodeAccountStoredJsonContent({ encoded: row.value, expectedMode: params.fromMode, encryption: params.sourceEncryption });
         const value = row.key === 'workspace:tabs:v1' || row.key.startsWith('workspace:handoff-tabs:v1:')
             ? WorkspaceTabsV1StoredSchema.parse(decoded) : decoded;
         items.push({ key: row.key, expectedVersion: row.version,

@@ -139,7 +139,8 @@ export async function exportSavedSecretsToVaultInContext(account: LazyActionAcco
                 expectedRevision: selected.expectedUpdatedAt, nextSource: source,
                 ...(executeAdmittedMutation ? { executeAdmittedMutation } : {}) });
             if (!converted.ok) refuseSavedSecretVaultOperation(converted.reason === 'changed' ? 'revision_conflict' : converted.reason);
-            results.push({ ...identity, status: 'exported', updatedAt: selected.expectedUpdatedAt + 1 });
+            results.push({ ...identity, status: 'exported', updatedAt: selected.expectedUpdatedAt + 1,
+                ...(converted.preparation ? { preparation: { status: converted.preparation.status } } : {}) });
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code
                 : signal?.aborted ? 'cancelled' : 'source_unavailable';
