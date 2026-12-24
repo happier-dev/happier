@@ -5,7 +5,7 @@ import { QualifiedConnectedAccountProfileV4Schema} from '@happier-dev/protocol/c
 import { QualifiedConnectedAccountQuotaSnapshotV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountGroupV4Schema, type QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { createRootLayoutFeaturesResponse, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, flushHookEffects, measureMountedCollections, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
@@ -379,6 +379,9 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
             } }, React.createElement(ConnectedServicesSettingsView)),
         ) }));
         try {
+            // The accounts are cards: the shared Collection places them at the width it measures on its first layout.
+            await vi.waitFor(() => expect(page.findHostByTestId('connected-services-service:happier.agent.claude/anthropic:cards')).not.toBeNull());
+            await measureMountedCollections(page);
             await vi.waitFor(() => expect(page.findHostByTestId('connected-services-account:happier.agent.claude/anthropic:work-6')).not.toBeNull());
             await flushHookEffects({ cycles: 8, turns: 8 });
             expect(boundary.read).not.toHaveBeenCalled();

@@ -44,6 +44,7 @@ const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixture
 const { UsageCapacityAlertsSettingsGroup } = await import('../session/UsageCapacityAlertsSettingsGroup');
 const { ProviderUsageGaugeSettingsGroup } = await import('../connectedServices/ProviderUsageGaugeSettingsGroup');
 const { UsageNightShiftWidget } = await import('./widgets/UsageNightShiftWidget');
+const { formatUsageClockHour } = await import('./widgets/usageHowYouWorkPresentation');
 const { UsageCoachWidget } = await import('./widgets/UsageCoachWidget');
 const { UsageModelPricesEditor } = await import('./widgets/UsageModelPrices');
 const { UsageSubscriptionPriceEditor } = await import('./widgets/plans/UsagePlanActions');
@@ -1214,7 +1215,7 @@ describe('Usage settings UI Action admission', () => {
         } } };
         storage.getState().applySettings(settingsParse(raw), ++version);
         const endHour = mountedReader!.readCurrentUiContext()!.commands.find(command =>
-            command.title.endsWith(`${t('usage.board.howYouWork.nightEnd')}: 07:00`));
+            command.title.endsWith(`${t('usage.board.howYouWork.nightEnd')}: ${formatUsageClockHour(7)}`));
         expect(endHour).toBeDefined();
         await act(async () => {
             expect(await createDefaultActionExecutor().execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
