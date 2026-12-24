@@ -3,6 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { createWorkspaceSymbolSearchSource, type WorkspaceSymbolSearchInput } from './workspaceSymbolSearchSource';
 import type { DocumentOutlineServerAnswer } from '@/sync/domains/workspaces/languageIntelligence/documentOutline';
 
+// Grammars ship as packaged assets, which Node can't load; everything after that read stays real.
+vi.mock('@/components/ui/code/highlighting/shiki/loadShikiLanguages', async () =>
+    (await import('@/dev/testkit/mocks/shikiPackagedGrammars')).createShikiPackagedGrammarsModuleMock());
+
 function fixture(serverId: string | null = 'home', serverOutline?: DocumentOutlineServerAnswer | null) {
     let text = 'class Old {}';
     let current = true;

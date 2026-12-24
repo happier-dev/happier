@@ -18,6 +18,9 @@ const snapshot = {
     diagnostics: [],
 };
 
+/** The typed failure a caller may show: the code, never the transport's own words. */
+const rpcFailure = (errorCode: string) => ({ ok: false, errorCode, error: errorCode });
+
 describe('local service inventory machine RPC client', () => {
     afterEach(() => {
         machineRpcWithServerScopeMock.mockReset();
@@ -29,14 +32,16 @@ describe('local service inventory machine RPC client', () => {
         else machineRpcWithServerScopeMock.mockRejectedValue(new RpcError('Scope unavailable', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE));
         const { fetchLocalServiceInventorySnapshotViaMachineRpc } = await import('./machineRpc');
         await expect(fetchLocalServiceInventorySnapshotViaMachineRpc({ machineId: 'machine_1' }))
-            .resolves.toEqual({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+            .resolves.toEqual({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE,
+                failure: rpcFailure(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE) });
     });
 
     it('preserves the typed RPC refusal so Refresh can explain the actual cause', async () => {
         machineRpcWithServerScopeMock.mockRejectedValue(new RpcError('private transport detail', RPC_ERROR_CODES.FORBIDDEN));
         const { fetchLocalServiceInventorySnapshotViaMachineRpc } = await import('./machineRpc');
         await expect(fetchLocalServiceInventorySnapshotViaMachineRpc({ machineId: 'machine_1', refresh: true }))
-            .resolves.toEqual({ ok: false, reason: 'request_failed', reasonCode: RPC_ERROR_CODES.FORBIDDEN });
+            .resolves.toEqual({ ok: false, reason: 'request_failed', reasonCode: RPC_ERROR_CODES.FORBIDDEN,
+                failure: rpcFailure(RPC_ERROR_CODES.FORBIDDEN) });
     });
 
     it('fetches and refreshes daemon-owned inventory snapshots through machine RPC', async () => {
@@ -85,7 +90,8 @@ describe('local service inventory machine RPC client', () => {
 
         await expect(fetchLocalServiceInventorySnapshotViaMachineRpc({
             machineId: 'machine_1',
-        })).resolves.toEqual({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_FOUND, failureCause });
+        })).resolves.toEqual({ ok: false, reason: 'unavailable', reasonCode: RPC_ERROR_CODES.METHOD_NOT_FOUND,
+            failure: { ...rpcFailure(RPC_ERROR_CODES.METHOD_NOT_FOUND), failureCause } });
         await expect(fetchLocalServiceInventorySnapshotViaMachineRpc({
             machineId: 'machine_1',
         })).resolves.toEqual({ ok: false, reason: 'invalid_response' });

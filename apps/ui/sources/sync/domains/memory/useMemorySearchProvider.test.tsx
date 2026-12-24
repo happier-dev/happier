@@ -317,10 +317,10 @@ describe('useMemorySearchProvider', () => {
         });
     });
 
-    it('falls back to daemon for unsupported or malformed Home capabilities', async () => {
+    it('falls back to daemon for malformed Home capabilities', async () => {
         for (const homeSearch of [
-            { enabled: true, provider: 'home' },
-            { enabled: true, unsupported: true },
+            { enabled: 'yes' },
+            { reason: 'indexing' },
         ]) {
             setReadyHomeCapability(homeSearch);
             const hook = await renderProviderHook();
@@ -337,7 +337,7 @@ describe('useMemorySearchProvider', () => {
 
     it('preserves an unknown Home readiness reason when no daemon target can answer', async () => {
         daemonTargetState.target = null;
-        setReadyHomeCapability({ enabled: true, unsupported: true });
+        setReadyHomeCapability({ enabled: 'yes' });
 
         const hook = await renderProviderHook();
 

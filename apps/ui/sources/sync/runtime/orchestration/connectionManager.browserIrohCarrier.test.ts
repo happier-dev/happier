@@ -114,7 +114,7 @@ function mockEnvironment(options: Readonly<{
     }));
     const syncSwitchServer = vi.fn(async () => {});
     const retryNow = vi.fn();
-    vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, sync: { retryNow, getAccountEncryptionObservationBinding: () => null }, syncRestore: vi.fn() }));
+    vi.doMock('@/sync/sync', () => ({ subscribeFocusedConnection: () => () => {}, syncSwitchServer, retireRefusedHomeRequests: () => {}, sync: { retryNow, getAccountEncryptionObservationBinding: () => null }, syncRestore: vi.fn() }));
     vi.doMock('@/sync/http/client', async (importOriginal) => ({
         ...(await importOriginal<typeof import('@/sync/http/client')>()),
         abortServerFetches: vi.fn(),
@@ -231,7 +231,7 @@ describe('focused-Home browser Iroh carrier selection', () => {
             expect(readCredentials()).toMatchObject({ token: renewed, refreshCredential: 'hpr1.signin.first' });
         });
         expect(authenticated.request).toHaveBeenCalledWith(
-            `${CANONICAL_URL}/v1/auth/refresh/bootstrap`, expect.objectContaining({ method: 'POST' }),
+            `${CANONICAL_URL}/v1/auth/refresh/bootstrap`, expect.objectContaining({ method: 'POST' }), expect.any(Function),
         );
     });
     it('renews a 45-day dormant paired app through the sole Iroh carrier before authenticated publication', async () => {
@@ -248,7 +248,7 @@ describe('focused-Home browser Iroh carrier selection', () => {
         const { switchConnectionToActiveServer } = await import('./connectionManager');
         await switchConnectionToActiveServer();
         expect(enrollment.request).toHaveBeenCalledWith(
-            `${CANONICAL_URL}/v1/auth/refresh-credential`, expect.objectContaining({ method: 'POST' }),
+            `${CANONICAL_URL}/v1/auth/refresh-credential`, expect.objectContaining({ method: 'POST' }), expect.any(Function),
         );
         expect(enrollment.release).toHaveBeenCalled();
         expect(acquireBrowserCarrierSpy).toHaveBeenCalledWith(expect.objectContaining({

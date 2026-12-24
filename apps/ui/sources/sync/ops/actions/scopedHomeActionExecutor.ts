@@ -1,3 +1,5 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+
 import {
     serverAccountScopeKeySuffix,
     type ServerAccountScope,
@@ -92,8 +94,12 @@ export function scopedHomeActionExecutor(
         return target(args[0], args[1], forAccount(args[2]));
     }, {
         confirmed: async (...args: Parameters<ScopedExecute>) => {
+            // The person confirmed these values: take them before loading the front door can suspend.
+            let input = args[1];
+            try { input = projectNativeJsonValueForTransport(input); }
+            catch { /* The front door refuses values that cannot be sent. */ }
             const target = await forInvocation(args[0], args[2]);
-            return target.confirmed(args[0], args[1], forAccount(args[2]));
+            return target.confirmed(args[0], input, forAccount(args[2]));
         },
         prepare: async (...args: Parameters<ScopedExecute['prepare']>) => {
             const target = await getOrdinary();

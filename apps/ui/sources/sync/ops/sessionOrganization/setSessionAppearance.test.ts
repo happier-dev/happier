@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { createDeferred } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 
 const serverId = 'appearance-transport-test';
@@ -20,7 +21,8 @@ describe('setSessionAppearance', () => {
         const response = createDeferred<Response>();
         const started = createDeferred<void>();
         const requestAtEndpoint = async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            const admission = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (admission) return admission;
             expect(path).toBe('/v2/session-organization/appearances/session%2Fone');
             const body = JSON.parse(String(init?.body));
             if (!body.display) return json({ appearance: null });
@@ -48,7 +50,8 @@ describe('setSessionAppearance', () => {
         const started = createDeferred<void>();
         let writes = 0;
         const requestAtEndpoint = async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            const admission = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (admission) return admission;
             if (++writes === 1) { started.resolve(); return response.promise; }
             return json({ appearance: { sessionId, display: JSON.parse(String(init?.body)).display, updatedAt: 11 } });
         };
@@ -67,15 +70,16 @@ describe('setSessionAppearance', () => {
     it('seals an E2EE override and retains ciphertext alongside its opened display state', async () => {
         const { setSessionAppearance } = await import('./setSessionAppearance');
         const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const secret = new Uint8Array(32).fill(7);
         let storedDisplay: unknown;
         const requestAtEndpoint = async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return json(createLegacyAccountEncryptionCurrentnessFixture({ secret }));
             storedDisplay = JSON.parse(String(init?.body)).display;
             expect(storedDisplay).toMatchObject({ t: 'encrypted' });
             expect(storedDisplay).not.toHaveProperty('v');
             return json({ appearance: { sessionId, display: storedDisplay, updatedAt: 20 } });
         };
-        await setSessionAppearance({ credentials: { token: 'e2ee', secret: Buffer.alloc(32, 7).toString('base64url') },
+        await setSessionAppearance({ credentials: { token: 'e2ee', secret: Buffer.from(secret).toString('base64url') },
             serverId, sessionId, requestAtEndpoint, color });
         expect(getStorage().getState().sessionOrganizationAppearancesBySessionKey[sessionKey]).toEqual({
             sessionId, display: storedDisplay, updatedAt: 20, displayState: { status: 'available', value: { color } },
@@ -87,7 +91,8 @@ describe('setSessionAppearance', () => {
         const { getStorage } = await import('@/sync/domains/state/storageStore');
         let current = true;
         const requestAtEndpoint = async (path: string, init?: RequestInit) => {
-            if (path === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            const admission = createPlainAccountEncryptionCurrentnessHttpResponse(path);
+            if (admission) return admission;
             current = false;
             return json({ appearance: { sessionId, display: JSON.parse(String(init?.body)).display, updatedAt: 30 } });
         };

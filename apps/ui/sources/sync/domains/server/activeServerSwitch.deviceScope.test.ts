@@ -66,6 +66,14 @@ describe('activeServerSwitch device scope', () => {
         const originId = requireOrigin();
         const secondaryId = await homes.addHome({ name: 'Secondary', serverUrl: 'https://focus-secondary.test', accountId: 'secondary-account', active: false });
         vi.stubGlobal('isTauri', true);
+        const secureStorage = new Map<string, string>();
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args?: Record<string, unknown>) => {
+            const key = String(args?.key ?? '');
+            if (command === 'desktop_secure_storage_read') return secureStorage.get(key) ?? null;
+            if (command === 'desktop_secure_storage_write') secureStorage.set(key, String(args?.value));
+            if (command === 'desktop_secure_storage_remove') secureStorage.delete(key);
+            return null;
+        } });
         browser!.reconfigureUrl('https://app.happier.dev/desktop/app-window');
         const { resolveRoutineServerSelectionScope } = await import('./selection/serverSelectionScope');
         try {

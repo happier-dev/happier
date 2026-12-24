@@ -15,7 +15,7 @@ describe('private viewer projection through synchronized Session rows', () => {
             follow: { follows: false, notificationLevel: null },
             notification: { level: 'important' as const, source: 'owner' as const },
         };
-        const updateBody = { t: 'new-session' as const, id: 'new-owner-session', metadata: JSON.stringify({ path: '/repo', host: 'test' }), encryptionMode: 'plain', viewer };
+        const updateBody = { t: 'new-session' as const, id: 'new-owner-session', metadata: JSON.stringify({ path: '/repo', host: 'test' }), agentState: null, encryptionMode: 'plain', viewer };
         const session = await buildNewSessionFromSocketUpdate({ updateBody, updateSeq: 0, updateCreatedAt: 1, encryption: null });
         expect(session?.viewer).toEqual(viewer);
         expect(session && buildSessionListRenderableFromSession(session).viewer).toEqual(viewer);

@@ -28,7 +28,7 @@ describe('createConcurrentServerSocketTransport', () => {
         expect(socket.io.timeout()).toBe(SERVER_PEER_LIVENESS_WINDOW_MS);
 
         expect(ioSpy).toHaveBeenCalledWith(
-            'https://api.example.test',
+            'https://api.example.test/',
             expect.objectContaining({
                 path: '/v1/updates/',
                 auth: expect.objectContaining({
@@ -84,6 +84,6 @@ describe('createConcurrentServerSocketTransport', () => {
             carrier: 'iroh',
             token: 'token-a',
         });
-        expect(ioSpy).toHaveBeenCalledWith('http://127.0.0.1:4312', expect.objectContaining({ transports: ['websocket'] }));
+        expect(ioSpy).toHaveBeenCalledWith('http://127.0.0.1:4312/', expect.objectContaining({ transports: ['websocket'] }));
     });
 });

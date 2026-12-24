@@ -15,7 +15,7 @@ describe('Account setting analytics presentation', () => {
     it('serializes the deliberate compaction preference without Account content', () => {
         expect(ACCOUNT_SETTING_ANALYTICS.codingPromptBehaviorV1?.serializeCurrentProperties?.({
             sessionCompactionNudge: true, privateText: 'not telemetry',
-        })).toEqual({ sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: true,
+        })).toEqual({ sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: true,
             planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
     });
 
@@ -36,7 +36,7 @@ describe('Account setting analytics presentation', () => {
         });
         expect(ACCOUNT_SETTING_DEFINITIONS.codingPromptBehaviorV1.analytics?.serializeCurrentProperties?.({
             sessionCompactionNudge: true, privateText: 'not telemetry',
-        })).toEqual({ sessionTitleUpdates: 'initial', responseOptions: 'agent', sessionCompactionNudge: true,
+        })).toEqual({ sessionTitleUpdates: 'background', responseOptions: 'agent', sessionCompactionNudge: true,
             planStepsGuidance: true, visualSuggestions: true, sessionStatusGuidance: true, decisionRequests: true });
     });
 

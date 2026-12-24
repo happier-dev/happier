@@ -199,7 +199,7 @@ describe('runTeamAction', () => {
 
         expect(outcome).toEqual({
             kind: 'failed',
-            failure: { kind: 'outcome_unknown', retryable: false, code: null },
+            failure: { kind: 'outcome_unknown', retryable: false, code: 'outcome_unknown', requestId: expect.any(String) },
         });
     });
 
@@ -225,7 +225,7 @@ describe('Home domain Action failure decoding', () => {
         expect(homeDomainFailureFromActionFailure({ errorCode: 'unsupported_action:teams.archive' }))
             .toEqual({ kind: 'unsupported', retryable: false, code: null });
         expect(homeDomainFailureFromActionFailure({ errorCode: 'outcome_unknown' }))
-            .toEqual({ kind: 'outcome_unknown', retryable: false, code: null });
+            .toEqual({ kind: 'outcome_unknown', retryable: false, code: 'outcome_unknown' });
     });
 
     it('projects transport outcomes to stable consumer codes without flattening ambiguity', () => {

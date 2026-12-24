@@ -2,6 +2,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 import { useSessionWorkspacePath } from '@/sync/domains/state/storage';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -11,10 +12,15 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('@/sync/domains/server/serverRuntime', () => ({
-    getActiveServerSnapshot: () => ({ serverId: 'server-1', serverUrl: 'https://example.com', generation: 1 }),
+vi.mock('@/sync/domains/server/serverRuntime', () => {
+    // One object until the Home changes, as the runtime publishes it.
+    const active = { serverId: 'server-1', serverUrl: 'https://example.com', generation: 1 };
+    return {
+    getActiveServerHomeCarrier: () => null,
+    getActiveServerSnapshot: () => active,
     subscribeActiveServer: () => () => {},
-}));
+    };
+});
 
 afterEach(() => {
     standardCleanup();
@@ -178,13 +184,13 @@ describe('useSessionWorkspacePath', () => {
     // session before the resolver reads it back — which is what makes "the registration was
     // redundant" checkable rather than asserted.
     describe('value parity with the registering resolution it replaced', () => {
-        const machine = {
+        const machine = createAnsweredMachineFixture({
             id: 'machine-1',
             seq: 1,
             createdAt: 1,
             updatedAt: 1,
             active: true,
-            activeAt: 1,
+            activeAt: Date.now(),
             metadata: {
                 host: 'localhost',
                 platform: 'darwin',
@@ -195,7 +201,7 @@ describe('useSessionWorkspacePath', () => {
             metadataVersion: 1,
             daemonState: null,
             daemonStateVersion: 0,
-        };
+        });
 
         const cases: ReadonlyArray<Readonly<{
             name: string;

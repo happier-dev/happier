@@ -5,6 +5,7 @@ import { createMessageStructuredPresentationV1 } from '@happier-dev/protocol/ses
 import { renderWithSessionTranscriptSource, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import type {
@@ -52,12 +53,15 @@ vi.mock('@/modal', async () =>
 vi.mock('expo-router', async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
+const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+
 async function renderScreen(element: React.ReactElement) {
     getStorage().setState({ settings: { ...settingsDefaults,
         transcriptMessageTimestampDisplayMode: timestampDisplayMode,
         sessionThinkingDisplayMode: 'inline', sessionThinkingInlinePresentation: 'summary',
         sessionThinkingInlineChrome: 'plain', toolViewTimelineChromeMode: 'cards' } });
-    return renderWithSessionTranscriptSource(element);
+    // The message row reads the Account's voice options for Read aloud.
+    return renderWithSessionTranscriptSource(<InjectedAuthProvider credentials={null}>{element}</InjectedAuthProvider>);
 }
 
 vi.mock('@/components/markdown/MarkdownView', () => ({
@@ -125,9 +129,9 @@ describe('MessageView timestamps', () => {
         timestampDisplayMode = 'hover_web_hidden_mobile';
         copyButtonsVisible = false;
         vi.spyOn(Date.prototype, 'toLocaleString').mockReturnValue('legacy locale string');
-        vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((() => ({
-            format: () => 'May 19, 2026, 4:30 PM',
-        })) as unknown as typeof Intl.DateTimeFormat);
+        vi.spyOn(Intl, 'DateTimeFormat').mockImplementation((function DateTimeFormat() {
+            return { format: () => 'May 19, 2026, 4:30 PM' };
+        }) as unknown as typeof Intl.DateTimeFormat);
     });
 
     afterEach(() => {
@@ -198,6 +202,10 @@ describe('MessageView timestamps', () => {
                 isCurrent: () => true,
             },
         };
+        // A Machine's plugin Actions are offered to people who can manage that Machine.
+        const machine = createMachineFixture({ id: 'machine-1',
+            access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+        getStorage().setState({ machines: { [machine.id]: machine }, machineListByServerId: { 'server-1': [machine] } });
         const host = createPluginMessageActionHost({
             resolveCurrent: () => actionSnapshot,
             sessionId: 's1',
