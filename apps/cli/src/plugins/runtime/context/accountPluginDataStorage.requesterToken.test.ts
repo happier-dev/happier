@@ -258,6 +258,35 @@ describe('Account Data for an API-token root', () => {
     );
   });
 
+  it.each([['plain', 'plain'], ['e2ee', 'plain']] as const)(
+    'writes for a token admitted as %s only while the Home still reports that mode (%s)', async (admittedMode, reportedMode) => {
+    const authorization = tokenRoot(admittedMode);
+    Object.defineProperty(authorization, 'requesterAccountProjection', {
+      enumerable: false,
+      value: Object.freeze({
+        accountId: requester, serverId: 'home', accountEncryptionMode: admittedMode, isCurrent: async () => true,
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }), readArtifact: async () => null,
+      }),
+    });
+    const { account, seen } = bindStorage(authorization, reportedMode, undefined, (method, url) => {
+      const path = new URL(url).pathname;
+      if (method !== 'POST') return null;
+      if (path.endsWith('/mutate')) return { status: 200, data: { status: 'updated', changeCursor: 1,
+        results: [{ rowId: 'query-1', revision: 1, deleted: false }] } };
+      return path.includes('/plugin-storage/') ? { status: 200, data: { status: 'updated', revision: 1 } } : null;
+    });
+    const row = account.collection(definition).put({ id: 'query-1', status: 'open' }, { expectedRevision: 'absent' });
+    const value = account.kv.set('capture', { on: true }, { expectedVersion: 'absent' });
+    if (admittedMode === reportedMode) {
+      await expect(row).resolves.toMatchObject({ revision: 1 });
+      await expect(value).resolves.toBeDefined();
+      return;
+    }
+    await expect(row).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+    await expect(value).rejects.toMatchObject({ code: 'plugin_account_storage_unavailable' });
+    expect(seen.filter(request => request.method === 'POST')).toEqual([]);
+  });
+
   it("passes Home's typed scope refusal of a target-restricted token's Account Data through as credential_scope_denied", async () => {
     // Home's signed-child purpose answers a target-restricted grant's plugin Account Data request
     // with this payload (externalActionAccountTransportPurpose.sqlite.integration.spec.ts).
@@ -362,7 +391,7 @@ describe('Account Data for an API-token root', () => {
     }
   });
 
-  it("serves an E2EE PAT action.invoke root's KV and Collection through the daemon's real signer and projection", async () => {
+  it.each(['direct', 'workbench'] as const)("serves an E2EE PAT action.invoke root's KV and Collection through the daemon's real signer and projection (%s)", async occurrence => {
     // Producers as the daemon ingress runs them for a PAT `action.invoke` root:
     // the real signed requester HTTP projection, the real token content
     // projection, the verified-requester carrier, and the plugin seed's

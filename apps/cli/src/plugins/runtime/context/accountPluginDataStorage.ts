@@ -1026,6 +1026,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return await waitForObservation(read, signal);
                 });
                 await assertCurrentAccount(current, operationSignal);
+                // This computer's keys can't vouch for a token's Account, so the mode its content access was admitted with does.
+                if (tokenCustody && currentness.mode !== tokenCustody.projection.accountEncryptionMode) {
+                    throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account encryption does not match what this token was admitted with');
+                }
                 const writePolicy = admitAccountWritePolicy({ mode: currentness.mode, accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
                 if (currentness.mode === 'plain') {
                     return Object.freeze({ mode: 'plain', material: null, writePolicy, revision: currentness.version });
