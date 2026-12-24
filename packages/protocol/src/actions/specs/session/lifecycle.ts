@@ -13,7 +13,7 @@ import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { SessionForkRpcParamsSchema, SessionForkRpcSuccessSchema } from '../../../sessions/fork.js';
 import { SessionResumeRequestV1Schema } from '../../../sessions/control/sessionResumeRequestV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { isHeadlessSessionOpenResumeInputV1, SessionOpenDestinationSchema } from '../../sessionOpenDestination.js';
+import { isHeadlessSessionOpenResumeInputV1, SESSION_OPEN_DESTINATION_DESCRIPTION, SessionOpenDestinationSchema } from '../../sessionOpenDestination.js';
 import { type ActionInputHints } from '../../metadata.js';
 import type { ExternalActionTargetV1 } from '../../externalActionApi.js';
 import {
@@ -66,7 +66,7 @@ export const SessionOpenInputSchema = lazyZodSchema(() => z.strictObject({
   approvedNewDirectoryCreation: z.optional(z.boolean()),
   intent: z.optional(z.literal('resume')),
   resumeRequest: z.optional(SessionResumeRequestV1Schema),
-  destination: z.optional(SessionOpenDestinationSchema),
+  destination: z.optional(SessionOpenDestinationSchema).check(z.describe(SESSION_OPEN_DESTINATION_DESCRIPTION)),
 }).check(z.superRefine((value, ctx) => {
   if (value.resumeRequest && (!isHeadlessSessionOpenResumeInputV1(value)
     || value.resumeRequest.sessionId !== value.sessionId)) ctx.addIssue({
@@ -308,10 +308,11 @@ function createSessionLifecycleActionSpecs() {
     executionPlacementForInput: (input: unknown) => isHeadlessSessionOpenResumeInputV1(input) ? 'session' : 'client',
     titleKey: "runs.openSession",
     title: 'Open Session',
-    description: 'Open or resume a session, including Files, Walkthrough or pending-only Commits for an SCM comparison. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
+    description: 'Show a Session on the person\'s screen, or resume it. A destination shows one Run, one message or an SCM comparison (Files, Walkthrough or pending-only Commits). It is open only once this succeeds. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
+    prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'openSession', mcpToolName: 'session_open' },
     examples: {
       voice: { argsExample: '{"serverId":"{{serverId}}","sessionId":"{{sessionId}}"}' },

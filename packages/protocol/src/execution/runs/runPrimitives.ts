@@ -89,6 +89,12 @@ export const ExecutionRunTransportErrorCodeSchema = lazyZodSchema(() => z.enum([
 ]));
 export type ExecutionRunTransportErrorCode = z.infer<typeof ExecutionRunTransportErrorCodeSchema>;
 
+/** What an Agent or Voice does next about a refusal whose code alone doesn't say it. */
+export function describeExecutionRunTransportNextStep(code: string): string | undefined {
+  return code === 'execution_run_target_not_selected'
+    ? 'No Session on a Machine is chosen. Name the Session: pass its sessionId from listSessions.' : undefined;
+}
+
 /** Session prompt identity preserves the Run and the controller occurrence that owns the answer. */
 export function buildRunScopedExecutionPermissionRequestId(params: Readonly<{
   runId: string;

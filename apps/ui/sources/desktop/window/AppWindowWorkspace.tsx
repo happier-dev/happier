@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useAuth } from '@/auth/context/AuthContext';
-import type { CompactAppDestination, DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { WorkspaceProvider } from '@/components/appShell/workspace/WorkspaceProvider';
 import { parseWorkspaceLayout, workspaceLayoutScopeKey } from '@/components/appShell/workspace/workspacePersistence';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
@@ -10,8 +10,8 @@ import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { invokeDesktopHost, listenDesktopHostEvent } from '@/utils/platform/desktopHost';
 import { t } from '@/text';
-import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { scmReviewComparisonOfSource } from '@/sync/domains/scm/diffSummary/selection';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { resolveSessionOpenDestinationRoute } from '@/sync/ops/actions/sessionOpenDestinationRoute';
 import { AppWindowRecordSchema, consumeDesktopAppWindowBootRecord, readDesktopAppWindowRecord, type AppWindowRecord } from './appWindowBoot';
 import { resolveDesktopWindowContext } from './isDesktopAuxiliaryWindowContext';
 import { failDesktopAppWindow } from './appWindowRuntime';
@@ -26,7 +26,7 @@ const LazyDesktopDestinationWindow = retryableLazy(async () => ({
 
 export { useDesktopAppWindowRecord } from './AppWindowRecordContext';
 
-function initialTarget(record: AppWindowRecord): DestinationRef | null {
+function initialTarget(record: AppWindowRecord, catalog: readonly CompactAppDestination[]): DestinationRef | null {
     if (record.selectedAddress.kind === 'home') return { kind: 'newTab', params: {} };
     if (record.selectedAddress.kind === 'paneTab') {
         const parent = resolvePaneTabParentDestination({ ...record.selectedAddress, serverId: record.homeId, accountId: record.accountId });
@@ -41,15 +41,13 @@ function initialTarget(record: AppWindowRecord): DestinationRef | null {
     }
     if (record.selectedAddress.kind === 'destination') return record.selectedAddress.target;
     if (record.selectedAddress.kind === 'session') {
-        const destination = record.selectedAddress.destination;
-        const comparison = destination ? scmReviewComparisonOfSource(destination.comparison, destination.comparisonId) : null;
-        if (destination && !comparison) return null;
-        const query = destination && comparison ? serializeSessionPaneUrlState({ details: {
-            kind: 'scmReview', comparison, view: destination.view,
-            ...(typeof destination.explain === 'boolean' ? { explain: destination.explain } : {}),
-        } }) : {};
-        return { kind: 'session', params: { id: record.selectedAddress.sessionId, serverId: record.homeId,
-            accountId: record.accountId, ...query } };
+        const { sessionId, destination } = record.selectedAddress;
+        const route: ReturnType<typeof resolveSessionOpenDestinationRoute> = destination ? resolveSessionOpenDestinationRoute(destination) : {};
+        if (!route) return null;
+        // A page below the Session, such as a Run's, is its own destination.
+        const page = route.suffix ? resolveDestinationRefFromHref(catalog, buildScopedSessionRouteHref({ sessionId, serverId: record.homeId, ...route })) : null;
+        if (route.suffix) return page && { ...page, params: { ...page.params, accountId: record.accountId } };
+        return { kind: 'session', params: { id: sessionId, serverId: record.homeId, accountId: record.accountId, ...route.query } };
     }
     const tabId = record.selectedAddress.kind === 'workspaceTab' ? record.selectedAddress.tabId : record.sourceTabId;
     if (!tabId || !record.sourceLayoutId) return null;
@@ -67,6 +65,8 @@ export function AppWindowWorkspace(props: Readonly<{
     const auth = useAuth();
     const authRef = React.useRef(auth);
     authRef.current = auth;
+    const catalog = React.useRef(props.catalog);
+    catalog.current = props.catalog;
     const scope = useActiveServerAccountScope();
     const [context, setContext] = React.useState<Readonly<{ record: AppWindowRecord; target: DestinationRef }> | null>(null);
     const record = context?.record ?? null;
@@ -76,7 +76,7 @@ export function AppWindowWorkspace(props: Readonly<{
     React.useEffect(() => {
         if (props.browserRecord !== undefined) {
             const next = props.browserRecord;
-            const target = next && initialTarget(next);
+            const target = next && initialTarget(next, props.catalog);
             if (next && target) setContext({ record: next, target });
             else setFailed(true);
             return;
@@ -91,7 +91,7 @@ export function AppWindowWorkspace(props: Readonly<{
         };
         const accept = async (next: AppWindowRecord | null) => {
             if (!next) { fail(); return; }
-            const target = initialTarget(next);
+            const target = initialTarget(next, catalog.current);
             if (!target) { fail(next); return; }
             switching.current = true;
             const switched = await setActiveServerAndSwitch({ serverId: next.homeId, scope: 'tab', refreshAuth: authRef.current.refreshFromActiveServer });

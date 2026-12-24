@@ -2,6 +2,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { flushSync } from 'react-dom';
 import { getActionSpec, type DesktopWindowsOpenInput, type DesktopWindowsOpenResult } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { SessionOpenDestination } from '@happier-dev/protocol/actions/sessionOpenDestination';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hrefForDestinationRef, resolveDestinationRefFromHref, type CompactAppDestination, type DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { WorkspaceAction, WorkspaceState, WorkspaceTab } from '@/components/appShell/workspace/workspaceState';
@@ -572,12 +573,12 @@ function ensureLifecycle(): Promise<() => void> {
     ]).then(dispose => () => { for (const release of dispose) release(); });
 }
 
-/** A Session window's "Open in Happier" reaches main as this Action, carrying only the Session address. */
+/** A Session window's "Open in Happier" reaches main as this Action, carrying the Session address and the place in it. */
 const OPEN_IN_MAIN_ACTION = 'session.open';
 
 async function answerOpenInMain(request: DesktopWindowActionRequest): Promise<void> {
     const address = { windowLabel: request.windowLabel, requestId: request.requestId! };
-    const { sessionId, serverId } = request.data;
+    const { sessionId, serverId, destination } = request.data;
     if (typeof sessionId !== 'string' || typeof serverId !== 'string') {
         await emitDesktopWindowActionResult({ ...address, phase: 'settled', ok: false, errorCode: 'invalid_input', error: 'invalid_input' });
         return;
@@ -585,7 +586,7 @@ async function answerOpenInMain(request: DesktopWindowActionRequest): Promise<vo
     try {
         // Main runs the same Action and UI admission as an in-app press, like the Capture window's Open.
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-        const result = await createFrontDoorActionExecute()('session.open', { sessionId, serverId, presentation: 'main' },
+        const result = await createFrontDoorActionExecute()('session.open', { sessionId, serverId, presentation: 'main', ...(destination ? { destination } : {}) },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId });
         await emitSettledExecution(address, result);
     } catch {
@@ -598,7 +599,7 @@ async function answerOpenInMain(request: DesktopWindowActionRequest): Promise<vo
  * Session window showing it returns first (its source tab comes back; a no-source Session then opens
  * as a main tab), and a Session window asks main to do this. Null leaves the ordinary open to the caller.
  */
-export async function presentDesktopSessionInMain(session: Readonly<{ sessionId: string; serverId: string }>,
+export async function presentDesktopSessionInMain(session: Readonly<{ sessionId: string; serverId: string; destination?: SessionOpenDestination }>,
     signal?: AbortSignal): Promise<Readonly<{ ok: true }> | Extract<ActionExecuteResult, { ok: false }> | null> {
     if ((await getDesktopHostAvailability()).windows.kind !== 'available') return null;
     const label = getDesktopHostWindowLabel();

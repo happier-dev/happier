@@ -220,6 +220,13 @@ describe('detached exact Run output observation transport', () => {
     expect(methods).toEqual([RPC_METHODS.CAPABILITIES_DESCRIBE]);
   });
 
+  it('says how to name the Session when no Run list can be chosen', async () => {
+    const deps = createCliActionDeps({ token: ownerToken, credentials: { token: ownerToken, encryption: null },
+      sessionId: 'cli-global', mode: 'plain', ctx: null });
+    expect(await deps.executionRunList(null, {})).toMatchObject({ ok: false, code: 'execution_run_target_not_selected',
+      message: expect.stringContaining('listSessions') });
+  });
+
   it.each(['installed', 'remote'] as const)('preserves a received %s Run refusal without treating it as a lost acknowledgement', async route => {
     const invoke = vi.fn<MachineActionDirectTargetTransport['invoke']>();
     const targetMachineId = route === 'installed' ? 'machine-1' : 'machine-2';

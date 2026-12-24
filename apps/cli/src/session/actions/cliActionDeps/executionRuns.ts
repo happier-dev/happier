@@ -24,6 +24,7 @@ import type { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import type { callExactMachineRpc, callMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { readExecutionRunMissingMethodRefusal } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import { describeExecutionRunProtocolV2 } from './preflight';
 import { readActionFailureEnvelope, readConfirmedRpcForbiddenFailure, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -277,7 +278,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
     const { encryptionUnavailable } = params.credentials;
     if (encryptionUnavailable) return failure(encryptionUnavailable.errorCode, 'noRunCreated');
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
-    if (!target.ok) return failure(target.errorCode, 'noRunCreated');
+    if (!target.ok) return failure(target.errorCode, 'noRunCreated', describeExecutionRunTransportNextStep(target.errorCode));
     const direct = params.machineActionDirectTargetTransport;
     if (isStart && opts?.runtimeAccountContext && direct?.machineId === target.machineId) {
       try {
@@ -450,7 +451,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       return executionRunActionFailure('cancelled');
     }
     const target = await resolveExecutionRunMachineTarget(sessionId, opts);
-    if (!target.ok) return executionRunActionFailure(target.errorCode);
+    if (!target.ok) return executionRunActionFailure(target.errorCode, describeExecutionRunTransportNextStep(target.errorCode));
     return await describeExecutionRunProtocolV2(callMachineAction, target.machineId, requirement, opts);
   };
   const admittedRunReader = (opts?: ExecutionRunActionTransportOptions) => {
@@ -880,7 +881,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
         serverId: context.serverId,
         signal: context.signal,
       });
-      if (!target.ok) return { ok: false, errorCode: target.errorCode, error: target.errorCode };
+      if (!target.ok) return { ok: false, errorCode: target.errorCode, error: describeExecutionRunTransportNextStep(target.errorCode) ?? target.errorCode };
       const direct = params.machineActionDirectTargetTransport;
       if (direct?.machineId === target.machineId) {
         return readMachineActionRpcResult(await direct.invoke(RPC_METHODS.DAEMON_EXECUTION_RUN_PERMISSION_RESPOND, request, {
@@ -905,7 +906,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       if (sessionId === null) {
         if (!params.credentials) return { ok: false, code: 'not_authenticated' };
         const target = await resolveExecutionRunMachineTarget(sessionId, opts);
-        if (!target.ok) return { ok: false, code: target.errorCode };
+        if (!target.ok) return { ok: false, code: target.errorCode, message: describeExecutionRunTransportNextStep(target.errorCode) };
         const [{ waitForExecutionRun }, { normalizeExecutionRunWaitTimeoutMs }] = await Promise.all([import("@/session/services/executionRuns"), import("@/session/services/executionRunWaitTiming")]);
         return await waitForExecutionRun({ credentials: params.credentials, machineId: target.machineId,
           serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),

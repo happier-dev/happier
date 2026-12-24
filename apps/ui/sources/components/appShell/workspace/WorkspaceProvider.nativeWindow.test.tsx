@@ -7,7 +7,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
 import { registerDesktopAppWindowReturnHandler } from '@/sync/ops/actions/desktopAppWindowActionDispatch';
-import { resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveCompactAppDestinations } from '../destinations/compactAppDestinationCatalog';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from './WorkspaceNavigationContext';
 
@@ -114,6 +114,14 @@ describe('native workspace metadata admission', () => {
             ...record, selectedAddress: { kind: 'session', sessionId: 'next-session' },
         } }); });
         expect(selected()?.params.id).toBe('next-session');
+        const shows = (destination: unknown) => act(async () => { nativeWindow.handlers.get('desktopAppWindow://record')?.({ payload: {
+            ...record, selectedAddress: { kind: 'session', sessionId: 'next-session', destination },
+        } }); });
+        await shows({ kind: 'message', seq: 7 });
+        expect(selected()?.params).toMatchObject({ id: 'next-session', serverId: home.id, accountId: 'alice', jumpSeq: '7' });
+        await shows({ kind: 'run', runId: 'run-1' });
+        expect(hrefForDestinationRef(catalog, selected()!)).toMatch(/^\/session\/next-session\/runs\/run-1\?/);
+        expect(selected()?.params).toMatchObject({ serverId: home.id, accountId: 'alice' });
         expect(boundary.mirrors).toEqual([]);
         await act(async () => { nativeWindow.handlers.get('desktopAppWindow://record')?.({ payload: { invalid: true } }); });
         await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('desktop_app_window_ready', { failure: 'metadata_unavailable' }));

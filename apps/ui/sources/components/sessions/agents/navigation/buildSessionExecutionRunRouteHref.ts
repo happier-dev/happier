@@ -1,6 +1,9 @@
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
+/** The Run page below its Session's route. */
+export const sessionExecutionRunRouteSuffix = (runId: string) => `/runs/${encodeURIComponent(runId)}`;
+
 /**
  * The one Session-scoped Run route spelling.
  *
@@ -22,6 +25,6 @@ export function buildSessionExecutionRunRouteHref(params: Readonly<{
     return buildScopedSessionRouteHref({
         sessionId: normalizedSessionId,
         serverId: params.serverId,
-        suffix: `/runs/${encodeURIComponent(runId)}`,
+        suffix: sessionExecutionRunRouteSuffix(runId),
     });
 }

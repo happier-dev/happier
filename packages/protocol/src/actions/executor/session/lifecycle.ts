@@ -48,7 +48,7 @@ export async function dispatchSessionLifecycle1(inv: Pick<CoreInvocation, 'actio
           if (resolution.kind !== 'unique') return projectSessionReferenceFailure(resolution);
           const { serverId, sessionId } = resolution.address;
           const destination = (parsed.data as AdmittedActionInputById['session.open']).destination;
-          if (destination && 'sessionId' in destination.comparison && destination.comparison.sessionId
+          if (destination?.kind === 'scmReview' && 'sessionId' in destination.comparison && destination.comparison.sessionId
             && destination.comparison.sessionId !== sessionId) {
             return { ok: false, errorCode: 'invalid_parameters', error: 'comparison_session_mismatch' };
           }

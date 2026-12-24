@@ -2,14 +2,21 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SCM_COMPARISON_VIEWS, ScmComparisonSourceSchema } from '../scm/comparison.js';
 
-/** The same Session pane destination is retained across main and window presentation. */
-export const SessionOpenDestinationSchema = lazyZodSchema(() => z.strictObject({
-  kind: z.literal('scmReview'),
-  comparison: ScmComparisonSourceSchema,
-  view: z.enum(SCM_COMPARISON_VIEWS),
-  explain: z.optional(z.boolean()),
-  comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
-}));
+/** The same exact place in a Session is retained across main and window presentation. */
+export const SessionOpenDestinationSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('scmReview'),
+    comparison: ScmComparisonSourceSchema,
+    view: z.enum(SCM_COMPARISON_VIEWS),
+    explain: z.optional(z.boolean()),
+    comparisonId: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+  }),
+  z.strictObject({ kind: z.literal('run'), runId: z.string().check(z.trim(), z.minLength(1)) }),
+  // Its place, not its id: every transcript read and search hit has it, also when Voice may not hear the text.
+  z.strictObject({ kind: z.literal('message'), seq: z.int().check(z.positive()) }),
+]));
+/** Voice's tool list keeps a field's description but not its named shape, so this states both. */
+export const SESSION_OPEN_DESTINATION_DESCRIPTION = 'What to show in the Session. A Run: {"kind":"run","runId":"<from that Session\'s Run list>"}. A message: {"kind":"message","seq":<seq from the transcript, or seqFrom from memory search>}. Omit it to show the Session itself.';
 export type SessionOpenDestination = z.infer<typeof SessionOpenDestinationSchema>;
 
 /**

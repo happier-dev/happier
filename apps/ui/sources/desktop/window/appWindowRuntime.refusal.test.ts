@@ -15,6 +15,7 @@ const native = vi.hoisted(() => ({
     listeners: new Map<string, Set<(payload: unknown) => void>>(),
     results: [] as Array<Record<string, unknown>>,
     refusal: undefined as unknown,
+    asked: undefined as unknown,
 }));
 vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
     ...await importOriginal<typeof import('@/utils/platform/desktopHost')>(),
@@ -41,7 +42,7 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
 }));
 // The Account-bound Action executor is the producer of the refusal, not the unit under test.
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({
-    createFrontDoorActionExecute: () => async () => native.refusal,
+    createFrontDoorActionExecute: () => async (_actionId: string, input: unknown) => { native.asked = input; return native.refusal; },
 }));
 
 import { presentDesktopSessionInMain, registerDesktopAppWindowWorkspace } from './appWindowRuntime';
@@ -59,7 +60,8 @@ describe('typed refusal from Open in Happier', () => {
         try {
             await vi.waitFor(() => expect(native.listeners.get('desktopWindow://action')?.size).toBeGreaterThan(0));
             native.label = 'destination_session';
-            const refused = await presentDesktopSessionInMain({ sessionId: 'bot', serverId: 'home' });
+            const refused = await presentDesktopSessionInMain({ sessionId: 'bot', serverId: 'home', destination: { kind: 'message', seq: 7 } });
+            expect(native.asked).toMatchObject({ sessionId: 'bot', destination: { kind: 'message', seq: 7 } });
             const settled = native.results.find(payload => payload.phase === 'settled');
             expect({ ...settled, windowLabel: settledRefusal.windowLabel, requestId: settledRefusal.requestId }).toEqual(settledRefusal);
             expect(refused).toEqual(settledRefusal.execution);

@@ -325,8 +325,9 @@ import { invokeSessionListOrganizationAction } from '@/components/sessions/shell
 import { createSessionOrganizationMutationScopeForAccount, writeSessionOrganizationPins, writeSessionOrganizationAppearance, writeSessionOrganizationWorkspaceDisplay } from '@/sync/ops/sessionOrganization/sessionOrganizationMutationOwner';
 import { invokeSessionTerminalAction } from '@/components/sessions/terminal/sessionTerminalActions';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
-import { scmReviewComparisonOfSource, scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
+import { resolveSessionOpenDestinationRoute } from './sessionOpenDestinationRoute';
+import { refuseMissingSessionOpenDestination } from './refuseMissingSessionOpenDestination';
+import { scmReviewViewUnavailableReason } from '@/sync/domains/scm/diffSummary/selection';
 import { readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { applyWorkspaceFileViewerPreferenceMutationV1 } from '@happier-dev/protocol/account/settings/workspaceFileViewerPreferencesV1';
@@ -2505,6 +2506,10 @@ function deferActionPort<T>(create: () => T): () => T {
     }),
     desktopWindowsOpen: async ({ input, context }) => {
       context.signal?.throwIfAborted();
+      if (input.target.kind === 'session') {
+        const missing = await refuseMissingSessionOpenDestination({ ...input.target, account: accountContext, context, signal: context.signal });
+        if (missing) return missing;
+      }
       // The native lifecycle producer owns creation, reuse and placement together.
       const { openDesktopAppWindow } = await import('@/desktop/window/appWindowRuntime');
       return await openDesktopAppWindow(input);
@@ -3612,25 +3617,25 @@ function deferActionPort<T>(create: () => T): () => T {
       if (presentation === 'overlay') {
         const present = captureMountedDesktopOverlayPresentation();
         const accountId = context?.runtimeAccountId;
-        if (!present || !serverId || !accountId) return { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' };
+        // The overlay shows a Session, not a place in it.
+        if (!present || !serverId || !accountId || destination) return { ok: false, errorCode: 'unavailable', error: 'desktop_overlay_unavailable' };
         return await present({ sessionId, serverId, accountId });
       }
+      const missing = await refuseMissingSessionOpenDestination({ destination, sessionId, serverId, account: accountContext, context, signal });
+      if (missing) return missing;
       if (presentation === 'main' && serverId && isDesktopHost()) {
         // The desktop window owner returns a Session window first, or forwards from one to main.
         const { presentDesktopSessionInMain } = await import('@/desktop/window/appWindowRuntime');
-        const presented = await presentDesktopSessionInMain({ sessionId, serverId }, signal);
+        const presented = await presentDesktopSessionInMain({ sessionId, serverId, ...(destination ? { destination } : {}) }, signal);
         if (presented?.ok === false) return presented;
         if (presented) return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } } as const;
       }
-      const comparison = destination ? scmReviewComparisonOfSource(destination.comparison, destination.comparisonId) : null;
-      if (destination && !comparison) return { ok: false, errorCode: 'invalid_parameters', error: 'comparison_selector_unavailable' };
-      const unavailableReason = destination ? scmReviewViewUnavailableReason(destination.view, comparison) : null;
+      const route = destination ? resolveSessionOpenDestinationRoute(destination) : undefined;
+      if (route === null) return { ok: false, errorCode: 'invalid_parameters', error: 'comparison_selector_unavailable' };
+      const review = destination?.kind === 'scmReview' ? destination : undefined;
+      const unavailableReason = review ? scmReviewViewUnavailableReason(review.view, review.comparison) : null;
       if (unavailableReason) return { ok: false, errorCode: unavailableReason, error: unavailableReason };
-      const query = destination && comparison ? serializeSessionPaneUrlState({ details: {
-        kind: 'scmReview', comparison, view: destination.view,
-        ...(typeof destination.explain === 'boolean' ? { explain: destination.explain } : {}),
-      } }) : undefined;
-      const workspace = tabId || destination ? captureMountedWorkspaceAction() : null;
+      const workspace = tabId || review ? captureMountedWorkspaceAction() : null;
       if (tabId) {
         if (!workspace) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
         const target = await workspace({ actionId: 'workspace.tabs.list', input: {}, ...(signal ? { signal } : {}) });
@@ -3687,15 +3692,16 @@ function deferActionPort<T>(create: () => T): () => T {
         // A remaining open/navigation effect still requires the current caller.
         accountContext.assertCurrent();
       }
-      if ((tabId || destination) && workspace) {
+      if (workspace) {
         const outcome = await workspace({ actionId: 'workspace.tabs.open',
-          input: { href: buildScopedSessionRouteHref({ sessionId, serverId, query }), ...(tabId ? { tabId } : {}) }, ...(signal ? { signal } : {}) });
+          input: { href: buildScopedSessionRouteHref({ sessionId, serverId, ...route }), ...(tabId ? { tabId } : {}) }, ...(signal ? { signal } : {}) });
         return outcome.ok ? { ok: true, status: 'opened', sessionId, serverId, ...(tabId ? { tabId } : {}), address: { serverId, sessionId } } : outcome;
       }
-      return opts?.openSession
+      // An exact Run or message goes through the one owner that also switches to its Home.
+      return opts?.openSession && (!destination || review)
         ? (
           serverId
-            ? await opts.openSession(sessionId, { serverId, ...(query ? { query } : {}) })
+            ? await opts.openSession(sessionId, { serverId, ...(route?.query ? { query: route.query } : {}) })
             : await opts.openSession(sessionId),
           {
             ok: true,
@@ -3708,7 +3714,7 @@ function deferActionPort<T>(create: () => T): () => T {
         : await openSessionForVoiceTool({
           sessionId,
           serverId,
-          ...(query ? { query } : {}),
+          ...route,
           resolveServerIdForSessionId: serverId
             ? (targetSessionId) => targetSessionId === sessionId ? serverId : opts?.resolveServerIdForSessionId?.(targetSessionId) ?? null
             : opts?.resolveServerIdForSessionId,

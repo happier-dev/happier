@@ -870,6 +870,11 @@ describe('createActionExecutor (session control)', () => {
       ...destination, comparison: { kind: 'session', sessionId: 'another-session' },
     } }, { surface: 'ui', serverId: 'home-1' })).resolves.toMatchObject({ ok: false, error: 'comparison_session_mismatch' });
     expect(sessionOpen).not.toHaveBeenCalled();
+    for (const place of [{ kind: 'run', runId: 'run-1' }, { kind: 'message', seq: 7 }] as const) {
+      await expect(executor.execute('session.open', { sessionId: 's1', serverId: 'home-1', destination: place }, { surface: 'voice', serverId: 'home-1' }))
+        .resolves.toMatchObject({ ok: true });
+      expect(sessionOpen).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 's1', destination: place }), expect.anything());
+    }
   });
   it('discovers and invokes the mounted command palette through its current host owner', async () => {
     const commands = [{ id: 'account', title: 'Account' }];

@@ -193,6 +193,7 @@ describe('UI execution.run Action dependencies', () => {
             ok: false,
             errorCode: 'execution_run_target_not_selected',
             error: 'execution_run_target_not_selected',
+            details: { nextStep: expect.stringContaining('listSessions') },
         });
         await expect(deps.executionRunStart(null, { intent: 'delegate' }, { serverId: 'server_1' }))
             .resolves.toMatchObject({

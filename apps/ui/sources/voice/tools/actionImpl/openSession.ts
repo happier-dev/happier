@@ -13,6 +13,8 @@ export async function openSessionForVoiceTool(params: Readonly<{
   sessionId?: string | null;
   serverId?: string | null;
   sessionTitle?: string | null;
+  /** An exact place in the Session, as its route spells it. */
+  suffix?: string;
   query?: Readonly<Record<string, string>>;
   corpus?: VoiceSessionCorpusOptions;
   resolveServerIdForSessionId?: (sessionId: string) => string | null;
@@ -23,6 +25,7 @@ export async function openSessionForVoiceTool(params: Readonly<{
   | Readonly<{ ok: false; status: 'ambiguous'; error: Readonly<{ code: 'session_ambiguous'; message: string; candidates: readonly VoiceSessionCandidate[] }> }>
   | Readonly<{ ok: false; status: 'incomplete'; error: Readonly<{ code: 'session_lookup_incomplete'; message: string }> }>
   | Readonly<{ ok: false; status: 'server_switch_failed'; error: Readonly<{ code: 'server_switch_failed'; message: string; serverId: string; serverName: string | null }> }>
+  | Readonly<{ ok: false; errorCode: 'navigation_failed'; error: string }>
 > {
   const state = storage.getState();
   const active = getActiveServerSnapshot();
@@ -95,13 +98,14 @@ export async function openSessionForVoiceTool(params: Readonly<{
   let homeEstablished = true;
   try {
     homeEstablished = await navigateToSession(sessionId, {
-      serverId: targetServerId, query: params.query, requireActiveHome: true,
+      serverId: targetServerId, suffix: params.suffix, query: params.query, requireActiveHome: true,
     }, {
       refreshFromActiveServer: getCurrentAuth()?.refreshFromActiveServer ?? (async () => {}),
       router: { navigate: (href, options) => openWorkspaceHrefOrElse(String(href), () => router.navigate(href as Href, options)) },
     });
-  } catch {
-    // Navigation remains best-effort after the canonical owner establishes Home.
+  } catch (error) {
+    // The caller says that the Session is open, so a screen that stayed where it was is a failure.
+    return { ok: false, errorCode: 'navigation_failed', error: error instanceof Error ? error.message : 'navigation_failed' };
   }
   if (!homeEstablished) {
     return {

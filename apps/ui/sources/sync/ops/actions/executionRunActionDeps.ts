@@ -1,4 +1,5 @@
 import { isReviewRunStartActionIdV1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { describeExecutionRunTransportNextStep } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { ExecutionRunGetRequestSchema, withExecutionRunStartFailureDetails } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -52,8 +53,11 @@ function executionRunFailure(code: string, error = code): Readonly<{
     ok: false;
     errorCode: string;
     error: string;
+    details?: Readonly<{ nextStep: string }>;
 }> {
-    return { ok: false, errorCode: code, error };
+    // In the details: that is what reaches Voice, and the app never shows them to a person as its own words.
+    const nextStep = describeExecutionRunTransportNextStep(code);
+    return { ok: false, errorCode: code, error, ...(nextStep ? { details: { nextStep } } : {}) };
 }
 
 function resolveExactExecutionRunMachineId(
