@@ -1392,7 +1392,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const revision = readRevision(result);
     artifactBasis().revision = revision;
     if (root && !input.signal.aborted) await input.onSavedRevision?.(revision);
-    if (refresh ?? what) await reopen(undefined, typeof refresh === 'object' ? refresh : undefined, revision);
+    if (refresh ?? what) await reopen(typeof refresh === 'object' ? refresh : undefined, revision);
     return true;
   }
 
@@ -2491,7 +2491,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);
   }
 
-  async function reopen(error?: unknown, accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1) {
+  async function reopen(accepted?: { frameId: string; frameRevision: number }, requested?: ArtifactRevisionV1) {
     const active = artifactBasis();
     const previous = committed;
     committed = undefined;
@@ -2501,10 +2501,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       committed = snapshot;
     }
     if (!root || input.signal.aborted) return;
-    if (error)
-      input.onStatus(
-        error instanceof Error ? error.message : 'The edit was not saved.',
-      );
     if (input.reopen) {
       const opened = await input.reopen(input.retainSavedRevision ? requested : undefined);
       if (!root || input.signal.aborted) return;
@@ -2854,10 +2850,22 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!committed) await reopen();
       if (!savesRestoredDraft && restoredCheckoutDraft() && !await saveRestoredCheckoutDraft(draft, refuse)) return;
       if (write && committed) await write(committed, refuse);
-    }).catch(error => {
+    }).catch(async error => {
       refuse(error);
       if (onFailure) return onFailure(error);
-      if (!repo) return reopen(error);
+      if (!repo) {
+        const message = error instanceof Error && !isPluginError(error) ? error.message
+          : await failureText(error, 'The edit was not saved.', input.presentFailure, input.signal);
+        if (!root || input.signal.aborted) return;
+        // A failed Action can run again; the queue first reads what is saved, so the same edit lands on that.
+        const retry = isPluginError(error) && write ? { label: 'Retry', run: async () => {
+          input.onStatus('');
+          await enqueue(write);
+        } } : undefined;
+        if (retry) input.onStatus(message, retry);
+        else input.onStatus(message);
+        return reopen().catch(cause => { if (!retry) throw cause; });
+      }
       if (!root || input.signal.aborted) return;
       const code = isPluginError(error) ? error.code : undefined;
       if (code === 'access_denied') canEdit = false;
@@ -2985,7 +2993,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } else {
       // Reopen to load IDs materialized by the Action before making its inverse available.
       if (draft || cutoutNodeId) await adoptMutation(result, undefined, { frameId, frameRevision });
-      else await reopen(undefined, { frameId, frameRevision });
+      else await reopen({ frameId, frameRevision });
       if (committed?.frames[frameId]?.frameRevision !== frameRevision) return false;
     }
     const inverse = DesignLayerEditV1Schema.array().safeParse(isRecord(result.result) ? result.result.inverse : undefined);

@@ -3337,7 +3337,7 @@ describe('Studio editing commands', () => {
             ...(packageBytes ? { media: decodeDesignPackageV1(packageBytes) } : {}),
         };
         let head = opened;
-        let rejectEdit = false;
+        let rejectEdit: Error | undefined;
         const status = vi.fn();
         const confirm = vi.fn(async () => true);
         const persist = vi.fn();
@@ -3366,7 +3366,7 @@ describe('Studio editing commands', () => {
             if (id === 'discussion.list') return emptyDiscussions;
             if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
-            if (rejectEdit) throw new Error('The Design work changed.');
+            if (rejectEdit) throw rejectEdit;
             expect(value).toMatchObject({ expectedRevision: head.revision, expectedFrameRevision: head.work.frames[frameId]!.frameRevision });
             const action = designActions[DESIGN_ACTION_IDS.edit];
             if (pluginActionRequiresPresentUserIntent(action, 'ui', value, 'present_user') && !await confirm()) {
@@ -3384,6 +3384,7 @@ describe('Studio editing commands', () => {
         await act(async () => { detach = mountDesignEditor({
             element: host, executeAction, signal: new AbortController().signal, serverId: 'home', chrome: 'studio',
             opened, reopen, editorOptions: { initialSelection: { frameId, layerId } }, onStatus: status,
+            presentFailure: async error => error.code === 'action_failed' ? 'Your Home cannot be reached.' : undefined,
             ...(browseMedia ? { hostApi: { browseMedia, version: () => ({ apiVersion: '1.9.0', wireVersion: 1, methods: ['browseMedia'] }),
                 publishCurrentUiContext: async () => {} } as unknown as NonNullable<Parameters<typeof mountDesignEditor>[0]['hostApi']> } : {}),
         }); });
@@ -3403,7 +3404,7 @@ describe('Studio editing commands', () => {
         };
         return { host, frameId, layerId, key, clipboard, status, confirm, persist, reopen, nodes: () => head.work.frames[frameId]!.layerTree.nodes,
             media: () => head.media, scene: () => head.work, called: () => executeAction.mock.calls.map(([id]) => id),
-            conflict: () => { rejectEdit = true; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
+            conflict: (error?: Error) => { rejectEdit = error ?? new Error('The Design work changed.'); }, recover: () => { rejectEdit = undefined; }, writes: () => executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.edit) };
     }
 
     it('uses the saved viewport revision for the next layer edit without reopening the Work', async () => {
@@ -3526,6 +3527,20 @@ describe('Studio editing commands', () => {
         await act(async () => { f.clipboard('paste', new Map([['text/html', '<svg><path d="M0 0" onload="alert(1)"/></svg>']])); });
         expect(f.writes()).toHaveLength(4);
         expect(f.status).toHaveBeenLastCalledWith(expect.stringMatching(/paste/i));
+    });
+
+    it('says why an edit failed and Retry saves the same edit', async () => {
+        const f = await studio();
+        const before = Object.keys(f.nodes()).length;
+        f.conflict(new PluginError({ code: 'action_failed' }));
+        await act(async () => { f.clipboard('paste', new Map([['text/html', '<section><p>Imported</p></section>']])); });
+        expect(Object.keys(f.nodes())).toHaveLength(before);
+        expect(f.status).toHaveBeenLastCalledWith('Your Home cannot be reached.', { label: 'Retry', run: expect.any(Function) });
+        const retry = f.status.mock.lastCall![1] as { run(): Promise<void> };
+        f.recover();
+        await act(async () => retry.run());
+        expect(Object.values(f.nodes())).toContainEqual(expect.objectContaining({ tag: 'section' }));
+        expect(f.status).toHaveBeenLastCalledWith('');
     });
 
     it('commits two selected editable SVGs in one Work edit', async () => {
