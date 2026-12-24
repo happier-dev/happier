@@ -1,4 +1,3 @@
-import { confirmSshHostKey } from '@/components/ssh/SshHostKeyTrustSheet';
 import { Modal } from '@/modal';
 import { t, tLoose } from '@/text';
 
@@ -58,6 +57,8 @@ export async function answerSshSystemTaskPrompt(
         const host = typeof prompt.data.host === 'string' ? prompt.data.host.trim() : '';
         const keyType = typeof prompt.data.keyType === 'string' ? prompt.data.keyType.trim() : '';
         const isReplacement = prompt.kind === 'ssh.replaceHostKey';
+        // The sheet draws a code block; the app's first screen reaches this file and must not load it.
+        const { confirmSshHostKey } = await import('@/components/ssh/SshHostKeyTrustSheet');
         const accepted = await confirmSshHostKey({
             host, fingerprint, keyType: keyType || null, existingFingerprint: isReplacement ? existingFingerprint || null : null,
         });
