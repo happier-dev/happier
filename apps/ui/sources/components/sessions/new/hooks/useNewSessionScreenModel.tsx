@@ -1,4 +1,5 @@
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
+import { SelectedCrewMark } from '@/components/sessions/new/startAs/SelectedCrewMark';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
 import { isDraftSetupAsOpened, projectPresetEditorSetup } from '@/components/profiles/edit/projectPresetEditorSetup';
@@ -1928,13 +1929,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);
+    const chosenCrew = selectedCrewId ? previewCrew : null;
+    const selectedCrewMark = React.useMemo(() => chosenCrew
+        ? (size: number) => <SelectedCrewMark crew={chosenCrew} serverId={targetServerId ?? null} size={size} /> : null, [chosenCrew, targetServerId]);
     const crewSelection = React.useMemo(() => ({ value: selectedCrewId, onChange: selectCrew,
         keepRunningAsBot: keepRunningAsBot === true, onKeepRunningAsBotChange: setKeepRunningAsBot,
-        selectedCrew: selectedCrewId ? previewCrew : null,
+        selectedCrew: chosenCrew,
+        selectedCrewMark,
         selectedCrewFailed: crewPreview.result?.ok === false,
         retrySelectedCrew: crewPreview.retry,
         project: startAsProject,
-    }), [crewPreview.result, crewPreview.retry, keepRunningAsBot, previewCrew, selectCrew, selectedCrewId, setKeepRunningAsBot, startAsProject]);
+    }), [crewPreview.result, crewPreview.retry, keepRunningAsBot, chosenCrew, selectCrew, selectedCrewId, selectedCrewMark, setKeepRunningAsBot, startAsProject]);
 
     useRouteBackendTargetSelectionSync({
         routeBackendTarget,

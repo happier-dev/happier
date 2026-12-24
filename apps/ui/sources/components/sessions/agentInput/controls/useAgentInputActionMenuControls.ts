@@ -8,6 +8,7 @@ import type { AgentInputExtraActionChip, AgentInputPopoverAnchor } from '../agen
 import { useAgentInputActionMenuActions } from './useAgentInputActionMenuActions';
 import type { AgentInputSelectionOverlayId } from '../selection/agentInputSelectionOverlayTypes';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
 import type { AgentInputActionMenuAction } from '../actionMenuActions';
@@ -41,7 +42,7 @@ export function useAgentInputActionMenuControls(params: Readonly<{
     agentId: string;
     agentIdentityIcon?: React.ReactNode;
     profileLabel: string | null;
-    profileIcon: IconName;
+    profileIcon: IconName | AgentInputChoiceMark;
     envVarsCount?: number;
     agentLabel?: string | null;
     engineLabel?: string | null;

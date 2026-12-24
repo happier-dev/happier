@@ -40,7 +40,8 @@ function buildContentPopoverStaticSignature(config: AgentInputContentPopoverConf
         initialVisibility: config.initialVisibility ?? null,
         header: config.header ?? null,
         // What the chip itself shows of the choice.
-        selectionIcon: config.selectionIcon ?? null,
+        selectionIcon: typeof config.selectionIcon === 'function' ? getObjectSignature(config.selectionIcon) : config.selectionIcon ?? null,
+        selectionAgentRole: config.selectionAgentRole ?? null,
         selectionUnavailable: config.selectionUnavailable ?? null,
         selectionAccessibilityLabel: config.selectionAccessibilityLabel ?? null,
     });
@@ -73,6 +74,7 @@ function useStableContentPopoverConfig(
             config?.scrollEnabled,
             config?.header,
             config?.selectionIcon,
+            config?.selectionAgentRole,
             config?.selectionUnavailable,
             config?.selectionAccessibilityLabel,
         ],

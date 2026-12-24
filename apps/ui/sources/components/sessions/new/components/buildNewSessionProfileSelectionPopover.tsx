@@ -6,7 +6,6 @@ import { AgentInput } from '@/components/sessions/agentInput';
 import { NewSessionStartAsContent } from '@/components/sessions/new/startAs/NewSessionStartAsContent';
 import { START_AS_ICONS } from '@/components/sessions/new/startAs/startAsPickerTypes';
 import { t } from '@/text';
-import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 
 import type { NewSessionWizardProfilesProps } from './NewSessionWizard';
@@ -58,8 +57,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
     const crewSelection = params.profilesProps.crewSelection;
     const profilePopover: React.ComponentProps<typeof AgentInput>['profilePopover'] = {
         scrollEnabled: false,
-        ...(crewSelection?.value ? { selectionIcon: crewSelection.selectedCrew?.icon
-            ? resolvePluginUiIconName(crewSelection.selectedCrew.icon) : 'users' as const }
+        ...(crewSelection?.value ? { selectionIcon: crewSelection.selectedCrewMark ?? 'users' as const, selectionAgentRole: t('crews.lead') }
             // The chip itself says the Project's default can't start, before Send refuses it.
             : crewSelection?.project?.unlistedPreset?.unavailable
                 && params.profilesProps.selectedProfileId === crewSelection.project.presetId

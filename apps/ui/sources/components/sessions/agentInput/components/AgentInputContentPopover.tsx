@@ -44,9 +44,14 @@ export type AgentInputContentPopoverHeader = Readonly<{
     placement?: 'label';
 }>;
 
+/** A choice that has its own mark draws it at the size its place gives (a Crew's). */
+export type AgentInputChoiceMark = (size: number) => React.ReactElement;
+
 export type AgentInputContentPopoverConfig = Readonly<{
     renderContent: AgentInputPopoverContent;
-    selectionIcon?: IconName;
+    selectionIcon?: IconName | AgentInputChoiceMark;
+    /** What the started Agent is to this choice, said before the Agent chip's own name (a Crew's lead). */
+    selectionAgentRole?: string;
     /** The current choice can't be used: its icon takes the warning colour. */
     selectionUnavailable?: boolean;
     /** Names the field and its choice when the visible label alone doesn't. */

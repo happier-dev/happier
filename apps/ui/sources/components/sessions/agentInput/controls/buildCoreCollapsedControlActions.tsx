@@ -13,6 +13,7 @@ import type { AgentInputControlId } from './agentInputControlTypes';
 import { resolveSessionModeChipPresentation } from './resolveSessionModeChipPresentation';
 import { formatResumeChipLabel, RESUME_CHIP_ICON_NAME, RESUME_CHIP_ICON_SIZE } from '../layout/ResumeChip';
 import { Icon, type IconName, ICON_SIZE } from '@/components/ui/icons/Icon';
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { resolveAgentInputFolderChipState } from '../definitions/AgentInputFolderChip';
 
 /**
@@ -29,7 +30,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
     agentId: string;
     agentIdentityIcon?: React.ReactNode;
     profileLabel: string | null;
-    profileIcon: IconName;
+    profileIcon: IconName | AgentInputChoiceMark;
     envVarsCount?: number;
     agentLabel?: string | null;
     engineLabel?: string | null;
@@ -74,7 +75,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         controlActionsById.profile = [{
             id: 'profile',
             label: opts.profileLabel ?? t('profiles.noProfile'),
-            icon: <Icon name={opts.profileIcon} size={16} color={opts.tint} />,
+            icon: typeof opts.profileIcon === 'function' ? opts.profileIcon(16) : <Icon name={opts.profileIcon} size={16} color={opts.tint} />,
             onPress: () => {
                 hapticsLight();
                 opts.dismiss();

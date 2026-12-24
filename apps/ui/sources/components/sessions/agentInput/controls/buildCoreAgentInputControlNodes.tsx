@@ -15,6 +15,7 @@ import { createResumeActionChip } from '../definitions/createResumeActionChip';
 import { createSessionModeActionChip } from '../definitions/createSessionModeActionChip';
 import type { ShakeInstance } from '@/components/ui/feedback/Shaker';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 type ChipStyle = (pressed: boolean) => any;
 
@@ -41,7 +42,7 @@ export function buildCoreAgentInputControlNodes(params: Readonly<{
     onModePress: () => void;
     hasProfile: boolean;
     profileChipAnchorRef: React.RefObject<View | null>;
-    profileIcon: IconName;
+    profileIcon: IconName | AgentInputChoiceMark;
     profileIconColor?: string;
     profileAccessibilityLabel?: string;
     profileLabel: string | null;

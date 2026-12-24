@@ -1797,7 +1797,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         return `${t('status.unknown')} (${shortId})`;
         }, [props.profileId, props.profileSelectionLabel, currentProfile]);
 
-    const profileIcon: IconName = props.profilePopover?.selectionIcon ?? 'code';
+    const profileIcon = props.profilePopover?.selectionIcon ?? 'code';
     const profileIconColor = props.profilePopover?.selectionUnavailable ? theme.colors.state.warning.foreground : undefined;
 
     const agentInputEnterToSend = useSetting('agentInputEnterToSend');
@@ -3431,7 +3431,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
      * than waiting for a keystroke — while the button additionally requires that
      * pressing it would take the switch.
      */
-    const engineChipLabel = React.useMemo(() => {
+    const engineName = React.useMemo(() => {
         if (props.engineLabel !== undefined) return props.engineLabel;
         if (engineChipMarkAgentId === null) return t('status.unknown');
         const picker = props.modelPickerPresentation;
@@ -3459,6 +3459,8 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             return selectedEffortLabel ? `${modelName} · ${selectedEffortLabel}` : modelName;
         }
     }, [props.engineLabel, props.modelPickerPresentation, armedComposerTarget, engineChipMarkAgentId, hasAgentPickerOptions, resolvedAgentLabel, selectedModelLabel, selectedEffortLabel]);
+    const engineRole = props.profilePopover?.selectionAgentRole;
+    const engineChipLabel = engineRole ? `${engineRole} · ${engineName}` : engineName;
     /**
      * The mark on the engine chip: the armed Agent while one is armed, otherwise
      * the Agent running this Session.

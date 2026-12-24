@@ -5,6 +5,7 @@ import { buildAgentInputActionMenuActions, type AgentInputActionMenuAction } fro
 import type { AgentInputExtraActionChip } from '../agentInputContracts';
 import { buildCollapsedExtraControlActions } from './buildCollapsedExtraControlActions';
 import type { IconName } from '@/components/ui/icons/Icon';
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import type { AgentInputResolvedControlLines } from './agentInputControlTypes';
 
@@ -14,7 +15,7 @@ export function useAgentInputActionMenuActions(params: Readonly<{
     agentId: string;
     agentIdentityIcon?: React.ReactNode;
     profileLabel: string | null;
-    profileIcon: IconName;
+    profileIcon: IconName | AgentInputChoiceMark;
     envVarsCount?: number;
     agentLabel?: string | null;
     engineLabel?: string | null;

@@ -4,6 +4,7 @@ import type { ActionListItem } from '@/components/ui/lists/ActionListSection';
 import { AGENT_INPUT_CONTROL_MENU_GROUPS, type AgentInputControlMenuGroup, type AgentInputResolvedControlLines } from './controls/agentInputControlTypes';
 import { buildCoreCollapsedControlActions } from './controls/buildCoreCollapsedControlActions';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 
 /** A + menu row; `opensPicker`: activating it opens a picker beside the menu (a submenu) instead of acting. */
 export type AgentInputActionMenuRow = ActionListItem & Readonly<{ opensPicker?: boolean }>;
@@ -17,7 +18,7 @@ export function buildAgentInputActionMenuActions(opts: {
     agentId: string;
     agentIdentityIcon?: React.ReactNode;
     profileLabel: string | null;
-    profileIcon: IconName;
+    profileIcon: IconName | AgentInputChoiceMark;
     envVarsCount?: number;
     agentLabel?: string | null;
     engineLabel?: string | null;

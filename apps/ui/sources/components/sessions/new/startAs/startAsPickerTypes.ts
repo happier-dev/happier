@@ -1,6 +1,7 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
+import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
 
 /** What a new Session starts as: a Preset (Code and Work included), a Role, or a Crew. */
@@ -82,6 +83,8 @@ export type NewSessionCrewSelection = Readonly<{
     keepRunningAsBot: boolean;
     onKeepRunningAsBotChange: (value: boolean) => void;
     selectedCrew: CrewArtifactV1 | null;
+    /** The chosen Crew's own mark, as its row in the picker draws it. */
+    selectedCrewMark: AgentInputChoiceMark | null;
     selectedCrewFailed: boolean;
     retrySelectedCrew: () => void;
     /** The Project's winning Start as default and attached Crews, from its one captured read. */

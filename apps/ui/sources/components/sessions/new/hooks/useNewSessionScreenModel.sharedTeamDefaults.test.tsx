@@ -279,6 +279,14 @@ describe('shared Team defaults through New Session', () => {
             // The composer checks sign-in for the model the lead starts on, not for the Agent's own.
             await act(async () => { await vi.waitFor(() => expect({ startAs: simple().startAsLabel, model: simple().modelMode }).toEqual({ startAs: 'Web crew', model: 'glm-4.7' }), { timeout: 10_000 }); });
             expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('modelSelection');
+            // The chips say it as the picker does: the Crew's own mark, and that the Agent is its lead's.
+            const crewChoice = simple().profilePopover;
+            expect(crewChoice?.selectionAgentRole).toBe('crews.lead');
+            if (typeof crewChoice?.selectionIcon !== 'function') throw new Error('Expected the Crew to draw its own mark');
+            const chipMark = await renderScreen(crewChoice.selectionIcon(18));
+            const { CrewMark } = await import('@/agents/presentation/CrewMark');
+            expect(chipMark.tree.root.findByType(CrewMark).props.agentIds).toHaveLength(1);
+            await chipMark.unmount();
         } finally { await model.unmount(); }
     });
 
