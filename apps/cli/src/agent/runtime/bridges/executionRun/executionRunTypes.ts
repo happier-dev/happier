@@ -253,7 +253,7 @@ export type ExecutionRunState = Readonly<{
   /** The accepted occurrence's invocation, never reconstructed from authored input or persisted. */
   actionInvocation?: ExecutionRunManagerStartParams['actionInvocation'];
   /** Current controller's live setup facts; never persisted or exposed as public Run state. */
-  projectSetup?: import('./executionRunProjectSetup').ExecutionRunProjectSetup;
+  projectSetup?: import('./executionRunProjectSetup').ExecutionRunProjectSetup | import('./executionRunProjectSetup').SettledExecutionRunProjectSetup;
   /** Existing repository execution port held only by this live Run occurrence. */
   scmComparisonOperations?: import('@/scm/comparisons/comparisonOperations').ScmComparisonOperations;
   /** Retained with this accepted occurrence, independently of public Run state. */

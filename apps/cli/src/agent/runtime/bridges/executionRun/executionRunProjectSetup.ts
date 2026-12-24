@@ -53,6 +53,18 @@ export function createExecutionRunProjectSetupProjection(input: Readonly<{
 
 export type ExecutionRunProjectSetup = ReturnType<typeof createExecutionRunProjectSetupProjection>;
 
+/** What stays with a settled Run: whoever waits for its operation still reads the result, and nothing live is held. */
+export type SettledExecutionRunProjectSetup = Readonly<{ scope: ActionOperationScope; settled: ActionOperationSnapshotV1 }>;
+
+export function readExecutionRunProjectSetupSnapshot(setup: ExecutionRunProjectSetup | SettledExecutionRunProjectSetup): ActionOperationSnapshotV1 | null {
+  return 'settled' in setup ? setup.settled : setup.snapshot();
+}
+
+export function settleExecutionRunProjectSetup(setup: ExecutionRunProjectSetup | SettledExecutionRunProjectSetup | undefined): SettledExecutionRunProjectSetup | undefined {
+  const settled = setup && readExecutionRunProjectSetupSnapshot(setup);
+  return settled ? { scope: setup.scope, settled } : undefined;
+}
+
 /** Both local and Session-transport readers project the same controller facts. */
 export function projectExecutionRunSetupBase(run: Pick<ExecutionRunState, 'runId' | 'status' | 'startedAtMs' | 'finishedAtMs' | 'error'>,
   scope: ActionOperationScope): Omit<ActionOperationSnapshotV1, 'revision'> {
@@ -94,7 +106,7 @@ export function createExecutionRunProjectSetupOperationOwner(input: Readonly<{
 
 /** Routes review decisions back to their retained producer; never starts a Run. */
 export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
-  getSetup(id: string): ExecutionRunProjectSetup | undefined;
+  getSetup(id: string): ExecutionRunProjectSetup | SettledExecutionRunProjectSetup | undefined;
   /** A retained Session invocation reads lifecycle facts from its Run controller. */
   readSnapshot?(setup: ExecutionRunProjectSetup): Promise<ActionOperationSnapshotV1 | null>;
   listIds(): readonly string[];
@@ -107,8 +119,8 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
     return setup && setup.scope.accountId === scope.accountId && setup.scope.machineId === scope.machineId
       && (!scope.sessionId || setup.scope.sessionId === scope.sessionId) ? setup : null;
   };
-  const snapshot = async (setup: ExecutionRunProjectSetup | null | undefined) =>
-    setup ? input.readSnapshot ? await input.readSnapshot(setup) : setup.snapshot() : null;
+  const snapshot = async (setup: ExecutionRunProjectSetup | SettledExecutionRunProjectSetup | null | undefined) =>
+    !setup ? null : input.readSnapshot && !('settled' in setup) ? await input.readSnapshot(setup) : readExecutionRunProjectSetupSnapshot(setup);
   return {
     actionIds: ['execution.run.start'],
     async list(scope) { return (await Promise.all(input.listIds().map(id => snapshot(read(scope, id))))).flatMap(value => value ? [value] : []); },
@@ -120,12 +132,15 @@ export function createExecutionRunProjectSetupProjectionOwner(input: Readonly<{
       return input.stop ? await input.stop(id).then(result => ({ kind: result.ok ? 'requested' as const : 'unsupported' as const }))
         : { kind: 'unsupported' };
     },
-    async refreshSetupReview(scope, id) { await read(scope, id)?.refresh(); },
+    async refreshSetupReview(scope, id) {
+      const setup = read(scope, id);
+      if (setup && !('settled' in setup)) await setup.refresh();
+    },
     async decideSetupReview(scope, id, workspace, phase, decision) {
       const setup = read(scope, id);
       const current = await snapshot(setup);
       const target = current?.domainRef;
-      if (!setup || !current?.setupReview || setup.context.signal.aborted || target?.kind !== 'projectCommand'
+      if (!setup || 'settled' in setup || !current?.setupReview || setup.context.signal.aborted || target?.kind !== 'projectCommand'
         || target.serverId !== workspace.serverId || target.machineId !== workspace.machineId || target.workspaceRefId !== workspace.workspaceId
         || normalizeWorkspaceRootPathV1(target.cwd) !== normalizeWorkspaceRootPathV1(workspace.rootPath)
         || (target.purpose === 'teardown' ? 'teardown' : 'setup') !== phase) return null;

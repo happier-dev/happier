@@ -218,7 +218,8 @@ import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecr
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
 import type { ReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { readWorktreeChangeFingerprint } from '@/scm/readWorktreeChangeFingerprint';
-import { createExecutionRunProjectSetup, createExecutionRunProjectSetupOperationOwner } from './executionRunProjectSetup';
+import { createExecutionRunProjectSetup, createExecutionRunProjectSetupOperationOwner, readExecutionRunProjectSetupSnapshot,
+  settleExecutionRunProjectSetup } from './executionRunProjectSetup';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, fulfillExecutionRunInputReply, isExecutionRunCommittedAssistantResult, observeExecutionRunCommittedReply } from './messages/sessionMessageReply';
@@ -544,7 +545,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     const controller = this.controllers.get(runId);
     if (!run || controller?.kind !== 'backend' || controller.cancelled) return undefined;
-    if (run.projectSetup && run.projectSetup.context.signal === controller.backend.getRuntimeLifetimeSignal()) return run.projectSetup.context;
+    if (run.projectSetup && 'context' in run.projectSetup && run.projectSetup.context.signal === controller.backend.getRuntimeLifetimeSignal()) return run.projectSetup.context;
     const ingress = context?.ingress;
     const accountId = context?.requester?.bootstrap.attribution.accountId ?? ingress?.machineAdmission?.actorAccountId
       ?? ingress?.callerInputAuthorization?.binding.accountId ?? run.requesterWorkAttributionV1?.accountId;
@@ -555,7 +556,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       signal: controller.backend.getRuntimeLifetimeSignal(), readRun: () => this.runs.get(runId),
       publish: () => {
         this.emitPublicStateUpdated(runId);
-        const operation = this.runs.get(runId)?.projectSetup?.snapshot();
+        const current = this.runs.get(runId)?.projectSetup;
+        const operation = current && readExecutionRunProjectSetupSnapshot(current);
         const binding = controller.workflowObservation;
         if (operation?.setupReview && binding) controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(controller,
           () => binding.sink.commit({ kind: 'project_setup', runId, localInputId: binding.localInputId, operation }),
@@ -2518,7 +2520,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       if (record.ownerPid !== process.pid) this.runs.delete(runId);
       return;
     }
-    this.runs.set(runId, { ...record.state,
+    // The record carries no setup operation; a Run that waited for Project setup stays listed after it ends.
+    const projectSetup = this.runs.get(runId)?.projectSetup;
+    this.runs.set(runId, { ...record.state, ...(projectSetup ? { projectSetup } : {}),
       ...(record.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: record.requesterWorkAttributionV1 } : {}),
     });
   }
@@ -2937,11 +2941,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             requesterReviewPorts: _requesterReviewPorts,
             scmComparisonOperations: _scmComparisonOperations,
             executionAuthorization: _executionAuthorization,
-            projectSetup: _projectSetup,
+            projectSetup,
             actionInvocation: _actionInvocation,
             launch,
             ...settledState
           } = completedRun;
+          const settledProjectSetup = settleExecutionRunProjectSetup(projectSetup);
           const settledLaunch = launch
             ? (() => {
                 const {
@@ -2955,6 +2960,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           this.runs.set(runId, {
             ...settledState,
             ...(settledLaunch ? { launch: settledLaunch } : {}),
+            ...(settledProjectSetup ? { projectSetup: settledProjectSetup } : {}),
           });
         }
       }

@@ -42,6 +42,7 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
       };
 
       const runId = "run_w55a_settle_1";
+      const scope = { accountId: "account_w55a", machineId: "machine_w55a" };
       internals.runs.set(runId, {
         runId,
         callId: "call_w55a_1",
@@ -62,7 +63,8 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
         runtimeSettings: { accountSettings: { huge: "X".repeat(65_536) } },
         scmComparisonOperations: { readDiff: () => "live-closure" },
         executionAuthorization: { token: "secret-auth-token", expiresAtMs: 999_999 },
-        projectSetup: { snapshot: () => ({ status: "ready" }) },
+        projectSetup: { scope, context: { signal: new AbortController().signal }, refresh: async () => {}, decide: async () => {},
+          snapshot: () => ({ operationId: runId, state: "succeeded" }) },
         actionInvocation: { caller: { kind: "host" }, surface: "rpc", authority: "present_user" },
         launch: {
           cwd: dir,
@@ -82,7 +84,8 @@ describe("W55-A H3.2 ExecutionRunHostBridge Settled Handle Eviction", () => {
       expect(settled?.runtimeSettings).toBeUndefined();
       expect(settled?.scmComparisonOperations).toBeUndefined();
       expect(settled?.executionAuthorization).toBeUndefined();
-      expect(settled?.projectSetup).toBeUndefined();
+      // The result stays for whoever waits for this operation: plain data, no signal, review or listener.
+      expect(settled?.projectSetup).toStrictEqual({ scope, settled: { operationId: runId, state: "succeeded" } });
       expect(settled?.actionInvocation).toBeUndefined();
       expect((settled?.launch as Record<string, unknown> | undefined)?.connectedServicesRegistration).toBeUndefined();
       expect((settled?.launch as Record<string, unknown> | undefined)?.connectedServicesSelectionAgent).toBeUndefined();

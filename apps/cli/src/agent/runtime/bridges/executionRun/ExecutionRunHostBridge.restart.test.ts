@@ -24,6 +24,7 @@ import { writeExecutionRunActivityMarker } from './activityMarkers';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { ensureExecutionRun } from './ensureExecutionRun';
+import { projectExecutionRunSetupBase } from './executionRunProjectSetup';
 import { createTestExecutionRunHostRuntime } from './testkit';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { RetainedExecutionRunRecordSchema, projectExecutionRunHostLoss, projectRetainedExecutionRunState } from './retainedState';
@@ -124,6 +125,19 @@ describe('execution lifecycle restart recovery', () => {
     const restarted = bridge();
     await restarted.recoverRetainedRuns();
     expect(restarted.get(run.runId)).toMatchObject({ status: 'succeeded', latestToolResult: output, structuredMeta });
+  });
+
+  it('still lists the settled setup operation of a finished Run after reading its retained record', async () => {
+    const run: ExecutionRunState = { ...state('parent-session', 'resumable'), status: 'succeeded', finishedAtMs: 2 };
+    await retainExecutionRunState(run);
+    const manager = bridge();
+    const scope = { accountId: 'account', machineId: 'machine', sessionId: 'parent-session' };
+    const settled = { ...projectExecutionRunSetupBase(run, scope), revision: 2 };
+    (manager as unknown as { runs: Map<string, ExecutionRunState> }).runs
+      .set(run.runId, { ...run, projectSetup: { scope, settled } });
+    await manager.recoverRetainedRuns();
+    await expect(manager.projectSetupOperations.list(scope)).resolves.toEqual([settled]);
+    await expect(manager.projectSetupOperations.get({ ...scope, accountId: 'other-account' }, run.runId)).resolves.toBeNull();
   });
 
   it('stops a retained Run without reading the other retained Runs', async () => {
