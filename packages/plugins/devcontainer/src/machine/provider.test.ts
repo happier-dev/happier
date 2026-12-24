@@ -119,7 +119,8 @@ function native(overrides: Readonly<{ runtime?: 'docker' | 'podman'; networkMode
     signal: new AbortController().signal, observedAt: 42 } satisfies Parameters<typeof createDevcontainerProvider>[0];
   return { requests, tools, provider: createDevcontainerProvider(tools) };
 }
-function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId?: string; bridgeDnsExit?: number; hostDnsExit?: number; setup?: PluginProcessResult; hostPath?: string; cleanupFailure?: boolean; runResult?: PluginProcessResult; managedId?: string } = {}) {
+function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId?: string; bridgeDnsExit?: number; hostDnsExit?: number; setup?: PluginProcessResult; hostPath?: string; cleanupFailure?: boolean; runResult?: PluginProcessResult; managedId?: string;
+  /** What `cp` streams for the workspace volume, and how `volume rm` ends. */ archive?: PluginProcessResult; volumeRemoval?: PluginProcessResult } = {}) {
   const requests: Parameters<ExecService['run']>[0][] = [];
   let running = true;
   let currentId = containerId;
@@ -133,6 +134,11 @@ function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId
   const exec: Pick<ExecService, 'run' | 'spawn'> = { spawn: async (request, spawnOptions) => {
     spawns.push({ args: request.args, outputDelivery: spawnOptions?.outputDelivery });
     const termination = { observed: { kind: 'exit' as const, exitCode: 0 }, requestedBy: { kind: 'none' as const } };
+    if (request.args?.[0] === 'cp') {
+      if (removed) throw new Error('A removed container has nothing to copy');
+      const archive = options.archive ?? result('', 1);
+      return { onOutput: () => ({ dispose() {} }), wait: async () => archive, dispose: async () => undefined } as unknown as Awaited<ReturnType<ExecService['spawn']>>;
+    }
     return { waitForExit: async () => termination, dispose: async () => undefined } as unknown as Awaited<ReturnType<ExecService['spawn']>>;
   }, run: async request => {
     requests.push(request);
@@ -166,6 +172,7 @@ function imageNative(runtime: 'docker' | 'podman' = 'docker', options: { imageId
     if (args[0] === 'ps') return result(removed ? '' : `${currentId}\n`);
     if (args[0] === 'rm') { if (options.cleanupFailure && setupFailed) return result('', 1); removed = true; return result(''); }
     if (args[0] === 'stop' || args[0] === 'start') return result('');
+    if (args[0] === 'volume') return options.volumeRemoval ?? result('');
     throw new Error(`Unexpected image command ${args[0]}`);
   } };
   const tools = { exec, docker: { kind: 'managedDependency', id: { pluginId: 'happier.devcontainer', localId: runtime } },
@@ -495,6 +502,59 @@ describe('Devcontainer native roles', () => {
       expect(await kit.invokeAction('reconcile', { nativeOperation: value }, { surface: 'plugin' }))
         .toEqual({ kind: 'rejected', code: 'managed_not_found' });
     } finally { await kit.dispose(); }
+  });
+
+  describe('the workspace volume on Delete', () => {
+    /** The bytes a real archive of a folder has. */
+    async function archiveOf(files: Readonly<Record<string, string>>): Promise<PluginProcessResult> {
+      const folder = join(configurationRoot, 'workspace');
+      await mkdir(folder);
+      for (const [name, content] of Object.entries(files)) await writeFile(join(folder, name), content);
+      return { ...result(''), stdout: execFileSync('tar', ['-cf', '-', '-C', configurationRoot, 'workspace']) };
+    }
+    async function made(...options: Parameters<typeof imageNative>) {
+      const native = imageNative(...options);
+      const launch = (await readDevcontainerEffectReview(native.tools, { configuration: { kind: 'image', image: 'example:latest' } })).launch;
+      const acquired = await native.provider.acquire(launch, 'managed-a');
+      if (acquired.kind !== 'bound') throw new Error('Expected a container');
+      return { ...native, launch, resource: acquired.resource.value };
+    }
+    const volumeCommands = (requests: readonly Parameters<ExecService['run']>[0][]) => requests.filter(({ args }) => args?.[0] === 'volume').map(({ args }) => args);
+
+    it.each([['docker', 'running'], ['docker', 'stopped'], ['podman', 'stopped']] as const)('goes too when it is empty (%s, %s)', async (runtime, power) => {
+      const { provider, requests, spawns, resource, volume } = await made(runtime, { archive: await archiveOf({}) });
+      if (power === 'stopped') await provider.power(resource, 'stop');
+      expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
+      expect(spawns.map(({ args }) => args)).toEqual([['cp', `${containerId}:/workspace`, '-']]);
+      expect(volumeCommands(requests)).toEqual([['volume', 'rm', volume]]);
+    });
+
+    it('goes too for a start that was never confirmed', async () => {
+      const { provider, requests, volume } = await made('docker', { archive: await archiveOf({}) });
+      expect(await provider.destroy({ managedMachineId: 'managed-a', cleanupOnly: true, nativeResourceId: containerId })).toEqual({ kind: 'confirmed' });
+      expect(volumeCommands(requests)).toEqual([['volume', 'rm', volume]]);
+    });
+
+    it.each(['one empty file', 'a file', 'an unreadable copy', 'a copy that was cut off'] as const)('stays with %s', async content => {
+      const archive = content === 'an unreadable copy' ? result('', 1)
+        : content === 'a copy that was cut off' ? { ...await archiveOf({}), stdoutTruncated: true }
+          : await archiveOf({ 'notes.txt': content === 'a file' ? 'mine' : '' });
+      const { provider, requests, resource } = await made('docker', { archive });
+      expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
+      expect(volumeCommands(requests)).toEqual([]);
+    });
+
+    it('never turns a Delete that worked into a failure', async () => {
+      const { provider, requests, resource } = await made('docker', { archive: await archiveOf({}), volumeRemoval: result('volume is in use', 1) });
+      expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
+      expect(volumeCommands(requests)).toHaveLength(1);
+    });
+
+    it('stays through a rebuild', async () => {
+      const { provider, requests, resource, launch } = await made('docker', { archive: await archiveOf({}) });
+      expect(await provider.rebuild(resource, launch.reviewedEffectDigest)).toMatchObject({ kind: 'bound' });
+      expect(volumeCommands(requests)).toEqual([]);
+    });
   });
 
   it.each(['docker', 'podman'] as const)('updates CPU and memory live through %s and observes native limits', async runtime => {

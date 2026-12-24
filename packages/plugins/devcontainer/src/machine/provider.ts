@@ -28,6 +28,8 @@ function output(result: PluginProcessResult) {
 }
 function json(result: PluginProcessResult): unknown { return JSON.parse(output(result)); }
 function imageSource(launch: DevcontainerLaunch) { return launch.configuration?.kind === 'image' ? launch.configuration : undefined; }
+/** The one volume this provisioner makes for a container's workspace. */
+function workspaceVolume(managedMachineId: string) { return `${devcontainerComposeProjectName(managedMachineId)}-workspace`; }
 function readyPath(managedMachineId: string) { return `/tmp/.${devcontainerComposeProjectName(managedMachineId)}-ready`; }
 function nativeLabels(launch: DevcontainerLaunch | undefined, managedMachineId: string) {
   const managed = { 'happier.managed-machine': managedMachineId };
@@ -305,9 +307,31 @@ export function createDevcontainerProvider(input: Readonly<{
     assertLabels(native, launch, managedMachineId);
     return { workspaceFolder: launch?.workspaceFolder, managedMachineId, containerId };
   }
+  /** Whether the container's own workspace volume holds nothing. Read through the container, which also answers while stopped. */
+  async function hasEmptyWorkspaceVolume(resource: Pick<DevcontainerResource, 'workspaceFolder' | 'managedMachineId' | 'containerId'>): Promise<boolean> {
+    try {
+      const native = await inspectContainer(resource.containerId, resource, resource.managedMachineId);
+      const mounts = Array.isArray(native?.Mounts) ? native.Mounts.map(record) : [];
+      const path = mounts.find(mount => mount.Type === 'volume' && mount.Name === workspaceVolume(resource.managedMachineId))?.Destination;
+      if (typeof path !== 'string') return false;
+      const copy = await input.exec.spawn(request(input.docker, ['cp', `${resource.containerId}:${path}`, '-'],
+        resource.managedMachineId, resource.workspaceFolder), { signal: input.signal });
+      try {
+        // The archive of an empty folder is its own 512-byte header, then zeros up to one 10 KiB record at most.
+        // Anything longer has content, so the rest isn't read.
+        let received = 0;
+        copy.onOutput(({ stream, data }) => {
+          if (stream === 'stdout' && (received += data.length) > 10_240) void copy.dispose().catch(() => undefined);
+        });
+        const archive = await copy.wait();
+        return isSuccessfulProcessResult(archive) && !archive.stdoutTruncated && archive.stdout.length >= 1024
+          && archive.stdout.subarray(512).every(byte => byte === 0);
+      } finally { await copy.dispose(); }
+    } catch { return false; }
+  }
   async function confirmDestroy(resource: Pick<DevcontainerResource, 'workspaceFolder' | 'managedMachineId' | 'containerId'>) {
-    // No --volumes, Compose down, source cleanup or image deletion. Named
-    // volumes and source bytes are outside this exact container deletion.
+    // No --volumes, Compose down, source cleanup or image deletion. Volumes
+    // and source bytes are outside this exact container deletion.
     try { await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder); }
     catch { /* A missing removal reply still permits the exact absence observation. */ }
     return await inspectContainer(resource.containerId, resource, resource.managedMachineId) === null;
@@ -339,7 +363,7 @@ export function createDevcontainerProvider(input: Readonly<{
           ...(useHostNetwork ? ['--network', 'host'] : []),
           ...Object.entries(nativeLabels(launch, managedMachineId)).flatMap(([key, value]) => ['--label', `${key}=${value}`]),
           '--mount', mountArgument(['type=volume',
-            `source=${devcontainerComposeProjectName(managedMachineId)}-workspace`, 'target=/workspace']),
+            `source=${workspaceVolume(managedMachineId)}`, 'target=/workspace']),
           // Native hosts entries preserve the declared hostname/TLS identity and
           // the controller's split DNS in either native network mode.
           ...(guestHome?.addresses.flatMap(address => ['--add-host', `${new URL(guestHome.origin).hostname}:${address}`]) ?? []),
@@ -550,7 +574,13 @@ export function createDevcontainerProvider(input: Readonly<{
     async destroy(raw: DevcontainerNativeOperation) {
       try {
         const resource = await resolveDestroyResource(DevcontainerNativeOperationSchema.parse(raw));
-        return { kind: resource === null || await confirmDestroy(resource) ? 'confirmed' as const : 'unknown' as const };
+        if (resource === null) return { kind: 'confirmed' as const };
+        const hasEmptyVolume = await hasEmptyWorkspaceVolume(resource);
+        if (!await confirmDestroy(resource)) return { kind: 'unknown' as const };
+        // Its files stay on this computer; a volume without any only takes up a name. Failing to remove it changes nothing.
+        if (hasEmptyVolume) await run(input.docker, ['volume', 'rm', workspaceVolume(resource.managedMachineId)],
+          undefined, false, resource.managedMachineId, resource.workspaceFolder).catch(() => undefined);
+        return { kind: 'confirmed' as const };
       } catch (error) {
         if (code(error) === 'native_resource_absent') return { kind: 'confirmed' as const };
         return { kind: code(error) === 'resource_mismatch' ? 'refused' as const : 'unknown' as const, code: code(error) };
