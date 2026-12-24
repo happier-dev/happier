@@ -435,6 +435,18 @@ describe('evidence-bound usage coach', () => {
             expect(key(changed)).not.toBe(key(first));
         }
     });
+    it('keeps advice hidden when the same evidence is read with another metric or by another reader', () => {
+        const evaluate = (query: Record<string, unknown>) => evaluateUsageCoach({ ...base,
+            composition: [{ ...composition, components: [component, { ...component, sourceId: '2'.repeat(64) }] }],
+            queryKey: getUsageQueryKey(normalizeUsageQuery({ period: { startMs: 0 }, ...query })) }, bundledUsageModelPriceCatalog);
+        const read = evaluate({});
+        const suppressions = [{ kind: 'dismissed' as const, evidenceKey: read.findings[0]!.evidenceKey }];
+        for (const query of [{ metric: 'cost' }, { includeCoach: true, includeWorkEvidence: false, includeComparison: false }]) {
+            const page = evaluate(query);
+            expect(page.queryKey).not.toBe(read.queryKey);
+            expect(applyUsageCoachPreferences(page, { suppressions }, 1_000).findings.map(row => row.state.dismissed)).toEqual([true]);
+        }
+    });
     it('refuses a serialized public result that swaps evidence, remedy identity or evaluated concepts', () => {
         // These are transport tamper cases: a typed finding must not advertise another finding's Apply.
         const value = evaluateUsageCoach({ ...base, composition: [{ ...composition, components: [component, component] }] }, bundledUsageModelPriceCatalog);

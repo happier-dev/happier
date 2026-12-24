@@ -274,13 +274,13 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
                     return row.kind === prior.kind && row.id === prior.id && row.observedAtMs === prior.observedAtMs;
                 })) return present(previous.evidenceKey, previous.evidence);
         }
-        // Identity order is independent of chronology. The query key binds the
-        // range and calendar. An advancing witnessed display end is presentation.
+        // Identity order is independent of chronology. The evidence is the identity: the query also names the
+        // shown metric and requested sections, and advice hidden in one of those views stays hidden in the others.
         const identityEvidence = [...evidence].sort((a, b) => a.id.localeCompare(b.id) || a.observedAtMs - b.observedAtMs);
         const domain = 'happier.usage.coach.finding.v1';
         // A projection moves with every reading of the same plan window. Its evidence id names that window, so
         // hiding the finding lasts until the reset.
-        const parts = [detectorId, input.queryKey, summaryCode, ...(details.allowance ? evidence.map(row => row.id)
+        const parts = [detectorId, summaryCode, ...(details.allowance ? evidence.map(row => row.id)
             : [JSON.stringify(identityEvidence), ...identityTail])];
         return hash ? computeCanonicalDomainSeparatedDigest(domain, parts, hash).then(present)
             : present(computeCanonicalDomainSeparatedDigest(domain, parts));
