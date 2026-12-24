@@ -44,7 +44,7 @@ export type DocPassageMarginThread<
   root: M;
   /** Everything after the passage root, oldest first. */
   replies: readonly M[];
-  /** The suggested edit the thread's card shows: the one still open, else the latest decision. */
+  /** The suggested edit the thread's card shows: the latest, open or decided. */
   proposal: M | null;
   /** The accepted edit the current words derive from, which may precede a later open suggestion. */
   acceptedProposal: M | null;
@@ -110,12 +110,10 @@ function computeDocPassageMarginThread<M extends DocPassageMarginMessage>(
   // accepted into it, whether or not a later suggestion on the same words is still open.
   const { location, quote, quoteRevision, acceptedProposal } = locateDocPassageThreadV1({ target: passage,
     source, revision, messages: ordered });
-  // The card shows what a person can still act on, otherwise the latest decision. Accepted placement
+  // A later suggestion replaces the ones before it for good, open or decided. Accepted placement
   // remains separate: declining a later suggestion must not erase its receipt behind the older Accept.
-  const open = [...proposals]
-    .reverse()
-    .find((message) => (message.docEditProposalDispositionV1?.state ?? 'open') === 'open');
-  const proposal = open ?? proposals[proposals.length - 1] ?? null;
+  const proposal = proposals[proposals.length - 1] ?? null;
+  const open = (proposal?.docEditProposalDispositionV1?.state ?? 'open') === 'open' ? proposal : null;
   const openContent = open?.content && 'kind' in open.content && open.content.kind === 'doc_edit_proposal'
     ? open.content.proposal : null;
   const suggestion = openContent && sameRevision(openContent.baseRevision, revision)

@@ -4765,6 +4765,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             accepting: '正在接受… 正在确认文档未变更',
             declining: '正在拒绝…',
             movedOn: '此建议之后文档已变更。未应用任何内容。',
+            replaced: '此建议已被后来的建议取代。',
             compare: '比较',
             cantEdit: '只有能编辑此文档的人才能接受。',
             failed: '无法保存你的决定。请重试。',

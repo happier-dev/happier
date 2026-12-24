@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
-import { readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
+import { isDiscussionDocEditProposalContentV1, readDiscussionMentionedParticipantIdsV1 } from '@happier-dev/protocol/discussions/content';
 
 import { DiscussionMessageContent } from '@/components/discussions/DiscussionMessageContent';
 import { resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel } from '@/components/discussions/discussionTimelineProjection';
@@ -81,10 +81,11 @@ export function ArtifactPassageThreadCard(
     [labels, props.viewerAccountId],
   );
   const root = thread.root;
+  // A suggestion is told by the card below, never a second time as the text of a reply.
   const latestReply =
     [...thread.replies]
       .reverse()
-      .find((message) => message !== thread.proposal) ?? null;
+      .find((message) => !message.content || !isDiscussionDocEditProposalContentV1(message.content)) ?? null;
   const detached = thread.location.state === 'detached';
   // A thread re-attached to new text keeps what it was first written on, visible beside its new quote.
   const reattached = thread.passage !== thread.original;

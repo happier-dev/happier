@@ -183,6 +183,29 @@ describe('ArtifactPassageThreadCard re-attachment', () => {
     expect(cardText).toContain('Mei Kato');
   });
 
+  it('leaves every suggestion to its card and shows the last thing somebody said in the reply line', async () => {
+    const suggestion = (messageId: string, seq: number): DiscussionOpenedMessageV1 => ({
+      ...root, id: messageId, seq, createdAt: seq,
+      messageRef: { ...root.messageRef, messageId }, replyTarget: { kind: 'message', messageId: 'm1' },
+      content: { kind: 'doc_edit_proposal', proposal: {
+        target: firstPassage, baseRevision: firstPassage.revision, before: firstPassage.quote, after: `After ${messageId}`, reason: 'Budget changed.',
+      } },
+    });
+    const said: DiscussionOpenedMessageV1 = { ...root, id: 'm2', seq: 2, createdAt: 2,
+      messageRef: { ...root.messageRef, messageId: 'm2' }, replyTarget: { kind: 'message', messageId: 'm1' },
+      content: { v: 1, parts: [{ t: 'text', text: 'Three is enough.' }] } };
+    const first = suggestion('m3', 3);
+    const second = suggestion('m4', 4);
+    const source = thread({ state: 'exact', range: { start: 0, end: 11 } });
+    const onlySuggestions = await mount({ thread: { ...source, replies: [first, second], proposal: second } });
+    expect(onlySuggestions.screen.findByTestId(`${id}.reply`)).toBeNull();
+    expect(onlySuggestions.screen.findByTestId(`${id}.proposal`)).not.toBeNull();
+    standardCleanup();
+    const talked = await mount({ thread: { ...source, replies: [said, first, second], proposal: second } });
+    const line = talked.screen.findByTestId(`${id}.reply`)!;
+    expect(line.findAll((node) => node.props?.message?.id === said.id).length).toBeGreaterThan(0);
+  });
+
   it('names an agent reply by its Session in the latest-reply line, not as the Account that runs it', async () => {
     const previousState = storage.getState();
     try {

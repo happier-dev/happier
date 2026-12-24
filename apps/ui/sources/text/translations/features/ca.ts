@@ -4861,6 +4861,7 @@ const artifactsBrowserTranslations = { ca: {
             accepting: 'Acceptant… comprovant que el document no ha canviat',
             declining: 'Rebutjant…',
             movedOn: 'El document ha canviat després d’aquest suggeriment. No s’ha aplicat res.',
+            replaced: 'Un suggeriment posterior ha substituït aquest.',
             compare: 'Compara',
             cantEdit: 'Només qui pot editar aquest document la pot acceptar.',
             failed: 'No s’ha pogut desar la decisió. Torna-ho a provar.',

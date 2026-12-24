@@ -29,7 +29,8 @@ const BOX = [
   'box-sizing: border-box',
   'height: 20px',
   'line-height: 20px',
-  `max-width: ${REFERENCE_CHIP_MAX_LABEL_PX}px`,
+  // Never wider than its column: a narrow card ends the label in an ellipsis (2 px is the side margin).
+  `max-width: min(${REFERENCE_CHIP_MAX_LABEL_PX}px, calc(100% - 2px))`,
   'padding: 0 6px 0 4px',
   'margin: 0 1px',
   'border-radius: 6px',

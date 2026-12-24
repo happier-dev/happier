@@ -4786,6 +4786,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             accepting: '正在接受… 正在確認文件未變更',
             declining: '正在拒絕…',
             movedOn: '此建議之後文件已變更。未套用任何內容。',
+            replaced: '此建議已被後來的建議取代。',
             compare: '比較',
             cantEdit: '只有能編輯此文件的人才能接受。',
             failed: '無法儲存你的決定。請重試。',

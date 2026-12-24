@@ -41,6 +41,7 @@ import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } fr
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 import type { DiscussionMobileSurface } from '@/components/workspaceCockpit/discussion/discussionCockpitState';
 import { resolveDiscussionMobileSurfaces } from '@/components/workspaceCockpit/discussion/discussionMobileSurfaces';
+import { buildDiscussionPaneScopeId } from './discussionPaneScope';
 import {
     createDiscussionRightSidebarPanelsStore,
     DiscussionPhoneDetailsPresentedContext,
@@ -48,9 +49,6 @@ import {
     type DiscussionRightSidebarPanelsStore,
     type DiscussionRightSidebarTabId,
 } from './discussionRightSidebarPanels';
-
-/** One pane scope for every Discussion page: which tab is open carries from one Discussion to the next. */
-const DISCUSSION_PANE_SCOPE_ID = 'discussion';
 
 const DISCUSSION_WORKFLOW_RENDERERS = createWorkflowDetailsSurfaceRenderers({
     owner: 'workspace', renderStart: input => <DiscussionWorkflowStartDetails input={input} />,
@@ -180,6 +178,8 @@ function DiscussionRightSidebarActionRail(props: Readonly<{ scopeId: string }>):
 export function DiscussionPaneHost(props: Readonly<{
     main: React.ReactNode;
     discussionId?: string;
+    /** The draft shown while the Discussion doesn't exist yet. */
+    draftId?: string | null;
     scope?: ServerAccountScope | null;
     onSurfaceChange?: (surface: DiscussionMobileSurface) => void;
     /** Narrow routes keep this host mounted but do not expose desktop pane destinations. */
@@ -189,7 +189,7 @@ export function DiscussionPaneHost(props: Readonly<{
     onBackToThread?: () => void;
 }>): React.ReactElement {
     const [store] = React.useState(createDiscussionRightSidebarPanelsStore);
-    const scopeId = useDestinationPaneScopeId(DISCUSSION_PANE_SCOPE_ID);
+    const scopeId = useDestinationPaneScopeId(buildDiscussionPaneScopeId(props));
     const pane = useAppPaneScope(scopeId, selectDiscussionRightOpenAndTab);
     const items = useDetailNavigationItems({ scope: 'discussion' });
     const surface = props.phoneSurface ?? 'chat';

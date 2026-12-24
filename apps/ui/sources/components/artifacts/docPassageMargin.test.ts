@@ -212,6 +212,25 @@ describe('buildDocPassageMargin', () => {
     expect(readDocPassageThreadQuote(thread)).toBe(after);
   });
 
+  it('never returns to an open suggestion that a later one in its thread replaced', () => {
+    const replay = passage(source1, 'A replay shows two rows.');
+    const after = 'A replay shows one row with a replayed badge.';
+    const replaced = proposal('d-replay', replay, 'A replay shows three rows.', { state: 'open' });
+    const accepted = {
+      ...proposal('d-replay', replay, after, {
+        state: 'accepted', acceptedRevision: r2, decidedBy: { accountId: 'you', atMs: 500 },
+      }),
+      seq: 3,
+    };
+    const messages = [comment('d-replay', replay), replaced, accepted];
+    const read = (source: string, revision: typeof r1) => buildDocPassageMargin({
+      source, revision, threads: [{ discussionId: 'd-replay', messages }],
+    }).threads[0]!;
+    expect(read(source1.replace(replay.quote, after), r2).proposal?.id).toBe(accepted.id);
+    // Nor does the Doc's text offer it again where its own words still stand.
+    expect(read(source1, r1).suggestion).toBeNull();
+  });
+
   it('keeps the last accepted quote and its version when later edits detach it, even if the original words recur', () => {
     const target = passage(source1, 'A replay shows two rows.');
     const after = 'A replay shows one row.';

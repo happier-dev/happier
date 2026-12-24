@@ -113,7 +113,7 @@ it('keeps the mounted thread out of unrelated pane, Session visibility and Discu
     const { markSessionSurfaceVisible, markSessionSurfaceHidden } = await import('@/sync/domains/session/sessionSurfaceVisibility');
     let openBottom: () => void;
     function PaneControls() {
-        openBottom = useAppPaneScope('discussion').openBottom;
+        openBottom = useAppPaneScope('discussion:committed-thread').openBottom;
         return null;
     }
     const screen = await renderScreen(<AppPaneProvider><PaneControls /><DiscussionDetailsView active standaloneSurface
@@ -413,15 +413,23 @@ it('keeps the focused composer mounted when the first draft message becomes a th
         ...await answer.select!(input, request), respondAfter: pendingCreate.promise,
     }) });
     const { readComposerPresentationSnapshot } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
+    const scope = { serverId, accountId: 'alice' };
+    const pane: { current: ReturnType<typeof useAppPaneContext> | null } = { current: null };
+    function ActivePane() { pane.current = useAppPaneContext(); return null; }
     function DraftConversation() {
         const [target, setTarget] = React.useState<React.ComponentProps<typeof DiscussionDetailsView>['target']>({
             kind: 'new', address: { serverId }, draftId: '00000000-0000-4000-8000-000000001111',
         });
-        return <DiscussionDetailsView target={target} active onCreated={discussion => setTarget({
-            kind: 'discussion', address: { serverId }, discussionId: discussion.id,
-        })} />;
+        return <DiscussionPaneHost scope={scope} {...(target.kind === 'discussion'
+            ? { discussionId: target.discussionId } : { draftId: target.draftId })}
+            main={<DiscussionDetailsView target={target} active standaloneSurface onCreated={discussion => setTarget({
+                kind: 'discussion', address: { serverId }, discussionId: discussion.id,
+            })} />} />;
     }
-    const screen = await renderScreen(<AppPaneProvider><DraftConversation /></AppPaneProvider>);
+    const screen = await renderScreen(<AppPaneProvider><ActivePane /><DraftConversation /></AppPaneProvider>);
+    await act(async () => { pane.current!.dispatch({ type: 'openRight', scopeId: pane.current!.state.activeScopeId!, tabId: 'discussionParticipants' }); });
     await vi.waitFor(() => expect(screen.root.findAllByType(AgentInput)).toHaveLength(1));
     await vi.waitFor(() => expect(screen.root.findByType(AgentInput).props.disabled).toBe(false));
     const composer = screen.root.findByType(AgentInput);
@@ -443,9 +451,28 @@ it('keeps the focused composer mounted when the first draft message becomes a th
     expect(screen.getTextContent()).toContain('The first message stays here');
     expect(screen.root.findAllByType(AgentInput)).toHaveLength(1);
     expect(screen.root.findByType(AgentInput) === composer, 'the first Send must retain the editor instance').toBe(true);
+    expect(pane.current!.state.scopes[pane.current!.state.activeScopeId!]?.right, 'a pane opened beside the draft stays open')
+        .toMatchObject({ isOpen: true, activeTabId: 'discussionParticipants' });
     expect(composer.props.value, 'confirmation must preserve edits made while the first Send was pending').toBe('The next question');
     expect(readComposerPresentationSnapshot({ kind: 'discussion', discussionId: 'committed-thread' },
         { serverId, accountId: 'alice' })?.state.focused).toBe(true);
+    await screen.unmount();
+});
+
+it('opens another Discussion without the pane tabs of the one before and gives them back on return', async () => {
+    const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
+    const { useAppPaneContext } = await import('@/components/appShell/panes/AppPaneProvider');
+    const pane: { current: ReturnType<typeof useAppPaneContext> | null } = { current: null };
+    function ActivePane() { pane.current = useAppPaneContext(); return null; }
+    const show = (discussionId: string) => <AppPaneProvider><ActivePane /><DiscussionPaneHost discussionId={discussionId} main={null} /></AppPaneProvider>;
+    const activeTabs = () => Object.keys(pane.current!.state.scopes[pane.current!.state.activeScopeId!]?.details.tabsByKey ?? {});
+    const screen = await renderScreen(show('refund-window'));
+    await act(async () => { pane.current!.dispatch({ type: 'openDetailsTab', scopeId: pane.current!.state.activeScopeId!, tab: { key: 'debate', kind: 'unknown-run', title: 'Debate', resource: {} }, openAs: 'pinned' }); });
+    expect(activeTabs()).toEqual(['debate']);
+    await screen.update(show('document-comments'));
+    expect(activeTabs()).toEqual([]);
+    await screen.update(show('refund-window'));
+    expect(activeTabs()).toEqual(['debate']);
     await screen.unmount();
 });
 
@@ -562,7 +589,7 @@ it.each(['linked message', 'summary round', 'open details', 'open phone details'
     } });
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     const paneRef: { current?: ReturnType<typeof useAppPaneScope> } = {};
-    function PaneControls() { paneRef.current = useAppPaneScope('discussion'); return null; }
+    function PaneControls() { paneRef.current = useAppPaneScope('discussion:committed-thread'); return null; }
     const { DiscussionPaneHost } = await import('./DiscussionRightSidebar');
     let openPhoneDetails: () => void;
     function MountedDiscussion() {
@@ -1983,10 +2010,10 @@ it('opens a Discussion selection conversation in its original Session and Home',
     const tab = { ...draft, resource: { ...draft.resource, sessionId: 'origin-session' } };
     const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
     function ObservePane() {
-        paneRef.current = useAppPaneScope('discussion');
+        paneRef.current = useAppPaneScope('discussion:committed-thread');
         return null;
     }
-    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost scope={accountLifetime.scope} main={<ObservePane />} /></AppPaneProvider>);
+    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost discussionId="committed-thread" scope={accountLifetime.scope} main={<ObservePane />} /></AppPaneProvider>);
     await act(async () => paneRef.current!.openDetailsTab(tab, { intent: 'preview', start: true }));
     await vi.waitFor(() => expect(screen.root.findAllByType(Reflect.get(SessionInteractiveExecutionRunDraftView, 'type'))).toHaveLength(1));
     expect(screen.root.findByType(Reflect.get(SessionInteractiveExecutionRunDraftView, 'type')).props).toMatchObject({
@@ -2008,10 +2035,10 @@ it.each([false, true])('lets the mounted Workflow Start commit and rejoin its or
         { kind: 'discussion', discussion }), isPinned: true, isPreview: false };
     const paneRef: { current: ReturnType<typeof useAppPaneScope> | null } = { current: null };
     function ObservePane() {
-        paneRef.current = useAppPaneScope('discussion');
+        paneRef.current = useAppPaneScope('discussion:committed-thread');
         return null;
     }
-    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost main={<ObservePane />} /></AppPaneProvider>);
+    const screen = await renderScreen(<AppPaneProvider><DiscussionPaneHost discussionId="committed-thread" main={<ObservePane />} /></AppPaneProvider>);
     await act(async () => paneRef.current!.openDetailsTab(tab, { intent: 'pinned', start: true }));
     await vi.waitFor(() => expect(screen.root.findAllByType(WorkflowStartDetailsBody)).toHaveLength(1));
     const body: React.ComponentProps<typeof WorkflowStartDetailsBody> = screen.root.findByType(WorkflowStartDetailsBody).props;

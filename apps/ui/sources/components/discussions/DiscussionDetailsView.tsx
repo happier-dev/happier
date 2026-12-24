@@ -32,6 +32,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { useDiscussionTaskSources } from './useDiscussionTaskSources';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import type { DiscussionDetailsTarget, DiscussionHomeAddress } from './discussionDetailsTarget';
+import { buildDiscussionPaneScopeId, useCarryDraftPane } from './discussionPaneScope';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -458,9 +459,14 @@ function CreatingDiscussion(props: Omit<DiscussionSurfaceProps, 'draftPresentati
     onCreated?: (discussion: DiscussionOpenedSummaryV1, passageRoot?: DiscussionMessageRefV1) => void;
 }>) {
     const [created, setCreated] = React.useState<DiscussionOpenedSummaryV1 | null>(null);
+    const carryDraftPane = useCarryDraftPane(props.draftTarget.draftId);
     const create = useNewDiscussionCreate({ scope: props.scope, address: props.draftTarget.address,
         accountLifetime: props.accountLifetime, draftId: props.draftTarget.draftId, anchor: props.draftTarget.anchor,
-        onCreated: (discussion, passageRoot) => { setCreated(discussion); props.onCreated?.(discussion, passageRoot); } });
+        onCreated: (discussion, passageRoot) => {
+            carryDraftPane(discussion.id);
+            setCreated(discussion);
+            props.onCreated?.(discussion, passageRoot);
+        } });
     const draftPresentation = useNewDiscussionPresentation({ target: props.draftTarget, scope: props.scope,
         accountLifetime: props.accountLifetime, create, standaloneSurface: props.standaloneSurface, onClose: props.onClose });
     const target: DiscussionDetailsTarget = props.target.kind === 'discussion' ? props.target
@@ -703,7 +709,7 @@ export function DiscussionDetailsContentView(props: DiscussionSurfaceProps & Rea
     const railHosted = useDiscussionRightSidebarHosted();
     const pane = useAppPaneScope(useDestinationPaneScopeId(props.hostSessionAddress
         ? createSessionPaneScopeId(props.hostSessionAddress.sessionId, props.hostSessionAddress.serverId)
-        : 'discussion'), railHosted ? selectDiscussionDetailsOpen : selectNoDetailsDemand);
+        : buildDiscussionPaneScopeId(props.target.kind === 'discussion' ? props.target : { draftId: props.target.draftId })), railHosted ? selectDiscussionDetailsOpen : selectNoDetailsDemand);
     const phoneDetailsPresented = React.useContext(DiscussionPhoneDetailsPresentedContext);
     const detailsOpen = pane.scopeState === true;
     const summary = thread?.summary ?? (props.initialSummary?.id === discussionId ? props.initialSummary : undefined);

@@ -4855,6 +4855,7 @@ const artifactsBrowserTranslations = { pt: {
             accepting: 'Aceitando… verificando se o documento não mudou',
             declining: 'Recusando…',
             movedOn: 'O documento mudou depois desta sugestão. Nada foi aplicado.',
+            replaced: 'Uma sugestão posterior substituiu esta.',
             compare: 'Comparar',
             cantEdit: 'Só quem pode editar este documento pode aceitá-la.',
             failed: 'Não foi possível salvar sua decisão. Tente novamente.',

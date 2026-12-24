@@ -190,7 +190,7 @@ type ArtifactEditProposalProps = Readonly<{
     namesProposer?: boolean;
     /** The Doc's body paints this suggestion in place (lab K1-A): while it is current the card leaves the diff to it. */
     diffInBody?: boolean;
-    /** A later suggestion in its thread replaced this one: it no longer asks its author to redo it. */
+    /** A later suggestion in its thread replaced this one: it stays readable and offers no decision. */
     superseded?: boolean;
   }>;
 
@@ -367,7 +367,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
   const compare = React.useCallback(() => openHistory(base.bodyVersion), [base.bodyVersion, openHistory]);
   const proposer = props.proposer ?? null;
   const proposedByViewer = proposer !== null && 'accountId' in proposer.mention && proposer.mention.accountId === props.viewerAccountId;
-  const askable = proposalRef !== null && proposer !== null && !proposedByViewer && props.superseded !== true;
+  const askable = proposalRef !== null && proposer !== null && !proposedByViewer;
   // Ask to redo prepares an addressed reply in this thread; the person still reads and sends it.
   const askToRedo = React.useCallback(() => {
     if (!proposalRef || !proposer) return;
@@ -464,6 +464,11 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       return { ...open, basedOn: undefined, footer: { kind: 'note', line: {
         testID: `${testID}.decisionPending`, mark: 'warning', tone: 'warning', text: t('approvals.waitingForYou'),
         action: { label: t('approvals.review'), onPress: () => openApproval(approvalId!), testID: `${testID}.decisionPending.open` },
+      } } };
+    }
+    if (props.superseded) {
+      return { ...open, footer: { kind: 'note', line: {
+        testID: `${testID}.replaced`, mark: 'reason', tone: 'neutral', text: t('artifacts.browser.proposal.replaced'),
       } } };
     }
     if (currency === 'movedOn' || refusal === 'movedOn') {

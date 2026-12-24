@@ -4820,6 +4820,7 @@ const artifactsBrowserTranslations = { ja: {
             accepting: '承認中… ドキュメントが変わっていないか確認しています',
             declining: '却下中…',
             movedOn: 'この提案の後にドキュメントが変更されました。何も適用されていません。',
+            replaced: 'この提案は後の提案に置き換えられました。',
             compare: '比較',
             cantEdit: 'このドキュメントを編集できる人だけが承認できます。',
             failed: '決定を保存できませんでした。もう一度お試しください。',

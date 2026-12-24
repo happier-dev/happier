@@ -4873,6 +4873,7 @@ const artifactsBrowserTranslations = { de: {
             accepting: 'Wird angenommen… prüft, ob sich das Dokument geändert hat',
             declining: 'Wird abgelehnt…',
             movedOn: 'Das Dokument hat sich nach diesem Vorschlag geändert. Es wurde nichts übernommen.',
+            replaced: 'Ein späterer Vorschlag hat diesen ersetzt.',
             compare: 'Vergleichen',
             cantEdit: 'Nur Personen, die dieses Dokument bearbeiten dürfen, können ihn annehmen.',
             failed: 'Deine Entscheidung konnte nicht gespeichert werden. Versuche es erneut.',

@@ -399,6 +399,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         accepting: string;
         declining: string;
         movedOn: string;
+        replaced: string;
         compare: string;
         cantEdit: string;
         failed: string;
@@ -834,6 +835,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             accepting: 'Accepting… checking the document hasn’t changed',
             declining: 'Declining…',
             movedOn: 'The document changed after this suggestion. Nothing was applied.',
+            replaced: 'A later suggestion replaced this one.',
             compare: 'Compare',
             cantEdit: 'Only people who can edit this document can accept it.',
             failed: 'Couldn’t save your decision. Try again.',
