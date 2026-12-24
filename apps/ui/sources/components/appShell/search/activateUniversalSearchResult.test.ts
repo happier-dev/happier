@@ -242,6 +242,18 @@ describe('activateUniversalSearchResult', () => {
         expect(openFile).toHaveBeenCalledWith({ kind: 'project', workspaceRefId: 'wr_1', serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo', path: 'src/index.ts' }, { intent: 'preview' });
     });
 
+    it('opens a file of the Session on screen beside it, and of any other Session in the Project', async () => {
+        const target = { kind: 'workspaceFile' as const, path: 'src/index.ts',
+            scope: { serverId: 'home-a', machineId: 'machine-a', rootPath: '/repo' }, workspaceRefId: 'wr_1',
+            sessionId: 'session-a', serverId: 'home-a', accountId: 'account-a' };
+        const kinds: string[] = [];
+        for (const currentSessionId of ['session-a', 'session-b', null]) {
+            await activateUniversalSearchResult(target, { currentSessionId, navigateToSession: vi.fn(), push: vi.fn(), openProject: vi.fn(),
+                openFile: async opened => { kinds.push(opened.kind); return true; } });
+        }
+        expect(kinds).toEqual(['session', 'project', 'project']);
+    });
+
     it('opens a saved workspace commit through the canonical project opener without a Session', async () => {
         await expectSavedWorkspaceResourceOpensInProject({
             kind: 'workspaceCommit',

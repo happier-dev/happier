@@ -44,6 +44,8 @@ export type UniversalSearchActivationOwners = Readonly<{
     /** Canonical project opener, including persisted surface/worktree state. */
     openProject: (workspaceRefId: string, options?: OpenProjectOptions) => Promise<boolean | null>;
     /** The shared workspace.tabs.open file Action, including destination Find custody. */
+    /** The Session on screen: its own files open beside it instead of in its Project. */
+    currentSessionId?: string | null;
     openFile?: (target: WorkspaceFileOpenTarget, options?: WorkspaceFileOpenOptions) => Promise<boolean | null>;
     /**
      * Re-resolves whether the exact target still exists for this reader RIGHT
@@ -104,7 +106,8 @@ export async function activateUniversalSearchResult(
                 const anchorSource = target.kind === 'workspaceFile' ? target.anchorSource : undefined;
                 if (!owners.openFile) return { ok: false, reason: 'unavailable' };
                 const serverId = resolveServerProfileScopeIdForIdentifier(target.scope.serverId);
-                const address: WorkspaceFileOpenTarget | null = target.workspaceRefId
+                const inCurrentSession = Boolean(target.sessionId) && target.sessionId === owners.currentSessionId;
+                const address: WorkspaceFileOpenTarget | null = target.workspaceRefId && !inCurrentSession
                     ? { kind: 'project', workspaceRefId: target.workspaceRefId, serverId,
                         machineId: target.scope.machineId, rootPath: target.scope.rootPath, path: target.path }
                     : target.sessionId ? { kind: 'session', sessionId: target.sessionId, serverId, path: target.path } : null;

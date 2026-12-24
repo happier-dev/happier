@@ -1519,6 +1519,7 @@ export function UniversalSearchController(props: UniversalSearchControllerProps)
                         },
                         push: (path) => { router.push(path as never); },
                         openProject,
+                        currentSessionId: props.activeSessionId,
                         openFile,
                         isTargetCurrent: isBuiltInTargetCurrent,
                     }, { intent });
