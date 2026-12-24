@@ -596,6 +596,58 @@ describe('workflow composer admission', () => {
         expect(home.requests.filter(request => request.path === '/v1/teams/get').map(request => request.input)).toEqual(
             expect.arrayContaining([{ v: 1, teamId: 'team-a' }, { v: 1, teamId: 'team-hidden' }]));
     });
+    it.each([
+        { title: 'names the Team that owns the Workflow before it runs', readable: ['team-a'], sharedWith: [], runs: 'team-a' },
+        { title: 'asks which Team when an owned Workflow is shared with a second one', readable: ['team-a', 'team-b'], sharedWith: ['team-b'], runs: null },
+        { title: 'keeps a guest’s Run of the Team’s Workflow private', readable: ['team-a'], sharedWith: [], runs: undefined },
+    ])('$title', async ({ readable, sharedWith, runs }) => {
+        await offerTeams(readable);
+        home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', owner: { kind: 'team', teamId: 'team-a' },
+            ...(runs === undefined ? {} : { ownerTeamMember: true }), access: 'view',
+            grants: sharedWith.map(teamId => ({ principal: { kind: 'team', teamId }, accessLevel: 'view',
+                createdByAccountId: 'someone-else', createdAt: 1, display: { name: teamId } })) }) });
+        const onRun = vi.fn();
+        const screen = await renderScreen(<WorkflowRunComposer sourceArtifactId="saved-workflow"
+            definition={createWorkflowDefinitionFixture({ inputs: [], defaults: STARTABLE_DEFAULTS })} inputs={[]} values={{}}
+            onChangeValues={() => {}} onRun={onRun} onCancel={() => {}} />);
+        if (runs === null) {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children)
+                .toBe('workflows.start.addToStart:{"name":"workflows.start.visibility.team"}'));
+            expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(true);
+            expect(onRun).not.toHaveBeenCalled();
+            return;
+        }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        expect(screen.findByTestId('workflow-run-inputs-visibility-chip') !== null).toBe(runs !== undefined);
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        if (runs === undefined) expect(onRun).toHaveBeenCalledWith(undefined, []);
+        else expect(onRun).toHaveBeenCalledWith(undefined, [], runs);
+    });
+    it.each([undefined, 'sentence'] as const)('shows a trigger set saved private as private until its owner picks the Team that owns the Workflow (%s)', async presentation => {
+        await offerTeams(['team-a']);
+        home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { body: ArtifactAccessGrantsListResponseV1Schema.parse({
+            artifactId: 'saved-workflow', owner: { kind: 'team', teamId: 'team-a' }, ownerTeamMember: true, access: 'edit', grants: [] }) });
+        const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+        const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+        const { FieldSelect } = await import('../triggers/TriggerPopover');
+        const { act } = await import('react-test-renderer');
+        const onChangeDraft = vi.fn();
+        const screen = await renderScreen(<WorkflowTriggerSection workflowDefinitionId="saved-workflow" testIDPrefix="saved-workflow" presentation={presentation}
+            set={WorkflowTriggerSetV1Schema.parse({ automationId: 'set-1', revision: 1, enabled: true, health: 'available',
+                context: { executionTarget: { kind: 'session' }, visibleTeamId: null }, triggers: [{ id: 'daily', revision: 1, enabled: true, kind: 'schedule', createdAt: 1, updatedAt: 1,
+                    schedule: { kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: null },
+                    nextRunAt: null, remainingOccurrences: null, triggerDefinitionEnvelope: null }] })}
+            draft={{ adds: [], updates: {}, removes: [] }} onChangeDraft={onChangeDraft} status="ready" onRetry={() => {}}
+            whereTarget={null} whereSummary={null} inputs={[]} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.editor.visibleTo'));
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.editor.visibleToDescription');
+        expect(screen.getTextContent()).not.toContain('teams.errors.notFound');
+        const choice = screen.root.findAllByType(FieldSelect).find(select => select.props.testID === 'saved-workflow-trigger-roles-visible-to');
+        expect(choice?.props.selectedId).toBeNull();
+        await act(async () => choice?.props.onSelect('team-a'));
+        expect(onChangeDraft).toHaveBeenCalledWith(expect.objectContaining({ context: { visibleTeamId: 'team-a' } }));
+    });
     it('keeps Start closed when grant discovery fails and retries without assuming private visibility', async () => {
         home.answer(appliedHome.serverId, '/v1/artifacts/saved-workflow/access/grants', { status: 400, body: { error: 'artifact_access_unavailable' } });
         const onRun = vi.fn();

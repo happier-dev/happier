@@ -3,6 +3,7 @@ import { createAccountHealthCheckSourceReaderV1, createAccountHealthCheckSourceS
   createAccountSavedCheckPresenceReaderV1, createAccountSavedEnvironmentHealthCheckDefinitionsReaderV1,
   createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import type { WorkflowTriggerActionsDependencies } from '@happier-dev/protocol';
+import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
 
 import { createAutomationDefinition, deleteAutomationDefinition, getAutomationDefinition,
@@ -245,8 +246,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
     resolveWorkflowTeamIds: (artifactId) => onServer(async () => {
       if (params.resolveWorkflowTeamIds) return params.resolveWorkflowTeamIds(artifactId);
       const artifacts = createCredentialedAccountArtifactStore(params.credentials);
-      const result = await artifacts.accessGrants.list({ artifactId });
-      return result.grants.flatMap((grant) => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
+      return listWorkflowRunTeamIdsV1(await artifacts.accessGrants.list({ artifactId }));
     }),
   });
 }

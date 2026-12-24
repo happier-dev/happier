@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams';
-import { resolveWorkflowRunVisibleTeamV1 } from '@happier-dev/protocol/workflows';
+import { listWorkflowRunTeamIdsV1, resolveWorkflowRunVisibleTeamV1 } from '@happier-dev/protocol/workflows';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
@@ -18,7 +18,7 @@ const EMPTY_TEAMS: readonly GrantedTeam[] = Object.freeze([]);
 const ARTIFACT_KINDS = [workflowDefinitionArtifactSharingAdapterV1.kind];
 const grantReads = createScopedResolutionSingleFlight<Readonly<{ teamIds: readonly string[]; shared: boolean }>>();
 
-/** Artifact grants nominate Teams; the existing Team reader decides which are viewable. */
+/** The Workflow's owner and grants nominate Teams; the existing Team reader decides which are viewable. */
 export function useWorkflowRunVisibility(sourceArtifactId: string | null | undefined, custody?: Readonly<{
     selectedTeamId?: string;
     onChange?: (teamId: string) => void;
@@ -76,7 +76,7 @@ export function useWorkflowRunVisibility(sourceArtifactId: string | null | undef
             parseResult: (value) => {
                 const grants = ArtifactAccessGrantsListResponseV1Schema.parse(value);
                 if (grants.artifactId !== sourceArtifactId) throw new Error('artifact_access_source_mismatch');
-                const teamIds = grants.grants.flatMap((grant) => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
+                const teamIds = listWorkflowRunTeamIdsV1(grants);
                 return { teamIds, shared: grants.access !== 'owner' || teamIds.length > 0 };
             }, signal,
         }), { scope: lifetime, signal: abort.signal, fresh: reload?.kind === 'retry' }).then((grants) => {

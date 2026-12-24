@@ -802,7 +802,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     writes.some(({ trigger }) => trigger.kind === 'schedule' && 'enabled' in trigger && trigger.enabled);
   const assertTargetAccess = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1,
     triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites: readonly TriggerWrite[] = [],
-    caller?: Caller, targetProject?: WorkflowTriggerProjectV1, sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1) => {
+    caller?: Caller, targetProject?: WorkflowTriggerProjectV1, sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1,
+    savedAudience?: string | null) => {
     for (const { trigger, authoredFilterPath } of triggerWrites) {
       if (trigger.kind !== 'action' || 'consentFor' in trigger) continue;
       // Structural headers are host output. A caller cannot author admission facts.
@@ -861,13 +862,16 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const resolveTeamIds = deps.resolveWorkflowTeamIds;
     if (source?.kind === 'artifact' && !resolveTeamIds) refuse('target_unavailable');
     const teamIds = source?.kind === 'artifact' && resolveTeamIds ? await resolveTeamIds(source.artifactId) : [];
-    const visibility = resolveWorkflowRunVisibleTeamV1(teamIds, context.visibleTeamId);
-    if (!visibility.ok) refuse(visibility.code);
-    if (source?.kind === 'artifact') context.visibleTeamId = visibility.visibleTeamId;
+    // A set saved private stays private through edits that leave its audience alone, also after its Workflow gains a Team.
+    if (savedAudience !== null || context.visibleTeamId !== null) {
+      const visibility = resolveWorkflowRunVisibleTeamV1(teamIds, context.visibleTeamId);
+      if (!visibility.ok) refuse(visibility.code);
+      if (source?.kind === 'artifact') context.visibleTeamId = visibility.visibleTeamId;
+    }
     return resolved;
   };
-  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowTriggerProjectV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1) => {
-    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition);
+  const assertWrite = async (target: TriggerTargetV1, context: WorkflowTriggerContextV1, targetProject: WorkflowTriggerProjectV1 | undefined, caller?: Caller, sessionId?: string, creatingSession = false, runNow = false, admittedSession?: AdmittedSessionWrite, triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[], triggerWrites?: readonly TriggerWrite[], sessionContentPlacement?: WorkflowSessionContentPlacementV1, acceptedDefinition?: WorkflowDefinitionV1, savedAudience?: string | null) => {
+    const source = await assertTargetAccess(target, context, triggerEvents, triggerWrites, caller, targetProject, sessionContentPlacement, acceptedDefinition, savedAudience);
     if (!acceptedDefinition && !runNow) bindSavedTarget(context, target, source.owner);
     if (!runNow) await bindSavedPreset(context, caller);
     const useScheduledRoleAgentDefaults = hasEnabledSchedule(triggerWrites);
@@ -1986,7 +1990,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         if (scope?.onComplete !== undefined) mergedContext.onComplete = scope.onComplete;
         const admittedSource = await assertWrite(target, mergedContext, retainedProject, caller, scope?.sessionId, false, false, scope,
           undefined, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
-          input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined);
+          input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined, undefined, current.context.visibleTeamId);
         await prepareActionConsent({ context: mergedContext, definition: admittedSource.definition, project: retainedProject, target, triggerId,
           triggerKind: input.trigger.kind,
           enabled: input.trigger.enabled, mode: input.actionApproval,
@@ -2118,7 +2122,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const triggerRevision = incumbent.revision + 1;
         const { target, context } = current;
         const admittedSource = await assertWrite(target, context, undefined, caller, undefined, false, false, undefined,
-          [], [{ triggerId, trigger: { ...replacement, enabled: true } }], 'unavailable');
+          [], [{ triggerId, trigger: { ...replacement, enabled: true } }], 'unavailable', undefined, context.visibleTeamId);
         const prepared = await prepareTriggerProjection(current, row.scopeSessionId, admittedSource);
         const { startsAt, enrollment } = await deps.preparePrivateGscSchedule({ cloudGrowth, automationId: row.id,
           triggerId, triggerRevision, schedule, ...(input.privateGscEnrollment ? { enrollment: input.privateGscEnrollment } : {}) }, caller.signal);
@@ -2207,8 +2211,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           const placement = !usesInvocationPlacement && current.context.workspace ? savedProject(row, current.context) : undefined;
           const admittedSource = hasEnabledSchedule(triggerWrites)
             ? await assertWrite(current.target, { ...current.context }, placement, caller, scope?.sessionId,
-              false, false, scope, triggerEvents, triggerWrites)
-            : await assertTargetAccess(current.target, { ...current.context }, triggerEvents, triggerWrites, caller, placement);
+              false, false, scope, triggerEvents, triggerWrites, undefined, undefined, current.context.visibleTeamId)
+            : await assertTargetAccess(current.target, { ...current.context }, triggerEvents, triggerWrites, caller, placement,
+              undefined, undefined, current.context.visibleTeamId);
           prepared = await prepareTriggerProjection(current, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(placement, caller));
         }
         // The Automation owner advances the outer revision while retaining
@@ -2273,7 +2278,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ];
       if (target.kind === 'inline' && context.visibleTeamId !== undefined) refuseInput('inline_trigger_team_not_allowed');
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope, triggerEvents, triggerWrites,
-        input.armingCustody === 'hosted' ? 'restricted' : cloudGrowth ? 'unavailable' : undefined);
+        input.armingCustody === 'hosted' ? 'restricted' : cloudGrowth ? 'unavailable' : undefined,
+        undefined, nextTarget ? undefined : current.context.visibleTeamId);
       if (input.triggerId !== undefined) await prepareActionConsent({ context, definition: admittedSource.definition, project: targetProject, target,
         triggerKind: trigger?.kind ?? previousTrigger?.kind,
         triggerId: input.triggerId, enabled: setEnabled && (enabled ?? row.triggers.find(item => item.id === input.triggerId)?.enabled ?? false),

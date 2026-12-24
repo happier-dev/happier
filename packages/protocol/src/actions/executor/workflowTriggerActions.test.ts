@@ -4497,6 +4497,23 @@ describe('workflow trigger Automation composition', () => {
     const updated = await actions.update({ automationId: added.set.automationId, expectedRevision: added.set.revision, patch: { enabled: false } });
     expect(updated.set.context?.visibleTeamId).toBe('team-two');
   });
+  it('leaves a private trigger private and editable after its Workflow gains a Team audience', async () => {
+    const { deps } = fixture();
+    let teamIds: string[] = [];
+    const actions = createWorkflowTriggerActions({ ...deps, resolveWorkflowTeamIds: async () => teamIds });
+    const added = await actions.add({ workflow, project, trigger });
+    const automationId = added.set.automationId;
+    const triggerId = added.set.triggers[0]!.id;
+    teamIds = ['team-one'];
+    const off = await actions.update({ automationId, triggerId, expectedRevision: added.set.revision, patch: { enabled: false } });
+    expect(off.set.context?.visibleTeamId).toBeNull();
+    const second = await actions.add({ workflow, project, trigger: { ...trigger, schedule: { ...trigger.schedule, everyMs: 120_000 } } });
+    expect(second.set.context?.visibleTeamId).toBeNull();
+    const shared = await actions.update({ automationId, expectedRevision: second.set.revision, patch: { visibleTeamId: 'team-one' } });
+    expect(shared.set.context?.visibleTeamId).toBe('team-one');
+    await expect(actions.update({ automationId, expectedRevision: shared.set.revision, patch: { visibleTeamId: null } }))
+      .rejects.toMatchObject({ code: 'visible_team_not_granted' });
+  });
   it('does not project current one-shot recipes as predecessor Workflow triggers', async () => {
     const { rows, actions } = fixture();
     const added = await actions.add({ target: { kind: 'inline', definition }, project, trigger });

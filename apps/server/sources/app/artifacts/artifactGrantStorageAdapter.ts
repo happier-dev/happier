@@ -166,6 +166,8 @@ export type ArtifactAccess = Readonly<{
     canManageGrants: boolean;
     /** A Team manager, never a content grant, may delete a Team-owned Artifact. */
     canDelete: boolean;
+    /** The caller is an eligible member, not a guest, of the Team that owns the Artifact. */
+    ownerTeamMember?: true;
 }>;
 
 export function resolveArtifactOwnerFromFacts(row: Pick<StoredArtifactAudienceFacts, 'accountId' | 'ownerTeamId'>): ArtifactOwnerV1 | null {
@@ -246,7 +248,7 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
     const manager = membership?.capabilities.manageSettings === true;
     const level = manager ? 'admin' : row.ownerTeam?.archivedAt ? 'view' : contributed?.level ?? 'view';
     return { owner, ownerAccountId: null, level, encryptionMode: resolveArtifactTeamEncryptionMode(row),
-        canManageGrants: manager, canDelete: manager };
+        canManageGrants: manager, canDelete: manager, ...(membership ? { ownerTeamMember: true } : {}) };
 }
 
 /** Link receipt custody uses this same folder enrichment before adding Source readers. */

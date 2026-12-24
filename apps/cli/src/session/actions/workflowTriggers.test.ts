@@ -17,7 +17,7 @@ import { freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/ac
 import { ActionIdSchema, getActionSpec, actionSpecToActionDefinitionV1 } from '@happier-dev/protocol';
 
 const network = vi.hoisted(() => ({ currentness: vi.fn(), session: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), reconcile: vi.fn(), remove: vi.fn(),
-  publishedMachine: vi.fn(), machineRpc: vi.fn() }));
+  publishedMachine: vi.fn(), machineRpc: vi.fn(), grants: vi.fn() }));
 // These are network transport adapters; Workflow semantics and the Account codec remain real.
 vi.mock('@/api/automations', () => ({ listAutomationDefinitions: network.list, listAutomationDefinitionDetails: network.list, getAutomationDefinition: network.get,
   createAutomationDefinition: network.create, reconcileAutomationDefinition: network.reconcile, deleteAutomationDefinition: network.remove }));
@@ -47,6 +47,7 @@ describe('CLI workflow trigger Account codec', () => {
       return { mode, updatedAt };
     });
     home.get('/v1/account/encryption/currentness', async () => network.currentness());
+    home.get('/v1/artifacts/:artifactId/access/grants', async () => network.grants());
     home.get('/v2/sessions/:sessionId', async () => ({ session: await network.session() }));
     await home.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: new URL(resolveServerHttpBaseUrl()).origin });
@@ -401,6 +402,17 @@ describe('CLI workflow trigger Account codec', () => {
     const written = await actions.add({ ...input, visibleTeamId: 'team-two' });
     expect(written.set.context?.visibleTeamId).toBe('team-two');
     expect(stored.executionRecipe).toMatchObject({ v: 2, workflow: { t: mode === 'plain' ? 'plain' : 'encrypted' } });
+  });
+  it.each([['member', 'orchard'], ['guest', null]] as const)('saves the trigger of a %s of the Team that owns the Workflow for %s', async (role, visibleTeamId) => {
+    network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    const workflow = '11111111-1111-4111-8111-111111111111';
+    network.grants.mockResolvedValue({ artifactId: workflow, owner: { kind: 'team', teamId: 'orchard' }, access: 'edit', canManageGrants: false, canDelete: false,
+      ...(role === 'member' ? { ownerTeamMember: true } : {}), grants: [] });
+    const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
+    const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token', encryption: null },
+      resolveWorkflow: async () => ({ definition, owner: { kind: 'team', teamId: 'orchard' } }) });
+    const written = await actions.add({ workflow, project: { machineId: 'machine', directory: '/work' }, trigger });
+    expect(written.set.context?.visibleTeamId).toBe(visibleTeamId);
   });
   it('keeps scoped trigger writes in the authorized Session and the keyless Account codec', async () => {
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });

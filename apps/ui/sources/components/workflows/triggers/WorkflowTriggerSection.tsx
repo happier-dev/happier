@@ -681,8 +681,9 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set.executionPlacement}
                         onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
-                {sharedRows.length === 0 && sharedReadFailure === null ? null : (
-                    <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}</ItemGroup>
+                {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
+                    <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
+                        : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
                 )}
                 {queryEstimates}
                 {scheduleEditor}
@@ -807,16 +808,6 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
     const roleIds = React.useMemo(() => definition ? workflowUsedRoleIds(definition) : [], [definition]);
     const overrides = props.draft.context?.roleOverrides ?? props.set?.context?.roleOverrides ?? [];
     const [rolesOpen, setRolesOpen] = React.useState(false);
-    const visibleTeamId = props.draft.context?.visibleTeamId === undefined ? props.set?.context?.visibleTeamId : props.draft.context.visibleTeamId;
-    const visibility = useWorkflowRunVisibility(props.workflowDefinitionId, {
-        selectedTeamId: visibleTeamId ?? undefined,
-        onChange: (next) => setContext({ visibleTeamId: next }),
-    });
-    const selectedTeamId = visibility.resolution.ok ? visibility.resolution.visibleTeamId : null;
-    const selectedTeam = visibility.teams.find(team => team.id === selectedTeamId);
-    const visibilityDescription = selectedTeam
-        ? t('workflows.triggers.editor.visibleToDescription', { team: selectedTeam.name ?? selectedTeam.id })
-        : t('workflows.start.visibility.chooseTeam');
     const rolesTestID = `${props.testIDPrefix}-trigger-roles`;
     return (
         <>
@@ -831,6 +822,25 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
                     serverId={props.accountLifetime?.scope.serverId} machineId={props.runsOn?.machineId ?? null}
                     directory={props.runsOn?.directory ?? null} /> : null}
             </> : null}
+            <WorkflowTriggerAudienceRow {...props} />
+        </>
+    );
+}
+
+/** Who can watch the runs these triggers start: said wherever triggers are edited, before they are saved. */
+function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.ReactElement {
+    const visibleTeamId = props.draft.context?.visibleTeamId === undefined ? props.set?.context?.visibleTeamId : props.draft.context.visibleTeamId;
+    const visibility = useWorkflowRunVisibility(props.workflowDefinitionId, {
+        selectedTeamId: visibleTeamId ?? undefined,
+        onChange: (next) => props.onChangeDraft(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { visibleTeamId: next } })),
+    });
+    // A saved private audience stays private: the only Team is an offer here, never shown as already chosen.
+    const selectedTeamId = visibleTeamId !== null && visibility.resolution.ok ? visibility.resolution.visibleTeamId : null;
+    const selectedTeam = visibility.teams.find(team => team.id === selectedTeamId);
+    const visibilityDescription = selectedTeam
+        ? t('workflows.triggers.editor.visibleToDescription', { team: selectedTeam.name ?? selectedTeam.id }) : undefined;
+    return (
+        <>
             {visibility.selectionUnavailable ? <SurfaceFreshnessLine tone="warning" reason={t('teams.errors.notFound')} /> : null}
             {/* Most workflows are shared with no Team, so the row usually never exists: while the grants load
                 nothing is drawn here rather than a "Loading…" line that leaves (07 §7). */}
@@ -839,10 +849,13 @@ function WorkflowTriggerSetRows(props: WorkflowTriggerSectionProps & Readonly<{
                 action={{ label: t('common.retry'), onPress: visibility.retry }} />
                 : visibility.status === 'loading' || visibility.teams.length === 0 ? null
                     : visibility.teams.length === 1 && selectedTeam ? <Item title={t('workflows.triggers.editor.visibleTo')}
-                        // The sentence wraps whole; the Team name moves beneath on a phone (Item's detail layout).
-                        subtitle={visibilityDescription} subtitleLines={0} detail={selectedTeam.name ?? selectedTeam.id} mode="info" />
-                        : <FieldSelect testID={`${rolesTestID}-visible-to`} title={t('workflows.triggers.editor.visibleTo')}
-                            subtitle={visibilityDescription} items={visibility.teams.map(team => ({ id: team.id, title: team.name ?? team.id }))}
+                        // The sentence wraps whole; the Team name moves beneath on a phone (Item's detail layout), and
+                        // stays in the sentence alone on the narrow Starts card.
+                        subtitle={visibilityDescription} subtitleLines={0} mode="info"
+                        detail={props.presentation === 'sentence' ? undefined : selectedTeam.name ?? selectedTeam.id} />
+                        : <FieldSelect testID={`${props.testIDPrefix}-trigger-roles-visible-to`} title={t('workflows.triggers.editor.visibleTo')}
+                            subtitle={visibilityDescription} items={[...(selectedTeam ? [] : [{ id: '', title: t('workflows.start.visibility.chooseTeam'), prompt: true }]),
+                                ...visibility.teams.map(team => ({ id: team.id, title: team.name ?? team.id }))]}
                             selectedId={selectedTeamId} onSelect={visibility.onChange} />}
         </>
     );

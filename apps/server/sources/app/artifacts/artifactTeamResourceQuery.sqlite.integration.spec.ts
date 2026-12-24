@@ -12,7 +12,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
-import { admitArtifactHintBatchInTx, listArtifactHeaderPageForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
+import { admitArtifactHintBatchInTx, listArtifactAccessGrantsInTx, listArtifactHeaderPageForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
 import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
 import { updateArtifactHintsBatch } from "./artifactWriteService";
 
@@ -163,5 +163,25 @@ describe("Team shared Artifact pages on SQLite", () => {
 
         expect(await read(member!.id)).toMatchObject({ owner: { kind: "team", teamId: team.id }, level: "view" });
         expect(await read(outsider!.id)).toBeNull();
+    });
+
+    it("tells a member, never a guest, of the owning Team that the Team is theirs", async () => {
+        const [member, guest] = await Promise.all([1, 2].map(() => db.account.create({ data: { encryptionMode: "plain" } })));
+        const team = await db.team.create({ data: { name: "Workflow owners" } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: member!.id, role: "member" },
+            { teamId: team.id, accountId: guest!.id, role: "guest" }] });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: team.id, teamEncryptionMode: "plain",
+            kind: "workflow-definition.v1",
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Grade apples" })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        await db.artifactGrant.create({ data: { artifactId: artifact.id, principalKind: "account", accountId: guest!.id,
+            accessLevel: "edit", createdByAccountId: member!.id } });
+        const read = (actorAccountId: string) => inReadSnapshot(tx => listArtifactAccessGrantsInTx(tx, { actorAccountId, artifactId: artifact.id }));
+
+        expect(await read(member!.id)).toMatchObject({ ok: true, value: { owner: { kind: "team", teamId: team.id }, ownerTeamMember: true } });
+        const seenByGuest = await read(guest!.id);
+        expect(seenByGuest).toMatchObject({ ok: true, value: { owner: { kind: "team", teamId: team.id }, access: "edit" } });
+        expect(seenByGuest).not.toHaveProperty("value.ownerTeamMember");
     });
 });

@@ -94,6 +94,8 @@ const ArtifactAccessGrantsSnapshotV1Schema = lazyZodSchema(() => z.strictObject(
   grants: z.array(ArtifactAccessGrantRowV1Schema),
 }));
 export const ArtifactAccessGrantsListResponseV1Schema = lazyZodSchema(() => z.extend(ArtifactAccessGrantsSnapshotV1Schema, {
+  /** The caller belongs to the Team that owns this Artifact; absent for a guest of that Team and an Account's Artifact. */
+  ownerTeamMember: z.optional(z.literal(true)),
   /** Strongest access held by another Account through the folder path, with no identities. */
   inheritedAudienceAccess: z.optional(ResourceContributedAccessLevelV1Schema),
   /** Present only for a requested audience review; effective Team/Group access is resolved by the owner. */

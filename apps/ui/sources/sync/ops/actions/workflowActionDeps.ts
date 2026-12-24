@@ -124,6 +124,7 @@ import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverSc
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { createWorkflowMaterializationHostV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
+import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workflowRunVisibilityV1';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createRoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -856,8 +857,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             return headers.map(header => header.status === 'fulfilled' && header.value?.isDecrypted ? header.value.bodyVersion : undefined);
         },
         resolveWorkflowTeamIds: async (artifactId) => {
-            const result = await account.artifactAccessGrants.list({ artifactId });
-            return result.grants.flatMap((grant) => grant.principal.kind === 'team' ? [grant.principal.teamId] : []);
+            return listWorkflowRunTeamIdsV1(await account.artifactAccessGrants.list({ artifactId }));
         },
         resolveWorkflowContent: async (workflowId) => {
             const opened = await account.readArtifactContent(workflowId, { includeAssociatedContentOpener: true });
