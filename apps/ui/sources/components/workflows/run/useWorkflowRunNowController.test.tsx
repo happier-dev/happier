@@ -417,6 +417,8 @@ describe('useWorkflowRunNowController', () => {
     });
     expect(hook.getCurrent().refusal?.machineLink).toEqual({
       label: 'runs.openMachine', target: { serverId: homeA, machineId: 'machine-1' } });
+    // Another place gets a computer of its own, so the refusal says that this one stays on.
+    expect(hook.getCurrent().refusal?.message).toContain('workflows.start.computerStaysOn');
     executeMock.mockResolvedValue(admitted('created'));
     const asked = presses.length;
     await act(async () => {

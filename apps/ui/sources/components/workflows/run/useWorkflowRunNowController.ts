@@ -599,6 +599,9 @@ export function useWorkflowRunNowController(
                     // A computer a preset or pool gave this start stays on after the refusal, so the person can reach it.
                     const page = described.repair === 'agent_setup' ? 'agents' as const : undefined;
                     const problem: WorkflowProblemPresentation = machineId && (page || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
+                        // Another place gets a computer of its own, so the person hears about the one this start got from its preset.
+                        ...(!page && [...computers.values()].some(computer => computer.managedId)
+                            ? { message: `${described.message} ${t('workflows.start.computerStaysOn')}` } : {}),
                         machineLink: { label: page ? t('machineAgents.setUp') : t('runs.openMachine'),
                             target: { serverId: requestLifetime.scope.serverId, machineId },
                             ...(page ? { page, agentId: described.missingAgentId } : {}) } } : described;
