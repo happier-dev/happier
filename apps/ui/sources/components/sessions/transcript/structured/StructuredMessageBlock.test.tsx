@@ -415,6 +415,7 @@ describe('StructuredMessageBlock', () => {
             input: { reportId: 'report-1' },
             executionSurface: 'ui',
             sessionId: 's1',
+            requestId: expect.any(String),
             messageActionReference,
             invocation: {
                 kind: 'hostPresentedMessage',

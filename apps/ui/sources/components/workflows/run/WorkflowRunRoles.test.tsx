@@ -1,8 +1,9 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveRoleSelectionV1} from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { type RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
-import { PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -17,6 +18,7 @@ vi.mock('socket.io-client', async (importOriginal) => (
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: (key: string) => key }));
 
+const ROLE_OVERRIDES_PATH = '/v1/account/entity-rows/prompt-library/role-overrides';
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -27,7 +29,7 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefi
 await loadSyncSingletonForTests();
 
 const definition = createWorkflowDefinitionFixture({ defaults: { roleId: 'portable_builder' }, roles: [{
-    roleId: 'portable_builder', name: 'Accepted builder', instructions: 'Build carefully', runsAs: { kind: 'session' },
+    roleId: 'portable_builder', name: 'Accepted builder', instructions: roleInstructionsFromTextV1('Build carefully'), runsAs: { kind: 'session' },
 }] });
 
 describe('workflow run role controls', () => {
@@ -37,11 +39,11 @@ describe('workflow run role controls', () => {
         const serverUrl = `https://workflow-roles-${crypto.randomUUID()}.test`;
         const serverId = await home.addHome({ name: 'Workflow roles', serverUrl, accountId: 'account-a', currentAccount: true });
         home.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-        home.answer(serverId, '/v1/account/entity-rows/prompt-library', { body: PromptLibraryRowsListResponseV1Schema.parse({
-            status: 'listed', rows: [{ key: 'role-overrides', revision: 1, content: sealPromptLibraryContentV1({
+        home.answer(serverId, `GET ${ROLE_OVERRIDES_PATH}`, { body: PromptLibraryRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: sealPromptLibraryContentV1({
                 writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 record: { key: 'role-overrides', value: { v: 1, overrides: {} } }, mode: 'plain', material: null,
-            }) }],
+            }),
         }) });
         connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a', request: home.request,
             credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
@@ -84,7 +86,7 @@ describe('workflow run role controls', () => {
             selection: {}, authoredWorkspace: { kind: 'inherit' }, executionTarget: { kind: 'session' }, role: acceptedRole.selection }]} />);
         expect(screen.getTextContent()).toContain('Accepted builder');
         expect(home.requestsFor('/v1/artifacts')).toEqual([]);
-        expect(home.requestsFor('/v1/account/entity-rows/prompt-library')).toEqual([]);
+        expect(home.requestsFor(ROLE_OVERRIDES_PATH)).toEqual([]);
         expect(screen.findByTestId('run-role-portable_builder-engine')).toBeNull();
     });
 
@@ -92,7 +94,7 @@ describe('workflow run role controls', () => {
     // Roles settings read "Independent check"; the role's display name has one owner.
     it('names the second_opinion role through the shared role display name, editable and frozen', async () => {
         const reviewDefinition = createWorkflowDefinitionFixture({ defaults: { roleId: 'second_opinion' }, roles: [{
-            roleId: 'second_opinion', name: 'Second opinion', instructions: 'Check the work', runsAs: { kind: 'session' },
+            roleId: 'second_opinion', name: 'Second opinion', instructions: roleInstructionsFromTextV1('Check the work'), runsAs: { kind: 'session' },
         }] });
         const editable = await renderScreen(<WorkflowRunRoles definition={reviewDefinition} roleIds={['second_opinion']}
             overrides={[]} pending={false} prefix="run" onChange={() => {}} />);

@@ -69,7 +69,7 @@ vi.mock('@legendapp/list/react-native', async () =>
     (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Menus and editors on this page render inline under Test Renderer (no window).
-vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
+vi.mock('@/components/ui/popover/Popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/reviews', router: { push: routerPush } }).module);
 
 // A phone page opens on the shell's Home line, which reads the app's sign-in context.

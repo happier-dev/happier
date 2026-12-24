@@ -558,8 +558,9 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         await act(async () => { screen.get('ask-user-question.option:0:0').props.onPress(); });
         await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
 
-        expect(screen.readModals()).toMatchObject([{ type: 'alert', title: 'common.error', message: 'machine unreachable' }]);
-        expect(screen.getTextContent()).toContain('machine unreachable');
+        expect(screen.readModals()).toMatchObject([{ type: 'alert', title: 'common.error', message: 'errors.failedToSendMessage' }]);
+        // An untyped failure is said in words; its raw text is not shown as the reason.
+        expect(screen.getTextContent()).not.toContain('machine unreachable');
         await screen.pressByTestIdAsync('web-modal-button-0');
         await waitForHomeGovernance(() => expect(screen.readModals()).toEqual([]));
         expect(screen.get('ask-user-question.submit').props.accessibilityState)

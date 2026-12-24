@@ -331,7 +331,9 @@ it('opens the latest Review while its collection title headers are still pending
     const artifactReads: unknown[] = [];
     const reviewReads: string[] = [];
     fixture = await createSessionFilesViewFixture({ request: async (url, init) => {
-        const path = new URL(String(url)).pathname;
+        const { pathname: path, searchParams } = new URL(String(url));
+        const unchanged = respondUnchangedAccount(path, searchParams);
+        if (unchanged) return unchanged;
         if (path === '/v1/artifacts/read') {
             artifactReads.push(typeof init?.body === 'string' ? JSON.parse(init.body) : null);
             await headers.promise;

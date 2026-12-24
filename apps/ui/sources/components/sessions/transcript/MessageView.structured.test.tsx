@@ -1854,7 +1854,9 @@ describe('MessageView (structured meta)', { timeout: 60_000 }, () => {
             v: { role: 'user', content: { type: 'text' } } } });
         for (const text of [
             expect.stringContaining('reviews.comments.transition'),
-            expect.stringContaining('reviews.comments.setDisposition'),
+            expect.stringContaining('reviews.comments.bulkTransition'),
+            // The person asked for the fix: a per-finding suggestion would spend the revision the final write needs.
+            expect.not.stringContaining('reviews.comments.setDisposition'),
             expect.stringContaining('comment-f1'),
             expect.stringMatching(/"expectedServerRevision"\s*:\s*8/),
         ]) {

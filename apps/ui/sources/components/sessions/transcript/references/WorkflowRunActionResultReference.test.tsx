@@ -133,15 +133,29 @@ async function getResult(
     const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({ runId: RUN_ID, ownerAccountId: ACCOUNT_ID,
         access: 'owner', encryptionMode: 'plain', dataEncryptionKey: null, callerDataEncryptionKey: null,
         recipients: [], visibleTeamId: null, ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
-    // Missing accepted bytes makes private content unavailable. An opened
-    // snapshot without saved metadata can still supply its program's title.
-    return { runs: [run], acceptedEnvelopesByRunId: metadata === null ? {} : { [RUN_ID]: acceptedEnvelope },
+    // A present slot without readable bytes makes private content unavailable; the Home omits the slot of a Run
+    // it has sealed nothing for yet. An opened snapshot without saved metadata can still supply its program's title.
+    return { runs: [run], acceptedEnvelopesByRunId: { [RUN_ID]: metadata === null ? null : acceptedEnvelope },
         keyCensusByRunId: { [RUN_ID]: keyCensus } };
+}
+
+type RunListBody = Omit<Awaited<ReturnType<typeof getResult>>, 'acceptedEnvelopesByRunId'>
+    & Readonly<{ acceptedEnvelopesByRunId: Readonly<Record<string, string | null>> }>;
+
+/** The Home's Run storage: the exact read and the invocation list answer in their own shapes, beside the row list. */
+function runStorage(body: RunListBody & Readonly<{ heldProgressByRunId?: unknown }>) {
+    return { select: (input: unknown) => {
+        const operation = (input as { operation?: unknown }).operation;
+        if (operation === 'get') return { body: { run: body.runs[0], acceptedEnvelope: body.acceptedEnvelopesByRunId[RUN_ID] ?? null,
+            keyCensus: body.keyCensusByRunId[RUN_ID], checkpointEnvelope: null, resultEnvelope: null } };
+        if (operation === 'invocations.list') return { body: { invocations: [], progressEnvelopesByInvocationId: {} } };
+        return { body };
+    } };
 }
 
 async function answerRun(state: 'running' | 'succeeded' | 'interrupted' | 'failed', revision = 2,
     metadata: Readonly<{ title: string }> | null | false = { title: 'Release audit' }) {
-    home.answer(serverId, STORAGE_ROUTE, { body: await getResult(state, revision, metadata) });
+    home.answer(serverId, STORAGE_ROUTE, runStorage(await getResult(state, revision, metadata)));
 }
 
 /** The row's own exact Run reads; the mounted live mini-map reads the Run's map separately (07 S15). */
@@ -295,9 +309,9 @@ describe('inline transcript workflow Run result', () => {
             storage.getState().applyWorkflowRunListPage({ windowId: 'library', runs,
                 metadataByRunId: {}, mode: 'replace', nextCursor: null });
         }
-        home.answer(serverId, STORAGE_ROUTE, { body: { ...body, runs,
+        home.answer(serverId, STORAGE_ROUTE, runStorage({ ...body, runs,
             heldProgressByRunId: { [RUN_ID]: kind === 'review' ? fact : [fact] },
-        } });
+        }));
         const screen = await renderCardRow();
         await settle();
 
@@ -354,6 +368,16 @@ describe('inline transcript workflow Run result', () => {
         expect(text).not.toContain('workflows.run.untitled');
     });
 
+    it('calls no content unavailable for a Run the Home has sealed nothing for yet', async () => {
+        home.answer(serverId, STORAGE_ROUTE, runStorage({ ...await getResult('running'), acceptedEnvelopesByRunId: {} }));
+        const screen = await renderCardRow();
+        await settle();
+
+        const text = collectHostText(screen.tree);
+        expect(text).toContain('workflows.run.untitled');
+        expect(text).not.toContain('workflows.contentUnavailable');
+    });
+
     it('uses the standard fallback name for a failed Run without accepted content', async () => {
         await answerRun('failed', 2, null);
         const screen = await renderCardRow();
@@ -394,7 +418,7 @@ describe('inline transcript workflow Run result', () => {
         await settle();
 
         expect(rowReads()).toHaveLength(0);
-        expect(collectHostText(screen.tree)).toContain('workStatus.buckets.needs_you');
+        expect(collectHostText(screen.tree)).toContain('workflows.runState.waiting_for_review');
         await screen.pressByTestIdAsync(`transcript-workflow-run-${RUN_ID}-review`);
         expect(pushSpy).toHaveBeenCalledWith(`/workflows/runs/${RUN_ID}?invocationId=waiting-invocation&serverId=${encodeURIComponent(serverId)}`);
 
@@ -633,7 +657,7 @@ describe('workflow Run cards in a Session shared with the reader', () => {
 
     it('offers every Run at once in the reader\'s own Session, without asking for the finished ones', async () => {
         const answered = createDeferred<void>();
-        home.answer(serverId, STORAGE_ROUTE, { body: await getResult('succeeded'), respondAfter: answered.promise });
+        home.answer(serverId, STORAGE_ROUTE, { ...runStorage(await getResult('succeeded')), respondAfter: answered.promise });
         const cards = await openTranscript('owner');
         expect(cards.opens()).toEqual({ started: 1, finished: 2 });
         await act(async () => { answered.resolve(); await answered.promise; });
