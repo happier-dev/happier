@@ -8048,8 +8048,8 @@ requester, the daemon answers `client_not_available` before it reaches an App. B
 current-context, Side Chat, app icon and supporter code Actions use the same rule. Every other
 built-in client Action, the Session's browser in the App, a recording of the page shown there and a
 mounted Design render refuse work that names another person, such as their turn or work it
-started: a Workflow, a background Run whose result wakes the Session, or a scheduled wake. An Action
-the Session owner approved still runs, and so does work that names nobody. A Workflow or schedule that the Account's own
+started: a Workflow, a background Run whose result wakes the Session, or a scheduled wake. The Session
+owner has nothing to approve there and sends the request themselves. Work that names nobody still runs. A Workflow or schedule that the Account's own
 person started carries that person as the requester.
 A turn that starts while native realtime voice is open names nobody: it can be the Session
 owner's speech, or a goal someone else set that the Agent continues by itself. App Actions in
@@ -10254,8 +10254,8 @@ which acts for the person at that App; the inventory test in
 `actionExecutor.accountChanges.test.ts` fails without an answer. When it is `true`, the core executor
 refuses work that names another person with `permission_denied` before it prepares anything or asks
 anyone, also when the owner waived the Ask, for a host child, and for an Ask the Agent files itself. The
-Account owner's own work, work that names nobody (unless its cause says `fromAnotherPerson`), and an Action
-the owner approved are unchanged.
+Account owner's own work and work that names nobody (unless its cause says `fromAnotherPerson`) are unchanged.
+The owner can't approve another person's request; they send it themselves.
 Decide by whose signature writes and where the row lies, not by the Action's name: a shared Session's writes are
 signed for its owner, so a new or changed document lands with the owner, whoever asked for it. Answer `false` for
 the Session's own content, settings, checklist, Board and turns, for commands, files and processes on the computer,

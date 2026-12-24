@@ -3312,7 +3312,7 @@ contributed-Action entry evaluates it with
 handler. If the work names another person, for example a guest's turn in a shared
 Session, the call ends with `permission_denied` and asks for the Session owner's own
 request. The rule is the one core Actions use, `readAccountChangeRefusalV1`. The
-owner's work, work that names nobody and an Action the owner approved run as before.
+owner's work and work that names nobody run as before.
 An Action that omits the field is not judged. For example, `machine-services`'
 `http/request` declares it for a call that puts a Saved Secret in a header, and the
 Neon and Supabase `connections-save` declare it always.
