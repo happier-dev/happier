@@ -810,6 +810,11 @@ Restricted bootstrap rejects a guest that returns only its Ed25519 key. The Home
 these facts from the exact resource admitted by the provider. Account authorization
 still requires a verified Account-signed installation binding.
 
+A guest reached over SSH (a rented Hetzner or DigitalOcean server) gets its sign-in key
+and its host key from `deriveHostedServerSshKeys`: the Home derives each from its own
+secret, a separate purpose and the managed Machine ID, and stores neither. The sign-in
+key stays valid on the server for the server's life, as the key a device makes does.
+
 - **Transcript.** The terminal sends its installation facts with `POST /v1/auth/request`
   as `installationBindingCandidate`, tagged with HMAC-SHA256 under the out-of-band pairing
   secret and bound to the terminal's ephemeral key. The Home stores the candidate and

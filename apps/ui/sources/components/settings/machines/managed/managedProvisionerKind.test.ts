@@ -6,7 +6,7 @@ import {
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 
-import { describeManagedAcquireApprovalLine } from './managedProvisionerKind';
+import { describeManagedAcquireApprovalLine, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 
 const initial = storage.getState();
 afterEach(() => storage.setState(initial, true));
@@ -64,4 +64,19 @@ describe("a managed Create's fact line", () => {
       expect(line).not.toContain('happier.machine.lima');
     }
   });
+});
+
+it.each([
+  { provider: 'e2b', plain: true, e2ee: true },
+  { provider: 'hetzner', plain: true, e2ee: false },
+  { provider: 'digitalocean', plain: true, e2ee: false },
+  { provider: 'lima', plain: false, e2ee: false },
+])('offers runs from the Home on $provider only where the Home can finish the machine', ({ provider, ...offered }) => {
+  const contribution = { pluginId: `happier.machine.${provider}`, localId: provider };
+  const account = { service: { pluginId: contribution.pluginId, localId: 'account' }, accountId: 'mine' };
+  const credentials = [{ purpose: { consumer: contribution, purpose: 'cloud-api' }, account }];
+  for (const mode of ['plain', 'e2ee'] as const) {
+    expect(readHomeRunnableProviderAccount(contribution, credentials, mode)).toEqual(offered[mode] ? account : null);
+  }
+  expect(readHomeRunnableProviderAccount(contribution, credentials, null)).toEqual(offered.e2ee ? account : null);
 });

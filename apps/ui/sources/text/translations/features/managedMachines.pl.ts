@@ -422,6 +422,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             homeRequestFailed: "Twój Home nie mógł wykonać tego żądania. Sprawdź swój Home i spróbuj ponownie.",
             homeNotGuestReachable: "Nowa maszyna nie może połączyć się z tym Home. Sprawdź adres Home, DNS, trasy sieciowe i dostęp przez zaporę z nowej maszyny, a następnie spróbuj ponownie.",
             homeAuthoredNetworkNotReachable: "Nowa maszyna nie może połączyć się z tym Home przez sieć z Twojej konfiguracji. Ustaw sieć hosta w pliku devcontainer lub Compose albo użyj adresu Home dostępnego z tej sieci i spróbuj ponownie.",
+            serverImageUnsupported: "Nie można skonfigurować Happier na tym obrazie serwera. Wybierz Ubuntu lub Debian i spróbuj ponownie.",
             retryInstall: "Ponów instalację",
             openDetails: "Pokaż szczegóły tworzenia",
             fromThis: { phone: "Z tego telefonu", browser: "Z tej przeglądarki", desktop: "Z tego komputera" },

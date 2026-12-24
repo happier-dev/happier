@@ -29,6 +29,9 @@ const BOOTSTRAP_FAILURE_PREFIX = 'bootstrap.';
 export function describeManagedCreationFailureCode(
     error: Pick<Parameters<typeof resolveSystemTaskFailureMessage>[0], 'code' | 'details'>,
 ): string | undefined {
+    if (error.code === 'ssh_host_key_changed') return t('settings.accessEndpoints.limitation.host-key-mismatch');
+    if (error.code === 'native_ssh_host_key_unavailable') return t('pluginSurfaces.state.unreachable.title');
+    if (error.code === 'dedicated_identity_unsupported') return t('managedMachines.creation.serverImageUnsupported');
     return error.code === 'guest_payload_missing'
         ? describeMachineAddCommandUnavailable({ kind: 'unavailable', code: error.code, reason: 'payload_not_shared' })
         : resolveSystemTaskFailureMessage(error);

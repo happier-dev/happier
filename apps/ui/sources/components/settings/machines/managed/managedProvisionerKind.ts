@@ -37,11 +37,13 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
 
 /**
  * The person's own provider account that machines of this kind run on when their Home starts them with no machine of
- * theirs in between; null when no such account is chosen, or the Home can't start this provider by itself.
+ * theirs in between; null when no such account is chosen, or the Home can't start this provider by itself. A server
+ * reached over SSH is set up by the Home itself, which it only does for content it can read.
  */
 export function readHomeRunnableProviderAccount(provider: PluginContributionIdentityV1,
-    credentials: readonly ManagedCredentialSelectionV1[] | undefined): QualifiedConnectedAccountRef | null {
-    if (!BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.runsOnHome) return null;
+    credentials: readonly ManagedCredentialSelectionV1[] | undefined, encryptionMode: 'plain' | 'e2ee' | null): QualifiedConnectedAccountRef | null {
+    const declaration = BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)];
+    if (!declaration?.runsOnHome || !declaration.descriptor.bootstrapTransport && encryptionMode !== 'plain') return null;
     for (const credential of credentials ?? []) {
         if ('account' in credential && credential.account.service.pluginId === provider.pluginId) return credential.account;
     }

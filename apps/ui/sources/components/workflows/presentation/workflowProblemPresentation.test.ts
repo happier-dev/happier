@@ -105,6 +105,10 @@ describe('workflowProblemPresentation', () => {
         ['workspace_unavailable', 'workflows.problem.workspaceUnavailable'],
         ['ACP_CATALOG_UNAVAILABLE', 'settings.acpCatalogUnavailable'],
         ['agent_isolation_unavailable', 'errors.agentIsolationUnavailable'],
+        ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],
+        ['dedicated_identity_unsupported', 'managedMachines.creation.serverImageUnsupported'],
+        ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
+        ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
     ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
     });

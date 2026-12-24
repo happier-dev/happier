@@ -1,6 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -12,8 +14,11 @@ import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from 
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createCloudRunPreset, createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviders.testkit';
+import { createHostedSshServers } from './hostedServerSsh.testkit';
+import { createCloudRunPreset } from './hostedServerProviders.testkit';
+import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
 
 const homeId = `srv_${'c'.repeat(32)}`;
@@ -200,3 +205,163 @@ it.each(['start', 'delete', 'run'] as const)('lets a newer %s through while the 
         expect(web.creates()).toBe(0);
     } finally { await worker.stop(); }
 }, 60_000);
+
+/** The whole way: the provider's web address and the SSH programs are stand-ins, everything between them is real. */
+async function openServerJourney(name: HostedServerProviderName, options: Readonly<{ loseCreateAnswer?: boolean;
+    retention?: Parameters<typeof createCloudRunPreset>[2]['retention'] }> = {}) {
+    const addresses = new Map<string, number>();
+    const web = createHostedServerProviderWeb(name, token, {
+        address: server => { const address = `192.0.2.${server.id % 250}`; addresses.set(address, server.id); return address; },
+        // The service starts Happier again with the server.
+        onPower: async server => {
+            const machineId = ssh.guests.get(server.id)?.registration()?.machineId;
+            if (!machineId) return;
+            const active = server.power === 'on' && ssh.guests.get(server.id)!.service;
+            await db.machine.update({ where: { id: machineId }, data: { active, lastActiveAt: new Date() } });
+            if (active) emitHostedPresetWake({ kind: 'machine', machineId });
+        },
+    });
+    web.state.loseCreateAnswer = options.loseCreateAnswer === true;
+    const ssh = await createHostedSshServers(homeId, address => web.servers.get(addresses.get(address) ?? 0));
+    const archivePath = join(ssh.directory, 'cli.tar.gz');
+    const archive = Buffer.from('the package of this Home');
+    await writeFile(archivePath, archive);
+    Object.assign(process.env, { HAPPIER_DEV_GUEST_CLI_EXPORT: '1', HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives: [
+        { target: { os: 'linux', arch: 'x64' }, sha256: createHash('sha256').update(archive).digest('hex'), archivePath }] }) });
+    const preset = await createCloudRunPreset(homeId, name, { token, retention: options.retention ?? { kind: 'until-delete' } });
+    const onError = vi.fn();
+    const request: typeof fetch = async (url, init) => String(url).startsWith('https://home.example.test/')
+        ? new Response(archive) : await web.fetch(url, init);
+    const startWorker = () => startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, fetch: request, onError, fallbackPollMs: 50 });
+    const runState = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, select: { state: true, errorCode: true, assignments: { select: { machineId: true } } } });
+    return { web, ssh, preset, onError, startWorker, runState,
+        computers: () => db.managedMachine.findMany({ where: { presetId: preset.presetId } }),
+        placed: async (id: string) => {
+            await vi.waitFor(async () => { expect((await runState(id)).assignments, JSON.stringify([ssh.steps, onError.mock.calls.map(([error]) => `${error?.code} ${error}`)])).toHaveLength(1); }, { timeout: 20_000 });
+            return (await runState(id)).assignments[0]!.machineId;
+        } };
+}
+
+it.each(names)('makes a %s server for a Run, signs it in and uses it again for the next one', async name => {
+    const { web, ssh, preset, onError, startWorker, computers, placed } = await openServerJourney(name);
+    const worker = startWorker();
+    try {
+        const first = await preset.admitRun();
+        worker.wake();
+        const machineId = await placed(first.id);
+        const [computer] = await computers();
+        expect(computer).toMatchObject({ enrolledMachineId: machineId, allocation: 'bound' });
+        // Happier runs as a service of its own user, so a reboot brings it back without anybody.
+        expect(ssh.steps.filter(step => step !== 'other').slice(-3)).toEqual(['installation-public-key', 'enroll-remote', 'service']);
+        const connections = ssh.steps.length;
+
+        const [server] = [...web.servers.values()];
+        const { login, hostKey } = ssh.readCloudInit(server!.userData);
+        expect(login.ssh_authorized_keys).not.toContain(hostKey.publicKey);
+        const secret = hostKey.privateKey.split('\n')[3]!;
+        const kept = JSON.stringify([await computers(), await db.managedMachinePreset.findMany(), await db.automationRun.findMany(), onError.mock.calls]);
+        for (const never of [secret, 'PRIVATE KEY', token]) expect(kept).not.toContain(never);
+
+        await db.automationRun.update({ where: { id: first.id }, data: { state: 'succeeded', workflowCustodyState: 'settled', finishedAt: new Date() } });
+        const { id, intentRevision } = (await computers())[0]!;
+        await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId: id, intent: 'stop', when: 'now', expectedRevision: intentRevision } } });
+        await vi.waitFor(() => { expect([...web.servers.values()][0]?.power).toBe('off'); }, { timeout: 10_000 });
+        await worker.settled();
+
+        const second = await preset.admitRun();
+        worker.wake();
+        expect(await placed(second.id)).toBe(machineId);
+        expect(web.creates()).toBe(1);
+        expect(ssh.steps).toHaveLength(connections);
+        expect(await computers()).toHaveLength(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each(['useradd', 'enroll-remote'])('finishes the same server when the Home restarts at %s', async step => {
+    const { web, ssh, preset, startWorker, computers, placed } = await openServerJourney('hetzner');
+    let there = false;
+    ssh.state.onCommand = async now => { if (now === step) { there = true; await new Promise(() => {}); } };
+    const before = startWorker();
+    let after: ReturnType<typeof startWorker> | undefined;
+    try {
+        const run = await preset.admitRun();
+        before.wake();
+        await vi.waitFor(() => { expect(there, JSON.stringify(ssh.steps)).toBe(true); }, { timeout: 20_000 });
+        await before.stop();
+        ssh.state.onCommand = undefined;
+        after = startWorker();
+        const machineId = await placed(run.id);
+        expect(web.creates()).toBe(1);
+        expect(await computers()).toMatchObject([{ enrolledMachineId: machineId }]);
+        expect(await db.machine.count({ where: { accountId: preset.account.id } })).toBe(1);
+    } finally { await before.stop(); await after?.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each(names)('finds the %s server whose create answer got lost and finishes it', async name => {
+    const { web, ssh, preset, startWorker, computers, placed } = await openServerJourney(name, { loseCreateAnswer: true });
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        const machineId = await placed(run.id);
+        expect(web.creates()).toBe(1);
+        expect(await computers()).toMatchObject([{ enrolledMachineId: machineId }]);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('waits for a server that is still starting', async () => {
+    const { web, ssh, preset, startWorker, runState, placed } = await openServerJourney('hetzner');
+    ssh.state.starting = 3;
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(() => { expect(ssh.state.starting).toBeLessThan(2); }, { timeout: 10_000 });
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        await placed(run.id);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each([
+    { cause: 'another computer answers at its address', state: { impostor: true }, errorCode: 'ssh_host_key_changed', steps: [] },
+    { cause: 'its system has no services', state: { unsupported: true }, errorCode: 'dedicated_identity_unsupported', steps: ['useradd'] },
+])('ends the Run with the reason and removes the server when $cause', async ({ state, errorCode, steps }) => {
+    const { web, ssh, preset, startWorker, runState } = await openServerJourney('hetzner');
+    Object.assign(ssh.state, state);
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode }); }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+        expect(ssh.steps).toEqual(steps);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each([
+    { kind: 'unused', afterMs: 60_000, effect: 'stop' },
+    // The promise is about a computer someone uses; nobody ever got this one.
+    { kind: 'until-delete' },
+] as const)('gives up on a rented server kept $kind that never lets the Home in, says why and removes it', async retention => {
+    // The Home makes the server two hours ago, so that the time a silent computer gets is over when the clock is right again.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() - 2 * 60 * 60_000 });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const { web, ssh, preset, onError, startWorker, runState } = await openServerJourney('hetzner', { retention });
+    ssh.state.unreachable = true;
+    const worker = startWorker();
+    try {
+        const run = await preset.admitRun();
+        worker.wake();
+        await vi.waitFor(() => { expect(onError.mock.calls.length).toBeGreaterThan(1); }, { timeout: 20_000 });
+        expect(await runState(run.id)).toMatchObject({ state: 'queued', errorCode: null });
+        expect(web.servers.size).toBe(1);
+        vi.useRealTimers();
+        await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode: 'native_ssh_host_key_unavailable' }); }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);

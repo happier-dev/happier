@@ -26,6 +26,7 @@ import { ExternalActionHttpErrorSchema } from '@happier-dev/protocol/actions/ext
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { isActionTurnedOffErrorCode, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { describeManagedCreationFailureCode } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { describeActionExecutionPrerequisite, presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 /**
@@ -494,7 +495,9 @@ export function describeKnownWorkflowRunFailure(code: string): WorkflowProblemPr
     if (code === WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1) return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'errors.workflowTriggerTargetSaveRequired',
     });
-    const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message;
+    const cause = presentSessionStartupFailureCause(code) ?? describeActionExecutionPrerequisite(code)?.message
+        // The Run waited for a computer that could not be made ready.
+        ?? describeManagedCreationFailureCode({ code });
     return cause ? { ...present(null, GENERIC_RUN_FAILURE), message: cause } : null;
 }
 

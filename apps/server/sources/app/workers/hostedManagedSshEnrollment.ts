@@ -24,6 +24,7 @@ export async function openHostedManagedSsh(input: Readonly<{
     channel: PublicReleaseRingLabel;
     privateKey: string;
     signal: AbortSignal;
+    homeFetchImpl?: typeof fetch;
 }>) {
     const { carrier, trustedHostKey, channel, signal } = input;
     if (!trustedHostKey) throw new SystemTaskExecutionError('credential_unavailable', 'The retained guest host key is required.');
@@ -50,7 +51,8 @@ export async function openHostedManagedSsh(input: Readonly<{
             auth: 'keyfile', identityFile: key.identityFilePath, sshConfigFile: 'none',
         } as const;
         const auth = { mode: 'keyFile', privateKeyPath: key.identityFilePath, identitiesOnly: true } as const;
-        const transport = createOpenSshRemoteCliTransport({ ssh, auth, knownHostsMode: 'app', knownHostsPath, channel, signal });
+        const transport = createOpenSshRemoteCliTransport({ ssh, auth, knownHostsMode: 'app', knownHostsPath, channel, signal,
+            homeFetchImpl: input.homeFetchImpl });
         const createExecutor = (guest: Pick<Parameters<typeof createOpenSshHappierJsonExecutor>[0], 'enrollmentIdentity' | 'installedBinaryPath'>) =>
             createOpenSshHappierJsonExecutor({
                 ssh, auth, knownHostsMode: 'app',

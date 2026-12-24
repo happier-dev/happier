@@ -448,7 +448,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     // Only the person's own preset, which no machine or pool of theirs creates from, can run from the Home.
     const cloudRunsLifetime = catalog.binding;
     const cloudRunsAccount = !archived && canManage && visiblePreset.owner.kind === 'account' && !visiblePreset.controller && !pooled
-        ? readHomeRunnableProviderAccount(visibleCreation.launch.provider, visibleCreation.launch.credentials) : null;
+        ? readHomeRunnableProviderAccount(visibleCreation.launch.provider, visibleCreation.launch.credentials,
+            visiblePreset.contentEncryptionMode) : null;
     // Sections for presets made for others wait for the kind, then leave a personal local sandbox preset (decision 3).
     const sharedSections = resolvePresetSharedSections({ ownerKind: visiblePreset.owner.kind,
         descriptor: provisioner?.descriptor, kindLoading: catalog.loading });

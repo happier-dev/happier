@@ -542,7 +542,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const hasHostedLaunchOption = !!flowHeading && !props.presetOnly && !accountAcquire && !pooledDraft
         && provisioner?.descriptor.hostedController === true;
     const hostedAccountMode = usePluginSurfaceAccountEncryptionMode({
-        accountLifetime: hasHostedLaunchOption ? catalog.binding : null,
+        accountLifetime: hasHostedLaunchOption || props.presetOnly ? catalog.binding : null,
     });
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
     const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
@@ -946,8 +946,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         : t(team.kind === 'bound' && team.state.kind === 'unavailable' ? 'common.unavailable' : 'common.loading'));
     // Only the person's own preset, which no machine or pool of theirs creates from, can run from the Home.
     const cloudRunsAccount = props.presetOnly && draft && !draft.controller && !pooledDraft && !teamId && preset?.owner.kind !== 'team'
-        ? readHomeRunnableProviderAccount(draft.provisioner.contribution, draft.credentials) : null;
-    const savedCloudRunsAccount = preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials) : null;
+        ? readHomeRunnableProviderAccount(draft.provisioner.contribution, draft.credentials, hostedMode) : null;
+    const savedCloudRunsAccount = preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials, hostedMode) : null;
     // The permission is about one provider account, so choosing another account leaves the saved one behind.
     const savedCloudRuns = cloudRunsAccount && !(savedCloudRunsAccount && sameQualifiedConnectedAccountRef(cloudRunsAccount, savedCloudRunsAccount))
         ? null : preset?.hostedProviderSecretRef ?? null;

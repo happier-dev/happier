@@ -43,6 +43,7 @@ import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/fe
 import { readRequiredAuthenticatedHomeConnectionDescriptor } from '@/app/features/homeConnectionDescriptorPublication';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
+import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import {
     PRIVATE_PROVISION_BROKER_OPERATION_HTTP_PATH_V1,
     PRIVATE_PROVISION_BROKER_FUNDED_PROVIDER_V1,
@@ -55,6 +56,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { createHostedMachineMaterializer } from './hostedMachineProvisionerTargets';
+import { deriveHostedServerSshKeys } from './hostedServerSshKeys';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -82,7 +84,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
-import { resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, resolveMachineRetentionNativeIntentV1, resolveMachineWakeNativeIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import {
     MachineProvisionerPowerResultV1Schema,
     MachineProvisionerRenewResultV1Schema,
@@ -103,6 +105,8 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId' | 'privateProvision'> & Readonly<{
     nativeExecutor?: HappierJsonExecutor;
+    service?: boolean;
+    close?(): Promise<void>;
 }>>;
 
 const hostedLifecyclePageSize = 32;
@@ -1281,8 +1285,15 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 managedId: managed.id, requesterAccountId: job.requesterAccountId, requestId: job.requestId,
                 pluginId: launch.provider.pluginId, localId: launch.provider.localId, resourceId, resourceRevision,
             });
-            // The Home can't install Happier over SSH yet, so it makes no server it couldn't finish.
-            if (target.transport !== 'native') throw new ManagedMachineError('provider_unavailable');
+            // An encrypted Account's own device makes these servers; the Home has no way to finish one for it.
+            if (target.transport === 'ssh' && escrow) throw new ManagedMachineNativeRefusal('automation_hosted_escrow_not_supported');
+            const readHome = async () => {
+                const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
+                const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+                const applicationUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
+                if (!applicationUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
+                return { descriptor, applicationUrl };
+            };
             const { PLUGIN: plugin } = provider;
             // Legacy hosted aliases resolve through the bundled target. Retain its
             // canonical identity with the provider's qualified native result.
@@ -1293,6 +1304,12 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 ? ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: normalized }) : content.data;
             const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
                 expectedIntentRevision: managed.intentRevision };
+            // Before anything is rented: a Home without an address or a secret of its own could not finish the server.
+            const home = target.transport === 'ssh' ? await readHome() : undefined;
+            const server = home && { keys: deriveHostedServerSshKeys(env, managed.id), credentialRef: ref, correlation,
+                ...(managed.enrolledMachineId ? { enrolledMachineId: managed.enrolledMachineId } : {}),
+                homeTarget: { ...resolveHomeTargetFromDescriptor({ descriptor: home.descriptor, authority: 'trusted_enrollment' as const }),
+                    applicationUrl: home.applicationUrl } };
             signal.throwIfAborted();
             if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
                 throw new ManagedMachineError('intent_changed');
@@ -1304,13 +1321,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 ...policy,
                 retainedResult: opened.nativeResult,
                 recoverUnreportedSubmission: managed.allocation === 'may-exist' && opened.nativeResult === undefined,
-                guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => {
-                    const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(env);
-                    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
-                    const homeUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor, 'remote');
-                    if (!homeUrl) throw new ManagedMachineNativeRefusal('home_not_guest_reachable');
-                    return homeUrl;
-                } },
+                guest: { preset: normalized, guestCli: managed.guestCli ?? readServerGuestCliIdentity(env), readHomeUrl: async () => (await readHome()).applicationUrl,
+                    ...(server ? { server } : {}) },
                 async reportResult(nativeResult, preparationExecution) {
                     const dataKey = escrow ? decodeBase64(escrow.copyDataKey) : undefined;
                     let prepared: ReturnType<typeof prepareManagedOpaquePresetReportV1>;
@@ -1576,6 +1588,18 @@ export function startHostedPresetWorker(options: Readonly<{
             }, Math.min(delay, maxTimerDelayMs));
             deadline.unref();
         }
+    }
+
+    /** The sweep only sees signed-in computers. One that was made and never got that far gets the same time, and its Run knows the cause. */
+    async function neverConnected(managedId: string): Promise<boolean> {
+        const row = await db.managedMachine.findFirst({ where: { id: managedId, allocation: 'bound', enrolledMachineId: null, archivedAt: null } });
+        if (!row) return false;
+        const kept = RetentionV1Schema.parse(row.retention);
+        // Keeping it until deleted is a promise about a computer someone uses. Nobody ever got this one.
+        const retention = kept.kind === 'until-delete' ? { kind: 'unused', afterMs: DEFAULT_MACHINE_UNUSED_RETENTION_MS_V1, effect: 'delete' } as const : kept;
+        return decideHostedMachineLifecycle({ now: Date.now(), startedAt: Math.max(row.createdAt.getTime(), observedRunningAt(row)),
+            hearingSince, active: false, lastActiveAt: null, activity: null, retention,
+            presenceTimeoutMs: resolvePresenceTimeoutConfig().machineTimeoutMs }).kind !== 'retain';
     }
 
     async function settleUnassignedRunRefusal(input: Readonly<{
@@ -2085,58 +2109,60 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (!admitted.machine.enrolledMachineId) {
                     await inReadSnapshot(tx => assertHostedPlainGuestAccessInTx(tx, { job, managedId: admitted.machine.id }));
                 }
-                const { nativeExecutor, ...provisioned } = await provisionSandbox({ job, managed: admitted.machine,
+                const { nativeExecutor, service, close, ...provisioned } = await provisionSandbox({ job, managed: admitted.machine,
                     ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
                     signal });
-                if (signal.aborted) return;
-                const enrollment = await inTx(async tx => {
-                    await assertHostedPresetRunStillQueuedInTx(tx, {
-                        homeId,
-                        runId: candidate.runId,
-                        requesterAccountId: candidate.requesterAccountId,
-                        presetId: candidate.presetId,
-                    });
-                    const enrolled = await enrollHostedPresetSandboxInTx(tx, {
-                        job, managedId: admitted.machine.id, ...provisioned,
-                    });
-                    if (reservedLease) {
-                        const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: reservedLease.id } });
-                        if (!currentLease) throw new SandboxCreditError('lease_unavailable');
-                        const providerResourceId = currentLease.providerResourceId
-                            ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
-                        await beginHostedSandboxLeaseInTx(tx, {
-                            leaseId: reservedLease.id,
-                            fenceToken: reservedLease.fenceToken,
-                            providerResourceId,
-                            resource: provisioned.nativeResource,
-                            startedAt: clockNow(),
+                try {
+                    if (signal.aborted) return;
+                    const enrollment = await inTx(async tx => {
+                        await assertHostedPresetRunStillQueuedInTx(tx, {
+                            homeId,
+                            runId: candidate.runId,
+                            requesterAccountId: candidate.requesterAccountId,
+                            presetId: candidate.presetId,
                         });
-                        const enrolledRow = await tx.managedMachine.findUnique({ where: { id: admitted.machine.id } });
-                        if (enrolledRow && enrolledRow.archivedAt === null) {
-                            await updateManagedHostedLifecycleInTx(tx, enrolledRow, {
-                                state: 'running',
-                                archiveAt: null,
-                                deleteAt: null,
+                        const enrolled = await enrollHostedPresetSandboxInTx(tx, {
+                            job, managedId: admitted.machine.id, ...provisioned,
+                        });
+                        if (reservedLease) {
+                            const currentLease = await tx.hostedSandboxLease.findUnique({ where: { id: reservedLease.id } });
+                            if (!currentLease) throw new SandboxCreditError('lease_unavailable');
+                            const providerResourceId = currentLease.providerResourceId
+                                ?? extractHostedSandboxProviderResourceId(provisioned.nativeResource, admitted.machine.id);
+                            await beginHostedSandboxLeaseInTx(tx, {
+                                leaseId: reservedLease.id,
+                                fenceToken: reservedLease.fenceToken,
+                                providerResourceId,
+                                resource: provisioned.nativeResource,
+                                startedAt: clockNow(),
                             });
+                            const enrolledRow = await tx.managedMachine.findUnique({ where: { id: admitted.machine.id } });
+                            if (enrolledRow && enrolledRow.archivedAt === null) {
+                                await updateManagedHostedLifecycleInTx(tx, enrolledRow, {
+                                    state: 'running',
+                                    archiveAt: null,
+                                    deleteAt: null,
+                                });
+                            }
                         }
-                    }
-                    return enrolled;
-                });
-                if (enrollment.nativeRegistration && enrollment.nativeRegistrationIntentRevision !== undefined) {
-                    if (!nativeExecutor) throw new ManagedMachineError('provider_unavailable');
-                    const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
-                    const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
-                    if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
-                    await runHostedGuestBootstrap({
-                        executor: nativeExecutor, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-                        managedEnrollment: { homeId, managedId: enrollment.managedId, requestId: candidate.runId,
-                            expectedIntentRevision: enrollment.nativeRegistrationIntentRevision },
-                        registration: enrollment.nativeRegistration, signal,
-                        assertCurrent: () => inReadSnapshot(tx => assertHostedPresetRunStillQueuedInTx(tx, {
-                            homeId, runId: candidate.runId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
-                        })),
+                        return enrolled;
                     });
-                }
+                    if (enrollment.nativeRegistration && enrollment.nativeRegistrationIntentRevision !== undefined) {
+                        if (!nativeExecutor) throw new ManagedMachineError('provider_unavailable');
+                        const continuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
+                        const descriptor = continuityStore && await readRequiredAuthenticatedHomeConnectionDescriptor({ continuityStore });
+                        if (descriptor?.homeServerIdentityId !== homeId) throw new ManagedMachineError('admission_unavailable');
+                        await runHostedGuestBootstrap({
+                            executor: nativeExecutor, service, homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+                            managedEnrollment: { homeId, managedId: enrollment.managedId, requestId: candidate.runId,
+                                expectedIntentRevision: enrollment.nativeRegistrationIntentRevision },
+                            registration: enrollment.nativeRegistration, signal,
+                            assertCurrent: () => inReadSnapshot(tx => assertHostedPresetRunStillQueuedInTx(tx, {
+                                homeId, runId: candidate.runId, requesterAccountId: candidate.requesterAccountId, presetId: candidate.presetId,
+                            })),
+                        });
+                    }
+                } finally { await close?.(); }
             } else if (admitted.replayed && admitted.machine.desired === 'start' && admitted.machine.hostedLifecycle?.state === 'archived') {
                 // Replayed archived Run (e.g. worker restart mid-restore): NEVER power-start a destroyed VM.
                 const archivedLifecycle = admitted.machine.hostedLifecycle;
@@ -2247,12 +2273,13 @@ export function startHostedPresetWorker(options: Readonly<{
             if (signal.aborted) return;
             onError(error);
             const brokerRefusal = readActionErrorCodeV1(error);
-            const errorCode = brokerRefusal === 'broker_operation_unavailable' ? brokerRefusal
+            let errorCode = brokerRefusal === 'broker_operation_unavailable' ? brokerRefusal
                 : error instanceof HostedTermsOptInRequiredError ? 'terms_acceptance_required'
                 : error instanceof SandboxCreditError ? error.code
                 : error instanceof ManagedMachineNativeRefusal
                     || (error instanceof ManagedMachineError
                         && DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES.has(error.code)) ? error.code : undefined;
+            if (!errorCode && managedId && await neverConnected(managedId).catch(onError)) errorCode = brokerRefusal ?? 'provider_unavailable';
             if (errorCode) {
                 try {
                     const failed = await inTx(tx => failAutomationRunWithoutContentInTx({

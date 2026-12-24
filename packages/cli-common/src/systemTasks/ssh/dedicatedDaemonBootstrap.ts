@@ -35,7 +35,7 @@ export type DedicatedDaemonBootstrapInput = Readonly<{
   prompt: InteractiveSystemTaskContext['prompt'];
   signal?: AbortSignal;
 } & (
-  | { row: ManagedMachineV1; correlation: ManagedEnrollmentCorrelationV1 }
+  | { row: Pick<ManagedMachineV1, 'enrollmentIdentity' | 'enrolledMachineId' | 'launch'>; correlation: ManagedEnrollmentCorrelationV1 }
   | { task: Readonly<{ taskId: string;
       enrollmentIdentity: Extract<ManagedMachineEnrollmentIdentityV1, { kind: 'dedicatedDaemonUser' }>;
       sshTarget: string; sshPort?: number; homeServerIdentityId?: string; relayUrl: string }> }

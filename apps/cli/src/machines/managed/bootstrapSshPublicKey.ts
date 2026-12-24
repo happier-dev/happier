@@ -1,12 +1,17 @@
-import { createPublicKey } from 'node:crypto';
+import { createPublicKey, type JsonWebKey } from 'node:crypto';
 
 /** The retained bootstrap key's RFC 4253 public carrier, shared by allocation
  * and invocation-private native file delivery. */
 export function sshPublicKey(privateKey: string): string {
-    const key = createPublicKey(privateKey).export({ format: 'jwk' });
-    if (key.kty !== 'RSA' || !key.n || !key.e) {
-        throw Object.assign(new Error('The retained SSH credential is unavailable'), { code: 'credential_unavailable' });
+    const unavailable = () => Object.assign(new Error('The retained SSH credential is unavailable'), { code: 'credential_unavailable' });
+    let key: JsonWebKey;
+    try {
+        key = createPublicKey(privateKey).export({ format: 'jwk' });
+    } catch {
+        // A computer the Home made keeps the provider's token here, not a key.
+        throw unavailable();
     }
+    if (key.kty !== 'RSA' || !key.n || !key.e) throw unavailable();
     const field = (bytes: Buffer) => {
         const length = Buffer.alloc(4);
         length.writeUInt32BE(bytes.length);

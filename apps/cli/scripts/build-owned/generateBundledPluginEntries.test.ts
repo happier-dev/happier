@@ -1221,7 +1221,7 @@ describe('CLI bundled plugin registry projection', () => {
       const packageRoot = writeWorkspacePackageFixture({ repoRoot, workspacePath: 'packages/plugins/machine-fly', packageName });
       const packageJsonPath = join(packageRoot, 'package.json');
       writeFileSync(packageJsonPath, JSON.stringify({ ...JSON.parse(readFileSync(packageJsonPath, 'utf8')),
-        happier: { hostedMachineProvisioners: { [descriptor.id]: { credential: { kind: 'token' } } } } }));
+        happier: { hostedMachineProvisioners: { [descriptor.id]: { transport: 'ssh', credential: { kind: 'token' } } } } }));
       writeBundledPluginSourceInputs({ repoRoot, pluginId: 'machine-fly', writePackageJson: false });
       for (const resource of manifest.contributes.resources ?? []) {
         if (!('path' in resource) || typeof resource.path !== 'string' || !resource.path.startsWith('assets/i18n/')) continue;

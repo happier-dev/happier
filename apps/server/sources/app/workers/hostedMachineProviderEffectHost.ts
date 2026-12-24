@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -6,6 +7,8 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inTx } from '@/storage/inTx';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { openHostedManagedSsh } from './hostedManagedSshEnrollment';
+import type { HostedServerSshKeys } from './hostedServerSshKeys';
 import type { DefinedPluginContributes, PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema, type JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
@@ -13,16 +16,21 @@ import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { ManagedMachineControllerError, ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
-import { buildRemoteHappierInvocationCommand, createHappierJsonExecutorFromTextRunner, runManagedBootstrapRegistration } from '@happier-dev/cli-common/systemTasks';
+import { buildRemoteHappierInvocationCommand, createEnrollMachineFlowExecutorFromHappierJsonExecutor, createHappierJsonExecutorFromTextRunner,
+    runManagedBootstrapRegistration, type HappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { buildManagedBootstrapInput } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { resolveManagedMachinePresetPreparationV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
 import { buildManagedNativeGuestCommand, createManagedNativeBootstrapIO, deliverManagedNativeArchive, installManagedGuestCliViaRemoteDownload,
-    probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
+    installRemoteCli, prepareDedicatedDaemonBootstrap, probeManagedNativeGuestPlatform, readManagedSshTrustedHostKey, resolveManagedGuestCliBuildIdentity, resolveManagedNativeGuestStartup,
     SystemTaskExecutionError, type ManagedNativeBootstrapIO } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
+import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features/payload/capabilities/guestCliIdentityV1';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { ManagedMachinePresetPreparationExecutionV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { AcquireResultV1Schema, ManagedBootstrapCarrierV1Schema, ManagedBootstrapSshCarrierV1Schema, type AcquireResultV1, type ManagedBootstrapCarrierV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { MachineAdminAccessFieldV1 } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1, resolveManagedMachineEnrollmentAdminAccessV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
+import type { ManagedEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { MachineProvisionerNativeExecResultV1Schema, MachineProvisionerOptionsResultV1Schema, projectMachineProvisionerSelectionV1,
@@ -36,6 +44,8 @@ type Materialize = PluginInvocationContext['services']['connectedAccounts']['mat
 
 export function createManagedMachineProviderEffectContext(input: Policy & Readonly<{
     pluginId: string; localId: string; signal: AbortSignal; fetch: typeof fetch; materialize: Materialize;
+    /** The host identity a new server is made with, for the create call only. */
+    guestHostPrivateKey?: string;
 }>): PluginInvocationContext {
     const transport = createFetchPluginHttpRuntime(input.fetch);
     const seed = { plugin: { id: input.pluginId }, signal: input.signal,
@@ -69,7 +79,12 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
         contribution: { id: input.localId, qualifiedId: `${input.pluginId}/${input.localId}` },
         surface: 'plugin', signal: input.signal, invokedAtMs: Date.now(),
         services: { http, connectedAccounts: { materialize: input.materialize },
-            machineProvisioners: { waitForNativeObservation: createManagedNativeObservationWait(input.signal) } } as unknown as PluginInvocationContext['services'],
+            machineProvisioners: { waitForNativeObservation: createManagedNativeObservationWait(input.signal),
+                async materializeGuestHostCredential() {
+                    if (!input.guestHostPrivateKey) throw new PluginError({ code: 'credential_unavailable' });
+                    const bytes = new TextEncoder().encode(input.guestHostPrivateKey);
+                    return { kind: 'bytes' as const, bytes, async dispose() { bytes.fill(0); } };
+                } } } as unknown as PluginInvocationContext['services'],
     } as PluginInvocationContext;
 }
 
@@ -84,7 +99,7 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
 
 export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    signal: AbortSignal; fetch: typeof fetch;
+    signal: AbortSignal; fetch: typeof fetch; guestHostPrivateKey?: string;
 }>) {
     const context = createManagedMachineProviderEffectContext({
         ...input, materialize: (...args) => materialize(...args),
@@ -195,6 +210,14 @@ type HostedGuest = Readonly<{
     preset: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
     guestCli: GuestCliIdentityV1;
     readHomeUrl(): Promise<string>;
+    /** Present for a rented server, which the Home reaches over SSH with the keys it was made with. */
+    server?: Readonly<{
+        keys: HostedServerSshKeys;
+        credentialRef: Extract<ManagedBootstrapCarrierV1, { kind: 'ssh' }>['credentialRef'];
+        correlation: ManagedEnrollmentCorrelationV1;
+        enrolledMachineId?: string;
+        homeTarget: ResolvedHomeTarget;
+    }>;
 }>;
 
 type SandboxProvisionInput = Policy & Readonly<{
@@ -211,7 +234,13 @@ type SandboxProvisionResult = Readonly<{
     nativeResource: JsonObject;
     installationPublicKey: Uint8Array;
     installation: MachineInstallationPublicFactsV1;
-    nativeExecutor: ReturnType<typeof createHappierJsonExecutorFromTextRunner>;
+    nativeExecutor: HappierJsonExecutor;
+    /** Happier runs as a service of its own user here, so it starts again with the server. */
+    service?: true;
+    /** The setup rights Happier got on the server, recorded with the Machine as a person's device does. */
+    metadata?: Readonly<Record<string, unknown>>;
+    /** Ends the connection to the computer. */
+    close?(): Promise<void>;
 }>;
 
 type OpenedProvisioner = ReturnType<typeof openManagedMachineProviderEffectHost>;
@@ -297,13 +326,98 @@ async function openHostedGuestCli(input: SandboxProvisionInput, guest: HostedGue
     return args => ['sh', '-c', wrap(buildRemoteHappierInvocationCommand({ binaryPath, args, channel: guestCli.channel }))];
 }
 
+/** Run Happier inside a computer whose provider runs commands itself. */
+async function openNativeExecutor(input: SandboxProvisionInput, opened: OpenedProvisioner, nativeResource: JsonObject,
+    execution: ManagedMachinePresetPreparationExecutionV1 | undefined): Promise<HappierJsonExecutor> {
+    const { guest } = input;
+    const { provisioner: { bootstrapTransport: transport }, invoke } = opened;
+    if (!transport) throw new PluginError({ code: 'provider_unavailable' });
+    let argvFor: (args: readonly string[]) => string[];
+    if (guest) {
+        argvFor = await openHostedGuestCli(input, guest, opened, nativeResource, execution);
+    } else {
+        const remoteHomeDir = (await readPreparationGuest(input, opened))?.remoteHomeDir;
+        argvFor = args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args];
+    }
+    return createHappierJsonExecutorFromTextRunner(async (args, options) => {
+        options?.signal?.throwIfAborted();
+        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
+            resource: nativeResource, argv: argvFor(args), allowWake: false,
+            ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
+        }));
+        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
+            || execution.data.termination.observed.kind !== 'exit'
+            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
+            throw new ManagedMachineNativeRefusal('provider_unavailable');
+        }
+        return { status: execution.data.termination.observed.exitCode,
+            stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
+            stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
+    });
+}
+
+async function readGuestInstallation(nativeExecutor: HappierJsonExecutor): Promise<MachineInstallationPublicFactsV1> {
+    const keys = await nativeExecutor.runHappierText(['machine', 'installation-public-key', '--format=installation']);
+    // Without the command this computer never becomes usable. Any other failure keeps the Run queued for the next attempt.
+    if (keys.status === 126 || keys.status === 127) throw new ManagedMachineNativeRefusal('provider_unavailable');
+    if (keys.status !== 0) throw new PluginError({ code: 'provider_unavailable' });
+    try {
+        return MachineInstallationPublicFactsV1Schema.parse(JSON.parse(keys.stdout));
+    } catch {
+        // The acquired resource is known and the guest returned an unusable key.
+        // Settle the Run before the worker reaps it. A concurrent enrollment can still win.
+        throw new ManagedMachineNativeRefusal('provider_unavailable');
+    }
+}
+
+/** Causes that stay the same however often the Home tries again. Everything else, such as a server still starting, is retried. */
+const TERMINAL_SERVER_SETUP_CODES = ['guest_payload_missing', 'guest_architecture_unsupported', 'dedicated_identity_unsupported', 'ssh_host_key_changed'];
+
+/** Prepare a rented server the way a person's device does: its own user, Happier installed for it, and setup rights. */
+async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGuest, server: NonNullable<HostedGuest['server']>,
+    resource: Extract<AcquireResultV1, { kind: 'bound' }>['resource'], execution: ManagedMachinePresetPreparationExecutionV1 | undefined) {
+    const { signal } = input;
+    const { keys, credentialRef, correlation, enrolledMachineId, homeTarget } = server;
+    const { guestCli } = guest;
+    const { channel } = guestCli;
+    const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
+    let close: (() => Promise<void>) | undefined;
+    try {
+        const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, resource, credentialRef, guestHostPublicKey: keys.host.publicKey });
+        const ssh = await openHostedManagedSsh({ carrier, trustedHostKey, channel, privateKey: keys.login.privateKey, signal, homeFetchImpl: input.fetch });
+        close = ssh.close;
+        const { binaryPath } = await installRemoteCli({ channel, transport: ssh.transport, signal, bootstrap: {
+            parsed: { relay: { relayUrl: homeTarget.applicationUrl }, homeTarget, managedEnrollment: correlation, enrollmentIdentity, guestCli },
+            enrolledMachineId,
+            ...(execution && !execution.updateCli ? { preparedCliPath: execution.binaryPath } : {}),
+            context: { taskId: correlation.requestId, emit: () => {},
+                prompt: async () => { throw new SystemTaskExecutionError('admission_unavailable', 'Nobody is there to answer.'); } },
+            createPromptId: randomUUID,
+            prepareManagedBootstrap: async ({ exec, binaryPath, context, channel }) => {
+                await prepareDedicatedDaemonBootstrap({ row: { launch: guest.preset.launch, enrollmentIdentity, enrolledMachineId }, correlation,
+                    binaryPath, channel, exec, emit: context.emit, prompt: context.prompt, signal, createPromptId: randomUUID });
+            },
+        } });
+        return { nativeExecutor: ssh.createExecutor({ enrollmentIdentity, installedBinaryPath: binaryPath }), close };
+    } catch (error) {
+        await close?.();
+        signal.throwIfAborted();
+        if (error instanceof SystemTaskExecutionError && TERMINAL_SERVER_SETUP_CODES.includes(error.code)) {
+            throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
+        }
+        throw error;
+    }
+}
+
 export async function runManagedMachineProviderSandboxProvision(input: SandboxProvisionInput): Promise<SandboxProvisionResult> {
-    const opened = openManagedMachineProviderEffectHost(input);
+    const { guest } = input;
+    const server = guest?.server;
+    const opened = openManagedMachineProviderEffectHost({ ...input, guestHostPrivateKey: server?.keys.host.privateKey });
     const { context, provisioner, invoke } = opened;
-    if (provisioner.bootstrapTransport?.kind !== 'native' || !provisioner.actions?.acquire) {
+    const transport = provisioner.bootstrapTransport;
+    if (!provisioner.actions?.acquire || (server ? transport : transport?.kind !== 'native')) {
         throw new PluginError({ code: 'provider_unavailable' });
     }
-    const { guest } = input;
     // One choice per computer: a computer that already exists keeps the one it was made with.
     const execution = guest && (guest.preset.preparationExecution
         ?? (input.retainedResult ? undefined : await selectPreparedExecution(input, guest, opened)));
@@ -322,7 +436,8 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
     let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
         ? await recoverByCorrelation(input.retainedResult)
         : input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
-            { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }) }));
+            { managedId: input.managedId, launch: choices, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
+                ...(server ? { bootstrapPublicKey: server.keys.login.publicKey, guestHostPublicKey: server.keys.host.publicKey } : {}) }));
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
             // The provider may have created the resource. Reconcile only; a
@@ -343,46 +458,24 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const transport = provisioner.bootstrapTransport;
-    let argvFor: (args: readonly string[]) => string[];
-    if (guest) {
-        argvFor = await openHostedGuestCli(input, guest, opened, nativeResource, execution);
-    } else {
-        const remoteHomeDir = (await readPreparationGuest(input, opened))?.remoteHomeDir;
-        argvFor = args => [remoteHomeDir ? posix.join(remoteHomeDir, 'bin', 'happier') : 'happier', ...args];
-    }
-    const nativeExecutor = createHappierJsonExecutorFromTextRunner(async (args, options) => {
-        options?.signal?.throwIfAborted();
-        const execution = MachineProvisionerNativeExecResultV1Schema.safeParse(await invoke(transport.exec, {
-            resource: nativeResource, argv: argvFor(args), allowWake: false,
-            ...(options?.input === undefined ? {} : { inputBase64: encodeBase64(Buffer.from(options.input)) }),
-        }));
-        if (!execution.success || 'kind' in execution.data || execution.data.termination.requestedBy.kind !== 'none'
-            || execution.data.termination.observed.kind !== 'exit'
-            || execution.data.stdoutTruncated || execution.data.stderrTruncated) {
-            throw new ManagedMachineNativeRefusal('provider_unavailable');
-        }
-        return { status: execution.data.termination.observed.exitCode,
-            stdout: UTF8_DECODER.decode(decodeBase64(execution.data.stdoutBase64)),
-            stderr: options?.includeStdoutInError === false ? '' : UTF8_DECODER.decode(decodeBase64(execution.data.stderrBase64)) };
-    });
-    const keys = await nativeExecutor.runHappierText(['machine', 'installation-public-key', '--format=installation']);
-    // Without the command this computer never becomes usable. Any other failure keeps the Run queued for the next attempt.
-    if (keys.status === 126 || keys.status === 127) throw new ManagedMachineNativeRefusal('provider_unavailable');
-    if (keys.status !== 0) throw new PluginError({ code: 'provider_unavailable' });
-    let installation: MachineInstallationPublicFactsV1;
+    const { nativeExecutor, close } = guest && server ? await openHostedServerCli(input, guest, server, result.resource, execution)
+        : { nativeExecutor: await openNativeExecutor(input, opened, nativeResource, execution), close: undefined };
     try {
-        installation = MachineInstallationPublicFactsV1Schema.parse(JSON.parse(keys.stdout));
-    } catch {
-        // The acquired resource is known and the guest returned an unusable key.
-        // Settle the Run before the worker reaps it. A concurrent enrollment can still win.
-        throw new ManagedMachineNativeRefusal('provider_unavailable');
+        const installation = await readGuestInstallation(nativeExecutor);
+        return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor,
+            ...(close ? { service: true as const, close, metadata: {
+                [MachineAdminAccessFieldV1.field]: resolveManagedMachineEnrollmentAdminAccessV1(MANAGED_SERVER_ENROLLMENT_IDENTITY_V1),
+            } } : {}) };
+    } catch (error) {
+        await close?.();
+        throw error;
     }
-    return { nativeResource, installationPublicKey: decodeBase64(installation.installationEd25519Pk, 'base64url'), installation, nativeExecutor };
 }
 
-/** One hosted guest bootstrap for the Home-native and Broker-funded paths: register with the Home, then start the daemon. */
-export async function runHostedGuestBootstrap(params: Parameters<typeof runManagedBootstrapRegistration>[0]): Promise<void> {
+/** One hosted guest bootstrap for the Home-native and Broker-funded paths: register with the Home, then start Happier. */
+export async function runHostedGuestBootstrap({ service, ...params }: Parameters<typeof runManagedBootstrapRegistration>[0] & Readonly<{ service?: boolean }>): Promise<void> {
+    const { executor, signal } = params;
     await runManagedBootstrapRegistration(params);
-    await params.executor.runHappierJson(['daemon', 'start', '--json'], { signal: params.signal, includeStdoutInError: false });
+    if (service) await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).installDaemonService();
+    else await executor.runHappierJson(['daemon', 'start', '--json'], { signal, includeStdoutInError: false });
 }

@@ -3345,10 +3345,8 @@ describe('reachable preset detail', () => {
   });
 
   it.each([
-    { provider: 'e2b', offered: true },
-    // Its Home needs an SSH setup of its own first, so nothing here can be promised.
-    { provider: 'hetzner', offered: false },
-  ])('Allow cloud runs: links the preset\'s own $provider account for the Home and saves it with the preset, and removes it when turned off', async ({ provider, offered }) => {
+    { provider: 'e2b' }, { provider: 'hetzner' },
+  ])('Allow cloud runs: links the preset\'s own $provider account for the Home and saves it with the preset, and removes it when turned off', async ({ provider }) => {
     const serverId = await seed();
     const pluginId = `happier.machine.${provider}`;
     await seedAccountProvisioner(serverId, createMachineProvisionerEditorManifestFixture({ pluginId,
@@ -3382,10 +3380,6 @@ describe('reachable preset detail', () => {
     const saved = () => harness.requestsFor('/v1/machines/presets/update').map(request => readUpdatedPreset(request.input).patch);
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.broker.switch')).not.toBeNull());
-      if (!offered) {
-        expect(screen.findByTestId('machine-preset.cloudRuns.switch')).toBeNull();
-        return;
-      }
       await waitForHomeGovernance(() => expect(toggle(), screen.getTextContent()).toMatchObject({ value: false, disabled: false }));
       await act(async () => toggle().onValueChange(true));
       await waitForHomeGovernance(() => expect(saved(), screen.getTextContent()).toHaveLength(1));

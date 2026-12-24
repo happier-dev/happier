@@ -2749,13 +2749,13 @@ export function readInheritedBundledPluginFailures(
   return failures;
 }
 
-/** An SSH-transport provider needs its Home's own SSH setup first, so only native ones start unattended. */
+/** Every provider the Home has an account runtime for: it runs commands on the machine itself or over SSH. */
 function readHomeRunnableProvisionerIds(
   packageJson: Readonly<Record<string, unknown>>,
 ): Pick<BundledPluginPackage, 'homeRunnableProvisionerIds'> {
   const hosted = (packageJson.happier as { hostedMachineProvisioners?: Readonly<Record<string,
-    Readonly<{ transport?: string; aliases?: readonly string[] }>>> } | undefined)?.hostedMachineProvisioners ?? {};
-  const ids = Object.entries(hosted).flatMap(([id, target]) => target.transport === 'ssh' ? [] : [id, ...(target.aliases ?? [])]);
+    Readonly<{ aliases?: readonly string[] }>>> } | undefined)?.hostedMachineProvisioners ?? {};
+  const ids = Object.entries(hosted).flatMap(([id, target]) => [id, ...(target.aliases ?? [])]);
   return ids.length > 0 ? { homeRunnableProvisionerIds: Object.freeze(ids) } : {};
 }
 
