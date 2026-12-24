@@ -13,7 +13,7 @@ export type ShareSheetListRequest = Readonly<{
     selectedOptionId: string | null; onSelect(): void; onRequestClose(): void;
     optionsHostInlineControls: true; selectionMark: 'none'; listAccessibilityLabel: string;
     testID: string; inputTestID: string; autoFocusInputOnWeb: boolean; autoFocusInputOnNative: false;
-    surface?: 'none'; bodyFooter?: React.ReactNode; fillAvailableSpace: boolean;
+    surface?: 'none'; bodyFooter?: React.ReactNode; /** Stays in view below the scrolling rows. */ pinnedRow?: React.ReactNode; fillAvailableSpace: boolean;
     maxHeight?: number; heightBehavior: SelectionListHeightBehavior; pagination?: SelectionListPagination;
     /** A tabbed sheet's add field: bordered above the rows, with its Invite beside it. */
     inputPlacement?: 'field'; inputAside?: React.ReactNode;

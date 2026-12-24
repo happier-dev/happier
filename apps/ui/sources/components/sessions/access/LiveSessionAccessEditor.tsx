@@ -13,7 +13,7 @@ import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePl
 import type { SessionAccessEditorPresentation } from './sessionAccessEditorTypes';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 
-function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
+function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string;presentation:SessionAccessEditorPresentation;maxHeight?:number;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
     // The composer host holds no exact snapshot; the canonical Home-scoped row is
     // its projection of this Session. A missing row leaves the layout unknown.
     const rowScope = React.useMemo(() => ({
@@ -26,7 +26,7 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
     const session = useSessionViewShellSession(props.sessionId, props.scope.serverId);
     const controller=useLiveSessionAccessEditorController({scope:props.scope,sessionId:props.sessionId,metadataLayoutVersion,
         shareStatement:session?.metadata?session.metadata.teamShareStatementV1??null:undefined});
-    return <SessionAccessEditor {...controller} presentation={props.presentation} onRequestClose={props.onRequestClose}
+    return <SessionAccessEditor {...controller} presentation={props.presentation} maxHeight={props.maxHeight} onRequestClose={props.onRequestClose}
         templateSource={session ? { session, serverId: props.scope.serverId } : undefined}
         onOpenFullSurface={props.onOpenFullSurface} linkPath={buildScopedSessionRouteHref({sessionId:props.sessionId})} testID={props.testID}/>;
 }
@@ -34,7 +34,7 @@ function ScopedEditor(props: Readonly<{scope:ServerAccountScope;sessionId:string
 const RECHECKING = Object.freeze({ kind: 'resolving' } as const);
 
 /** Lazy composer host; exact Account resolution starts only when its popover mounts. */
-export function LiveSessionAccessEditor(props:Readonly<{target:SessionAddress;presentation:SessionAccessEditorPresentation;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
+export function LiveSessionAccessEditor(props:Readonly<{target:SessionAddress;presentation:SessionAccessEditorPresentation;maxHeight?:number;onRequestClose?:()=>void;onOpenFullSurface?:(handoff:SessionCollaborationHandoff)=>void;testID?:string}>) {
     const {displayBinding,resolution}=useServerCredentialAccountScopeDisplayBinding(props.target.serverId);
     if(!displayBinding){
         // A bound Account whose lifetime is not yet shown is still being rechecked, so it reads as resolving.
@@ -45,6 +45,6 @@ export function LiveSessionAccessEditor(props:Readonly<{target:SessionAddress;pr
         scope.accountId,
         sessionAddressKey({ serverId: scope.serverId, sessionId: props.target.sessionId }),
     ]);
-    return <ScopedEditor key={editorKey} scope={scope} sessionId={props.target.sessionId} presentation={props.presentation}
+    return <ScopedEditor key={editorKey} scope={scope} sessionId={props.target.sessionId} presentation={props.presentation} maxHeight={props.maxHeight}
         onRequestClose={props.onRequestClose} onOpenFullSurface={props.onOpenFullSurface} testID={props.testID}/>;
 }

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import { HappierShareSheet, HappierShareSummary } from '../presentation/sharing/ShareSheet.js';
 import { buildShareSheetSelectionStep, SHARE_DIRECTORY_KINDS, ShareHelp, shareSheetStepId } from './buildShareSheetSelectionStep.js';
@@ -223,6 +223,11 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
         autoFocusInputOnWeb={presentation === 'compact'} autoFocusInputOnNative={false}
         surface={presentation === 'inline' ? 'none' : undefined}
         bodyFooter={help || summary ? <>{help}{summary}</> : undefined}
+        // A popover has no footer beside Done: its list keeps the note in view below the rows.
+        pinnedRow={presentation === 'compact' && adapter.footnote
+            ? <View style={[PINNED_NOTE, { borderTopColor: presentationHost.borderColor }]}>
+                <presentationHost.Text tone="secondary" variant="meta">{adapter.footnote}</presentationHost.Text>
+            </View> : undefined}
         fillAvailableSpace={presentation === 'full'}
         {...(props.maxHeight === undefined ? { heightBehavior: presentation === 'full' ? 'content' as const : 'stabilizedContentHeight' as const }
             : { maxHeight: props.maxHeight, heightBehavior: 'fixedToMaxHeight' as const })}
@@ -244,7 +249,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
     const paneShown = presentation === 'full' ? PANE_FILL : PANE_FIT;
     return <HappierShareSheet testID={testID} presentation={presentation} phone={phone} host={presentationHost} Button={host.Button}
         handoffs={peopleComposition ? handoffs.filter(action => action.testID !== `${idPrefix}${adapter.namespace}-publish-to-store`) : handoffs}
-        note={adapter.footnote ?? (presentation === 'full' && peopleComposition ? host.text('shareSheet.footnote') : undefined)}
+        note={presentation === 'full' ? adapter.footnote ?? (peopleComposition ? host.text('shareSheet.footnote') : undefined) : undefined}
         // The Link pane owns its create action; finishing stays quiet beside it.
         primary={props.primaryAction ?? (peopleComposition && tab === 'people' ? done : undefined)}
         done={done}>
@@ -275,5 +280,7 @@ export function ShareSheet<TRow extends ShareGrantRowModel>(props: ShareSheetPro
 const PANE_FILL = { flex: 1, minHeight: 0 } as const;
 const PANE_FIT = { flexShrink: 1, minHeight: 0 } as const;
 const PANE_HIDDEN = { display: 'none' } as const;
+const PINNED_NOTE = { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
+    paddingVertical: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;
 const LINK_PANE_CONTENT = { paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
     paddingBottom: HAPPIER_PAGE_METRICS.groupHeadingGapPx } as const;

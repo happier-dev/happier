@@ -109,10 +109,11 @@ export function useSessionAccessComposerChip(input: Readonly<{
             label,
             accessibilityLabel,
             requiredByTeamPolicy,
-            popoverContent: ({ requestClose }) => (
+            popoverContent: ({ requestClose, maxHeight }) => (
                 <LiveSessionAccessEditor
                     target={{ serverId, sessionId }}
                     presentation="compact"
+                    maxHeight={maxHeight}
                     onRequestClose={requestClose}
                     {...(onOpenFullSurface
                         ? { onOpenFullSurface: (handoff: SessionCollaborationHandoff) => { requestClose(); onOpenFullSurface(handoff); } }

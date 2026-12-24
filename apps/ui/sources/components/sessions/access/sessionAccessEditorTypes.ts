@@ -226,6 +226,8 @@ export type SessionAccessEditorProps = Readonly<{
     model: SessionAccessEditorModel;
     actions: SessionAccessEditorActions;
     presentation: SessionAccessEditorPresentation;
+    /** The popover's height: the list scrolls inside it. */
+    maxHeight?: number;
     onRequestClose?: () => void;
     /**
      * Supplied only by an anchored compact host that can hand off to the full

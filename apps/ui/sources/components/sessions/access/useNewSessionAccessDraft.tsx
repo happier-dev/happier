@@ -235,13 +235,14 @@ export function useNewSessionAccessDraft(input: Readonly<{
             pending: controller.placementPending,
             // The host's render form, so Escape drains an access sub-step first,
             // then closes this popover and returns focus to the real chip trigger.
-            popoverContent: ({ requestClose }) => (
+            popoverContent: ({ requestClose, maxHeight }) => (
                 <DemandedSessionAccessEditor
                     onDemand={demandEditor}
                     model={controller.model}
                     actions={controller.actions}
                     query={controller.query}
                     presentation="compact"
+                    maxHeight={maxHeight}
                     onRequestClose={requestClose}
                     testID="session-access-editor:composer"
                 />

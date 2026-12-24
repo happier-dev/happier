@@ -68,8 +68,6 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
       </View> : null}
       {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
         : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
-    </View> : props.presentation === 'compact' && props.note ? <View style={[styles.footer, { borderTopColor: host.borderColor }]}>
-      <View style={styles.footerNote}><Text tone="secondary" variant="meta">{props.note}</Text></View>
     </View> : null}
   </View>;
 }

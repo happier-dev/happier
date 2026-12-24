@@ -166,6 +166,8 @@ describe('useSessionAccessComposerChip', () => {
         expect(editorElement(first).props).toEqual(expect.objectContaining({
             target: TARGET,
             presentation: 'compact',
+            // Unbounded, the popover cut the last rows off instead of scrolling to them.
+            maxHeight: 420,
         }));
 
         const next = { serverId: 'home-a', sessionId: 'session-2' };

@@ -43,7 +43,7 @@ export function SessionAccessEditor(props: SessionAccessEditorProps): React.Reac
         grants: model.grants,
         directory: { query, sections: model.directory.sections },
     };
-    return <ShareSheet host={SHARE_SHEET_HOST} model={sheetModel} actions={actions} adapter={adapter} presentation={presentation}
+    return <ShareSheet host={SHARE_SHEET_HOST} model={sheetModel} actions={actions} adapter={adapter} presentation={presentation} maxHeight={props.maxHeight}
         publishHeaderActions={props.publishHeaderActions}
         onRequestClose={onRequestClose} openRowRequest={props.openRowRequest} openDirectoryRequest={props.openDirectoryRequest} testID={testID} />;
 }
