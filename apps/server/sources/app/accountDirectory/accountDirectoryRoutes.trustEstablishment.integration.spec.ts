@@ -3,13 +3,14 @@ import Fastify from "fastify";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { registerHomeLoginApprovalRoutes } from "@/app/api/routes/auth/homeApprovalGate";
 import { auth } from "@/app/auth/auth";
 import { db } from "@/storage/db";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import { registerAccountDirectoryLinkRoutes } from "./accountDirectoryRoutes";
@@ -19,8 +20,7 @@ const ISSUER_SERVER_IDENTITY_ID = "srv_account_service_trust_routes";
 
 function createTestApp(): AppFastify {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
     registerAccountDirectoryLinkRoutes(typed);
@@ -81,7 +81,7 @@ describe("Account Directory Home trust route admission (integration)", () => {
         await harness.close();
     });
 
-    it("denies Directory, terminal, and PAT credentials on every Home trust route", async () => {
+    it("denies Directory and PAT credentials on every Home trust route and a CLI login on device approvals", async () => {
         const account = await db.account.create({
             data: { publicKey: "account-directory-trust-route-denials" },
             select: { id: true },
@@ -90,10 +90,6 @@ describe("Account Directory Home trust route admission (integration)", () => {
             await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
                 kind: "account_directory",
                 authority: "present_user",
-            }),
-            await auth.createToken(account.id, { session: "trust-route-terminal" }, { signIn: { none: "readiness" },
-                kind: "terminal",
-                authority: "account_automation",
             }),
             (await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(), label: await preparePlainAccountApiTokenLabel(account.id, "trust-route PAT") })).token,
         ];
@@ -140,17 +136,27 @@ describe("Account Directory Home trust route admission (integration)", () => {
                     }),
                 ]);
                 expect(responses.map((response) => response.statusCode)).toEqual([403, 403, 403, 403]);
-                expect(responses.map((response) => response.json())).toEqual([
-                    { error: "present_user_required" },
-                    { error: "present_user_required" },
-                    { error: "present_user_required" },
-                    { error: "present_user_required" },
-                ]);
+                expect(responses.map((response) => response.json())).toEqual(
+                    Array.from({ length: 4 }, () => ({ error: "present_user_required" })));
                 expect((await db.authPairingSession.findUniqueOrThrow({ where: { id: pending.id } })).approvalStatus).toBe("pending");
                 await expect(db.accountDirectoryLink.count({
                     where: { accountId: account.id, issuerServerIdentityId: ISSUER_SERVER_IDENTITY_ID },
                 })).resolves.toBe(1);
             }
+            // A CLI login is the person's own (owner ruling 12-15): it manages links, but never decides a device approval.
+            const terminal = { authorization: `Bearer ${await auth.createToken(account.id, { session: "trust-route-terminal" },
+                { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" })}` };
+            const link = `/v1/account/directory-links/${ISSUER_SERVER_IDENTITY_ID}`;
+            for (const [method, url, payload, statusCode] of [
+                ["PUT", link, body, 200],
+                ["DELETE", link, { v: 1 }, 200],
+                ["GET", "/v1/auth/home-login/approvals", undefined, 403],
+                ["POST", `/v1/auth/home-login/approvals/${pending.id}/decision`, { decision: "approve" }, 403],
+            ] as const) {
+                const response = await app.inject({ method, url, headers: terminal, ...(payload ? { payload } : {}) });
+                expect(response.statusCode, `${method} ${url}`).toBe(statusCode);
+            }
+            expect((await db.authPairingSession.findUniqueOrThrow({ where: { id: pending.id } })).approvalStatus).toBe("pending");
         } finally {
             await app.close();
         }
@@ -196,12 +202,12 @@ describe("Account Directory Home trust route admission (integration)", () => {
         }
     });
 
-    it("accepts ordinary current and legacy full present-user Home credentials", async () => {
+    it("lets a current or legacy Home credential manage links and only a current one see and decide device approvals", async () => {
         const account = await db.account.create({
             data: { publicKey: "account-directory-trust-route-current" },
             select: { id: true },
         });
-        const currentToken = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" },
+        const currentToken = await auth.createToken(account.id, undefined, { signIn: "new",
             kind: "account",
             authority: "present_user",
         });
@@ -219,13 +225,14 @@ describe("Account Directory Home trust route admission (integration)", () => {
         const app = createTestApp();
         await app.ready();
         try {
-            for (const token of [currentToken, legacyToken]) {
+            // The App exchanges a stored 0.2 credential for a sign-in, so the legacy form never approves a device.
+            for (const [token, statusCode] of [[currentToken, 200], [legacyToken, 403]] as const) {
                 const response = await app.inject({
                     method: "GET",
                     url: "/v1/auth/home-login/approvals",
                     headers: { authorization: `Bearer ${token}` },
                 });
-                expect(response.statusCode).toBe(200);
+                expect(response.statusCode).toBe(statusCode);
             }
 
             const put = await app.inject({
@@ -236,12 +243,16 @@ describe("Account Directory Home trust route admission (integration)", () => {
             });
             expect(put.statusCode).toBe(200);
 
-            const approveResponse = await app.inject({
+            const decideApproval = (token: string) => app.inject({
                 method: "POST",
                 url: `/v1/auth/home-login/approvals/${approve.id}/decision`,
-                headers: { authorization: `Bearer ${legacyToken}` },
+                headers: { authorization: `Bearer ${token}` },
                 payload: { decision: "approve" },
             });
+            const legacyResponse = await decideApproval(legacyToken);
+            expect(legacyResponse.statusCode).toBe(403);
+            expect(legacyResponse.json()).toEqual({ error: "present_user_required" });
+            const approveResponse = await decideApproval(currentToken);
             expect(approveResponse.statusCode).toBe(200);
             expect(approveResponse.json()).toEqual({ status: "approved" });
 

@@ -1,7 +1,7 @@
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { generateKeyPairSync } from "node:crypto";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
@@ -10,6 +10,9 @@ import { auth } from "@/app/auth/auth";
 import { authRoutes } from "./authRoutes";
 import { encryptString } from "@/modules/encrypt";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
+import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createHomeKeySignIn } from "@/testkit/homeKeySignIn";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { enableAuthentication } from "../../utils/enableAuthentication";
@@ -22,8 +25,7 @@ const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
 function createTestApp() {
     const app = Fastify({ logger: false, trustProxy: true });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return trackApp(typed);
@@ -34,6 +36,10 @@ function createKeyAccount(seedByte = 7) {
     const kp = tweetnacl.sign.keyPair.fromSeed(seed);
     return {
         secretSeed: seed,
+        contentKey: () => {
+            const { contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding(undefined, kp);
+            return { contentPublicKey: privacyKit.encodeBase64(contentPublicKey), contentPublicKeySig: privacyKit.encodeBase64(contentPublicKeySig) };
+        },
         publicKeyHex: privacyKit.encodeHex(new Uint8Array(kp.publicKey)),
         signIn: (app: Parameters<typeof createHomeKeySignIn>[0]) => createHomeKeySignIn(app, { signing: kp }),
     };
@@ -59,7 +65,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         await db.team.deleteMany();
         await db.homeGovernancePolicy.deleteMany();
         await db.accountIdentity.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {
@@ -134,6 +140,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             },
         });
         const { signIn, publicKeyHex } = createKeyAccount(31);
+        const { contentKey } = createKeyAccount(31);
         const app = createTestApp();
         authRoutes(app);
         await app.ready();
@@ -143,6 +150,7 @@ describe("authRoutes (auth policy) (integration)", () => {
             url: "/v1/auth",
             payload: {
                 ...(await signIn(app)),
+                ...contentKey(),
                 admission: { kind: "team_invitation", token: invitationToken },
             },
         });
@@ -185,7 +193,7 @@ describe("authRoutes (auth policy) (integration)", () => {
         await app.close();
     });
 
-    it("returns 404 when key-challenge login is disabled", async () => {
+    it("creates no Account when key-challenge login is disabled", async () => {
         // With key-challenge disabled, the server must still have at least one other
         // viable login method configured to avoid a hard lockout.
         harness.resetEnv({
@@ -211,7 +219,9 @@ describe("authRoutes (auth policy) (integration)", () => {
             },
         });
 
-        expect(res.statusCode).toBe(404);
+        // The Home issues no key challenge here, so nothing a client sends can be a proof.
+        expect(res.statusCode).toBe(401);
+        await expect(db.account.count()).resolves.toBe(0);
 
         await app.close();
     });
@@ -273,6 +283,7 @@ describe("authRoutes (auth policy) (integration)", () => {
     it("fails fast when key-challenge login is disabled and no other login methods are available", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: "0",
             AUTH_SIGNUP_PROVIDERS: "",
             AUTH_ANONYMOUS_SIGNUP_ENABLED: "0",
         });

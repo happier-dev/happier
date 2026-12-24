@@ -1,11 +1,12 @@
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
 import { hashPasswordMaterial, passwordHashAdmission, verifyPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
-import { parseAccountPasswordCredentialV1, signAccountContentKeyBindingV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
+import { parseAccountPasswordCredentialV1, type E2eeAccountPasswordCredentialV1 } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { inTx } from "@/storage/inTx";
@@ -23,7 +24,8 @@ import { registerAuthEntryRoute } from "./registerAuthEntryRoute";
 import { ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1, NATIVE_AUTH_PASSWORD_RESET_SUBMIT_PATH_V1 } from "@happier-dev/protocol";
 import { deriveAccountMlDsa65PublicKey } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { AUTHORITY_CEILING_HEADER_V1 } from "@happier-dev/protocol/actions/invocationAuthority";
-import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
+import { createEnrolledE2eeFixtureAccount } from "@/testkit/accountEncryption";
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe("Account Security native password lifecycle", () => {
     let harness: LightSqliteHarness;
@@ -49,8 +51,7 @@ describe("Account Security native password lifecycle", () => {
         } });
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user" });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         registerAccountSecurityRoutes(app);
         try {
@@ -80,8 +81,7 @@ describe("Account Security native password lifecycle", () => {
         let releaseSlot = () => {};
         const held = new Promise<void>((resolve) => { releaseSlot = resolve; });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         registerAccountSecurityRoutes(app);
         const holders = Array.from({ length: admission.maxConcurrent + admission.maxQueued }, () => admission.run(() => held));
@@ -102,8 +102,7 @@ describe("Account Security native password lifecycle", () => {
 
     it("does not relabel a persistence transaction failure as an invalid password-reset bearer", async () => {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         registerAccountSecurityRoutes(app);
         // SQLite read-only snapshots keep the Home read real; only the write
@@ -630,8 +629,7 @@ describe("Account Security native password lifecycle", () => {
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }],
         });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -799,17 +797,7 @@ describe("Account Security native password lifecycle", () => {
                 hash: await hashPasswordMaterial(new TextEncoder().encode(password)),
             },
         } });
-        const otherSigning = tweetnacl.sign.keyPair();
-        const otherContent = tweetnacl.box.keyPair();
-        const otherAccount = await db.account.create({ data: {
-            encryptionMode: "e2ee",
-            publicKey: privacyKit.encodeHex(new Uint8Array(otherSigning.publicKey)),
-            contentPublicKey: new Uint8Array(otherContent.publicKey),
-            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: otherSigning.secretKey,
-                contentPublicKey: otherContent.publicKey,
-            })),
-        } });
+        const otherAccount = await createEnrolledE2eeFixtureAccount();
         await db.accountIdentity.create({ data: {
             accountId: otherAccount.id,
             provider: "email",
@@ -825,11 +813,10 @@ describe("Account Security native password lifecycle", () => {
             expiresAt: new Date("2000-01-02T00:00:00.000Z"),
         }, new Date("2000-01-01T00:00:00.000Z"));
         const otherTokenId = crypto.randomUUID();
-        const otherPat = await auth.createApiToken({ accountId: otherAccount.id, tokenId: otherTokenId, label: await prepareE2eeAccountApiTokenLabel(otherAccount.id, otherTokenId, "Other Account Security read") });
+        const otherPat = await auth.createApiToken({ accountId: otherAccount.id, tokenId: otherTokenId, label: await prepareCurrentE2eeAccountApiTokenLabel(otherAccount.id, otherTokenId, "Other Account Security read") });
 
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -967,8 +954,7 @@ describe("Account Security native password lifecycle", () => {
         const token = await auth.createToken(account.id, undefined, { signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         registerAccountSecurityRoutes(app, {
             isEmailDeliveryReady: () => true,

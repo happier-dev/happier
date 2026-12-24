@@ -17,6 +17,7 @@ import { auth } from './auth';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
+import { createEmptyActionAutomationPort } from '../../../../cli/src/testkit/actionTransportDeps';
 import { createPrepareDeployment } from '../../../../cli/src/workspaces/prepareDeployment';
 import { createGitWorkspace, runGit } from '../../../../cli/src/scm/rpc/__tests__/testRpcHarness';
 import { adoptServerProfileHomeConnectionDescriptor } from '../../../../cli/src/server/serverProfiles';
@@ -100,6 +101,7 @@ it.each([false, true])('approves host Prepare/Import and executes its reviewed s
             let stored: ApprovalRequestV2 | undefined;
             const reads: number[] = [];
             const executor = createActionExecutor({
+                actionAutomations: createEmptyActionAutomationPort(home.accountId),
                 resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(async () => {
                     throw new Error('Repository-only Prepare has no Environment transport');
                 }),

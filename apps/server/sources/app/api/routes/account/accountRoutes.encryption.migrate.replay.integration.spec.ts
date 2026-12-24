@@ -1,3 +1,5 @@
+import { createConversionRecipientFixture } from "@/testkit/accountEncryption";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import Fastify from "fastify";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -10,11 +12,7 @@ import {
     it,
     vi,
 } from "vitest";
-import {
-    serializerCompiler,
-    validatorCompiler,
-    ZodTypeProvider,
-} from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import {
     signAccountContentKeyBindingV1,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
@@ -120,8 +118,7 @@ function signPlainToE2eeRequest(params: Readonly<{
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = (
         app.withTypeProvider<ZodTypeProvider>() as unknown
     ) as Parameters<
@@ -133,6 +130,8 @@ function createTestApp() {
             userId?: string;
             authAuthority?: "present_user";
             authTokenKind?: "account";
+            authMachineId?: string | null;
+            authTokenLegacy?: boolean;
         },
         reply: { code: (status: number) => { send: (body: unknown) => unknown } },
     ) => {
@@ -144,6 +143,8 @@ function createTestApp() {
         // Authentication is the genuine boundary replaced by this route harness.
         request.authAuthority = "present_user";
         request.authTokenKind = "account";
+        request.authMachineId = null;
+        request.authTokenLegacy = false;
     });
     typed.addHook("preValidation", async (request) => {
         captureAccountStoredContentCompatibilityForHttpRequest(request);
@@ -1004,6 +1005,7 @@ describe("Account encryption migration exact replay", () => {
 
     it("rolls fresh first-key proof consumption back when Session admission rejects", async () => {
         harness.resetEnv({
+            HAPPIER_PUBLIC_SERVER_URL: "https://migration.example.test",
             GITHUB_CLIENT_ID: "client",
             GITHUB_CLIENT_SECRET: "secret",
             GITHUB_REDIRECT_URL: "https://api.example.test/v1/oauth/github/callback",
@@ -1027,9 +1029,10 @@ describe("Account encryption migration exact replay", () => {
                 profile: {},
             },
         });
-        const signingKeyPair = tweetnacl.sign.keyPair();
-        const contentKeyBinding =
-            createSignedContentKeyBinding(signingKeyPair.secretKey);
+        const recoverySecret = tweetnacl.randomBytes(32);
+        const signing = tweetnacl.sign.keyPair.fromSeed(recoverySecret);
+        const { enrollment } = await createConversionRecipientFixture(account.id, recoverySecret);
+        const { contentPublicKey, contentPublicKeySig } = createSignedContentKeyBinding(signing.secretKey);
         const pending = "oauth_pending_replayrollback1";
         const proof = "fresh-replay-rollback-proof";
         const unsignedRequest = {
@@ -1048,26 +1051,21 @@ describe("Account encryption migration exact replay", () => {
             reviewComments: { action: "assert_empty" },
             sessionOrganization: { action: "assert_empty" },
             pets: { action: "assert_empty" },
+            targetAccountRecipient: enrollment,
+            keyProof: {
+                v: 1,
+                publicKey: privacyKit.encodeBase64(copyBytes(signing.publicKey)),
+                contentPublicKey, contentPublicKeySig,
+            },
             externalAuthProof: {
                 provider: "github",
                 pending,
                 proof,
             },
-            keyProof: {
-                v: 1,
-                publicKey: privacyKit.encodeBase64(
-                    copyBytes(signingKeyPair.publicKey),
-                ),
-                contentPublicKey:
-                    contentKeyBinding.contentPublicKey,
-                contentPublicKeySig:
-                    contentKeyBinding.contentPublicKeySig,
-            },
         } satisfies AccountEncryptionMigrateUnsignedRequest;
+        // A keyless Account proves its first key with the key itself; the stronger proof needs a stored one.
         const request = signPlainToE2eeRequest({
-            accountId: account.id,
-            signingSecretKey: signingKeyPair.secretKey,
-            request: unsignedRequest,
+            accountId: account.id, signingSecretKey: signing.secretKey, request: unsignedRequest,
         });
         const requestDigest =
             createAccountEncryptionMigrateRequestBindingDigestV1({

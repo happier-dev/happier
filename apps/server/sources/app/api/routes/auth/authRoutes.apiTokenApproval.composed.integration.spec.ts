@@ -7,6 +7,7 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { accountRoutes } from '../account/accountRoutes';
 import { artifactsRoutes } from '../artifacts/artifactsRoutes';
+import { registerSessionListingRoutes } from '../session/registerSessionListingRoutes';
 import { registerAccountApiTokenManagementRoutes } from './registerAccountApiTokenManagementRoutes';
 
 async function importCli<T>(specifier: string): Promise<T> {
@@ -25,12 +26,15 @@ describe('API-token creation admission through CLI wiring and real Account stora
     // OWNER-RULINGS 2026-11-07 and f8da9619de2: new PAT bearers stay human-only.
     it.each(['agent', 'mcp'] as const)('refuses %s token creation before approval or effect', async surface => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        // The Agent's own Session decides its approval profile before the refusal.
+        const { id: sessionId } = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            metadata: '{}', encryptionMode: 'plain' } });
         const credentials = { token: await auth.createToken(account.id, undefined,
             { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' }), encryption: null, credentialProvenance: 'stored_session' as const };
         const home = createAuthenticatedTestApp({ authentication: 'real' });
         const writes: string[] = [];
         home.addHook('onRequest', async request => { if (request.method === 'POST') writes.push(request.url); });
-        accountRoutes(home); artifactsRoutes(home); registerAccountApiTokenManagementRoutes(home);
+        accountRoutes(home); registerSessionListingRoutes(home); artifactsRoutes(home); registerAccountApiTokenManagementRoutes(home);
         const url = await home.listen({ port: 0, host: '127.0.0.1' });
         try {
             const { createCliActionExecutorFromCredentials } = await importCli<
@@ -44,12 +48,12 @@ describe('API-token creation admission through CLI wiring and real Account stora
             for (const bypassApprovals of [false, true]) {
                 const result = await executor.execute('account.apiTokens.create', { tokenId: randomUUID(), label: 'Human only' }, {
                     surface, authority: 'account_automation', runtimeAccountId: account.id, bypassApprovals,
-                    ...(surface === 'agent' ? { actionCaller: { kind: 'session' as const, sessionId: 'requesting-session',
-                        starterDepth: 0, turnDepth: 0 }, defaultSessionId: 'requesting-session',
-                        sessionInputSource: { sourceSessionId: 'requesting-session', sourceTurnId: 'requesting-turn' } }
+                    ...(surface === 'agent' ? { actionCaller: { kind: 'session' as const, sessionId,
+                        starterDepth: 0, turnDepth: 0 }, defaultSessionId: sessionId,
+                        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'requesting-turn' } }
                         : { actionCaller: { kind: 'host' as const } }),
                 });
-                expect(result).toMatchObject({ ok: false, errorCode: 'action_disabled' });
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
             }
             expect(writes).toEqual([]);
             expect(await db.artifact.count({ where: { accountId: account.id } })).toBe(artifactsBefore);
