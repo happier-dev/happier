@@ -53,7 +53,7 @@ export function hasDeferredTargetApprovalSessionResult(request: TargetActionAppr
 }
 
 /** What the asking Session reads: the public observation of the finished request. */
-export function buildApprovalSessionResultMessage(artifactId: string, request: ApprovalSessionResultRequest,
+export function buildApprovalSessionResultMessage(artifactId: string, request: ApprovalRequest | TargetActionApprovalRequestV1,
   result: Readonly<Record<string, unknown>>): string {
   return JSON.stringify({ artifactId, actionId: isTargetApproval(request) ? request.qualifiedActionId : request.actionId, ...result });
 }

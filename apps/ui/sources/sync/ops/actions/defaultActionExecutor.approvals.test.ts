@@ -1350,7 +1350,7 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(queued).toEqual([expect.objectContaining({ localId: `approval-result:${artifactId}`, requestedAction: { v: 1, kind: 'enqueue' } })]);
         const message = JSON.parse((queued[0] as { content: { v: { content: { text: string } } } }).content.v.content.text);
         expect(message).toMatchObject({ artifactId, actionId: 'acme.tickets/actions/write', status: outcome.status });
-        expect(message.execution?.errorCode).toBe('execution' in outcome && !outcome.execution.ok ? 'ticket_closed' : undefined);
+        expect(message.execution?.errorCode).toBe('execution' in outcome && outcome.execution?.ok === false ? 'ticket_closed' : undefined);
         expect(JSON.stringify(queued)).not.toContain('private operand');
         expect(JSON.parse(artifacts.readPlainBody(artifactId)!)).toMatchObject({ status: outcome.status, delivery: { status: 'accepted' } });
     });

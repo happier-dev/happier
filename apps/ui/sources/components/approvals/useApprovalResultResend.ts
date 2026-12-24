@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { canSendApprovalResultAgainV1 } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import type { SessionInputAdmissionResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -21,7 +22,7 @@ function readRecordedDecision(request: ApprovalRequest | TargetActionApprovalReq
  * instead, which may run on another computer by now.
  */
 function readOnlyDestinationMachineId(request: ApprovalRequest | TargetActionApprovalRequestV1 | null): string | undefined {
-  const origin = request && 'executionOriginV1' in request ? request.executionOriginV1 : undefined;
+  const origin = request && (isTargetApproval(request) || request.v === 2) ? request.executionOriginV1 : undefined;
   return origin?.externalActionExecutionAuthorization ? undefined : origin?.requesterSessionMachineId;
 }
 

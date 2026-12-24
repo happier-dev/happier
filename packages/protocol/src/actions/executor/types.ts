@@ -264,6 +264,7 @@ import type { SessionForkRpcParams } from '../../sessions/fork.js';
 import type {
   PluginSessionInputAttachmentV1,
   PluginSessionInputSourceV1,
+  SessionInputAdmissionResultV1,
   SessionInputCausalPermissionAuthorityV1,
   SessionInputWorkflowV2,
 } from '../../sessions/messages/sessionInputAdmission.js';
@@ -2648,7 +2649,7 @@ export type ActionExecutorDeps = Readonly<{
   /** Rejoin a terminal outcome at its original publisher; null uses this host's input transport. */
   approvalRequestOutcomePublication?: (args: Readonly<{
     artifactId: string;
-    request: import('./approvalResults.js').ApprovalSessionResultRequest;
+    request: StoredApprovalRequestV2 | TargetActionApprovalRequestV1 & Readonly<{ executionOriginV1: StoredApprovalRequestV2['executionOriginV1'] }>;
     context: ActionExecutorContext;
   }>) => Promise<ActionExecuteResult | null>;
   /**
