@@ -722,6 +722,19 @@ describe('useWorkflowActionCatalog', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('offers native Account choices beside the failure while the selected Machine cannot answer', async () => {
+        transportUnavailable = true;
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const hook = await renderHook(() => useWorkflowActionCatalog({ kind: 'machine', machineId: 'off-machine', serverId }));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(hook.getCurrent().phase).toBe('error');
+                expect(hook.getCurrent().specs.some(spec => spec.id === 'machines.command.run')).toBe(true);
+            });
+            expect(hook.getCurrent().specs.some(spec => spec.plugin !== undefined)).toBe(false);
+        } finally { await hook.unmount(); }
+    });
+
     it('settles Account Action discovery when the addressed Home is missing', async () => {
         const hook = await renderHook(() => useWorkflowActionCatalog({ kind: 'machine', machineId: null, serverId: 'unknown-home' }));
         try {
@@ -834,17 +847,19 @@ describe('useWorkflowActionCatalog', () => {
         try {
             await screen.pressByTestIdAsync('add');
             await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
-            expect(screen.findByTestId(command)).toBeNull();
-            expect(screen.findByTestId(webhook)).toBeNull();
             let readsBeforeRetry: number | undefined;
             if (initial === 'unavailable') {
                 await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
                 expect(screen.getTextContent()).toContain('workflows.page.blocks.actionCatalogLoadFailed');
                 expect(screen.getTextContent()).toContain('common.retry');
+                // The Machine only adds its plugins' Actions: Happier's own stay within reach.
+                await waitForHomeGovernance(() => expect(screen.findByTestId(command)).not.toBeNull());
                 readsBeforeRetry = manifestReads;
                 transportUnavailable = false;
                 await screen.pressByTestIdAsync(retry);
             } else {
+                expect(screen.findByTestId(command)).toBeNull();
+                expect(screen.findByTestId(webhook)).toBeNull();
                 await waitForHomeGovernance(() => expect(requested).toBe(true));
                 expect(screen.getTextContent()).toContain('common.loading');
                 expect(screen.getTextContent()).not.toContain('selectionList.emptyMatch');

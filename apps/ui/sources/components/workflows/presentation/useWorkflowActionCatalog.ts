@@ -43,7 +43,11 @@ export function useWorkflowActionCatalogScope(scope: AuthoringComposerScope | un
     return { machineId, sessionId, serverId, enabled, accountLifetime: options.accountLifetime };
 }
 
-/** A stale or retired projection supplies no offered Actions. Authored ids remain in the draft. */
+/**
+ * Happier's own Actions come from the Account; a computer adds those of its plugins. So a computer that is off, or
+ * can't answer, takes away only its plugins' Actions, and `phase` says that they are missing. Authored ids remain in
+ * the draft.
+ */
 export function useWorkflowActionCatalog(scope?: AuthoringComposerScope, purpose: WorkflowActionCatalogPurpose = 'workflowStep',
     options: WorkflowActionCatalogOptions = {}) {
     const target = useWorkflowActionCatalogScope(scope, options);
@@ -57,13 +61,14 @@ export function useProjectedWorkflowActionCatalog(
     purpose: WorkflowActionCatalogPurpose,
     { projection, entry, refreshKey, refresh }: ReturnType<typeof useWorkflowCatalogProjection>,
 ) {
-    const activeAccount = useActiveServerAccountScopeLifetime(enabled && !serverId && !machineId);
+    const accountOnly = !machineId || projection.phase === 'error' || projection.phase === 'unsupported';
+    const activeAccount = useActiveServerAccountScopeLifetime(enabled && !serverId && accountOnly);
     const accountServerId = serverId ?? activeAccount?.scope.serverId;
     const { binding: accountBinding, resolution: accountResolution } = useServerCredentialAccountScopeBinding(
-        enabled && accountLifetime === undefined && !machineId ? accountServerId : null);
+        enabled && accountLifetime === undefined && accountOnly ? accountServerId : null);
     const account = accountLifetime !== undefined ? accountLifetime
         : accountBinding ? readServerAccountScopeOwnerLifetime(accountBinding) : null;
-    const target = !enabled ? null : machineId ? entry?.kind === 'ready' ? entry : null : account;
+    const target = !enabled ? null : accountOnly ? account : entry?.kind === 'ready' ? entry : null;
     const [discovery, setDiscovery] = React.useState<Readonly<{
         target: typeof target;
         refreshKey: number;

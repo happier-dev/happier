@@ -340,18 +340,19 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             footerHints: paletteKeyHints,
             emptyStateLabel: actionDiscoveryLabel,
             sections: [
-                ...(catalog.phase === 'error' ? [{
-                    kind: 'static' as const,
-                    id: 'retry-actions',
-                    title: t('workflows.actionTitles.host'),
-                    resultHint: t('workflows.page.blocks.actionCatalogLoadFailed'),
-                    action: { testID: optionId('action-retry'), label: t('common.retry'), onPress: catalog.retry },
-                    options: [],
-                }] : []),
                 ...ACTION_SETTINGS_FAMILY_ORDER.flatMap((category) => {
                     const options = hostActionOptions.get(category);
                     return options ? [{ kind: 'static' as const, id: `host-actions:${category}`, title: t(ACTION_SETTINGS_FAMILY_TITLE_KEYS[category]), options }] : [];
                 }),
+                ...(catalog.phase === 'error' ? [{
+                    kind: 'static' as const,
+                    id: 'retry-actions',
+                    // Happier's own Actions are listed without the Machine; what couldn't be read is then its plugins'.
+                    title: t(catalog.specs.length > 0 ? 'workflows.plugins.fromPlugins' : 'workflows.actionTitles.host'),
+                    resultHint: t('workflows.page.blocks.actionCatalogLoadFailed'),
+                    action: { testID: optionId('action-retry'), label: t('common.retry'), onPress: catalog.retry },
+                    options: [],
+                }] : []),
                 ...(pluginActionOptions.length > 0 ? [{
                     kind: 'static' as const, id: 'plugin-actions', title: t('workflows.plugins.fromPlugins'),
                     options: pluginActionOptions,
