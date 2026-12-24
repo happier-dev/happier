@@ -18,7 +18,6 @@ import {
     type CreatePrismaMigrationLedgerClient,
 } from '../../sources/migrations/readPrismaMigrationLedger';
 import { resolveMigrationEnv } from '../migrationEnv';
-import { recoverPostgresMergedMigration } from './recoverPostgresMergedMigration';
 
 export interface FullRuntimeMigrationProcessBoundary {
     spawn(command: string, args: string[], options: {
@@ -211,22 +210,7 @@ export async function runFullRuntimeMigration({
             databaseUrl,
             env,
             createClient,
-            deploy: async stage => {
-                try {
-                    await deploy(stage.schemaPath!);
-                } catch (error) {
-                    if (!(error instanceof PackagedPrismaMigrationFailure) || provider === 'mysql') throw error;
-                    const recover = () => recoverPostgresMergedMigration({ provider, databaseUrl, migrationRoot, env });
-                    if (!await recover()) throw error;
-                    try {
-                        await deploy(stage.schemaPath!);
-                    } catch (retryError) {
-                        // The retry left an open record again. Close it, or the released server can't start either.
-                        await recover().catch(() => console.error('PostgreSQL migration recovery could not complete.'));
-                        throw retryError;
-                    }
-                }
-            },
+            deploy: stage => deploy(stage.schemaPath!),
         });
         return 0;
     } catch (error) {

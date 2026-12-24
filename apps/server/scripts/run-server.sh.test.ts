@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile, chmod } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 function getScriptPath(): string {
   return resolve(__dirname, 'run-server.sh');
@@ -280,6 +280,34 @@ esac
     const yarnLines = lines.filter((l) => l.startsWith('PNPM '));
     expect(yarnLines.filter((l) => l.includes('migrate:deploy'))).toHaveLength(2);
     expect(yarnLines[yarnLines.length - 1]).toContain('PNPM --dir apps/server run start');
+  });
+
+  it('shows what the migration says while it still runs', async () => {
+    const goOn = join(tmpDir, 'go-on');
+    await writeFile(join(binDir, 'pnpm'), `#!/bin/sh
+if echo "$*" | grep -q "migrate:deploy"; then
+  echo "make a backup first" >&2
+  while [ ! -e "${goOn}" ]; do sleep 0.05; done
+fi
+`, { mode: 0o755 });
+    const child = spawn('sh', [getScriptPath()], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        HAPPIER_DB_PROVIDER: 'mysql',
+        DATABASE_URL: 'mysql://root:pw@db:3306/happier',
+        RUN_MIGRATIONS: '1',
+      },
+    });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; });
+    const closed = new Promise<number | null>(done => child.once('close', done));
+    try {
+      await expect.poll(() => output, { timeout: 3_000 }).toContain('make a backup first');
+    } finally {
+      await writeFile(goOn, '');
+    }
+    expect(await closed).toBe(0);
   });
 
   it('runs migrate deploy with the mysql schema when HAPPIER_DB_PROVIDER=mysql', async () => {

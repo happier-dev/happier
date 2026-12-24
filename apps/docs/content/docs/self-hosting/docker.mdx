@@ -41,6 +41,19 @@ Tags:
 - `:preview-<short-sha>` (immutable preview build)
 - `:stable` / `:latest` (stable channel)
 
+## Upgrading from 0.2 to 0.3
+
+The first start of 0.3 upgrades the database. There is no way back to 0.2
+afterwards. If you want one, stop Happier and make a backup before you update.
+
+- **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
+- **MySQL:** an interrupted upgrade can't go on, so you need a backup:
+  1. Stop all Happier servers.
+  2. Make a backup of the database.
+  3. Update and start one 0.3 server. The upgrade can take several minutes. Don't
+     stop the server or the database before it finishes.
+  4. If it was stopped anyway, restore the backup and start 0.3 again.
+
 ## Updates
 
 Docker images do **not** update themselves. To upgrade, pull a newer tag and restart/recreate your container:
@@ -57,11 +70,6 @@ docker compose up -d --force-recreate
   one generation; roll back the same way. See [Upgrading API replicas](/self-hosting/scaling#upgrading-api-replicas)
   for the reason, ACL preflight, and validation steps.
 </Callout>
-
-**Upgrading a MySQL database from 0.2:** stop all old Happier servers and make a
-backup first. Keep the new server and the database running until the upgrade
-finishes. If it stops before that, restore the backup you made before the
-upgrade, then start the upgrade again.
 
 For strict control, pin to an immutable tag (for example `:preview-<short-sha>`) or a digest.
 
@@ -457,8 +465,8 @@ docker run --rm -p 53288:53288 \
 
 ### Full flavor (MySQL 8.0.17+)
 
-The image runs migrations before starting the server. Before it upgrades an
-existing 0.2 database, stop all old Happier servers and make a backup. The
+The image runs migrations before starting the server. For an existing 0.2
+database, first read [Upgrading from 0.2 to 0.3](#upgrading-from-02-to-03). The
 database account needs the `TRIGGER` right.
 
 ```bash

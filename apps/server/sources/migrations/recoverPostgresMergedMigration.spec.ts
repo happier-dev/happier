@@ -4,8 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
 
-import { createDbMaintenanceClient } from '../../sources/storage/prismaClientConstruction';
-import { openPgliteMigrationSession, type PgliteMigrationSession } from '../pgliteMigrationSession';
+import { createDbMaintenanceClient } from '@/storage/prismaClientConstruction';
+import { openPgliteMigrationSession, type PgliteMigrationSession } from '../../scripts/pgliteMigrationSession';
 import { recoverPostgresMergedMigration } from './recoverPostgresMergedMigration';
 
 const folder = '20261220000200_v03_consolidated_contract';

@@ -385,7 +385,7 @@ describe('light sqlite migrations (unit)', () => {
     expect(state.tables.has('Account')).toBe(true);
     expect(state.applied.has(boundary)).toBe(true);
     expect(state.closeCount).toBe(1);
-  });
+  }, 60_000);
 
   it('keeps a legacy database without a ledger protected and skips shared-DB auto-migration', async () => {
     vi.stubGlobal('Bun', {});

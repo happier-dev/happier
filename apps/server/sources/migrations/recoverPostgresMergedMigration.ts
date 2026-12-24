@@ -21,7 +21,7 @@ export async function recoverPostgresMergedMigration(input: Readonly<{
     const folders = migrations.filter(name => mergedFolder.test(name));
     if (folders.length === 0) return false;
 
-    const { createDbMaintenanceClient } = await import('../../sources/storage/prismaClientConstruction');
+    const { createDbMaintenanceClient } = await import('@/storage/prismaClientConstruction');
     const client = await createDbMaintenanceClient(input.provider, input.databaseUrl);
     try {
         const [ledger] = await client.$queryRaw<{ present: boolean }[]>`

@@ -146,6 +146,19 @@ if [ "$should_migrate" = "1" ] && [ "$migrations_enabled" = "1" ]; then
   attempts="${MIGRATIONS_MAX_ATTEMPTS:-30}"
   delay="${MIGRATIONS_RETRY_DELAY_SECONDS:-2}"
 
+  run_migration() {
+    if [ -n "$server_binary" ]; then
+      "$migration_binary"
+    elif [ -n "${HAPPIER_SERVER_BUNDLE_DIR:-}" ]; then
+      # Provider migrations resolve the installed workspace exports from source in this image.
+      NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--conditions=happier-source --import=/repo/packages/cli-common/registerSourceRuntime.mjs" \
+        pnpm --dir apps/server run migrate:deploy
+    else
+      pnpm --dir apps/server run migrate:deploy
+    fi
+  }
+
+  exec 3>&1
   i=1
   while [ "$i" -le "$attempts" ]; do
     if [ -n "$server_binary" ]; then
@@ -161,19 +174,16 @@ if [ "$should_migrate" = "1" ] && [ "$migrations_enabled" = "1" ]; then
         echo "[entrypoint] Packaged migration binary is not executable: $migration_binary"
         exit 1
       fi
-      out="$("$migration_binary" 2>&1)" && status=0 || status=$?
-    elif [ -n "${HAPPIER_SERVER_BUNDLE_DIR:-}" ]; then
-      # Provider migrations resolve the installed workspace exports from source in this image.
-      out="$(NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--conditions=happier-source --import=/repo/packages/cli-common/registerSourceRuntime.mjs" \
-        pnpm --dir apps/server run migrate:deploy 2>&1)" && status=0 || status=$?
-    else
-      out="$(pnpm --dir apps/server run migrate:deploy 2>&1)" && status=0 || status=$?
     fi
+    # Show each line when it is written: the migration can ask for a backup before it changes anything.
+    out="$({ run_migration 2>&1 && status=0 || status=$?; printf '\n[status]%s\n' "$status"; } | while IFS= read -r line; do
+      case "$line" in "[status]"*) ;; *) printf '%s\n' "$line" >&3 ;; esac
+      printf '%s\n' "$line"
+    done)"
+    status="${out##*"[status]"}"
     if [ "$status" -eq 0 ]; then
-      printf "%s\n" "$out"
       break
     fi
-    printf "%s\n" "$out"
 
     if [ "$provider" = "postgres" ]; then
       if echo "$out" | grep -q "Timed out trying to acquire a postgres advisory lock"; then

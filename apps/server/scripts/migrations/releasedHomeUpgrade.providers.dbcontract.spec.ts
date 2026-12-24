@@ -289,42 +289,87 @@ it('upgrades a populated released Home through SQLite deploy and preserves its d
     }
 }, 120_000);
 
+/** A released database on the native server, before its upgrade. */
+async function withReleasedDatabase(
+    provider: 'postgres' | 'mysql',
+    databaseUrl: string,
+    run: (client: PrismaClientType, env: NodeJS.ProcessEnv) => Promise<void>,
+): Promise<void> {
+    const stage = await mkdtemp(join(tmpdir(), 'happier-released-home-' + provider + '-'));
+    const name = 'released_home_' + randomUUID().replaceAll('-', '');
+    const fixtureUrl = new URL(databaseUrl);
+    // The sequential fixture can have several maintenance pools open against the same MySQL server.
+    if (provider === 'mysql') fixtureUrl.searchParams.set('connection_limit', '1');
+    // Prisma gives up after five seconds; a busy test machine can need longer to accept a connection.
+    else for (const limit of ['connect_timeout', 'pool_timeout']) fixtureUrl.searchParams.set(limit, '60');
+    const admin = await createDbMaintenanceClient(provider, fixtureUrl.toString());
+    const scoped = new URL(fixtureUrl);
+    if (provider === 'postgres') scoped.searchParams.set('schema', name);
+    else scoped.pathname = '/' + name;
+    const client = await createDbMaintenanceClient(provider, scoped.toString());
+    const env = { ...process.env, DATABASE_URL: scoped.toString(), DIRECT_URL: '', HAPPIER_DB_PROVIDER: provider };
+    let created = false;
+    try {
+        await admin.$executeRawUnsafe(provider === 'postgres' ? `CREATE SCHEMA "${name}"`
+            : `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+        created = true;
+        await stageMigrations(provider, stage, Object.keys(released.providers[provider]));
+        await runPrismaMigrateCli({ serverRoot, schemaPath: join(stage, 'schema.prisma'), args: ['deploy'], env, quiet: true });
+        await run(client, env);
+    } finally {
+        await client.$disconnect();
+        if (created) await admin.$executeRawUnsafe(provider === 'postgres' ? `DROP SCHEMA "${name}" CASCADE`
+            : `DROP DATABASE \`${name}\``);
+        await admin.$disconnect();
+        await rm(stage, { recursive: true, force: true });
+    }
+}
+
 for (const provider of ['postgres', 'mysql'] as const) {
     const databaseUrl = process.env[provider === 'postgres' ? 'HAPPIER_TEST_POSTGRES_DATABASE_URL' : 'HAPPIER_TEST_MYSQL_DATABASE_URL'];
-    (databaseUrl ? it : it.skip)(`upgrades a populated released Home through native ${provider} deploy and preserves its data`, async () => {
-        const stage = await mkdtemp(join(tmpdir(), 'happier-released-home-' + provider + '-'));
-        const name = 'released_home_' + randomUUID().replaceAll('-', '');
-        const fixtureUrl = new URL(databaseUrl!);
-        // The sequential fixture can have several maintenance pools open against the same MySQL server.
-        if (provider === 'mysql') fixtureUrl.searchParams.set('connection_limit', '1');
-        const admin = await createDbMaintenanceClient(provider, fixtureUrl.toString());
-        const scoped = new URL(fixtureUrl);
-        if (provider === 'postgres') scoped.searchParams.set('schema', name);
-        else scoped.pathname = '/' + name;
-        const client = await createDbMaintenanceClient(provider, scoped.toString());
-        const env = { ...process.env, DATABASE_URL: scoped.toString(), DIRECT_URL: '', HAPPIER_DB_PROVIDER: provider };
-        let created = false;
-        try {
-            await admin.$executeRawUnsafe(provider === 'postgres' ? `CREATE SCHEMA "${name}"`
-                : `CREATE DATABASE \`${name}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
-            created = true;
-            await stageMigrations(provider, stage, Object.keys(released.providers[provider]));
-            await runPrismaMigrateCli({ serverRoot, schemaPath: join(stage, 'schema.prisma'), args: ['deploy'], env, quiet: true });
-            await proveUpgrade(provider, client, async () => {
-                if (provider === 'postgres') return runPostgresMigrationDeploy(env);
-                vi.stubEnv('DATABASE_URL', env.DATABASE_URL);
-                try {
-                    await runMysqlMigrationDeployMain();
-                } finally {
-                    vi.unstubAllEnvs();
-                }
-            });
-        } finally {
-            await client.$disconnect();
-            if (created) await admin.$executeRawUnsafe(provider === 'postgres' ? `DROP SCHEMA "${name}" CASCADE`
-                : `DROP DATABASE \`${name}\``);
-            await admin.$disconnect();
-            await rm(stage, { recursive: true, force: true });
-        }
-    }, provider === 'mysql' ? 300_000 : 120_000);
+    (databaseUrl ? it : it.skip)(`upgrades a populated released Home through native ${provider} deploy and preserves its data`, () =>
+        withReleasedDatabase(provider, databaseUrl!, (client, env) => proveUpgrade(provider, client, async () => {
+            if (provider === 'postgres') return runPostgresMigrationDeploy(env);
+            vi.stubEnv('DATABASE_URL', env.DATABASE_URL);
+            try {
+                await runMysqlMigrationDeployMain();
+            } finally {
+                vi.unstubAllEnvs();
+            }
+        })), provider === 'mysql' ? 300_000 : 120_000);
 }
+
+const postgresUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
+(postgresUrl ? it : it.skip).each(['before', 'after'])('goes on at the next start when PostgreSQL was stopped %s the commit of the contract step', async when => {
+    await withReleasedDatabase('postgres', postgresUrl!, async (client, env) => {
+        await client.$executeRawUnsafe(`INSERT INTO "Account" ("id", "updatedAt") VALUES ('owner', CURRENT_TIMESTAMP)`);
+        await client.$executeRawUnsafe(`INSERT INTO "Session" ("id", "accountId", "tag", "metadata", "updatedAt") VALUES ('session', 'owner', 'tag', '{}', CURRENT_TIMESTAMP)`);
+        await client.$executeRawUnsafe(`INSERT INTO "SessionSystemRecord" ("id", "accountId", "sessionId", "namespace", "kind", "localId", "content", "updatedAt")
+            VALUES ('record', 'owner', 'session', 'fixture', 'note', 'one', '{"text":"kept"}', CURRENT_TIMESTAMP)`);
+        // A stopped migrator can't write down how the step ended. Before its commit PostgreSQL also takes the step back.
+        await client.$executeRawUnsafe(`CREATE FUNCTION stop_the_record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+            IF NEW.migration_name = '20261220000200_v03_consolidated_contract' THEN RAISE EXCEPTION 'stopped'; END IF; RETURN NEW; END $$`);
+        await client.$executeRawUnsafe('CREATE TRIGGER stop_the_record BEFORE UPDATE ON _prisma_migrations FOR EACH ROW EXECUTE FUNCTION stop_the_record()');
+        if (when === 'before') await client.$executeRawUnsafe('CREATE TABLE "AutomationTrigger" ("id" TEXT)');
+        await expect(runPostgresMigrationDeploy(env)).rejects.toThrow();
+        await client.$executeRawUnsafe('DROP TRIGGER stop_the_record ON _prisma_migrations');
+        await client.$executeRawUnsafe('DROP FUNCTION stop_the_record()');
+        const openRecords = () => client.$queryRawUnsafe('SELECT migration_name AS name FROM _prisma_migrations WHERE finished_at IS NULL AND rolled_back_at IS NULL');
+        expect(await openRecords()).toEqual([{ name: '20261220000200_v03_consolidated_contract' }]);
+        if (when === 'before') {
+            // A step that keeps failing leaves no open record, so the version before it still starts.
+            await expect(runPostgresMigrationDeploy(env)).rejects.toThrow();
+            expect(await openRecords()).toEqual([]);
+            await client.$executeRawUnsafe('DROP TABLE "AutomationTrigger"');
+        }
+
+        await runPostgresMigrationDeploy(env);
+
+        expect((await client.$queryRawUnsafe<{ name: string }[]>(
+            'SELECT migration_name AS name FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL ORDER BY 1',
+        )).map(row => row.name)).toEqual(await listMigrations('postgres'));
+        expect(await client.sessionSystemRecord.findUniqueOrThrow({ where: { id: 'record' }, select: { ownerKind: true, content: true } }))
+            .toEqual({ ownerKind: 'host', content: { text: 'kept' } });
+        expect((await client.account.create({ data: { publicKey: 'new-key' } })).tokenEpoch).toBe(0);
+    });
+}, 900_000);

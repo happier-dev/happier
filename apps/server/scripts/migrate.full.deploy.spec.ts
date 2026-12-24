@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({ observations: [] as Array<{ kind: string; direct: boolean; pooled: boolean }> }));
@@ -17,33 +19,37 @@ vi.mock('node:child_process', async (importOriginal) => {
     return { ...original, spawn: (_command: string, _args: string[], options: { env: NodeJS.ProcessEnv }) => {
         observe('prisma', options.env.DATABASE_URL);
         const child = new EventEmitter();
-        queueMicrotask(() => child.emit('exit', 0));
+        queueMicrotask(() => child.emit('close', 0));
         return child;
     } };
 });
 
-// The PostgreSQL driver is the network boundary: the maintenance client's pool records its URL.
-vi.mock('pg', async (importOriginal) => {
-    const original = await importOriginal<typeof import('pg')>();
-    class Pool {
-        totalCount = 0;
-        idleCount = 0;
-        waitingCount = 0;
-        constructor(config: { connectionString?: string }) { observe('maintenance', config.connectionString); }
-        on(): this { return this; }
-        async end(): Promise<void> {}
-    }
-    return { ...original, default: { ...original.default, Pool }, Pool };
-});
+// Prisma's PostgreSQL adapter opens the connections: it is the network boundary and records the URL.
+vi.mock('@prisma/adapter-pg', () => ({
+    PrismaPg: class {
+        readonly provider = 'postgres';
+        readonly adapterName = '@prisma/adapter-pg';
+        constructor(private readonly config: { connectionString?: string }) {}
+        async connect() {
+            observe('maintenance', this.config.connectionString);
+            const unused = () => { throw new Error('No statement reaches the database here'); };
+            return { provider: this.provider, adapterName: this.adapterName, underlyingDriver: () => ({ connect: unused }),
+                queryRaw: unused, executeRaw: unused, executeScript: unused, startTransaction: unused, dispose: async () => {} };
+        }
+    },
+}));
 
 // The storage owner loads Prisma through CommonJS. Replace the external database
 // client there, leaving real ledger, backfill, audit and deployment logic intact.
 const require = createRequire(import.meta.url);
-const prismaPath = require.resolve('@prisma/client');
+// The same choice as the storage owner: a checkout with shared packages has its own generated client.
+const localClient = fileURLToPath(new URL('../generated/default-client/index.js', import.meta.url));
+const prismaPath = existsSync(localClient) ? localClient : require.resolve('@prisma/client');
 const prismaModule: typeof import('@prisma/client') = require(prismaPath);
 const prismaCache = require.cache[prismaPath]!;
 class MaintenanceClient {
-    async $connect(): Promise<void> {}
+    constructor(private readonly options: { adapter: { connect(): Promise<unknown> } }) {}
+    async $connect(): Promise<void> { await this.options.adapter.connect(); }
     async $disconnect(): Promise<void> {}
     async $queryRawUnsafe(): Promise<unknown[]> { return []; }
     async $transaction<T>(callback: (tx: this) => Promise<T>): Promise<T> { return callback(this); }

@@ -5,7 +5,6 @@ import { pathToFileURL } from "node:url";
 
 import { resolveServerPrismaMigrationToolLayout } from "./prismaInstallLayout.mjs";
 import { resolveServerWorkspaceRoot, runPrismaCli } from "./prismaCli";
-import { recoverPostgresMergedMigration } from "./runtime/recoverPostgresMergedMigration";
 import { withPackagedMigrationDatasourceUrl } from "./runtime/prepareFullRuntimeMigrationSchema.mjs";
 
 type RunPrismaMigrateCliParams = Readonly<{
@@ -49,36 +48,15 @@ export async function runPrismaMigrateCli(params: RunPrismaMigrateCliParams): Pr
         const configPath = join(stage, "prisma.config.mjs");
         // Released schemas (upgrade fixtures) still carry their own Prisma 6 URL line.
         await writeFile(stagedSchemaPath, DATASOURCE_URL.test(schema) ? schema : withPackagedMigrationDatasourceUrl(schema));
-        const migrationRoot = join(dirname(schemaPath), "migrations");
-        const config = { schema: stagedSchemaPath, migrations: { path: migrationRoot } };
+        const config = { schema: stagedSchemaPath, migrations: { path: join(dirname(schemaPath), "migrations") } };
         await writeFile(configPath, `export default ${JSON.stringify(config)};\n`);
-        const deploy = () => runPrismaCli({
+        await runPrismaCli({
             serverRoot: params.serverRoot,
             entryPath: layout.cliEntrypoint,
             args: ["migrate", ...params.args, "--config", configPath],
             env: params.env,
             quiet: params.quiet,
         });
-        try {
-            await deploy();
-        } catch (error) {
-            const env = params.env ?? process.env;
-            const databaseUrl = env.DATABASE_URL;
-            if (params.args[0] !== "deploy" || !databaseUrl || !/^postgres(?:ql)?:\/\//u.test(databaseUrl)) throw error;
-            const recover = () => recoverPostgresMergedMigration({ provider: "postgres", databaseUrl, migrationRoot, env })
-                .catch(() => {
-                    console.error("[prisma-migrate] PostgreSQL migration recovery could not complete.");
-                    return false;
-                });
-            if (!await recover()) throw error;
-            try {
-                await deploy();
-            } catch (retryError) {
-                // The retry left an open record again. Close it, or the released server can't start either.
-                await recover();
-                throw retryError;
-            }
-        }
     } finally {
         await rm(stage, { recursive: true, force: true });
     }

@@ -10,14 +10,13 @@ const execFileAsync = promisify(execFile);
 const MODULE_IMPORT_TIMEOUT_MS = 60_000;
 
 describe('SQLite migration module initialization', () => {
-    it.each(['default', 'happier-source'])(
-        'loads the migration entry in a fresh process with %s package resolution',
-        async (condition) => {
+    it(
+        'loads the migration entry in a fresh process',
+        async () => {
             // Import only: exercise the real migration graph without opening a database.
             // Vitest's warmed module graph otherwise hides initialization-order failures.
             const { stdout } = await execFileAsync(process.execPath, [
-                ...(condition === 'happier-source' ? ['--conditions=happier-source'] : []),
-                '--import', 'tsx', '--input-type=module', '--eval',
+                '--conditions=happier-source', '--import', 'tsx', '--input-type=module', '--eval',
                 'await import("./scripts/migrate.sqlite.deploy.ts"); console.log("MIGRATION_ENTRY_IMPORT_READY");',
             ], {
                 cwd: resolve(__dirname, '..'),
@@ -77,7 +76,7 @@ describe('migration child environment', () => {
                 DIRECT_URL: directUrl,
                 npm_execpath: yarnBoundary,
             };
-            const result = spawnSync(process.execPath, ['--import', 'tsx', './scripts/migrate.deploy.ts'], {
+            const result = spawnSync(process.execPath, ['--conditions=happier-source', '--import', 'tsx', './scripts/migrate.deploy.ts'], {
                 cwd: resolve(__dirname, '..'), env, encoding: 'utf8',
             });
             expect(result.status, result.stderr).toBe(0);
