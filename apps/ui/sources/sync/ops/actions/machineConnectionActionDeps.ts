@@ -91,8 +91,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
             ...(delivery?.certificateAttempt ? { certificateAttempt: delivery.certificateAttempt } : {}),
             signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
             confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
-            confirmCertificateReuse: delivery?.confirmCertificateReuse,
-            chooseCertificateForCanonicalAddress: delivery?.chooseCertificateForCanonicalAddress,
+            confirmCertificateReuse: delivery?.confirmCertificateReuse ?? null,
+            chooseCertificateForCanonicalAddress: delivery?.chooseCertificateForCanonicalAddress ?? null,
         });
         delivery?.onResult(outcome);
         if (outcome.kind === 'connected') return { kind: 'connected', serverId: outcome.profile.id,

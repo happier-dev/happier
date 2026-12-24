@@ -1410,6 +1410,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             source: 'notification',
             confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
+            confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
         });
         expect(connected.kind).toBe('connected');
         if (connected.kind !== 'connected') throw new Error('Expected the draft Home to connect');

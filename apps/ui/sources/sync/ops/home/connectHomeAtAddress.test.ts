@@ -138,6 +138,8 @@ describe('connectHomeAtAddress', () => {
             serverUrl: enteredUrl,
             confirmInsecureHttp: vi.fn(async () => true),
             confirmCanonicalUrl: vi.fn(async () => true),
+            confirmCertificateReuse: null,
+            chooseCertificateForCanonicalAddress: null,
             ...overrides,
         };
     }

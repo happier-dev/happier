@@ -7,7 +7,7 @@ import { AppState, Platform } from 'react-native';
 
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { homeAddressQuestions, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -209,6 +209,7 @@ export function useNotificationResponseRouting(params: Readonly<{
         const connectAndSwitchUnsavedHome = (serverUrl: string, route: string, command: ActivityInteractionCommand, tag: string, accountId: string | null | undefined, initialIntent: NotificationNavigationIntent): void => {
             let intent = initialIntent;
             const isInactive = () => cancellation.signal.aborted || !intent.isCurrent();
+            const questions = homeAddressQuestions();
             setPendingNotificationNav({ serverUrl, route, ...(accountId ? { accountId } : {}) });
             fireAndForget((async () => {
                 try {
@@ -216,15 +217,25 @@ export function useNotificationResponseRouting(params: Readonly<{
                         serverUrl,
                         source: 'notification',
                         confirmInsecureHttp: async () => {
-                            const accepted = await confirmInsecureHomeHttp();
+                            const accepted = await questions.confirmInsecureHttp();
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
                         },
                         confirmCanonicalUrl: async (addressChange, choice) => {
-                            const accepted = await confirmCanonicalHomeUrl(addressChange, choice);
+                            const accepted = await questions.confirmCanonicalUrl(addressChange, choice);
                             // Keep/Use both choose an address; a mismatch Cancel grants nothing.
                             if ((accepted || !addressChange) && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
+                        },
+                        confirmCertificateReuse: async choice => {
+                            const decision = await questions.confirmCertificateReuse(choice);
+                            if (!cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
+                            return decision;
+                        },
+                        chooseCertificateForCanonicalAddress: async input => {
+                            const attempt = await questions.chooseCertificateForCanonicalAddress(input);
+                            if (!cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
+                            return attempt;
                         },
                     });
                     if (isInactive()) return;

@@ -2,11 +2,9 @@ import type { ClassifiedPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import type { CanonicalAddressChoice, ConnectHomeAtAddressResult, HomeAddressChangeConfirmation } from '@/sync/ops/home/connectHomeAtAddress';
+import type { CanonicalAddressChoice, ConnectHomeAtAddressResult, HomeAddressChangeConfirmation, HomeAddressQuestions } from '@/sync/ops/home/connectHomeAtAddress';
 import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
-import { chooseHomeConnectionAddress } from './HomeAddressDecisionQuestion';
-
-export { homeAddressCertificateDecision } from './HomeAddressDecisionQuestion';
+import { chooseHomeConnectionAddress, homeAddressCertificateDecision } from './HomeAddressDecisionQuestion';
 
 /** The destinations accepted by the add-Home form's link entry points. */
 export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | null | undefined {
@@ -48,6 +46,15 @@ export async function confirmCanonicalHomeUrl(
         ));
     }
     return choice ? await chooseHomeConnectionAddress(choice, signal) : false;
+}
+
+/** Everything connecting to a Home can ask the person in front of it. */
+export function homeAddressQuestions(signal?: AbortSignal): HomeAddressQuestions {
+    return {
+        confirmInsecureHttp: () => confirmInsecureHomeHttp(signal),
+        confirmCanonicalUrl: (change, choice) => confirmCanonicalHomeUrl(change, choice, signal),
+        ...homeAddressCertificateDecision,
+    };
 }
 
 export function describeUnreachableHome(home: string) {

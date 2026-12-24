@@ -34,7 +34,7 @@ import { canPickHomeCertificateForRepair } from '@/components/homes/add/homeCert
 import { log } from '@/log';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
+import { homeAddressQuestions, homeConnectFailureMessage } from '@/components/homes/add/homeConnectPresentation';
 import type { ServerHomePane } from '@/components/homes/add/ServerHomePane';
 import { openAddHome } from '@/components/homes/add/openAddHome';
 import { resolveHomeDisplayAddress, resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -314,8 +314,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             const connect = (certificateAttempt?: HomeCertificateAttempt) => connectHomeAtAddress({
                 serverUrl,
                 source: 'url',
-                confirmInsecureHttp: confirmInsecureHomeHttp,
-                confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                ...homeAddressQuestions(signal),
                 certificateAttempt, signal,
             });
             let result = await connect();

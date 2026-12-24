@@ -17,9 +17,9 @@ vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
   runtimeFetch: network.fetch,
 }));
 // The person's Keep/Use answer is the only presentation boundary; the connect owner and the sign-in pane are real.
-vi.mock('./homeConnectPresentation', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./homeConnectPresentation')>()),
-  confirmCanonicalHomeUrl: confirmCanonical,
+vi.mock('./HomeAddressDecisionQuestion', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./HomeAddressDecisionQuestion')>()),
+  chooseHomeConnectionAddress: confirmCanonical,
 }));
 
 await import('./HomeAddForm');

@@ -51,15 +51,22 @@ export type ConnectHomeAtAddressInput = Readonly<{
     certificateAttempt?: HomeCertificateAttempt | null;
     confirmInsecureHttp: () => Promise<boolean>;
     confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
-    confirmCertificateReuse?: (choice: HomeCertificateReuseChoice) => Promise<'reuse' | 'choose' | 'keep'>;
-    chooseCertificateForCanonicalAddress?: (input: Readonly<{
+    /** Null, on both certificate questions, means nobody is there to ask. */
+    confirmCertificateReuse: ((choice: HomeCertificateReuseChoice) => Promise<'reuse' | 'choose' | 'keep'>) | null;
+    chooseCertificateForCanonicalAddress: ((input: Readonly<{
         address: string;
         failure?: HomeClientCertificateFailure;
         signal?: AbortSignal;
-    }>) => Promise<HomeCertificateAttempt | null>;
+    }>) => Promise<HomeCertificateAttempt | null>) | null;
 }>;
 
-export type HomeAddressCertificateDecision = Pick<ConnectHomeAtAddressInput,
+/** Every question a connection can need answered. A caller with a person present asks all of them. */
+export type HomeAddressQuestions = Readonly<{
+    [Question in 'confirmInsecureHttp' | 'confirmCanonicalUrl' | 'confirmCertificateReuse' | 'chooseCertificateForCanonicalAddress']:
+        NonNullable<ConnectHomeAtAddressInput[Question]>;
+}>;
+
+export type HomeAddressCertificateDecision = Pick<HomeAddressQuestions,
     'confirmCertificateReuse' | 'chooseCertificateForCanonicalAddress'>;
 
 type HomeAddressCertificateTrials = {

@@ -16,6 +16,7 @@ import {
 } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { encodeBase64 } from '@/encryption/base64';
+import { Modal, ModalProvider } from '@/modal';
 
 vi.mock('@/utils/web/reactDomCjs', async () =>
     (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
@@ -37,6 +38,26 @@ const runtimeFetchMock = vi.hoisted(() => vi.fn(async (input: RequestInfo | URL)
     return new Response(null, { status: 404 });
 }));
 const modalAlert = vi.hoisted(() => vi.fn(async () => {}));
+const protectedHome = vi.hoisted(() => ({
+    entered: 'https://remote-certificate-home.example.test',
+    suggested: 'https://remote-certificate-home.example.test:8443',
+    stageReuse: vi.fn(async () => ({ status: 'selected' as const })),
+}));
+
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string) {
+            return origin === protectedHome.entered ? { status: 'ready', bindingId: 'original' } : { status: 'unbound' };
+        },
+        async readBinding() { return null; },
+        addListener() { return { remove() {} }; },
+        async startEndpoint() { return { handle: 'remote-home', port: 49151, capability: 'local-only' }; },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+        stageReuse: protectedHome.stageReuse,
+    },
+}));
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
@@ -51,6 +72,7 @@ vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => {
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
+        renderCustomModals: true,
         spies: { confirm: async () => true, alert: modalAlert },
     }).module;
 });
@@ -150,6 +172,58 @@ describe('first-run custom Home address connection', () => {
         } finally {
             await screen.unmount();
             vi.unstubAllEnvs();
+        }
+    });
+
+    it('keeps the reached Home when certificate reuse at its suggested port is canceled during onboarding', async () => {
+        const { entered, suggested } = protectedHome;
+        const serverIdentityId = 'srv_onboarding_certificate_home';
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: suggested }, serverIdentity: { serverIdentityId },
+        } });
+        runtimeFetchMock.mockImplementation(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health') return Response.json({ status: 'ok' });
+            if (url.pathname === '/v1/features' && [entered, suggested, 'http://127.0.0.1:49151'].includes(url.origin)) {
+                return Response.json(features);
+            }
+            return new Response(null, { status: 404 });
+        });
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const { RemoteSshChecklistStep } = await import('../checklists/remoteSsh/RemoteSshChecklistStep');
+        const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const screen = await renderScreen(<AuthProvider initialCredentials={null}><ModalProvider><OnboardingWizardSurface
+            layout="portrait" isDesktopShell initialStepId="relay_select" authEntryOptions={authEntryOptions} />
+        </ModalProvider></AuthProvider>);
+        try {
+            await screen.pressByTestIdAsync('onboarding-wizard-relay:remoteComputer');
+            await screen.pressByTestIdAsync('onboarding-wizard-primary');
+            const remote = screen.findByType(RemoteSshChecklistStep as never)?.props as React.ComponentProps<typeof RemoteSshChecklistStep>;
+            await act(async () => remote.onCompleted?.({
+                machineId: 'mach-remote', relayRuntimeUrl: entered,
+                relayAccessTarget: { kind: 'ssh', ssh: { target: 'root@remote.example.test', auth: 'agent' } },
+                mode: 'remoteRelayHost',
+            }));
+            await act(async () => remote.onRequestAdvance?.());
+            // Back at the Welcome, signing in opens the Home just made, which is not saved yet.
+            while (!screen.findByTestId('welcome-scan-existing-home')) await screen.pressByTestIdAsync('onboarding-wizard-back');
+            await act(async () => { screen.pressByTestId('welcome-scan-existing-home'); });
+            await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
+            await screen.pressByTestIdAsync('home-address-decision:suggested');
+            await screen.pressByTestIdAsync('home-address-decision.continue');
+
+            await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:reuse')).not.toBeNull());
+            expect(listServerProfiles().some(profile => profile.serverIdentityId === serverIdentityId)).toBe(false);
+            await screen.pressByTestIdAsync('home-address-decision.cancel');
+            await vi.waitFor(() => expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId))
+                .toMatchObject({ addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: false } }));
+            expect(protectedHome.stageReuse).not.toHaveBeenCalled();
+            // The sign-in the person asked for follows.
+            await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
+        } finally {
+            await act(async () => { Modal.hideAll(); });
+            await screen.unmount();
         }
     });
 

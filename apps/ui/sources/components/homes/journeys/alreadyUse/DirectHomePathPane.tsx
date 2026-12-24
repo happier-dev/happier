@@ -28,9 +28,7 @@ import { StepActions } from '@/components/onboarding/unauthShell/Unauthenticated
 import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack';
 import { JourneyPanePresentationContext, PaneHeader, type JourneyPanePrimary } from './journeyPaneKit';
 import {
-    confirmCanonicalHomeUrl,
-    confirmInsecureHomeHttp,
-    homeAddressCertificateDecision,
+    homeAddressQuestions,
     homeConnectFailureMessage,
     resolveHomeConnectLink,
 } from '../../add/homeConnectPresentation';
@@ -135,9 +133,7 @@ export function DirectHomePathPane(props: Readonly<{
                 serverUrl: requestedAddress,
                 signal: controller.signal,
                 confirmed: true,
-                confirmInsecureHttp: () => confirmInsecureHomeHttp(controller.signal),
-                confirmCanonicalUrl: (change, choice) => confirmCanonicalHomeUrl(change, choice, controller.signal),
-                ...homeAddressCertificateDecision,
+                ...homeAddressQuestions(controller.signal),
             });
             if (controller.signal.aborted) return;
             if (result.kind === 'connected') {

@@ -21,7 +21,7 @@ import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOver
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
-import { confirmCanonicalHomeUrl, confirmInsecureHomeHttp } from '@/components/homes/add/homeConnectPresentation';
+import { homeAddressQuestions } from '@/components/homes/add/homeConnectPresentation';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -147,8 +147,7 @@ export async function resolveTerminalConnectLinkState(
             if (!profile?.serverIdentityId) {
                 const connected = await connectHomeAtAddress({
                     serverUrl, source: 'url', expectedServerIdentityId: usable.serverIdentityId,
-                    confirmInsecureHttp: confirmInsecureHomeHttp,
-                    confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                    ...homeAddressQuestions(signal),
                     certificateAttempt, signal,
                 });
                 if (connected.kind === 'declined') return { kind: connected.kind };

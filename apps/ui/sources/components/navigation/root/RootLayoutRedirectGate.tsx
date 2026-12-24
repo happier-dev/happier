@@ -337,7 +337,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                             const profile = saved ?? await (async () => {
                                 const [
                                     { connectHomeAtAddress },
-                                    { confirmCanonicalHomeUrl, confirmInsecureHomeHttp },
+                                    { homeAddressQuestions },
                                 ] = await Promise.all([
                                     import('@/sync/ops/home/connectHomeAtAddress'),
                                     import('@/components/homes/add/homeConnectPresentation'),
@@ -346,8 +346,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                                     serverUrl,
                                     source: 'url',
                                     signal: controller.signal,
-                                    confirmInsecureHttp: confirmInsecureHomeHttp,
-                                    confirmCanonicalUrl: confirmCanonicalHomeUrl,
+                                    ...homeAddressQuestions(controller.signal),
                                 });
                                 if (connected.kind === 'connected') return connected.profile;
                                 if (connected.kind === 'declined') throw new HomeConnectRequiresDraft();

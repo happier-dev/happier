@@ -3,8 +3,7 @@ import * as React from 'react';
 import { t } from '@/text';
 import type { ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import {
-    confirmCanonicalHomeUrl,
-    confirmInsecureHomeHttp,
+    homeAddressQuestions,
     homeConnectFailureMessage,
 } from '@/components/homes/add/homeConnectPresentation';
 import { useHomeAddressConnection } from '@/components/homes/add/useHomeAddressConnection';
@@ -52,14 +51,16 @@ export function useServerAutoAddFromRoute(params: Readonly<{
         setState({ isConnecting: true, result: null, error: null });
 
         fireAndForget((async () => {
+            const questions = homeAddressQuestions(controller.signal);
             let result: ConnectHomeAtAddressResult;
             try {
                 result = await connect({
                     serverUrl: address,
                     source: params.source,
                     signal: controller.signal,
-                    confirmInsecureHttp: params.confirmInsecureHttp ?? confirmInsecureHomeHttp,
-                    confirmCanonicalUrl: params.confirmCanonicalUrl ?? confirmCanonicalHomeUrl,
+                    ...questions,
+                    confirmInsecureHttp: params.confirmInsecureHttp ?? questions.confirmInsecureHttp,
+                    confirmCanonicalUrl: params.confirmCanonicalUrl ?? questions.confirmCanonicalUrl,
                 });
             } catch (error) {
                 if (controller.signal.aborted || isAbortError(error)) {

@@ -23,6 +23,7 @@ import { clearPendingTerminalConnect } from '@/sync/domains/pending/pendingTermi
 import type { IrohNativeLifecycleModule } from '@/sync/runtime/nativeIrohTunnels/supervisor';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { Modal, ModalProvider } from '@/modal';
 
 installTokenStorageWebPlatformMocks();
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness'))
@@ -35,6 +36,48 @@ const pushSpy = vi.hoisted(() => vi.fn());
 const confirmSpy = vi.hoisted(() => vi.fn(async () => true));
 const routeBoundary = vi.hoisted(() => ({ params: {} as Record<string, string> }));
 const nativeBoundary = vi.hoisted(() => ({ ensureHomeTunnel: vi.fn<IrohNativeLifecycleModule['ensureHomeTunnel']>() }));
+const protectedHome = vi.hoisted(() => ({
+    entered: 'https://terminal-certificate-home.example.test',
+    suggested: 'https://terminal-certificate-home.example.test:8443',
+    staged: new Map<string, string>(),
+    committed: new Set<string>(),
+}));
+
+vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
+    HomeClientCertificatePasswordInput: null,
+    homeClientCertificateNative: {
+        async prepareBinding(origin: string, attempt: string | null) {
+            if (origin === protectedHome.entered) return { status: 'ready', bindingId: 'original' };
+            if (protectedHome.committed.has(origin) || (attempt && protectedHome.staged.get(origin) === attempt)) {
+                return { status: 'ready', bindingId: 'selected' };
+            }
+            return { status: 'unbound' };
+        },
+        async readBinding() { return null; },
+        addListener() { return { remove() {} }; },
+        async choose(origin: string, attempt: string) {
+            protectedHome.staged.set(origin, attempt);
+            return { status: 'selected', binding: {
+                label: 'Selected certificate', issuer: 'Fixture CA', expiresAt: null,
+                status: 'available', managed: false, locked: false,
+            } };
+        },
+        async cancel(origin: string, attempt: string) {
+            if (protectedHome.staged.get(origin) === attempt) protectedHome.staged.delete(origin);
+        },
+        async commitTrial(origin: string, attempt: string) {
+            expect(protectedHome.staged.get(origin)).toBe(attempt);
+            protectedHome.staged.delete(origin);
+            protectedHome.committed.add(origin);
+            return { status: 'committed', previousBindingId: null };
+        },
+        async startEndpoint(origin: string) {
+            return { handle: origin, port: origin === protectedHome.entered ? 49151 : 49152, capability: 'local-only' };
+        },
+        async stopEndpoint() {},
+        async isEndpointListening() { return true; },
+    },
+}));
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -51,12 +94,13 @@ vi.mock('@/text', async () => {
 });
 vi.mock('@/text/i18n', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return { ...createTextModuleMock(), setPreferredLanguageFromSettings: vi.fn() };
+    return { ...createTextModuleMock(), setPreferredLanguageFromSettings: vi.fn(),
+        areTranslationsReadyForSettings: () => true, preloadTranslationsForSettings: async () => {} };
 });
 const runtimeFetchSpy = vi.hoisted(() => vi.fn<typeof import('@/utils/system/runtimeFetch').runtimeFetch>(async () => new Response('', { status: 503 })));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
-    return createModalModuleMock({ spies: { confirm: confirmSpy } }).module;
+    return createModalModuleMock({ renderCustomModals: true, spies: { confirm: confirmSpy } }).module;
 });
 
 await initializeAuthRouteRuntimeForTests();
@@ -142,7 +186,7 @@ it('presents typed Home unavailability in the terminal step without redirecting 
     vi.stubGlobal('document', { getElementById: () => null });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
-    resetServerProfilesRuntimeForTests();
+    resetServerProfilesRuntimeForTests({ preserveGenerations: true });
 
     await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const { Modal } = await import('@/modal');
@@ -175,7 +219,7 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     });
     vi.stubGlobal('document', { getElementById: () => null });
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
     const active = await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
@@ -195,6 +239,70 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     const envelope = parsePendingTerminalConnectPreAuthEnvelope(JSON.parse(custodyStorage.getString('record:pre-auth:v1')!));
     expect(envelope?.record).toMatchObject(captured);
     await screen.unmount();
+});
+
+it('chooses a separate certificate at the suggested port before opening terminal sign-in for an unsaved Home', async () => {
+    const { entered, suggested, staged, committed } = protectedHome;
+    const serverIdentityId = 'srv_terminal_certificate_home';
+    const request = terminalRequest(entered, serverIdentityId);
+    const features = createRootLayoutFeaturesResponse({ capabilities: {
+        server: { canonicalServerUrl: suggested }, serverIdentity: { serverIdentityId },
+    } });
+    runtimeFetchSpy.mockImplementation(async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/health') return Response.json({ status: 'ok' });
+        if (url.pathname === '/v1/features') {
+            if (url.origin === suggested) return new Response(null, { status: 400 });
+            if (url.hostname === '127.0.0.1') return Response.json(features);
+        }
+        if (url.port === '49152' && url.pathname === '/v1/auth/request/status') {
+            return Response.json({ status: 'pending', supportsV2: true });
+        }
+        return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', runtimeFetchSpy);
+    vi.stubGlobal('localStorage', createStorage());
+    vi.stubGlobal('sessionStorage', createStorage());
+    vi.stubGlobal('window', {
+        location: { href: `https://app.example.test${buildTerminalConnectWebHref(request)}`, pathname: '/terminal/connect' },
+        history: { replaceState: vi.fn() }, sessionStorage: globalThis.sessionStorage,
+    });
+    vi.stubGlobal('document', { getElementById: () => null });
+    const { listServerProfiles, resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
+    const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
+    resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+    const screen = await renderScreen(<ModalProvider><InjectedAuthProvider credentials={null}>
+        <TerminalConnectScreen />
+    </InjectedAuthProvider></ModalProvider>);
+    try {
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision:suggested');
+        await screen.pressByTestIdAsync('home-address-decision.continue');
+
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        expect(listServerProfiles().some(profile => profile.serverIdentityId === serverIdentityId)).toBe(false);
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
+        expect([...staged.keys()]).toEqual([suggested]);
+        expect(committed.size).toBe(0);
+        await screen.pressByTestIdAsync('home-address-decision.use-certificate');
+
+        await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
+        expect([...committed]).toEqual([suggested]);
+        expect(getPendingTerminalConnect()).toMatchObject({
+            serverUrl: suggested, serverIdentityId, publicKeyB64Url: request.publicKeyB64Url, pairing: request.pairing,
+        });
+        // The person still approves the computer themselves.
+        expect(runtimeFetchSpy.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/auth/response')).toEqual([]);
+        expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId)).toMatchObject({
+            addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: true },
+        });
+    } finally {
+        await act(async () => { Modal.hideAll(); });
+        await screen.unmount();
+        staged.clear();
+        committed.clear();
+    }
 });
 
 it('prepares the exact same-origin Home for sign-in from a bound web terminal link', async () => {
@@ -231,7 +339,7 @@ it('prepares the exact same-origin Home for sign-in from a bound web terminal li
     });
     vi.stubGlobal('document', { getElementById: () => null });
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { resolveReverseQrTargetProfileId } = await import('@/components/onboarding/restore/loginWays');
     const { getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
     expect(profiles.getActiveServerUrl()).toBe(address);
@@ -268,7 +376,7 @@ it('retains the single anonymous status admission across in-app sign-in and equi
     });
     vi.stubGlobal('document', { getElementById: () => null });
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
     const { resolveReverseQrTargetProfileId } = await import('@/components/onboarding/restore/loginWays');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -370,7 +478,7 @@ it.each(['web-link', 'native-link', 'scanner-hook', 'same-address'])(
     });
     vi.stubGlobal('document', { getElementById: () => null });
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     await upsertAndActivateServer({
         serverUrl: entryPoint === 'same-address' ? homeConnectionDescriptor.canonicalServerUrl : 'https://saved.example.test',
@@ -426,7 +534,7 @@ it.each([
 ])('preserves the exact terminal pairing port after $cause', async ({ opaque }) => {
     const { resolveTerminalConnectLinkState } = await import('@/auth/terminal/terminalConnectContinuation');
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const canonicalServerUrl = 'https://terminal-cert.example.test';
     const applicationUrl = 'https://terminal-cert.example.test:8443';
     const request = terminalRequest(canonicalServerUrl, 'srv_terminal_certificate_port');
@@ -477,7 +585,7 @@ it('retains an unavailable descriptor pairing without changing focus or redirect
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const active = await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const captured = {
@@ -528,7 +636,7 @@ it('retains the web intent across a remount while transport discovery is pending
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
     await runtime.upsertAndActivateServer({ serverUrl: 'https://other-home.example.test', scope: 'device' });
     const captured = {
@@ -567,7 +675,7 @@ it('keeps an authenticated Home focused when its user declines a descriptor pair
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const active = await upsertAndActivateServer({ serverUrl: 'https://saved.example.test', source: 'manual', scope: 'device' });
     const beforeService = profiles.resolveSelectedAccountServiceEndpoint();
@@ -604,7 +712,7 @@ it.each(['https-origin', 'native-iroh-origin', 'browser-iroh-carrier'] as const)
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
     const descriptor = {
         v: 1 as const, homeServerIdentityId: 'srv_new_signin_pending', canonicalServerUrl: 'http://localhost:3015',
@@ -671,7 +779,7 @@ it.each(['unpublished', 'different-home'] as const)(
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const runtime = await import('@/sync/domains/server/serverRuntime');
     const descriptor = {
         v: 1 as const, homeServerIdentityId: 'srv_advisory_only', canonicalServerUrl: 'https://advisory-only.example.test',
@@ -707,7 +815,7 @@ it('reads the target Account mode for approval preview without using focused Acc
     vi.stubGlobal('localStorage', createStorage());
     vi.stubGlobal('sessionStorage', createStorage());
     const profiles = await import('@/sync/domains/server/serverProfiles');
-    profiles.resetServerProfilesRuntimeForTests();
+    profiles.resetServerProfilesRuntimeForTests({ preserveGenerations: true });
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     const focused = await upsertAndActivateServer({ serverUrl: 'https://focused-e2ee.example.test', source: 'manual', scope: 'device' });
     const descriptor = {

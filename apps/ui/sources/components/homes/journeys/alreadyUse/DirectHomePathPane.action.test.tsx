@@ -187,6 +187,7 @@ it('uses the certificate selected for the displayed origin before signed-in Home
             confirmed: true,
             confirmInsecureHttp: async () => false,
             confirmCanonicalUrl: async () => false,
+            confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
         })).toMatchObject({ kind: 'unreachable', certificateFailure: { code: 'http_bad_request' } });
     });
     expect(discovery.length).toBeGreaterThan(0);
