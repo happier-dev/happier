@@ -2101,6 +2101,8 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     const candidateAdmission = mutationGuard
         ? await mutationGuard.admitInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.artifactId })
         : null;
+    // The permission of a deploy ends once the deployment has taken its receipt, for reading as for writing.
+    if (mutationGuard && !candidateAdmission) return { ok: false, error: 'artifact_access_forbidden' };
     const sourceReaders = [...publicationReaders, ...(candidateAdmission?.sourceReaders ?? [])];
     const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, undefined, undefined, input.authentication))[0]!;
     const access = resolveArtifactAccessFromFacts({ ...admitted, sourceReaderAccounts: [...admitted.sourceReaderAccounts, ...sourceReaders] }, input.actorAccountId);
