@@ -102,8 +102,15 @@ async function renderEditor(input: Readonly<{
         approvalPending: false,
         refresh: input.refresh ?? vi.fn(),
     };
-    const screen = await renderScreen(<SignInPolicyEditor context={context} />);
-    return { screen, serverId, projection };
+    /** Hosts that asked to be brought into view; Save sits at the bottom of the page, its answer at the row. */
+    const revealed: string[] = [];
+    const screen = await renderScreen(<SignInPolicyEditor context={context} />, {
+        createNodeMock: (element) => {
+            const testID = element.props.testID;
+            return typeof testID === 'string' && testID.endsWith('.host') ? { scrollIntoView: () => { revealed.push(testID); } } : null;
+        },
+    });
+    return { screen, serverId, projection, revealed };
 }
 
 beforeEach(async () => {
@@ -208,7 +215,7 @@ describe('SignInPolicyEditor', () => {
     });
 
     it('names the method a widening turns on at its row, and keeps the draft untouched when the owner declines', async () => {
-        const { screen, serverId } = await renderEditor();
+        const { screen, serverId, revealed } = await renderEditor();
         harness.answer(serverId, POLICY_PATH, { status: 409, body: { error: 'home_policy_widening_unconfirmed' } });
 
         await screen.pressByTestIdAsync('home-policy-auth-method:github');
@@ -217,6 +224,7 @@ describe('SignInPolicyEditor', () => {
 
         await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH).length).toBeGreaterThan(0));
         await vi.waitFor(() => expect(screen.findByTestId('home-policy-auth-widening:github')).not.toBeNull(), CARD_WAIT);
+        expect(revealed).toEqual(['home-policy-auth-widening:github.host']);
         expect(textUnder(screen.findByTestId('home-policy-auth-widening:github'))).toContain('homeGovernance.signInPolicy.widening.titleMethod(method=GitHub)');
         await screen.pressByTestIdAsync('home-policy-auth-widening-cancel');
         await waitForHomeGovernance(() => expect(renderedControlIsDisabled(screen.findByTestId('home-policy-auth-save'))).toBe(false));
@@ -284,7 +292,7 @@ describe('SignInPolicyEditor', () => {
         { code: 'home_policy_certificate_required_by_team', reason: 'homeGovernance.signInPolicy.withdrawal.teamRequires' },
         { code: 'account_would_lose_all_login_routes', reason: 'homeGovernance.signInPolicy.withdrawal.onlyWayIn' },
     ])('says at the row why the Home refused turning a method off, and shows the method on again ($code)', async ({ code, reason }) => {
-        const { screen, serverId } = await renderEditor({
+        const { screen, serverId, revealed } = await renderEditor({
             options: {
                 methods: [
                     { id: 'key_challenge', displayName: 'Recovery key', actions: [{ id: 'login', enabled: true, mode: 'keyed' }] },
@@ -305,6 +313,7 @@ describe('SignInPolicyEditor', () => {
         const refusal = textUnder(screen.findByTestId('home-policy-auth-refusal:mtls'));
         expect(refusal).toContain('homeGovernance.signInPolicy.withdrawal.staysOn(method=Device certificates (mTLS))');
         expect(refusal).toContain(reason);
+        expect(revealed).toEqual(['home-policy-auth-refusal:mtls.host']);
         expect(vi.mocked(Modal.alertAsync)).not.toHaveBeenCalled();
         expect(screen.findByTestId('home-policy-auth-method:mtls-switch')?.props.value).toBe(true);
         expect(screen.findByTestId('home-policy-auth-save')).toBeNull();

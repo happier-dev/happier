@@ -453,6 +453,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             testID={`home-policy-auth-widening:${anchor.replace(/^method:/, '')}`}
             title={widening.copy.title}
             lines={widening.copy.lines}
+            revealOnAppear
             actions={(
                 <View style={styles.formActions}>
                     <RoundButton
@@ -478,6 +479,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
             testID={`home-policy-auth-refusal:${methodId}`}
             title={refusal.title}
             lines={[refusal.body]}
+            revealOnAppear
         />
     ) : null);
 
