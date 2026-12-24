@@ -4,10 +4,12 @@ import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSch
     type HealthCheckSourceConfigV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { runCheckpointedPluginEventObserverV1, processCheckpointedPluginEventAttemptV1, readCheckpointedPluginEventSourcesV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1 } from '@happier-dev/plugin-sdk/background-services';
 
+import { createDeploymentReceiptEventSourceAdapter, isTemporaryDeploymentEventFailure } from './deploymentEvents.js';
 import { HEALTH_CHECK_NOW_ACTION_ID, savedBuiltinHealthCheckActionId } from './actionIds.js';
 import { HEALTH_STATUS_EVENT, HEALTH_CHECK_FAILED_EVENT, HEALTH_CHECK_RECOVERED_EVENT, MACHINE_SERVICES_PLUGIN_ID } from './healthSetup.js';
 import { healthResultCheckpointKey, healthResultProjectionSchema, healthResultProjectionIdentity, retainHealthResult } from './healthResultProjection.js';
@@ -516,13 +518,23 @@ export async function runHealthCheckObserver(context: BackgroundServiceContext):
 }
 
 // Due times and incomplete failure streaks of other people's saved checks. Each pass is its own signed Action.
-const requesterSources = new Map<string, ReturnType<typeof createHealthCheckSourceAdapter>>();
+const requesterSources = new Map<string, Readonly<{
+    health: ReturnType<typeof createHealthCheckSourceAdapter>;
+    deploys: ReturnType<typeof createDeploymentReceiptEventSourceAdapter>;
+}>>();
+const requesterPassInput = defineProtocolObject({
+    /** Deployments of watched Environments that changed since the last pass; the newest one where the change is unknown. */
+    deployments: defineProtocolArray(defineProtocolObject({ environmentId: defineProtocolString({ minLength: 1 }),
+        deploymentId: defineProtocolString({ minLength: 1 }).optional() }, { policy: 'closed' })).optional(),
+}, { policy: 'closed' });
 
 /**
- * The background observer lists only the installed Account's saved checks. This pass reads, admits and
- * reports the due checks of the Action's requester, through the same adapter and finite event attempt.
+ * The background observers list only the installed Account's saved checks. This pass reads, admits and
+ * reports the due checks of the Action's requester and the successful deploys that start one, through the
+ * same adapters and finite event attempt.
  */
-async function observeRequesterHealthChecks(context: PluginInvocationContext): Promise<{ nextEligibleAt: number | null }> {
+async function observeRequesterHealthChecks({ deployments = [] }: ReturnType<typeof requesterPassInput.parse>,
+    context: PluginInvocationContext): Promise<{ nextEligibleAt: number | null }> {
     const { chosenMachine, requesterAccount } = context;
     if (!chosenMachine || !requesterAccount) throw checkUnavailable();
     const catalog = await readCheckpointedPluginEventSourcesV1(context);
@@ -536,36 +548,51 @@ async function observeRequesterHealthChecks(context: PluginInvocationContext): P
         if (group) group.push(definition);
         else groups.set(definition.sourceInstanceId, [definition]);
     }
-    const adapter = requesterSources.get(key) ?? createHealthCheckSourceAdapter();
-    if (groups.size) requesterSources.set(key, adapter);
+    const sources = requesterSources.get(key) ?? { health: createHealthCheckSourceAdapter(),
+        deploys: createDeploymentReceiptEventSourceAdapter(context.services.events.host) };
+    for (const change of deployments) sources.deploys.receiptChanged(change);
+    if (groups.size) requesterSources.set(key, sources);
     else requesterSources.delete(key);
     let nextEligibleAt: number | null = null;
-    for (const definitions of groups.values()) {
+    let unread: unknown;
+    const observe = async <Source, Checkpoint>(adapter: PluginCheckpointedEventSourceAdapterV1<Source, Checkpoint>, source: Source,
+        definitions: (typeof catalog.definitions)[number][]) => {
         const definition = definitions[0]!;
-        const source = adapter.decode(definition);
         const transport = definition.observationTransport;
-        if (!source || !('checks' in source) || transport.kind !== 'checkpointedPull') continue;
+        if (transport.kind !== 'checkpointedPull') return;
         const attempt = { definition, definitions, source, isCurrent: async () => !context.signal.aborted,
             context: { ...context, surface: 'background' as const, session: undefined, materialization: transport.watcherMaterializationRef } };
         let next: number | null;
         let status: { state: 'observing' | 'backingOff' | 'attention'; code: string };
+        const deploys = adapter === sources.deploys as unknown;
+        // A deploy has no next due time, so the pass itself has to be repeated while the Home can't be reached.
+        const repeatDeploys = (error: unknown) => {
+            if (!deploys || !isTemporaryDeploymentEventFailure(error)) return;
+            sources.deploys.repeatUndelivered(definition.sourceInstanceId);
+            unread = error;
+        };
         try {
             const startedAt = Date.now();
             const result = await adapter.observe(attempt);
-            const { kind, failure } = await processCheckpointedPluginEventAttemptV1({ ...attempt, observations: result.observations, complete: result.complete,
+            const { kind, admissions, ...settled } = await processCheckpointedPluginEventAttemptV1({ ...attempt, observations: result.observations, complete: result.complete,
                 save: async disposition => {
                     if (result.checkpoint) await adapter.save({ ...attempt, checkpoint: result.checkpoint, disposition });
                 } });
+            // The Event executor answers a failed request to the Home with this result instead of throwing.
+            const failure = settled.failure ?? (deploys && admissions?.some(({ result }) => result.kind === 'blocked' && result.reason === 'temporarilyUnavailable')
+                ? { code: 'temporarilyUnavailable', retryable: true } : undefined);
             const retryAt = failure ? adapter.retryAt({ error: Object.assign(new Error(failure.code), failure), now: Date.now(), definition }) : null;
             // An unsettled pass can't ask for another one at once: it would repeat without progress.
             next = !failure ? kind !== 'checkpointSafe' && result.nextEligibleAt !== null && result.nextEligibleAt <= startedAt
                 ? adapter.retryAt({ error: new Error('The saved check was not settled'), now: Date.now(), definition }) : result.nextEligibleAt : failure.retryable === false || retryAt === null ? null
                 : Math.max(retryAt, result.nextEligibleAt ?? 0);
             status = !failure ? { state: 'observing', code: 'none' } : { state: next === null ? 'attention' : 'backingOff', code: failure.code };
+            if (failure) repeatDeploys(new PluginError(failure));
         } catch (error) {
             context.signal.throwIfAborted();
             next = adapter.retryAt({ error, now: Date.now(), definition });
             status = { state: next === null ? 'attention' : 'backingOff', code: isPluginError(error) ? error.code : 'health_check_failed' };
+            repeatDeploys(error);
         }
         if (next !== null && (nextEligibleAt === null || next < nextEligibleAt)) nextEligibleAt = next;
         for (const member of definitions) {
@@ -580,7 +607,18 @@ async function observeRequesterHealthChecks(context: PluginInvocationContext): P
                 context.signal.throwIfAborted();
             }
         }
+    };
+    for (const definitions of groups.values()) {
+        const definition = definitions[0]!;
+        if (definition.eventRef.localId === DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId) {
+            const source = sources.deploys.decode(definition);
+            if (source?.environmentId !== undefined) await observe(sources.deploys, source, definitions);
+        } else {
+            const source = sources.health.decode(definition);
+            if (source && 'checks' in source) await observe(sources.health, source, definitions);
+        }
     }
+    if (unread !== undefined) throw unread;
     return { nextEligibleAt };
 }
 
@@ -589,9 +627,9 @@ export const observeRequesterHealthActions = {
         title: { key: 'plugins.machineServices.text.runDueSavedHealthChecks', fallback: 'Run due saved health checks' },
         scopes: ['machine', 'global'] as const, surfaces: ['cli'] as const,
         dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
-        inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+        inputSchema: requesterPassInput,
         resultSchema: defineProtocolObject({ nextEligibleAt: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }).nullable() }, { policy: 'closed' }),
-        run: (_input: unknown, context: PluginInvocationContext) => observeRequesterHealthChecks(context),
+        run: (input: unknown, context: PluginInvocationContext) => observeRequesterHealthChecks(requesterPassInput.parse(input), context),
     },
 };
 

@@ -1,4 +1,4 @@
-import { acquireWorkflowRequesterCredentials } from '../../../../cli/src/daemon/workflows/requesterCustody';
+import { acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody } from '../../../../cli/src/daemon/workflows/requesterCustody';
 import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
 import { startAutomationWorker } from '../../../../cli/src/daemon/automation/automationWorker';
 import { createDaemonExternalActionTargetResolver } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
@@ -26,6 +26,8 @@ import { readAccountStoredPluginEventTriggerV1 } from '@happier-dev/protocol/act
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
 import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1,
     AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
@@ -206,6 +208,7 @@ import { isDeploymentPreparationHttpPurposeInTx, isDeploymentReadOperandInAdmitt
     readDeploymentSourceReadOperands } from './deploymentPreparationAuthorization';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { eventRouter } from '@/app/events/eventRouter';
 import { setEligibleMachineAccessGrantInTx } from '@/testkit/machineAccessGrant.testkit';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -6747,7 +6750,7 @@ describe('deployment children retain their controller Action authority', () => {
                     const result = AutomationEventAdmitHttpResultV1Schema.parse(JSON.parse(payload));
                     const { eventRef, definitions } = 'input' in body ? body.input : body.hostEvidence;
                     if (eventRef.pluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
-                        && eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId) {
+                        && [HEALTH_CHECK_EVENT_REFS_V1.status.localId, DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.localId].some(id => id === eventRef.localId)) {
                         for (const [index, selector] of definitions.entries()) {
                             const admission = result.results[index];
                             if (admission) scheduledAdmissions.set(eventKey(selector), admission);
@@ -6993,6 +6996,31 @@ describe('deployment children retain their controller Action authority', () => {
                             }))).resolves.toBeNull();
                         } finally { await retained?.release(); }
                     }
+                    // What another person starts after a deploy of this shared Environment is observed on its controller too.
+                    let afterDeploy: string | undefined;
+                    const afterDeployTriggerId = crypto.randomUUID();
+                    if (distinctRequester) {
+                        const automationId = crypto.randomUUID();
+                        const triggerId = afterDeployTriggerId;
+                        // A save leaves this person's sign-in with the controller first, as the Domain check above did.
+                        await createWorkflowRequesterCustody({ credentials, happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: serverId,
+                            serverHttpBaseUrl: origin, attribution: { serverId: receiverServerId, accountId: f.account.id,
+                                machineId: f.controller.id, installationId: f.controller.installationId } })
+                            .retain({ scopeId: triggerId, machineId: f.controller.id, automationId });
+                        const added = await fetch(`${origin}/v3/automations`, { method: 'POST',
+                            headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+                            body: JSON.stringify({ automationId, name: 'After a deploy', enabled: true, assignments: [{ machineId: f.controller.id }],
+                                executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check it' }),
+                                    deploymentEnvironment: input.observationOnly.deploymentEnvironment },
+                                triggers: [{ triggerId, trigger: { ...input.trigger, eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded, displayLabel: 'After a deploy',
+                                    sourceInstanceId: 'deployments:environment',
+                                    sourceConfig: { v: 1, serverId, environmentId: f.environment.id, observingSince: 1 } } }] }) });
+                        expect(added.status, await added.clone().text()).toBe(200);
+                        const row = await db.automationTrigger.findFirstOrThrow({ where: { id: triggerId, automationId },
+                            select: { automationId: true, revision: true, sourceSelectorId: true, watcherMachineId: true } });
+                        expect(row.watcherMachineId).toBe(f.controller.id);
+                        afterDeploy = eventKey({ automationId: row.automationId, triggerId, triggerRevision: row.revision, sourceSelectorId: row.sourceSelectorId });
+                    }
                     // The daemon's own worker observes the kept sign-in and asks for that person's due checks.
                     worker = startAutomationWorker({ token: installedCredentials.token, credentials: installedCredentials,
                         machineId: f.controller.id, requesterHomeServerIdentityId: serverId,
@@ -7009,6 +7037,37 @@ describe('deployment children retain their controller Action authority', () => {
                     await expect.poll(() => db.automationEventSourceStatus.findMany({ where: { triggerId: stored.id },
                         select: { state: true } }), { timeout: 15_000 }).toEqual([{ state: 'observing' }]);
                     if (distinctRequester) {
+                        // The deploy ends while the worker already follows it: only Home's own change starts the pass now.
+                        await expect.poll(() => db.automationEventSourceStatus.findMany({ where: { triggerId: afterDeployTriggerId },
+                            select: { state: true } }), { timeout: 15_000 }).toEqual([{ state: 'observing' }]);
+                        expect(scheduledAdmissions.has(afterDeploy!)).toBe(false);
+                        const homeSocket = createAuthenticatedFakeSocket({ id: 'requester-changes', data: {
+                            userId: f.account.id, clientType: 'user-scoped', authTokenKind: 'account',
+                        }, emit: vi.fn((event: string, payload: unknown) => {
+                            for (const socket of channel.server.sockets.sockets.values()) {
+                                if (socket.handshake.auth.token !== installedCredentials.token) socket.emit(event, payload);
+                            }
+                        }) });
+                        qualifyCurrentAccountStoredContentSocket(homeSocket);
+                        const homeConnection = { connectionType: 'user-scoped' as const, userId: f.account.id,
+                            socket: homeSocket as unknown as Socket };
+                        eventRouter.addConnection(f.account.id, homeConnection);
+                        try {
+                            const receipt = await db.deployment.findUniqueOrThrow({ where: { id: f.receipt.id } });
+                            const running = receipt.state === 'running' ? receipt.revision : await inTx(async tx => {
+                                const staged = await transitionDeploymentInTx(tx, f.account.id, signedStage(f, f.controller, 'running', receipt.revision));
+                                if (!staged.ok || !('deploymentRevision' in staged)) throw new Error(JSON.stringify(staged));
+                                return staged.deploymentRevision;
+                            });
+                            const link = await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: f.link.id } });
+                            expect(await inTx(tx => transitionDeploymentInTx(tx, f.account.id,
+                                signedStage(f, f.controller, 'succeeded', running, link.revision)))).toMatchObject({ ok: true, state: 'succeeded' });
+                            await expect.poll(() => scheduledAdmissions.get(afterDeploy!), { timeout: 15_000,
+                                message: 'The pass of the other person must start a Run after the successful deploy' })
+                                .toMatchObject({ kind: 'admitted' });
+                        } finally { eventRouter.removeConnection(f.account.id, homeConnection); }
+                        expect(await db.automationRun.findMany({ where: { automation: { triggers: { some: { id: afterDeployTriggerId } } } },
+                            select: { accountId: true } })).toEqual([{ accountId: f.account.id }]);
                         const notices = (accountId: string) => db.artifact.count({
                             where: { accountId, kind: { contains: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } } });
                         await expect.poll(() => notices(f.account.id), { timeout: 15_000 }).toBe(1);
@@ -12861,10 +12920,11 @@ describe('deployment children retain their controller Action authority', () => {
     });
 
     function signedStage(f: Awaited<ReturnType<typeof fixture>>, machine: Awaited<ReturnType<typeof fixture>>['controller'],
-        state: 'running' | 'failed', expectedRevision: number) {
+        state: 'running' | 'failed' | 'succeeded', expectedRevision: number, expectedTargetLinkRevision?: number) {
         const body = { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,
             actionOperationId: f.receipt.actionOperationId, expectedRevision, machineId: machine.id,
-            installationId: machine.installationId, kind: state === 'running' ? 'stage' as const : 'settle' as const, state };
+            installationId: machine.installationId, kind: state === 'running' ? 'stage' as const : 'settle' as const, state,
+            ...(expectedTargetLinkRevision === undefined ? {} : { expectedTargetLinkRevision }) };
         return DeploymentTransitionInputV1Schema.parse({ ...body, proof: signMachineInstallationProof({ payload: { version: 1,
             accountId: f.account.id, machineId: machine.id, installationId: machine.installationId,
             deploymentTransition: { serverId, environmentId: f.environment.id, deploymentId: f.receipt.id,

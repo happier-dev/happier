@@ -935,6 +935,53 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         } finally { disposeProjection(); }
     });
 
+    it.each([
+        { controller: 'a shared one that offers the Event', shared: true, bound: true, offered: true },
+        { controller: 'a shared one without an observer for the Event', shared: true, bound: false, offered: false },
+        { controller: 'an own one that the Account inventory does not know', shared: false, bound: true, offered: false },
+    ])('watches on the Environment controller when it is $controller', async ({ shared, bound, offered }) => {
+        const { sync } = await import('@/sync/sync');
+        const { storage } = await import('@/sync/domains/state/storage');
+        await sync.refreshMachines({ serverId });
+        const state = storage.getState();
+        const own = state.machines[WATCHER_MACHINE_ID]!;
+        const machine = shared ? { ...own, isShared: true, access: { role: 'use' as const, resourceMode: 'plain' as const, accessState: 'ready' as const,
+            custodian: { accountId: 'controller-owner', displayName: 'Owner' } } } : own;
+        storage.setState({ machines: { ...state.machines, [machine.id]: machine }, machineListByServerId: { ...state.machineListByServerId,
+            ...Object.fromEntries(Object.entries(state.machineListByServerId).map(([id, rows]) => [id,
+                rows?.map(row => row.id === machine.id ? machine : row) ?? rows])) } });
+        // The Account inventory holds no row of this Machine.
+        const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+        harness.answer(serverId, PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], {
+            body: { availabilityCursor: 2, inventoryComplete: true, snapshots: [] },
+        });
+        replacePluginAccountAvailabilityProjection({ scope: { serverId, accountId: 'account-a' }, snapshot: {
+            availabilityCursor: 2, intentReads: [{ pluginId: PLUGIN_ID, response: availabilityResponse }], materializations: [], snapshots: [],
+        } });
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'github-root-a' };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: WATCHER_MACHINE_ID, pluginId: PLUGIN_ID, sourceCustody } };
+        const event = { ...eligibleEvent(), ...(bound ? { observationBinding: { executionOrigin,
+            materializationRef: { machineId: WATCHER_MACHINE_ID, pluginId: PLUGIN_ID, materializationId: MATERIALIZATION_ID } } } : {}) };
+        const projection = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [PLUGIN_ID]: { id: PLUGIN_ID, displayName: 'GitHub', version: '1.0.0', enabled: true,
+                source: { kind: 'path', locator: '/sources/github' }, occurrenceId: event.event.occurrenceId, sourceCustody, executionOrigin } },
+        }) }).pluginUiProjection;
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId: PLUGIN_ID, projection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID, projection, phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => projection, id => id === PLUGIN_ID ? facts : null);
+        try {
+            const hook = await renderHook(() => usePluginEventAutomationComposer({ machineId: WATCHER_MACHINE_ID, serverId,
+                projectionPhase: 'ready', projectionInputs: projectionInputs(event), initialEventRef: event.event.identity,
+                initialSetupSeed: { eventRef: event.event.identity, monitoringMachineId: WATCHER_MACHINE_ID,
+                    setupInput: { v: 1, serverId, environmentId: 'production-environment' } },
+            }));
+            await waitForHomeGovernance(() => expect(hook.getCurrent().selectedEvent?.event.identity).toEqual(event.event.identity));
+            await flushHookEffects();
+            expect(hook.getCurrent().selectedWatcherOrigin).toEqual(offered ? executionOrigin : null);
+        } finally { dispose(); }
+    });
+
     it.each(['sentry', 'posthog'] as const)('admits the real %s source through shared watcher selection without a portable release', async (provider) => {
         const { PLUGIN_MANIFEST: declared } = provider === 'sentry'
             ? await import('../../../../../../packages/plugins/sentry/src/manifest')

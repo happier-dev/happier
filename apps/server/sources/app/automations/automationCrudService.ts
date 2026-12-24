@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
+import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { decodeStoredText, encodeStoredText } from '@/storage/storedContent';
 import { hasPreSnapshotWorkflowTriggerAdmissionInTx } from '@/app/workflows/workflowTriggerAdmission';
 import type { AutomationSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
@@ -534,7 +534,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     input: Pick<AutomationPluginEventWriteInput, "eventRef" | "observationTransport">;
-    allowSharedEnvironmentHealthWatcher: boolean;
+    allowSharedEnvironmentWatcher: boolean;
 }>) {
     const transport = params.input.observationTransport;
     const watcher = transport.kind === "durablePush"
@@ -566,7 +566,7 @@ async function admitAutomationEventWatcherTx(params: Readonly<{
     let watcherAccountId = params.accountId;
     let installationId = ownedMachine?.installationId;
     if (!ownedMachine) {
-        if (!params.allowSharedEnvironmentHealthWatcher) {
+        if (!params.allowSharedEnvironmentWatcher) {
             throw new AutomationEventWatcherCurrentnessError(AUTOMATION_EVENT_WATCHER_NOT_OWNED);
         }
         const admission = await resolveMachineAdmissionInTx(params.tx, {
@@ -608,7 +608,7 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
-    allowSharedEnvironmentHealthWatcher: boolean;
+    allowSharedEnvironmentWatcher: boolean;
 }>): Promise<NormalizedAutomationPluginEventWrite> {
     const accountCurrentness = params.accountCurrentness
         ?? await fetchAutomationAccountCurrentnessWitnessTx(
@@ -750,7 +750,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     serverIdentityId: string | null;
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean };
-    allowSharedEnvironmentHealthWatcher: boolean;
+    allowSharedEnvironmentWatcher: boolean;
     now: Date;
 }>): Promise<Readonly<{
     sourceSelectorId: string;
@@ -4832,7 +4832,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     accountId: string;
     authentication?: DeploymentAuthentication;
     automation: Pick<AutomationListItem,
-        "id" | "targetType" | "templateCiphertext" | "templateVersion" | "scopeSessionId" | "workflowDefinitionId" | "cloudDataViewId">;
+        "id" | "targetType" | "templateCiphertext" | "templateVersion" | "scopeSessionId" | "workflowDefinitionId" | "cloudDataViewId"
+        | "deploymentEnvironmentId">;
     triggerId: string;
     triggerRevision: number;
     input: AutomationTriggerDefinitionInput;
@@ -5011,21 +5012,27 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         throw new AutomationValidationError("Unsupported Automation trigger kind");
     }
     const observationEnvironment = parseAutomationObservationOnlyDefinitionV1(params.automation.templateCiphertext)?.deploymentEnvironment;
-    let allowSharedEnvironmentHealthWatcher = false;
+    let allowSharedEnvironmentWatcher = false;
     if (observationEnvironment) {
         const transport = params.input.observationTransport;
         if (transport.kind !== 'checkpointedPull') {
             throw new AutomationValidationError('Environment Event sources require checkpointed observation');
         }
-        allowSharedEnvironmentHealthWatcher = isSavedEnvironmentHealthStatusEvent({ eventPluginId: params.input.eventRef.pluginId,
+        allowSharedEnvironmentWatcher = isSavedEnvironmentHealthStatusEvent({ eventPluginId: params.input.eventRef.pluginId,
             eventLocalId: params.input.eventRef.localId, sourceContractVersion: params.input.sourceContractVersion });
-        if (!allowSharedEnvironmentHealthWatcher) {
+        if (!allowSharedEnvironmentWatcher) {
             const environment = await params.tx.deploymentEnvironment.findUnique({ where: { id: observationEnvironment.environmentId },
                 select: { controllerMachineId: true } });
             if (transport.watcherMaterializationRef.machineId !== environment?.controllerMachineId) {
                 throw new AutomationValidationError('Change the Environment controller to move this Event source');
             }
         }
+    } else if (params.automation.deploymentEnvironmentId && params.input.observationTransport.kind === 'checkpointedPull'
+        && isEnvironmentDeploymentSucceededTriggerV1(params.input, { environmentId: params.automation.deploymentEnvironmentId })) {
+        // A manager's check after each deploy of this Environment is watched where the Environment is deployed from.
+        const environment = await params.tx.deploymentEnvironment.findUnique({ where: { id: params.automation.deploymentEnvironmentId },
+            select: { controllerMachineId: true } });
+        allowSharedEnvironmentWatcher = params.input.observationTransport.watcherMaterializationRef.machineId === environment?.controllerMachineId;
     }
     if ("triggerDefinitionEnvelope" in params.input) {
         const event = await normalizeEncryptedAutomationPluginEventWriteTx({
@@ -5037,7 +5044,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             serverIdentityId: params.serverIdentityId,
             accountCurrentness: params.accountCurrentness,
             input: params.input,
-            allowSharedEnvironmentHealthWatcher,
+            allowSharedEnvironmentWatcher,
             now: params.now,
         });
         return {
@@ -5060,7 +5067,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         serverIdentityId: params.serverIdentityId,
         accountCurrentness: params.accountCurrentness,
         input: params.input,
-        allowSharedEnvironmentHealthWatcher,
+        allowSharedEnvironmentWatcher,
     });
     const previousDefinition = params.existing?.kind === "pluginEvent" && !isHomeMonitorTrigger(params.existing)
         ? readPlainAutomationPluginEventDefinition(params.automation, params.existing)

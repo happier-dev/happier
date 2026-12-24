@@ -3,6 +3,7 @@ import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/acc
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -136,7 +137,7 @@ it('reconciles an assigned Domain watcher without an execution assignment and re
     await retainWorkflowRequesterCredentials({ ...binding, automationId, attribution,
       credentials: { token: 'guest-domain-token', encryption: null } });
     // The published revision tells the daemon which of this person's checks it runs.
-    await expect(requesterCustody.reconcileWorkflowRequesterCredentialScope(binding)).resolves.toBe(0);
+    await expect(requesterCustody.reconcileWorkflowRequesterCredentialScope(binding)).resolves.toEqual({ revision: 0 });
     const current = await acquireWorkflowRequesterCredentials(binding, automationId);
     expect(current?.attribution).toEqual(attribution);
     await current?.release();
@@ -273,6 +274,58 @@ it('reconciles only addressed guest custody on typed changes and catches up miss
     guest.trigger('connect');
     await vi.waitFor(() => expect(reads.slice().sort()).toEqual(['direct-a', 'direct-b']));
     await vi.waitFor(() => expect(definitionReads).toEqual(['automation-b']));
+    expect(errors).toEqual([]);
+  } finally { observation?.dispose(); restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+it('reports a deployment of the Environment whose deploys another person watches here, and no other one', async () => {
+  const app = fastify();
+  registerFullMachineAccess(app);
+  const origin = 'http://workflow-requester-deploy-watcher.test';
+  const directory = await mkdtemp(join(tmpdir(), 'workflow-requester-deploy-watcher-'));
+  const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+  const automationId = 'c65c9f16-0872-4c7f-8db7-2edd44be5ba3';
+  const scopeId = '0070658d-cf79-403e-9107-ce41de3cc20f';
+  const binding = { ...attribution, happyHomeDir: directory, scopeId, serverHttpBaseUrl: origin };
+  const socket = createApiSessionSocketStub();
+  wire.io.mockImplementation(() => socket);
+  app.get('/v1/account/profile', async () => ({ id: attribution.accountId }));
+  app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1, updatedAt: 1,
+    signingKeyFingerprint: null, contentKeyFingerprint: null }));
+  app.get('/v3/automations/' + automationId, async () => {
+    return AutomationDefinitionDetailSchema.parse({ ...publishedProfileAutomation(automationId, attribution.machineId, []),
+      deploymentEnvironment: { serverId: 'home', projectSourceId: 'project', environmentId: 'production' },
+      triggers: [{ id: scopeId, revision: 4, enabled: true, createdAt: 1, updatedAt: 1,
+        kind: 'pluginEvent', eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded, sourceSelectorId: 'deploy-source', sourceContractVersion: 1,
+        sourceStatus: null, sourceCatalogStatus: null, triggerDefinitionEnvelope: 'opaque deploy definition',
+        observation: { kind: 'checkpointedPull', watcher: { machineId: attribution.machineId,
+          machineInstallationId: attribution.installationId, pluginId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded.pluginId,
+          materializationId: 'installed' } } }] });
+  });
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin });
+  const onHealthChecks = vi.fn();
+  const errors: unknown[] = [];
+  let observation: ReturnType<typeof requesterCustody.observeWorkflowRequesterCredentialCustody> | undefined;
+  try {
+    await retainWorkflowRequesterCredentials({ ...binding, automationId, attribution,
+      credentials: { token: 'guest-deploy-token', encryption: null } });
+    observation = requesterCustody.observeWorkflowRequesterCredentialCustody({ ...binding, hostAccountId: 'custodian',
+      onHealthChecks, onError: error => errors.push(error) });
+    const watched = new Map([[scopeId, 4]]);
+    await vi.waitFor(() => expect(onHealthChecks).toHaveBeenLastCalledWith('guest', watched, expect.anything()));
+    let seq = 0;
+    const push = (entityIds: string[]) => socket.trigger('update', { id: `change-${++seq}`, seq, createdAt: seq,
+      body: UpdateBodySchema.parse({ t: 'account-change', changeKinds: ['account'], entityIds }) });
+    onHealthChecks.mockClear();
+    push(['deployment-receipt:other:deploy-1']);
+    push(['deployment-receipt:production:deploy-2']);
+    await vi.waitFor(() => expect(onHealthChecks.mock.calls).toEqual([
+      ['guest', watched, [{ environmentId: 'production', deploymentId: 'deploy-2' }]]]));
+    // What happened while offline is unknown: the newest deployment is read again.
+    onHealthChecks.mockClear();
+    socket.trigger('connect');
+    await vi.waitFor(() => expect(onHealthChecks).toHaveBeenLastCalledWith('guest', watched, [{ environmentId: 'production' }]));
     expect(errors).toEqual([]);
   } finally { observation?.dispose(); restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
 });

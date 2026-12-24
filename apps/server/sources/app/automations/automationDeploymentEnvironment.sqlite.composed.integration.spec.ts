@@ -239,6 +239,47 @@ describe('Environment-owned Automation controller assignment', () => {
         });
     });
 
+    it('watches a successful deploy of a shared Environment for a manager who does not own its controller', async () => {
+        const f = await seedTeamDomainWatcher();
+        const other = await seedTeamDomainWatcher();
+        const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+        for (const { teamId } of [f, other]) await db.teamMembership.create({ data: { teamId, accountId: requester.id, role: 'admin' } });
+        const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.teamMembership.create({ data: { teamId: f.teamId, accountId: member.id, role: 'member' } });
+        const recipe = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/workspace/app', prompt: 'Check the deployment' });
+        const watch = (input: Readonly<{ machineId?: string; environmentId?: string; localId?: string; linked?: boolean }> = {}) => {
+            const [{ triggerId, trigger }] = f.create(input.machineId ?? f.controller.id, 'Deploys', true).triggers;
+            return { automationId: crypto.randomUUID(), name: 'After each deploy', enabled: true, assignments: [{ machineId: f.controller.id }],
+                executionRecipe: { ...recipe, ...(input.linked === false ? {} : { deploymentEnvironment: f.reference }) },
+                triggers: [{ triggerId, trigger: { ...trigger,
+                    eventRef: { ...DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded, ...(input.localId ? { localId: input.localId } : {}) },
+                    sourceInstanceId: 'deployments:environment', sourceConfig: { v: 1, serverId,
+                        environmentId: input.environmentId ?? f.environment.environmentId, observingSince: 1 } } }] };
+        };
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
+            const save = async (payload: ReturnType<typeof watch>, accountId = requester.id) => {
+                const response = await app.inject({ method: 'POST', url: '/v3/automations',
+                    headers: { 'x-test-user-id': accountId }, payload });
+                return { status: response.statusCode, body: response.json(),
+                    saved: await db.automation.findUnique({ where: { id: payload.automationId }, select: { accountId: true,
+                        deploymentEnvironmentId: true, triggers: { select: { watcherMachineId: true } } } }) };
+            };
+            // Only this Environment's successful deploy, only on its controller, only through the Environment.
+            for (const refused of [watch({ machineId: f.alternate.id }), watch({ environmentId: other.environment.environmentId }),
+                watch({ localId: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.localId }), watch({ linked: false })]) {
+                expect(await save(refused)).toMatchObject({ status: 400, body: { error: 'event_watcher_not_owned' }, saved: null });
+            }
+            for (const accountId of [outsider.id, member.id]) expect(await save(watch(), accountId)).toMatchObject({ status: 400, saved: null });
+
+            expect(await save(watch())).toMatchObject({ status: 200, saved: { accountId: requester.id,
+                deploymentEnvironmentId: f.environment.environmentId, triggers: [{ watcherMachineId: f.controller.id }] } });
+
+            await db.machineGrant.deleteMany({ where: { machineId: f.controller.id, teamId: f.teamId } });
+            expect(await save(watch())).toMatchObject({ status: 400, body: { error: 'event_watcher_not_owned' }, saved: null });
+        });
+    });
+
     it('returns the pending recipient key for an admitted Team Domain watcher without persisting an Automation', async () => {
         const f = await seedTeamDomainWatcher();
         const requester = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });

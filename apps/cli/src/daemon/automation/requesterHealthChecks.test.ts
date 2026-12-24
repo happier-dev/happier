@@ -55,6 +55,28 @@ it('asks again at once after the saved checks changed', async () => {
   f.owner.dispose();
 });
 
+it('names the changed deployments to the next pass, also after a running or refused one, and keeps the last results', async () => {
+  const running = Promise.withResolvers<unknown>();
+  home.dispatch.mockResolvedValueOnce(due(61_000)).mockReturnValueOnce(running.promise)
+    .mockResolvedValueOnce({ ok: false, errorCode: 'temporarily_unavailable', error: 'temporarily_unavailable' }).mockResolvedValue(due(61_000));
+  const f = schedule();
+  const inputs = () => home.dispatch.mock.calls.map(([request]) => request.input.input);
+  const deployed = (deploymentId: string) => [{ environmentId: 'production', deploymentId }];
+  f.owner.update('guest', checks());
+  await vi.advanceTimersByTimeAsync(0);
+  f.owner.update('guest', checks(), deployed('first'));
+  await vi.advanceTimersByTimeAsync(0);
+  f.owner.update('guest', checks(), deployed('second'));
+  f.owner.update('guest', checks(), deployed('second'));
+  running.resolve(due(61_000));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(inputs()).toEqual([{}, { deployments: deployed('first') }, { deployments: deployed('second') }]);
+  await vi.advanceTimersByTimeAsync(40_000);
+  expect(inputs().slice(3)).toEqual([{ deployments: deployed('second') }]);
+  expect(f.withdraw).not.toHaveBeenCalled();
+  f.owner.dispose();
+});
+
 it('sends nothing without the kept sign-in and asks again on the next read', async () => {
   home.dispatch.mockResolvedValue(due(null));
   const f = schedule();

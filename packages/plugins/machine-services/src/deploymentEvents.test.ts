@@ -1,9 +1,11 @@
 import { expect, it, vi } from 'vitest';
+import { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '@happier-dev/plugin-sdk/events';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createDeploymentReceiptEventSourceAdapter, deploymentEventActions, deploymentEvents } from './deploymentEvents.js';
+import { observeRequesterHealthActions } from './healthObserver.js';
 
 import { PLUGIN_MANIFEST as vercel } from '../../deploy-vercel/src/manifest.js';
 import { PLUGIN_MANIFEST as cloudflare } from '../../deploy-cloudflare/src/manifest.js';
@@ -259,6 +261,75 @@ it('publishes a hosted receipt wake without trying to observe it on the enrollme
             payload: { deploymentId: receipt.id, receiptRevision: 3, state: 'failed' } }]));
         expect(h.execute.mock.calls.filter(([id]) => id === 'deployments.receipts.observe')).toHaveLength(0);
     } finally { h.controller.abort(); await running; }
+});
+
+it('admits a successful deploy of a watched Environment in the pass of another person, reading only the changed deployment', async () => {
+    const h = fixture(undefined, 'deployment-succeeded', false, 'ownServer');
+    Object.assign(h.definition, { sourceInstanceId: 'deployment:other-person', sourceConfig: { v: 1, serverId: config.serverId,
+        environmentId: config.environmentId, observingSince: 1000 } });
+    const context = { ...h.context, surface: 'cli', materialization: undefined, chosenMachine: { machineId: 'machine-a' },
+        requesterAccount: { accountId: 'guest' } } as unknown as PluginInvocationContext;
+    const observe = observeRequesterHealthActions[SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1.localId]!;
+    expect(await observe.run({}, context)).toEqual({ nextEligibleAt: null });
+    expect(h.admissions).toEqual([]);
+
+    h.settle('succeeded');
+    h.reads.length = 0;
+    await observe.run({}, context);
+    expect(h.reads).toEqual([]);
+    await observe.run({ deployments: [{ environmentId: config.environmentId, deploymentId: receipt.id }] }, context);
+    expect(h.reads).toEqual([receipt.id]);
+    expect(h.admissions).toMatchObject([{ eventRef: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.succeeded,
+        definitions: [{ automationId: h.definition.automationId, triggerId: h.definition.triggerId }],
+        payload: { deploymentId: receipt.id, state: 'succeeded' } }]);
+
+    // Only this event is watched for another person.
+    const change = { deployments: [{ environmentId: config.environmentId, deploymentId: receipt.id }] };
+    h.definition.eventRef.localId = 'deployment-failed';
+    await observe.run(change, context);
+    expect(h.admissions).toHaveLength(1);
+});
+
+it('repeats the pass of another person only while the Home is temporarily unavailable and keeps the deploy it could not deliver', async () => {
+    const h = fixture(undefined, 'deployment-succeeded', false, 'ownServer');
+    Object.assign(h.definition, { sourceInstanceId: 'deployment:other-person', sourceConfig: { v: 1, serverId: config.serverId,
+        environmentId: config.environmentId, observingSince: 1000 } });
+    const context = { ...h.context, surface: 'cli', materialization: undefined, chosenMachine: { machineId: 'machine-a' },
+        requesterAccount: { accountId: 'retrying-guest' } } as unknown as PluginInvocationContext;
+    const observe = observeRequesterHealthActions[SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1.localId]!;
+    const delivered = () => h.admissions.map(input => (input as { payload: { deploymentId: string } }).payload.deploymentId);
+    const execute = h.execute.getMockImplementation()!;
+    let admission: 'temporarilyUnavailable' | 'noEnabledAssignment' | null = 'temporarilyUnavailable';
+    let listFailure: string | null = null;
+    h.execute.mockImplementation(async (id, input) => {
+        // The Event executor answers a failed request to the Home with this result; it doesn't throw.
+        if (id === 'automation.event.admit' && admission) return { results: [{ kind: 'blocked', reason: admission, checkpointSafe: false }] };
+        if (id === 'deployments.receipts.list' && listFailure === 'deployment_unavailable') return { ok: false, error: listFailure };
+        if (id === 'deployments.receipts.list' && listFailure) throw new PluginError({ code: listFailure });
+        if (id === 'deployments.receipts.get' && input.deploymentId === receipt.id) return { ok: true,
+            deployment: { ...receipt, state: 'succeeded', revision: 2, settledAtMs: 1100 } };
+        return execute(id, input);
+    });
+
+    // The first read finds the deploy; delivering it fails, and another one follows before the retry.
+    h.settle('succeeded');
+    await expect(observe.run({}, context)).rejects.toMatchObject({ retryable: true });
+    h.setReceipt({ id: 'receipt-b' });
+    admission = null;
+    await observe.run({ deployments: [{ environmentId: config.environmentId, deploymentId: 'receipt-b' }] }, context);
+    expect(delivered().sort()).toEqual([receipt.id, 'receipt-b']);
+
+    // A lasting refusal ends the pass; nothing repeats it.
+    admission = 'noEnabledAssignment';
+    await expect(observe.run({ deployments: [{ environmentId: config.environmentId, deploymentId: 'receipt-b' }] }, context))
+        .resolves.toEqual({ nextEligibleAt: null });
+
+    // The first read after a start: an unreachable Home is tried again, a withdrawn right is not.
+    const restarted = { ...context, requesterAccount: { accountId: 'restarted-guest' } } as PluginInvocationContext;
+    listFailure = 'home_unreachable';
+    await expect(observe.run({}, restarted)).rejects.toMatchObject({ code: 'home_unreachable' });
+    listFailure = 'deployment_unavailable';
+    await expect(observe.run({}, restarted)).resolves.toEqual({ nextEligibleAt: null });
 });
 
 it('publishes a failed Event when the receipt has no failure summary', async () => {

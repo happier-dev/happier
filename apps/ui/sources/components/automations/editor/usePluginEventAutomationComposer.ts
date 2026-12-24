@@ -588,17 +588,20 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         const server = serverId ? machineSnapshots.find(snapshot => snapshot.kind === 'resolved'
             && areServerProfileIdentifiersEquivalent(snapshot.profileId, serverId)) : null;
         if (!controllerMachineId || server?.kind !== 'resolved' || !watcherEvent) return [];
+        // The Account inventory knows only this person's own Machines. On a shared controller the Event
+        // that Machine published decides, through the observer check below.
+        const isShared = server.machines.some(machine => machine.id === controllerMachineId && machine.isShared === true);
         return executionOriginCandidates.filter(candidate => {
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
             return origin.serverIdentityId === server.serverIdentityId
                 && getPluginMachineExecutionOriginRef(origin).machineId === controllerMachineId
-                && availabilityReader?.readCurrentAutomationEventContribution({
+                && (isShared || availabilityReader?.readCurrentAutomationEventContribution({
                     pluginId: watcherEvent.event.identity.pluginId,
                     version: getPluginExecutionOriginCandidateVersion(candidate),
                     eventLocalId: watcherEvent.event.identity.localId,
                     sourceContractVersion: watcherEvent.event.automation.source.sourceContractVersion,
                     machineId: getPluginMachineExecutionOriginRef(origin).machineId,
-                }) != null;
+                }) != null);
         });
     }, [availabilityReader, executionOriginCandidates, machineSnapshots, monitoringMachineId,
         params.serverId, watcherEvent]);

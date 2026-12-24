@@ -63,6 +63,10 @@ describe('classifyAcceptedDeploymentObservationFailureV1', () => {
         })).toEqual({ kind: 'retry' });
 
         expect(classifyAcceptedDeploymentObservationFailureV1({
+            code: 'home_unreachable',
+        })).toEqual({ kind: 'retry' });
+
+        expect(classifyAcceptedDeploymentObservationFailureV1({
             code: 'deployment_access_denied',
             httpStatus: 403,
             retryable: true,

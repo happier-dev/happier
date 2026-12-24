@@ -202,6 +202,11 @@ function readReceiptObservationResultFailure(result: unknown, revision: number):
     });
 }
 
+/** Whether reading or delivering a deployment can succeed later without anyone changing anything. */
+export function isTemporaryDeploymentEventFailure(error: unknown): boolean {
+    return readReceiptObservationFailure(error, 0).retryOnWake;
+}
+
 /** The authorized native reader and the scheduled observer share one failure disposition. */
 export function canRetryDeploymentReceiptObservationOnWake(
     failure: AcceptedDeploymentObservationFailureInputV1,
@@ -253,7 +258,12 @@ function pendingEligibility(state: State): number | null {
 /** Receipts own durable facts; this adapter holds only the current finite attempt.
  * Adoption/reconnect replays retained receipts through the existing occurrence dedupe. */
 export function createDeploymentReceiptEventSourceAdapter(host: BackgroundServiceContext['services']['events']['host'],
-    now: () => number = Date.now, completionContext?: PluginInvocationContext): PluginCheckpointedEventSourceAdapterV1<DeploymentReceiptEventSourceConfigV1, State> {
+    now: () => number = Date.now, completionContext?: PluginInvocationContext): PluginCheckpointedEventSourceAdapterV1<DeploymentReceiptEventSourceConfigV1, State> & Readonly<{
+        /** Reads this deployment, or the newest one, again in the next pass. */
+        receiptChanged(change: Readonly<{ environmentId: string; deploymentId?: string }>): void;
+        /** Reads the deployments again that this source could not deliver, together with later changes. */
+        repeatUndelivered(sourceInstanceId: string): void;
+    }> {
     const states = new Map<string, State>();
     let accountChanges: { dispose(): void } | undefined;
     let reconnect: { dispose(): void } | undefined;
@@ -651,6 +661,21 @@ async function mapWithConcurrency<TInput, TOutput>(
             for (const key of states.keys()) if (!current.has(key)) states.delete(key);
             updateSourceSubscriptions();
             return { complete: true };
+        },
+        receiptChanged({ environmentId, deploymentId }) {
+            for (const state of states.values()) if (state.config.environmentId === environmentId) {
+                state.pending.set(deploymentId ?? `environment:${environmentId}`,
+                    { environmentId, ...(deploymentId === undefined ? { latest: true as const } : {}) });
+                state.observations = null;
+            }
+        },
+        repeatUndelivered(sourceInstanceId) {
+            const state = states.get(sourceInstanceId);
+            for (const { payload } of state?.observations ?? []) {
+                const { deploymentId, environmentId } = payload as Readonly<{ deploymentId: string; environmentId: string }>;
+                state!.pending.set(deploymentId, { environmentId });
+            }
+            if (state) state.observations = null;
         },
         subscribeWake(wake) {
             wakeSources = wake;

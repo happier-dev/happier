@@ -81,6 +81,7 @@ export function classifyAcceptedDeploymentObservationFailureV1(
     || code === 'machine_offline'
     || code === 'machine_unavailable'
     || code === 'server_unavailable'
+    || code === 'home_unreachable'
     || code === 'project_transport_unavailable'
     || code === 'ECONNRESET'
     || code === 'ECONNREFUSED'

@@ -934,6 +934,17 @@ full Machine access. That is the timer's rule: the Action itself follows the
 ordinary access rules for Machine Actions. An encrypted Account can't keep its sign-in on another person's Machine, so saving
 such a check there is refused.
 
+The same pass admits successful deploys. Someone who may manage an Environment and
+use its controller Machine can watch `deployment-succeeded` of that Environment on
+that Machine, also when another Account installed it. A deploy has no due time:
+the daemon starts the pass when that person's Account reports a changed deployment
+of the Environment and names it in the Action input, so the pass reads only that
+deployment. After a reconnect it reads the newest one. While the Home can't be
+reached the pass fails, the daemon repeats it with its existing backoff, and the
+undelivered deployments are read again; a lasting refusal is not repeated. The definitions list,
+admission and source status always go out with the installed Machine's own sign-in
+and carry the person's signed operation.
+
 The SDK's authored `definePlugin` adapter projects these descriptors without a
 registration API, scheduler or additional registry. CLI normalization and daemon
 projection carry the descriptor with its existing supplying occurrence and

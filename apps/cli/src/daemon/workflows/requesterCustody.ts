@@ -1,6 +1,7 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ApprovalExecutionOriginV1 } from '@happier-dev/protocol';
 import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { isSuccessfulDeploymentReceiptEventV1, readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -22,6 +23,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/prot
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { SessionInitialTriggerAdmissionV1 } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+import type { WatchedDeploymentChange } from '../automation/requesterHealthChecks';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import { replacePrivateBearerFile } from '../privateBearerFile';
 import { logger } from '@/utils/logger';
@@ -256,9 +258,11 @@ const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), next
 
 /**
  * Reconnect consumes the exact saved schedule; an unknown pending admission is retained.
- * Returns the revision of a published saved check that this Machine watches for the scope's Account.
+ * Returns the revision of a published saved check that this Machine watches for the scope's Account, and for
+ * a check that starts after a deploy also its Environment.
  */
-export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBinding): Promise<number | undefined> {
+export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBinding): Promise<Readonly<{
+  revision: number; deploysOf?: string }> | undefined> {
   const stored = await readBinding(input);
   if (!stored) return;
   if (stored.stored.retireWhenIdle) {
@@ -280,9 +284,11 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
         triggers: [{ id: trigger.id, enabled: trigger.enabled, definition: trigger }],
       }).some(scope => scope.machineId === input.machineId
         && (scope.machineInstallationId === undefined || scope.machineInstallationId === input.installationId));
-    const watched = published && trigger.kind === 'pluginEvent' && isMachineHealthCheckEventSourceV1(trigger)
+    const deploysOf = trigger?.kind === 'pluginEvent' && isSuccessfulDeploymentReceiptEventV1(trigger)
+      ? automation?.deploymentEnvironment?.environmentId : undefined;
+    const watched = published && trigger.kind === 'pluginEvent' && (deploysOf !== undefined || isMachineHealthCheckEventSourceV1(trigger))
       && trigger.observation.kind === 'checkpointedPull' && trigger.observation.watcher?.machineId === input.machineId
-      ? trigger.revision : undefined;
+      ? { revision: trigger.revision, ...(deploysOf !== undefined ? { deploysOf } : {}) } : undefined;
     // Until Home has published this exact binding, absence could mean either
     // an in-flight Save or an unresolved write. The author rolls back refusals.
     const pending = stored.stored.automationScopePending === true;
@@ -438,8 +444,9 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
 /** The incumbent guest Account socket lives only while this installation holds its custody. */
 export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBinding, 'scopeId'> & Readonly<{
   hostAccountId: string; onError(error: unknown): void;
-  /** Every read of one Account's scopes reports its published saved checks (scope id and revision). */
-  onHealthChecks?(accountId: string, watched: ReadonlyMap<string, number>): void;
+  /** Every read of one Account's scopes reports its published saved checks (scope id and revision). A changed
+   * deployment of an Environment that one of them follows reports them too. */
+  onHealthChecks?(accountId: string, watched: ReadonlyMap<string, number>, deployments: readonly WatchedDeploymentChange[]): void;
 }>): Readonly<{ dispose(): void }> {
   type Scope = Extract<Awaited<ReturnType<typeof listWorkflowRequesterCredentialScopes>>, { status: 'ready' }>['bindings'][number];
   type Observation = { token: string; dispose(): Promise<void>; updateScopes(scopes: readonly Scope[]): void };
@@ -504,7 +511,18 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
           const cancellation = new AbortController();
           let accountScopes = new Map(scopes.map(scope => [scope.sessionId, scope]));
           const pending = new Set<string>();
-          const watched = new Map<string, number>();
+          const watched = new Map<string, Readonly<{ revision: number; deploysOf?: string }>>();
+          let deployments: WatchedDeploymentChange[] = [];
+          let deploymentsMissed = false;
+          const report = (onlyDeployments = false) => {
+            const followed = new Set([...watched.values()].flatMap(scope => scope.deploysOf ?? []));
+            const changed = deploymentsMissed ? [...followed].map(environmentId => ({ environmentId }))
+              : deployments.filter(change => followed.has(change.environmentId));
+            deployments = [];
+            deploymentsMissed = false;
+            if (onlyDeployments && !changed.length) return;
+            input.onHealthChecks?.(accountId, new Map([...watched].map(([scopeId, scope]) => [scopeId, scope.revision])), changed);
+          };
           const enqueue = (targets: Iterable<Scope>) => {
             for (const scope of targets) pending.add(scope.sessionId);
             if (!pending.size || running || cancellation.signal.aborted) return;
@@ -514,11 +532,11 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
                 const scopeId = pending.values().next().value!;
                 pending.delete(scopeId);
                 if (!accountScopes.has(scopeId)) continue;
-                const revision = await reconcileWorkflowRequesterCredentialScope({ ...input, accountId, scopeId, signal: cancellation.signal });
-                if (revision === undefined) watched.delete(scopeId);
-                else watched.set(scopeId, revision);
+                const scope = await reconcileWorkflowRequesterCredentialScope({ ...input, accountId, scopeId, signal: cancellation.signal });
+                if (scope === undefined) watched.delete(scopeId);
+                else watched.set(scopeId, scope);
               }
-              if (!cancellation.signal.aborted) input.onHealthChecks?.(accountId, watched);
+              if (!cancellation.signal.aborted) report();
             })().catch(error => { if (!cancellation.signal.aborted) input.onError(error); }).finally(() => {
               running = false;
               if (pending.size && !cancellation.signal.aborted) enqueue([]);
@@ -530,6 +548,7 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
             // select only custody already associated with their producer ids.
             if (!change || !change.changeKinds || !change.entityIds
               || change.changeKinds.some(kind => !ChangeKindSchema.safeParse(kind).success)) {
+              deploymentsMissed = true;
               enqueue(accountScopes.values());
               return;
             }
@@ -538,13 +557,19 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
             enqueue([...accountScopes.values()].filter(scope => scope.automationId
               ? kinds.includes('automation') && ids.has(scope.automationId)
               : kinds.includes('account') && ids.has(`workflow-run:${scope.sessionId}`)));
+            for (const entityId of kinds.includes('account') ? ids : []) {
+              const changed = readDeploymentAccountChangeV1({ kind: 'account', entityId });
+              if (changed?.deploymentId) deployments.push({ environmentId: changed.environmentId, deploymentId: changed.deploymentId });
+            }
+            // A running read reports them when it ends, with the checks it found.
+            if (deployments.length && !running) report(true);
           };
           const observation = observeAccountChanges({ token: credentials.token, serverUrl: input.serverHttpBaseUrl },
             { onChange: invalidate, onError: input.onError });
           if (disposed) { await observation.dispose(); break; }
           observations.set(accountId, { token: credentials.token, dispose: async () => {
             cancellation.abort();
-            input.onHealthChecks?.(accountId, new Map());
+            input.onHealthChecks?.(accountId, new Map(), []);
             await observation.dispose();
           }, updateScopes: next => {
             const added = next.filter(scope => !accountScopes.has(scope.sessionId)
@@ -552,7 +577,7 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
             accountScopes = new Map(next.map(scope => [scope.sessionId, scope]));
             const ended = [...watched.keys()].filter(scopeId => !accountScopes.has(scopeId));
             for (const scopeId of ended) watched.delete(scopeId);
-            if (ended.length) input.onHealthChecks?.(accountId, watched);
+            if (ended.length) report();
             enqueue(added);
           } });
         }
