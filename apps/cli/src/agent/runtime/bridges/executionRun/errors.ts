@@ -13,7 +13,7 @@ import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protoc
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
-import { projectNativeStartupFailureCauseMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
+import { projectNativeStartupFailureCauseMessage, projectNativeStartupFailureMessage } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { readRuntimeTurnFailureAlreadySurfacedEvent } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { ExecutionRunState } from './executionRunTypes';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
@@ -137,6 +137,19 @@ export function readExecutionRunRuntimeIssue(error: unknown): NonNullable<Execut
     occurredAt: event.emittedAtMs, agentTurnId: event.turnId }) : undefined;
 }
 
+/**
+ * A Run that never opened fails the way a Session does while it starts, so the Session classifier names its cause.
+ * An error it does not recognise stays without an issue. Its text stays the Run's own message, never the cause.
+ */
+function classifyExecutionRunOpeningFailure(error: unknown, agentId: string): ReturnType<typeof readExecutionRunRuntimeIssue> {
+  const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', provider: agentId, error });
+  const cause = issue.failureCause;
+  if (issue.source === 'agent_session_error' && (!cause || cause.failureReason === 'unknown'
+    || cause.failureReason === 'unclassified_provider_error')) return undefined;
+  const message = projectNativeStartupFailureMessage(typeof error === 'string' ? error : readExecutionRunErrorMessage(error, ''));
+  return cause && message ? { ...issue, failureCause: { providerErrorMessage: message, ...cause } } : issue;
+}
+
 export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1 | undefined {
   const details = error && typeof error === 'object' && 'details' in error ? error.details : undefined;
   const parsed = ProviderErrorV1Schema.safeParse(details && typeof details === 'object' && 'providerError' in details
@@ -252,13 +265,14 @@ function recordExecutionRunHttpFailure(
 export function sanitizeExecutionRunError(
   error: unknown,
   sanitize: (value: string) => string,
-  context?: Readonly<{ runId: string }>,
+  context?: Readonly<{ runId: string; openingAgentId?: string }>,
 ): Error & { code?: string } {
   recordExecutionRunHttpFailure(error, sanitize, context);
   const sanitized = new Error(sanitize(typeof error === 'string' ? error : readExecutionRunErrorMessage(error)));
   if (error instanceof Error) sanitized.name = sanitize(error.name);
   const code = readExecutionRunErrorCode(error);
-  const runtimeIssueV1 = readExecutionRunRuntimeIssue(error);
+  const runtimeIssueV1 = readExecutionRunRuntimeIssue(error)
+    ?? (context?.openingAgentId ? classifyExecutionRunOpeningFailure(error, context.openingAgentId) : undefined);
   const providerError = readExecutionRunProviderRefusal(error);
   const safeProviderError = providerError
     ? ProviderErrorV1Schema.safeParse(redactPluginInvocationResultData(providerError, sanitize)).data : undefined;

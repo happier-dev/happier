@@ -1913,7 +1913,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
             // the same completion fence observed by long-lived input custody.
             // The explicit pre-start rejection retains its identity for pool recovery.
             if (error === rejectedStart) throw error;
-            const failure = sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId });
+            const failure = sanitizeThrownError(error, sanitizeProviderDiagnosticText, { runId, openingAgentId: params.lease.agentId });
             const code = readExecutionRunErrorCode(failure) ?? 'agent_execution_run_open_failed';
             logProviderFailure('open', code);
             failRuntime(failure);

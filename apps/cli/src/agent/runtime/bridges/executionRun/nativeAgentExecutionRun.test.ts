@@ -51,7 +51,7 @@ import { finishExecutionRun } from './finishExecutionRun';
 import { createExecutionRunControllerMessageHandler, readProviderSessionId } from './messages/sessionStateEmission';
 import { createPiRuntimeEventProjector } from '@happier-dev/plugins-pi/agent/runtime/rpc/events';
 import { createSessionHooksService } from '@/plugins/runtime/hooks/session/service';
-import { readExecutionRunErrorCode } from './errors';
+import { projectExecutionRunError, readExecutionRunErrorCode } from './errors';
 import { withExecutionRunHostRuntimeCleanup } from './hostRuntime/cleanup';
 
 import {
@@ -2194,6 +2194,35 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             expect(request?.localInputId).toBe('workflow-input-1');
             expect(request?.resultContract).toEqual({ kind: 'text' });
         }
+        await host.dispose();
+    });
+
+    it.each([
+        ['a model the Agent does not offer', new Error('OpenCode model "deepseek/deepseek-v4.1-flash" is not selectable'), {
+            code: 'execution_run_failed', message: 'OpenCode model "deepseek/deepseek-v4.1-flash" is not selectable',
+            runtimeIssueV1: { code: 'agent_startup_model_reconciliation_failed', source: 'agent_session_error',
+                failureCause: { phase: 'client_start', failureReason: 'model_selection_invalid' } },
+        }],
+        ['a missing sign-in', Object.assign(new Error('Authentication required'), { code: 'acp_session_start_failed' }), {
+            code: 'acp_session_start_failed', message: 'Authentication required',
+            runtimeIssueV1: { code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'happier.agent.codex/codex',
+                failureCause: { phase: 'client_start', failureReason: 'authentication_required' } },
+        }],
+        ['a used-up plan', Object.assign(new Error('Limit reached'), { code: 'usage_limit', runtimeIssueV1: {
+            v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 5,
+        } }), { code: 'usage_limit', runtimeIssueV1: { code: 'usage_limit', source: 'usage_limit', occurredAt: 5 } }],
+        ['an unknown error', new Error('socket closed early'), { code: 'execution_run_failed', message: 'socket closed early' }],
+    ] as const)('says why an opening Run failed: %s', async (_name, failure, expected) => {
+        const runtime: AgentRuntime = Object.freeze({ executionRuns: Object.freeze({ async open() { throw failure; } }) });
+        const host = createNativeAgentExecutionRunHostRuntime({
+            runtime, supportsResume: false,
+            lease: { pluginId: 'happier.agent.codex', pluginVersion: '1.0.0', agentId: 'happier.agent.codex/codex',
+                localAgentId: 'codex', occurrenceId: 'opening-failure', isCurrent: () => true },
+            options: { cwd: '/repo', runId: 'run-1', backendId: 'codex', permissionMode: 'default', start: { profileId: 'delegate' } },
+        });
+        const projected = projectExecutionRunError(await host.provisionRuntime({ initialPrompt: 'start' }).catch((error: unknown) => error));
+        expect(projected).toMatchObject(expected);
+        if (!('runtimeIssueV1' in expected)) expect(projected).not.toHaveProperty('runtimeIssueV1');
         await host.dispose();
     });
 
