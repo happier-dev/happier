@@ -619,6 +619,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                         env: requestHomeEnv,
                         profile,
                         securityBinding,
+                        recipientAccountId: userId,
                     }),
                     testedAt: new Date(),
                     expiresAt,
