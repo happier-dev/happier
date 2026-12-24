@@ -145,16 +145,16 @@ export const DATABASE_CAPTURE_PLUGIN = definePlugin({
  accountCollections: telemetryExceptionManifestParts.accountCollections,
  notifications: telemetryExceptionManifestParts.notifications,
  events: { ...telemetryExceptionManifestParts.events, ...productionFindingEventParts.events,
-  [CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId]: { declaration: { kind: 'event', title: 'Database finding captured',
+  [CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId]: { declaration: { kind: 'event', title: { key: 'plugins.telemetry.text.databaseFindingCaptured', fallback: 'Database finding captured' },
    payloadSchema: CapturedDatabaseFindingV1Schema.jsonSchema } },
  },
  workflows: { [TELEMETRY_REGRESSION_WORKFLOW_ID_V1]: TELEMETRY_REGRESSION_WORKFLOW_V1 },
  // D30/J2: the native exception detail, mounted by PRs & Issues for the Happier exceptions source.
  // D36: App vitals, Metric and Slowest routes, offered in Add widget → Telemetry and never auto-added.
  ui: { translations, listExtensions: { [TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1]: {
-  entity: 'service', filterFields: [{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: 'Requests',
+  entity: 'service', filterFields: [{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: { key: 'bundledPlugins.shared.requests', fallback: 'Requests' },
    source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 }, value: { kind: 'number', unit: '{request}' },
-   column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true },
+   column: { title: { key: 'bundledPlugins.shared.requests', fallback: 'Requests' }, qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true },
   }, ...Object.entries(TELEMETRY_SERVICE_SUMMARY_FIELDS).map(([id, { title, unit, columnPriority }]) => ({
    id, title, source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1, fact: id }, value: { kind: 'number' as const, unit },
    // A column the person chooses. Healthy figures stay off the row's own line; a failing check speaks as the row's state.

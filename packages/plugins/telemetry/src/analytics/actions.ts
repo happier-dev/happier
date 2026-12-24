@@ -13,8 +13,8 @@ const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type Address = { serverId: string; environmentId: string };
 type AnalyticsActionSchemas<I, O> = { input: ProtocolComposableSchema<I>; result: ProtocolComposableSchema<O, O & JsonValue> };
 const inputFields: readonly ActionInputFieldHint[] = [
-    { path: 'serverId', title: 'Home', widget: 'text' },
-    { path: 'environmentId', title: 'Environment', widget: 'text' },
+    { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'text' },
+    { path: 'environmentId', title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' }, widget: 'text' },
 ];
 
 export function requireProductEvents(capabilities: { events?: boolean } | undefined): void {
@@ -94,18 +94,18 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         });
     }
 
-    const windowFields = [{ path: 'since', title: 'Start (epoch ms)', widget: 'integer' },
-        { path: 'until', title: 'End (epoch ms)', widget: 'integer' }] as const;
-    const pageFields = [{ path: 'limit', title: 'Page size', widget: 'integer' },
-        { path: 'offset', title: 'Page offset', widget: 'integer' }] as const;
-    const filters = { path: 'filters', title: 'Filters', widget: 'json' } as const;
-    const event = { path: 'event', title: 'Event name', widget: 'text' } as const;
-    const funnelId = { path: 'funnelId', title: 'Funnel ID', widget: 'text' } as const;
-    const bucketWidth = { path: 'bucketMs', title: 'Bucket width (ms)', widget: 'integer' } as const;
+    const windowFields = [{ path: 'since', title: { key: 'plugins.telemetry.text.startEpochMs', fallback: 'Start (epoch ms)' }, widget: 'integer' },
+        { path: 'until', title: { key: 'plugins.telemetry.text.endEpochMs', fallback: 'End (epoch ms)' }, widget: 'integer' }] as const;
+    const pageFields = [{ path: 'limit', title: { key: 'plugins.telemetry.text.pageSize', fallback: 'Page size' }, widget: 'integer' },
+        { path: 'offset', title: { key: 'plugins.telemetry.text.pageOffset', fallback: 'Page offset' }, widget: 'integer' }] as const;
+    const filters = { path: 'filters', title: { key: 'plugins.telemetry.text.filters', fallback: 'Filters' }, widget: 'json' } as const;
+    const event = { path: 'event', title: { key: 'plugins.telemetry.text.eventName', fallback: 'Event name' }, widget: 'text' } as const;
+    const funnelId = { path: 'funnelId', title: { key: 'plugins.telemetry.text.funnelId', fallback: 'Funnel ID' }, widget: 'text' } as const;
+    const bucketWidth = { path: 'bucketMs', title: { key: 'plugins.telemetry.text.bucketWidthMs', fallback: 'Bucket width (ms)' }, widget: 'integer' } as const;
     return {
         [analyticsReadActionIds.webVitals]:
             windowRead(analyticsReadActionIds.webVitals, { key: 'plugins.telemetry.actions.events.web-vitals', fallback: 'Read Web Vitals' }, schemas.webVitals,
-                [...windowFields, bucketWidth, { path: 'metric', title: 'Metric', widget: 'text' }, ...pageFields],
+                [...windowFields, bucketWidth, { path: 'metric', title: { key: 'plugins.telemetry.text.metric', fallback: 'Metric' }, widget: 'text' }, ...pageFields],
                 (input, { store, partition }) => store.queryWebVitals({ ...input, partition })),
         [analyticsReadActionIds.referralChannels]:
             windowRead(analyticsReadActionIds.referralChannels, { key: 'plugins.telemetry.actions.events.referral-channels', fallback: 'Read Referral Channels' }, schemas.referralChannels, windowFields,
@@ -118,25 +118,25 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
                 (input, { store, partition }) => store.listCatalog({ ...input, partition, kind: 'properties' })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)]:
             observedRead(database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1, schemas.overview, [...windowFields, bucketWidth, pageFields[0], filters,
-                { path: 'includeVisitMetrics', title: 'Include visits and bounces', widget: 'boolean' }],
+                { path: 'includeVisitMetrics', title: { key: 'plugins.telemetry.text.includeVisitsAndBounces', fallback: 'Include visits and bounces' }, widget: 'boolean' }],
                 ({ serverId: _serverId, environmentId: _environmentId, ...window }, { store, partition }, { signal }) =>
                     readAnalyticsOverview(store, { ...window, partition, signal })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1)]:
             observedRead(database.TELEMETRY_EVENTS_TREND_ACTION_ID_V1, schemas.trend, [...windowFields, bucketWidth, event, filters],
                 (input, { store, partition }) => store.queryTrend({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)]:
-            observedRead(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, schemas.breakdown, [...windowFields, ...pageFields, { path: 'dimension', title: 'Dimension', widget: 'json' }, filters],
+            observedRead(database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, schemas.breakdown, [...windowFields, ...pageFields, { path: 'dimension', title: { key: 'plugins.telemetry.text.dimension', fallback: 'Dimension' }, widget: 'json' }, filters],
                 (input, { store, partition }) => store.queryBreakdown({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1, schemas.retention,
-                [...windowFields, filters, { path: 'dayOffsets', title: 'Cohort day offsets', widget: 'json' }],
+                [...windowFields, filters, { path: 'dayOffsets', title: { key: 'plugins.telemetry.text.cohortDayOffsets', fallback: 'Cohort day offsets' }, widget: 'json' }],
                 (input, { store, partition }) => store.queryRetention({ ...input, partition })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1)]:
             read(database.TELEMETRY_EVENTS_LIVE_ACTION_ID_V1, schemas.live, [],
                 (_input, { store, partition }, context) => store.queryLive({ partition, until: context.invokedAtMs + 1 })),
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1)]:
             action(databaseActionMetadata[database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1], schemas.export,
-                [...windowFields, ...pageFields, { path: 'format', title: 'Format', widget: 'text' }],
+                [...windowFields, ...pageFields, { path: 'format', title: { key: 'plugins.telemetry.text.format', fallback: 'Format' }, widget: 'text' }],
                 async (input, context) => {
                     const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1);
                     return localCaptureBackground.analyticsStore(context).exportEvents({ ...input, partition });
@@ -144,14 +144,14 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         [database.databaseActionLocalIdV1(database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1)]:
             action({ ...databaseActionMetadata[database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1],
                 title: { key: 'plugins.telemetry.actions.events.delete-actor', fallback: databaseActionMetadata[database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1].title } }, schemas.deleteActor,
-                [{ path: 'actorId', title: 'Actor ID', widget: 'text' }],
+                [{ path: 'actorId', title: { key: 'plugins.telemetry.text.actorId', fallback: 'Actor ID' }, widget: 'text' }],
                 async (input, context) => {
                     const { partition } = await admit(input, context, database.TELEMETRY_EVENTS_DELETE_ACTOR_ACTION_ID_V1);
                     return localCaptureBackground.analyticsStore(context).deleteActor(partition, input.actorId);
                 }),
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1)]:
             observedRead(database.TELEMETRY_FUNNEL_READ_ACTION_ID_V1, schemas.funnelRead, [...windowFields, filters, funnelId,
-                { path: 'comparisonBucketMs', title: 'Comparison bucket width (ms)', widget: 'integer' }],
+                { path: 'comparisonBucketMs', title: { key: 'plugins.telemetry.text.comparisonBucketWidthMs', fallback: 'Comparison bucket width (ms)' }, widget: 'integer' }],
                 async (input, { store, partition, product }, { signal }) => {
                     if (!product) throw new PluginError({ code: 'deployment_target_role_unavailable' });
                     const definition = product.funnel;
@@ -166,11 +166,11 @@ export function createAnalyticsActions(admitSource: CaptureSourceAdmission): Rec
         [database.databaseActionLocalIdV1(database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1)]:
             action({ ...databaseActionMetadata[database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1],
                 title: { key: 'plugins.telemetry.actions.funnel.set', fallback: databaseActionMetadata[database.TELEMETRY_FUNNEL_SET_ACTION_ID_V1].title } }, schemas.funnelSet,
-                [{ path: 'expectedRevision', title: 'Current funnel revision', widget: 'integer' },
-                    funnelId, { path: 'name', title: 'Funnel name', widget: 'text' },
-                    { path: 'steps', title: 'Ordered steps', widget: 'json' },
-                    { path: 'delete', title: 'Delete this funnel', widget: 'boolean' },
-                    { path: 'funnels', title: 'Replace all funnels', widget: 'json' }],
+                [{ path: 'expectedRevision', title: { key: 'plugins.telemetry.text.currentFunnelRevision', fallback: 'Current funnel revision' }, widget: 'integer' },
+                    funnelId, { path: 'name', title: { key: 'plugins.telemetry.text.funnelName', fallback: 'Funnel name' }, widget: 'text' },
+                    { path: 'steps', title: { key: 'plugins.telemetry.text.orderedSteps', fallback: 'Ordered steps' }, widget: 'json' },
+                    { path: 'delete', title: { key: 'plugins.telemetry.text.deleteThisFunnel', fallback: 'Delete this funnel' }, widget: 'boolean' },
+                    { path: 'funnels', title: { key: 'plugins.telemetry.text.replaceAllFunnels', fallback: 'Replace all funnels' }, widget: 'json' }],
                 async (input, context) => {
                     const { serverId, environmentId, funnelId } = input;
                     const environmentRead = context.services.actions.execute('deployments.environments.get',

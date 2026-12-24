@@ -210,13 +210,13 @@ const runtime: ConnectedAccountRuntime = {
 export const gscAccount = {
     declaration: { title: 'Google Search Console', authentication: {
         defaultModeId: oauthMode,
-        modes: [{ id: oauthMode, title: 'Sign in with Google', kind: 'oauthAuthorizationCode' as const,
+        modes: [{ id: oauthMode, title: { key: 'bundledPlugins.shared.signInWithGoogle', fallback: 'Sign in with Google' }, kind: 'oauthAuthorizationCode' as const,
             pkce: 'required' as const, outcomeReconciliation: 'none' as const, scopes: [GSC_OAUTH_SCOPE] }, {
-            id: mode, title: 'Service account JSON key', kind: 'manual' as const, credentialOrigin: 'authentication' as const,
+            id: mode, title: { key: 'bundledPlugins.seo.text.serviceAccountJsonKey', fallback: 'Service account JSON key' }, kind: 'manual' as const, credentialOrigin: 'authentication' as const,
             outcomeReconciliation: 'none' as const,
             fields: [
-                { id: emailField, title: 'Client email', required: true as const, secret: false, schema: { type: 'string' as const, minLength: 1 } },
-                { id: keyField, title: 'Private key', required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } },
+                { id: emailField, title: { key: 'bundledPlugins.seo.text.clientEmail', fallback: 'Client email' }, required: true as const, secret: false, schema: { type: 'string' as const, minLength: 1 } },
+                { id: keyField, title: { key: 'bundledPlugins.seo.text.privateKey', fallback: 'Private key' }, required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } },
             ],
         }],
     } }, runtime,

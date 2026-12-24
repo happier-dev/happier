@@ -48,15 +48,15 @@ const trackHistoryAction = <I extends { siteId: string }, O>(run: (input: I, con
 const trackMachineHistoryAction = <I extends { siteId: string }, O>(run: (input: I, context: PluginInvocationContext) => Promise<O>) =>
     (input: I, context: PluginInvocationContext) => trackMachineHistoryWork(input.siteId, context, () => run(input, context));
 const actions = {
-    [ids.searchSync]: { ...writesLocal, title: 'Sync search performance', inputSchema: searchSyncInput,
-        confirmation: { title: 'Sync Bing Webmaster', body: 'Read site performance and update local search history.' },
+    [ids.searchSync]: { ...writesLocal, title: { key: 'bundledPlugins.seo.text.syncSearchPerformance', fallback: 'Sync search performance' }, inputSchema: searchSyncInput,
+        confirmation: { title: { key: 'bundledPlugins.seo.text.syncBingWebmaster', fallback: 'Sync Bing Webmaster' }, body: { key: 'bundledPlugins.seo.text.readSitePerformanceAndUpdateLocalSearch', fallback: 'Read site performance and update local search history.' } },
         hostAccess: [BING_PURPOSE, 'bing-api'],
         connectedAccountPurposeBindings: [{ path: 'bingAccount', purpose: BING_PURPOSE }],
         run: trackMachineHistoryAction((input: ReturnType<typeof searchSyncInput.parse>, context: PluginInvocationContext) => syncBing(input, context, publish)) },
     [ids.searchReport]: accountDefinition.actions[ids.searchReport],
     [ids.searchReportLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local search performance', inputSchema: searchReportInput,
         resultSchema: searchReportResult, run: trackMachineHistoryAction(reportSearchPerformance) },
-    [ids.gscInspect]: { ...safe, title: 'Inspect a URL in Search Console', inputSchema: gscInspectInput,
+    [ids.gscInspect]: { ...safe, title: { key: 'bundledPlugins.seo.text.inspectAUrlInSearchConsole', fallback: 'Inspect a URL in Search Console' }, inputSchema: gscInspectInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings, run: inspectUrl },
     [ids.cwvRead]: accountDefinition.actions[ids.cwvRead],
     [ids.cwvReadLocal]: { ...safe, surfaces: ['plugin'] as const, title: 'Read local Core Web Vitals',
@@ -73,23 +73,23 @@ const actions = {
     [ids.redirectSuggestions]: { ...safe, surfaces: ['plugin'] as const, title: 'Find live redirect destinations',
         inputSchema: redirectSuggestionInput, resultSchema: redirectSuggestionResult, run: trackMachineHistoryAction(suggestRedirects) },
     [ids.indexNowSubmit]: { ...global, surfaces: ['ui', 'agent', 'mcp', 'cli'] as const, dangerLevel: 'externalSideEffect' as const,
-        title: 'Submit public URLs to IndexNow', inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
-        confirmation: { title: 'Submit public URLs', body: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' },
+        title: { key: 'bundledPlugins.seo.text.submitPublicUrlsToIndexnow', fallback: 'Submit public URLs to IndexNow' }, inputSchema: indexNowInput, cli: { path: ['seo', 'indexnow', 'submit'] },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.submitPublicUrls', fallback: 'Submit public URLs' }, body: { key: 'bundledPlugins.seo.text.notifyIndexnowAboutTheSelectedUrlsOr', fallback: 'Notify IndexNow about the selected URLs or the public URLs changed by this deployment.' } },
         hostAccess: ['indexnow-api'], run: trackHistoryAction(submitIndexNow) },
-    [ids.indexNowReceipts]: { ...safe, title: 'Read IndexNow submission receipts', inputSchema: indexNowReceiptsInput,
+    [ids.indexNowReceipts]: { ...safe, title: { key: 'bundledPlugins.seo.text.readIndexnowSubmissionReceipts', fallback: 'Read IndexNow submission receipts' }, inputSchema: indexNowReceiptsInput,
         cli: { path: ['seo', 'indexnow', 'receipts'] }, run: trackHistoryAction(readIndexNowReceipts) },
-    [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: 'Write deploy impact takeaways', inputSchema: deployLearningInput,
+    [ids.deployLearning]: { ...global, dangerLevel: 'writesRemote' as const, title: { key: 'bundledPlugins.seo.text.writeDeployImpactTakeaways', fallback: 'Write deploy impact takeaways' }, inputSchema: deployLearningInput,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
-        confirmation: { title: 'Save deploy takeaways', body: 'Create an editable Markdown Artifact in your Account.' },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.saveDeployTakeaways', fallback: 'Save deploy takeaways' }, body: { key: 'bundledPlugins.seo.text.createAnEditableMarkdownArtifactInYour', fallback: 'Create an editable Markdown Artifact in your Account.' } },
         run: trackMachineHistoryAction(learnDeployImpact) },
     [ids.keywordsList]: accountDefinition.actions[ids.keywordsList],
     [ids.keywordsSave]: accountDefinition.actions[ids.keywordsSave],
-    [ids.keywordsRemove]: { ...global, dangerLevel: 'destructive' as const, changesAccount: true, title: 'Remove a keyword list', inputSchema: removeKeywordsInput,
+    [ids.keywordsRemove]: { ...global, dangerLevel: 'destructive' as const, changesAccount: true, title: { key: 'bundledPlugins.seo.text.removeAKeywordList', fallback: 'Remove a keyword list' }, inputSchema: removeKeywordsInput,
         tool: { name: 'seo_keywords_remove' }, cli: { path: ['seo', 'keywords', 'remove'] },
-        confirmation: { title: 'Remove keyword list', body: 'Remove this list from your Account.' }, run: removeKeywords },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.removeKeywordList', fallback: 'Remove keyword list' }, body: { key: 'bundledPlugins.seo.text.removeThisListFromYourAccount', fallback: 'Remove this list from your Account.' } }, run: removeKeywords },
     [ids.sitesList]: accountDefinition.actions[ids.sitesList],
-    [ids.siteSave]: { ...global, title: 'Save an SEO site', dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: { presentUserUi: false as const },
-        confirmation: { title: 'Save SEO site', body: 'Save this site configuration to your Happier Account.' },
+    [ids.siteSave]: { ...global, title: { key: 'bundledPlugins.seo.text.saveAnSeoSite', fallback: 'Save an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true, confirmationWhen: { presentUserUi: false as const },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.saveSeoSite', fallback: 'Save SEO site' }, body: { key: 'bundledPlugins.seo.text.saveThisSiteConfigurationToYourHappier', fallback: 'Save this site configuration to your Happier Account.' } },
         inputSchema: saveSiteInput, run: (value: ReturnType<typeof saveSiteInput.parse>, context: PluginInvocationContext) => saveSite(value, context) },
     [ids.siteMove]: accountDefinition.actions[ids.siteMove],
     [ids.sitePlacement]: accountDefinition.actions[ids.sitePlacement],
@@ -105,7 +105,7 @@ const actions = {
     [ids.siteRemoveLocal]: { ...global, surfaces: ['plugin'] as const, title: 'Remove the site from its history Machine',
         dangerLevel: 'writesLocal' as const, inputSchema: siteInput,
         run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) => removeMachineSite(siteId, context) },
-    [ids.siteContext]: { ...safe, title: 'Find site product context', inputSchema: siteInput,
+    [ids.siteContext]: { ...safe, title: { key: 'bundledPlugins.seo.text.findSiteProductContext', fallback: 'Find site product context' }, inputSchema: siteInput,
         async run({ siteId }: ReturnType<typeof siteInput.parse>, context: PluginInvocationContext) {
             const { value: site } = await readSite(siteId, context, true);
             if (!site.workspaceTarget) return { context: null };
@@ -118,8 +118,8 @@ const actions = {
                 ? { path: PRODUCT_CONTEXT_PATH, where: site.workspaceTarget.directory }
                 : null };
         } },
-    [ids.crawlRun]: { ...writesLocal, title: 'Crawl a site', inputSchema: crawlInput,
-        confirmation: { title: 'Crawl site', body: 'Read the site and record a new crawl on the home machine.' },
+    [ids.crawlRun]: { ...writesLocal, title: { key: 'bundledPlugins.seo.text.crawlASite', fallback: 'Crawl a site' }, inputSchema: crawlInput,
+        confirmation: { title: { key: 'bundledPlugins.seo.text.crawlSite', fallback: 'Crawl site' }, body: { key: 'bundledPlugins.seo.text.readTheSiteAndRecordANew', fallback: 'Read the site and record a new crawl on the home machine.' } },
         operation: { version: 1 as const, visibility: 'activity' as const, progress: 'reported' as const, presentation: { onStart: 'current' as const } },
         run: trackHistoryAction((value: ReturnType<typeof crawlInput.parse>, context: PluginInvocationContext) => runCrawl(value, context, publish)) },
     [ids.crawlsList]: accountDefinition.actions[ids.crawlsList],
@@ -168,8 +168,8 @@ const actions = {
             const { db } = await history(value.siteId, context);
             return listPages(value, db, context.signal);
         } },
-    [ids.gscSync]: { ...writesLocal, title: 'Sync Search Console', inputSchema: gscSyncInput,
-        confirmation: { title: 'Sync Search Console', body: "Read Search Console data and update the site's local history." },
+    [ids.gscSync]: { ...writesLocal, title: { key: 'bundledPlugins.seo.text.syncSearchConsole', fallback: 'Sync Search Console' }, inputSchema: gscSyncInput,
+        confirmation: { title: { key: 'bundledPlugins.seo.text.syncSearchConsole', fallback: 'Sync Search Console' }, body: { key: 'bundledPlugins.seo.text.readSearchConsoleDataAndUpdateThe', fallback: "Read Search Console data and update the site's local history." } },
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         run: trackHistoryAction((value: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext) => syncSearch(value, context, publish)) },
     [ids.gscReport]: accountDefinition.actions[ids.gscReport],
@@ -181,7 +181,7 @@ const actions = {
                 return reportSearch(value, context, db, site);
             });
         } },
-    [ids.keywordMetric]: { ...safe, title: 'Look up keyword volume and difficulty', inputSchema: keywordMetricInput,
+    [ids.keywordMetric]: { ...safe, title: { key: 'bundledPlugins.seo.text.lookUpKeywordVolumeAndDifficulty', fallback: 'Look up keyword volume and difficulty' }, inputSchema: keywordMetricInput,
         async run(value: ReturnType<typeof keywordMetricInput.parse>, { services, signal }: PluginInvocationContext): Promise<{ metric: KeywordMetric | null }> {
             if (services.availability('targetedContributions').status !== 'available') return { metric: null };
             const catalog = await services.targetedContributions.observeForSelf(plugin.contributionPoints.checks, { onInvalidated() {} });
@@ -227,7 +227,7 @@ export const plugin = definePlugin({
     ui: {
         views: [{
             id: 'growth', container: 'appPage', target: { kind: 'app' },
-            title: { key: 'plugins.seo.growth.title', fallback: 'Growth' }, icon: 'chart',
+            title: { key: 'bundledPlugins.seo.growth.title', fallback: 'Growth' }, icon: 'chart',
             placement: { kind: 'rail' }, renderer: 'seo-site-page', column: { renderer: 'seo-growth-column' },
         }],
         renderers: [
@@ -235,7 +235,7 @@ export const plugin = definePlugin({
             { id: 'seo-growth-column', kind: 'reactNative', artifact: 'seo-growth-column-native', requiredHostMethods: ['executeAction', 'openSurface'] },
         ],
     },
-    notifications: { [CRITICAL_NOTIFICATION]: { kind: 'plugin', title: 'Critical search regressions', eventIds: [] } },
+    notifications: { [CRITICAL_NOTIFICATION]: { kind: 'plugin', title: { key: 'bundledPlugins.seo.text.criticalSearchRegressions', fallback: 'Critical search regressions' }, eventIds: [] } },
     skills: {
         'seo-growth': { directory: 'skills/seo-growth',
             description: { key: 'bundledPlugins.seo.skills.seoGrowth', fallback: 'Audit a site and prioritize SEO improvements using crawl evidence and Search Console data in Happier.' } },

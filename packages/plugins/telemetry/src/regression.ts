@@ -51,8 +51,8 @@ export const telemetryRegressionActions = {
         description: 'Settle linked incident Tasks using the deployment comparison and their verified pull requests.',
         scopes: ['global', 'machine'] as const, surfaces: ['plugin', 'cli', 'agent'] as const,
         execution: { target: 'daemon' as const }, dangerLevel: 'writesLocal' as const, readOnly: false, changesAccount: true,
-        confirmation: { title: 'Settle incidents after this deployment?',
-            body: 'Completes linked Tasks when telemetry is clean and reopens them when it regresses.', confirmLabel: 'Settle incidents' },
+        confirmation: { title: { key: 'plugins.telemetry.text.settleIncidentsAfterThisDeploymentQuestion', fallback: 'Settle incidents after this deployment?' },
+            body: { key: 'plugins.telemetry.text.completesLinkedTasksWhenTelemetryIsClean', fallback: 'Completes linked Tasks when telemetry is clean and reopens them when it regresses.' }, confirmLabel: 'Settle incidents' },
         inputSchema: settleIncidentsInputSchema, resultSchema: settleIncidentsResultSchema,
         async run(input: ProtocolActionSchemaInput<typeof settleIncidentsInputSchema>, context: PluginInvocationContext) {
             const { environmentId, projectSourceId, deploymentId, comparison } = input;

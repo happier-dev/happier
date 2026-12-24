@@ -31,7 +31,7 @@ export const productionFindingEventParts = {
     eventRef,
     configSchema,
     actions: { [setupId]: {
-        title: 'Watch production findings',
+        title: { key: 'plugins.telemetry.text.watchProductionFindings', fallback: 'Watch production findings' },
         description: 'Watch retained application findings in the selected Environment.',
         execution: { target: 'daemon' as const },
         scopes: ['global', 'machine'] as const,
@@ -52,8 +52,8 @@ export const productionFindingEventParts = {
     } },
     events: { [eventRef.localId]: { declaration: {
         kind: 'event' as const,
-        title: 'Production finding observed',
-        description: 'A distinct finding was captured in the selected Environment.',
+        title: { key: 'plugins.telemetry.text.productionFindingObserved', fallback: 'Production finding observed' },
+        description: { key: 'plugins.telemetry.text.aDistinctFindingWasCapturedInThe', fallback: 'A distinct finding was captured in the selected Environment.' },
         payloadSchema: payloadSchema.jsonSchema,
         automation: { v: 1 as const, eligible: true as const, subjectKinds: ['environment' as const], source: {
             sourceContractVersion,

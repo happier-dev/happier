@@ -23,10 +23,10 @@ export const gscNetwork = 'gsc-api';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const invokingUiExecution = { ...execution, invokingUi: true } as const;
 
-const cwvSyncAction = { ...global, title: 'Sync Core Web Vitals field history', inputSchema: cwvInput,
+const cwvSyncAction = { ...global, title: { key: 'bundledPlugins.seo.text.syncCoreWebVitalsFieldHistory', fallback: 'Sync Core Web Vitals field history' }, inputSchema: cwvInput,
     dangerLevel: 'writesLocal' as const, execution: invokingUiExecution,
     confirmationWhen: { op: 'eq' as const, path: 'siteId', value: null },
-    confirmation: { title: 'Sync field history', body: 'Read weekly field data and retain it with this Site’s Speed history.' },
+    confirmation: { title: { key: 'bundledPlugins.seo.text.syncFieldHistory', fallback: 'Sync field history' }, body: { key: 'bundledPlugins.seo.text.readWeeklyFieldDataAndRetainIt', fallback: 'Read weekly field data and retain it with this Site’s Speed history.' } },
     async run(value: ReturnType<typeof cwvInput.parse>, context: PluginAccountActionContext) {
         const source = await readSpeedPlacement(value.siteId, context);
         if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvSyncLocal },
@@ -93,17 +93,17 @@ export async function readAuditExtensions(site: Site, crawlId: string, context: 
 }
 
 const actions = {
-    [ids.crawlsList]: { ...safe, title: 'List SEO crawls', inputSchema: siteInput, execution,
+    [ids.crawlsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoCrawls', fallback: 'List SEO crawls' }, inputSchema: siteInput, execution,
         run: (input: ReturnType<typeof siteInput.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.crawlsListLocal, context, service => listCloudCrawls(service, input.siteId, context.signal)) },
-    [ids.crawlDiff]: { ...safe, title: 'Compare SEO crawls', inputSchema: crawlSelection, execution,
+    [ids.crawlDiff]: { ...safe, title: { key: 'bundledPlugins.seo.text.compareSeoCrawls', fallback: 'Compare SEO crawls' }, inputSchema: crawlSelection, execution,
         run: (input: ReturnType<typeof crawlSelection.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.crawlDiffLocal, context,
                 service => diffCloudCrawl(input.siteId, input.crawlId, service, context.signal, input.after)) },
-    [ids.pagesList]: { ...safe, title: 'List crawled pages', inputSchema: pagesInput, execution,
+    [ids.pagesList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listCrawledPages', fallback: 'List crawled pages' }, inputSchema: pagesInput, execution,
         run: (input: ReturnType<typeof pagesInput.parse>, context: PluginAccountActionContext) =>
             readPlacedCrawls(input, ids.pagesListLocal, context, service => listCloudPages(input, service, context.signal)) },
-    [ids.audit]: { ...safe, title: 'Audit a site', inputSchema: gscAuditInput,
+    [ids.audit]: { ...safe, title: { key: 'bundledPlugins.seo.text.auditASite', fallback: 'Audit a site' }, inputSchema: gscAuditInput,
         execution,
         async run(value: ReturnType<typeof gscAuditInput.parse>, context: PluginAccountActionContext): Promise<AuditResult> {
             const { signal, services } = context;
@@ -125,7 +125,7 @@ const actions = {
                 signal, machineId: placement?.placement.kind === 'machine' ? placement.placement.machineId : site.homeMachineId,
             }) as Promise<AuditResult>;
         } },
-    [ids.keywordsList]: { ...safe, title: 'List reusable keywords', inputSchema: listKeywordsInput,
+    [ids.keywordsList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listReusableKeywords', fallback: 'List reusable keywords' }, inputSchema: listKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_list' }, cli: { path: ['seo', 'keywords', 'list'] },
         async run(input: ReturnType<typeof listKeywordsInput.parse>, context: PluginAccountActionContext) {
@@ -136,38 +136,38 @@ const actions = {
                 site, items.flatMap(list => list.terms.map(term => term.keyword)), context,
             ) };
         } },
-    [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, changesAccount: true, title: 'Save a keyword list', inputSchema: saveKeywordsInput,
+    [ids.keywordsSave]: { ...global, dangerLevel: 'writesRemote' as const, changesAccount: true, title: { key: 'bundledPlugins.seo.text.saveAKeywordList', fallback: 'Save a keyword list' }, inputSchema: saveKeywordsInput,
         execution: invokingUiExecution,
         tool: { name: 'seo_keywords_save' }, cli: { path: ['seo', 'keywords', 'save'] },
         confirmationWhen: { presentUserUi: false },
-        confirmation: { title: 'Save keyword list', body: 'Save reusable keywords and any selected site mappings to your Account.' }, run: saveKeywords },
-    [ids.sitesList]: { ...safe, title: 'List SEO sites', inputSchema: listSitesInput,
+        confirmation: { title: { key: 'bundledPlugins.seo.text.saveKeywordList', fallback: 'Save keyword list' }, body: { key: 'bundledPlugins.seo.text.saveReusableKeywordsAndAnySelectedSite', fallback: 'Save reusable keywords and any selected site mappings to your Account.' } }, run: saveKeywords },
+    [ids.sitesList]: { ...safe, title: { key: 'bundledPlugins.seo.text.listSeoSites', fallback: 'List SEO sites' }, inputSchema: listSitesInput,
         execution: invokingUiExecution,
         run: listSites },
-    [ids.siteMove]: { ...global, title: 'Move an SEO site', dangerLevel: 'writesRemote' as const, changesAccount: true,
+    [ids.siteMove]: { ...global, title: { key: 'bundledPlugins.seo.text.moveAnSeoSite', fallback: 'Move an SEO site' }, dangerLevel: 'writesRemote' as const, changesAccount: true,
         execution,
-        confirmation: { title: 'Move SEO site', body: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.moveSeoSite', fallback: 'Move SEO site' }, body: { key: 'bundledPlugins.seo.text.transferRetainedCrawlAndSearchConsoleHistory', fallback: 'Transfer retained crawl and Search Console history and update the daily schedule. When moving to Happier Cloud, its workers can read this history and the site inputs they use, including the public IndexNow key.' } },
         cli: { path: ['seo', 'site', 'move'] }, tool: { name: 'seo_site_move' },
         inputSchema: moveSiteInput, run: moveSite },
-    [ids.sitePlacement]: { ...safe, title: 'Read SEO site placement', inputSchema: siteInput,
+    [ids.sitePlacement]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSeoSitePlacement', fallback: 'Read SEO site placement' }, inputSchema: siteInput,
         execution,
         run: readSitePlacement },
-    [ids.siteRemove]: { ...global, title: 'Remove an SEO site', dangerLevel: 'destructive' as const, changesAccount: true, irreversible: true as const,
+    [ids.siteRemove]: { ...global, title: { key: 'bundledPlugins.seo.text.removeAnSeoSite', fallback: 'Remove an SEO site' }, dangerLevel: 'destructive' as const, changesAccount: true, irreversible: true as const,
         execution,
-        confirmation: { title: 'Remove SEO site', body: 'Remove this site and delete its crawl and Search Console history.' },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.removeSeoSite', fallback: 'Remove SEO site' }, body: { key: 'bundledPlugins.seo.text.removeThisSiteAndDeleteItsCrawl', fallback: 'Remove this site and delete its crawl and Search Console history.' } },
         inputSchema: siteInput, run: ({ siteId }: ReturnType<typeof siteInput.parse>, context: Parameters<typeof removeSite>[1]) => removeSite(siteId, context) },
-    [ids.gscReport]: { ...safe, title: 'Read Search Console report', inputSchema: gscReportInput,
+    [ids.gscReport]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSearchConsoleReport', fallback: 'Read Search Console report' }, inputSchema: gscReportInput,
         execution,
         hostAccess: [GSC_PURPOSE, gscNetwork], connectedAccountPurposeBindings: gscBindings,
         run: reportPlacedSearch },
-    [ids.searchReport]: { ...safe, title: 'Read search performance', inputSchema: searchReportInput,
+    [ids.searchReport]: { ...safe, title: { key: 'bundledPlugins.seo.text.readSearchPerformance', fallback: 'Read search performance' }, inputSchema: searchReportInput,
         execution, resultSchema: searchReportResult, run: reportPlacedSearchPerformance },
-    [ids.cwvRead]: { ...safe, title: 'Read Core Web Vitals', inputSchema: cwvInput, execution, run: readPlacedCwv },
+    [ids.cwvRead]: { ...safe, title: { key: 'bundledPlugins.seo.text.readCoreWebVitals', fallback: 'Read Core Web Vitals' }, inputSchema: cwvInput, execution, run: readPlacedCwv },
     [ids.cwvSync]: { ...cwvSyncAction, cli: { path: ['seo', 'cwv', 'sync'] } },
     [ids.cwvCruxSync]: cwvSyncAction,
-    [ids.cwvLabRun]: { ...global, title: 'Measure lab performance', inputSchema: labInput, execution: invokingUiExecution,
+    [ids.cwvLabRun]: { ...global, title: { key: 'bundledPlugins.seo.text.measureLabPerformance', fallback: 'Measure lab performance' }, inputSchema: labInput, execution: invokingUiExecution,
         dangerLevel: 'externalSideEffect' as const,
-        confirmation: { title: 'Measure lab performance', body: 'Load the public page using local Chrome or PageSpeed Insights.' },
+        confirmation: { title: { key: 'bundledPlugins.seo.text.measureLabPerformance', fallback: 'Measure lab performance' }, body: { key: 'bundledPlugins.seo.text.loadThePublicPageUsingLocalChrome', fallback: 'Load the public page using local Chrome or PageSpeed Insights.' } },
         async run(value: ReturnType<typeof labInput.parse>, context: PluginAccountActionContext) {
             const source = await readSpeedPlacement(value.siteId, context);
             if (source.kind === 'machine') return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: ids.cwvLabRunLocal },

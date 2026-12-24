@@ -57,10 +57,10 @@ describe('Telemetry plugin manifest', () => {
     const manifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
     const extension = manifest.contributes.ui.listExtensions?.find(item => item.id === TELEMETRY_REQUESTS_LIST_EXTENSION_ID_V1);
     expect(extension).toMatchObject({ entity: 'service' });
-    expect(extension?.filterFields).toEqual(expect.arrayContaining([{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: 'Requests',
+    expect(extension?.filterFields).toEqual(expect.arrayContaining([{ id: TELEMETRY_REQUESTS_FIELD_ID_V1, title: expect.objectContaining({ fallback: 'Requests' }),
         source: { resource: DATABASE_CAPTURE_RESOURCE_ID_V1 },
         value: { kind: 'number', unit: '{request}' },
-        column: { title: 'Requests', qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true } }],
+        column: { title: expect.objectContaining({ fallback: 'Requests' }), qualifier: '24 h', width: 112, align: 'end', priority: 20, defaultHidden: true } }],
     ));
     // Only a fact that says something is off stands on the row's own line; healthy figures are columns the person chooses.
     expect(extension?.filterFields?.filter(field => field.byline)).toMatchObject([

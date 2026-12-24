@@ -51,12 +51,12 @@ export function activate(api: PluginAccountApi): void {
 }
 
 export const bingAccount = {
-    declaration: { title: 'Bing Webmaster API key', authentication: {
+    declaration: { title: { key: 'bundledPlugins.seo.text.bingWebmasterApiKey', fallback: 'Bing Webmaster API key' }, authentication: {
         account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
         defaultModeId: mode,
-        modes: [{ id: mode, title: 'API key', kind: 'manual' as const, credentialOrigin: 'authentication' as const,
+        modes: [{ id: mode, title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, kind: 'manual' as const, credentialOrigin: 'authentication' as const,
             outcomeReconciliation: 'none' as const,
-            fields: [{ id: apiKey, title: 'API key', required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } }],
+            fields: [{ id: apiKey, title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, required: true as const, secret: true, schema: { type: 'string' as const, minLength: 1 } }],
         }],
     } }, runtime, accountRuntime: bingAccountAuthentication,
 };

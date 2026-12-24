@@ -37,7 +37,7 @@ export const telemetryExceptionManifestParts = {
       surfaces,
       scopes: ['global'] as const,
       execution: { target: 'daemon' as const },
-      title: 'Watch Happier exceptions',
+      title: { key: 'plugins.telemetry.text.watchHappierExceptions', fallback: 'Watch Happier exceptions' },
       dangerLevel: 'safe' as const,
       description:
         'Prepares the configured Happier exceptions source for issue alerts without changing it.',
@@ -62,7 +62,7 @@ export const telemetryExceptionManifestParts = {
   notifications: {
     [TRIAGE_ISSUE_NOTIFICATION_CATEGORY_ID_V1]: {
       kind: 'plugin' as const,
-      title: 'Exception alerts',
+      title: { key: 'plugins.telemetry.text.exceptionAlerts', fallback: 'Exception alerts' },
       eventIds: [TRIAGE_ISSUE_EVENT_LOCAL_ID_V1],
     },
   },
@@ -70,9 +70,9 @@ export const telemetryExceptionManifestParts = {
     [TRIAGE_ISSUE_EVENT_LOCAL_ID_V1]: {
       declaration: {
         kind: 'event' as const,
-        title: 'Happier exception issue changed',
+        title: { key: 'plugins.telemetry.text.happierExceptionIssueChanged', fallback: 'Happier exception issue changed' },
         description:
-          'A native exception issue opened, regressed or was resolved. Occurrence counts never fire it.',
+          { key: 'plugins.telemetry.text.aNativeExceptionIssueOpenedRegressedOr', fallback: 'A native exception issue opened, regressed or was resolved. Occurrence counts never fire it.' },
         payloadSchema: TriageIssueTransitionV1Schema.jsonSchema,
         automation: {
           v: 1 as const,
