@@ -4462,6 +4462,8 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
         locked: {
             title: '等待访问权限',
             body: '此内容已加密，你的账户还没有密钥。管理此项目的人在 Happier 中打开它后，你就会收到密钥。',
+            deleteTitle: '删除此项目？',
+            deleteBody: '此项目无法在这里打开，因此你无法查看其中的内容。删除后所有人都将无法再看到它，且无法撤销。',
         },
         open: {
             document: '打开文档',

@@ -4483,6 +4483,8 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
         locked: {
             title: '等待存取權',
             body: '此內容已加密，你的帳戶還沒有金鑰。管理此項目的人在 Happier 中開啟它後，你就會收到金鑰。',
+            deleteTitle: '刪除此項目？',
+            deleteBody: '此項目無法在這裡開啟，因此你無法查看其中的內容。刪除後所有人都將無法再看到它，且無法復原。',
         },
         open: {
             document: '開啟文件',

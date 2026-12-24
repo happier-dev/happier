@@ -336,7 +336,8 @@ const kindPolicies: readonly Readonly<Omit<ArtifactKindPolicyV1, keyof ArtifactC
   { ...privatePolicy, kind: REVIEW_ARTIFACT_KIND_V1, adapter: reviewArtifactSharingAdapterV1,
     addressedReadAllowed: true, ownerDeleteAllowed: true, peopleSharingAllowed: true, useKind: 'review', requiresTextBody: true },
   { ...documentPolicy, kind: WORKFLOW_PUBLICATION_INDEXED_KIND_V1, useKind: 'open', requiresTextBody: true,
-    browserListed: false, peopleSharingAllowed: false },
+    // Its Workflow removes it.
+    browserListed: false, ownerDeleteAllowed: false, peopleSharingAllowed: false },
   { ...documentPolicy, kind: DESIGN_WORK_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,
     useKind: 'open', requiresTextBody: false },
   { ...documentPolicy, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, publicLinkAllowed: false, signedInLinkAllowed: true,

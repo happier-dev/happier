@@ -4571,6 +4571,8 @@ const artifactsBrowserTranslations = { pl: {
         locked: {
             title: 'Oczekiwanie na dostęp',
             body: 'To jest zaszyfrowane, a twoje konto nie ma jeszcze klucza. Otrzymasz go, gdy osoba zarządzająca tym elementem otworzy go w Happier.',
+            deleteTitle: 'Usunąć ten element?',
+            deleteBody: 'Tego elementu nie można tu otworzyć, więc nie sprawdzisz, co zawiera. Usunięcie dotyczy wszystkich i nie można go cofnąć.',
         },
         open: {
             document: 'Otwórz dokument',

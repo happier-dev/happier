@@ -129,7 +129,7 @@ import type { TodoClaimAttemptBindingV1, TodoSessionLinkOutputV1 } from '../../t
 import type { TodoLinkedEvidenceReaderV1 } from '../../todos/todoLinkedTaskV1.js';
 import type { InternalTaskActionId, InternalTaskActionOutput } from '../internalTaskActions.js';
 import type { ArtifactAccessActionIdV1 } from '../../artifacts/artifactAccessV1.js';
-import type { ArtifactHostActionInvocationV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
+import type { ArtifactHostActionInvocationV1, LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { SessionRoleConfigurationV1, SessionRolesV1, StartedCrewRowV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import type { ExecutionRunSendRequest, ExecutionRunCancelTurnRequest } from '../../execution/runs/index.js';
 import type { ExecutionRunGetResponse } from '../../execution/runs/responseSchemas.js';
@@ -1702,6 +1702,8 @@ type WorkflowActionExecuteArgsV1 = {
   } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
     /** Expected revision from the already-admitted generic Artifact delete. */
     admittedArtifactDeleteRevision?: ArtifactRevisionV1;
+    /** The admitted item when this device can't open it, so the delete reads no content. */
+    lockedArtifact?: LockedArtifactDocumentV1;
   } : TActionId extends 'workflow.trigger.list' ? {
     /** Host-private: a Session's own trigger sets, without waiting for its pull request links; never serialized. */
     triggerSetsOnly?: true;
@@ -4558,6 +4560,8 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
     /** Internal get/update handoff. The executor invokes the retained writer only after admitting the same Artifact. */
     retainArtifactUpdate?: (update: (input: unknown) => Promise<unknown>) => void;
+    /** Internal get/delete handoff: an item the host may see but can't open, with only the kind its Home stores in the header. */
+    retainLockedArtifact?: (artifact: LockedArtifactDocumentV1) => void;
   }>) => Promise<unknown>;
   cloudSocialPostAction?: (args: Readonly<{
     actionId: import('../../growth/socialScheduledPostActionsV1.js').SocialScheduledPostActionIdV1;

@@ -27,4 +27,23 @@ describe('workflow deletion trigger custody', () => {
     await actions.delete({ definitionId });
     expect(effects).toEqual(['triggers', 'artifact']);
   });
+
+  it("removes the caller's own triggers with a Workflow whose content this device can't open", async () => {
+    const definitionId = '11111111-1111-4111-8111-111111111111';
+    const revision = { headerVersion: 2, bodyVersion: 3 };
+    const effects: unknown[] = [];
+    const unreadable = async () => { throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' }); };
+    const actions = createWorkflowDefinitionActions({ encodeListCursor: () => '', assertDefinitionWriteAllowed: () => {},
+      artifactStore: { read: unreadable, readPublicLinkResource: unreadable, list: async () => ({ items: [] }), create: async () => undefined,
+        update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
+        delete: async (artifactId, options) => { effects.push(['artifact', artifactId, options?.expectedRevision]); return { ok: true }; } },
+      removeWorkflowTriggers: async id => { effects.push(['triggers', id]); return undefined; } });
+    const lockedArtifact = { artifactId: definitionId, header: { kind: 'workflow-definition.v1' }, body: null, revision, access: 'admin' as const,
+      owner: { kind: 'team' as const, teamId: 'team' }, canDelete: true, publicAudience: 'none' as const, seq: 1, createdAt: 1, updatedAt: 1 };
+    await expect(actions.delete({ definitionId, expectedRevision: revision, lockedArtifact: { ...lockedArtifact, canDelete: false } }))
+      .rejects.toMatchObject({ code: 'artifact_access_forbidden' });
+    expect(effects).toEqual([]);
+    await actions.delete({ definitionId, expectedRevision: revision, lockedArtifact });
+    expect(effects).toEqual([['triggers', definitionId], ['artifact', definitionId, revision]]);
+  });
 });

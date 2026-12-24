@@ -4558,6 +4558,8 @@ const artifactsBrowserTranslations = { ca: {
         locked: {
             title: 'Esperant l’accés',
             body: 'Això està xifrat i el teu compte encara no en té la clau. La rebràs quan algú que gestioni aquest element l’obri a Happier.',
+            deleteTitle: 'Vols eliminar aquest element?',
+            deleteBody: 'Aquest element no es pot obrir aquí, així que no pots comprovar què conté. Si l’elimines, desapareix per a tothom i no es pot desfer.',
         },
         open: {
             document: 'Obre el document',

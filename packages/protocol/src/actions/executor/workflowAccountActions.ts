@@ -354,7 +354,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1) {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
-        return await deps.definitions.delete({ ...input, expectedRevision: rawArgs.admittedArtifactDeleteRevision }, rawArgs.context);
+        return await deps.definitions.delete({ ...input, expectedRevision: rawArgs.admittedArtifactDeleteRevision,
+          lockedArtifact: rawArgs.lockedArtifact }, rawArgs.context);
       }
       if (actionId === WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1) {
         return deps.triggers ? await deps.triggers.listSubjects(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input))

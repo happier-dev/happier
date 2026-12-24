@@ -15,8 +15,14 @@ import { ArtifactActionInputSchemasV1, ArtifactHeaderMetadataV1Schema, type Arti
 import { z } from 'zod/mini';
 import { ANALYTICS_VIEW_ACTION_IDS, ANALYTICS_VIEWS_PLUGIN_ID } from '../artifacts/artifactActionIdsV1.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { PROMPT_DOC_ARTIFACT_KIND_V2, WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '../artifacts/artifactKindV1.js';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
+import { APPROVAL_ARTIFACT_KINDS_V1, approvalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
+import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { bindPresentUserActionConfirmationV1 } from './executor/approvalReview.js';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '../artifacts/deploymentArtifactKindsV1.js';
 import { withArtifactExcerptV1 } from '../artifacts/artifactExcerptV1.js';
-import { buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
+import { WIDGET_SURFACE_ARTIFACT_KIND_V1, buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1 } from '../widgets/widgetSurfaceArtifactV1.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
@@ -283,6 +289,70 @@ describe('ordinary Artifact Actions', () => {
         expect(team.read() === null).toBe(canDelete);
       }
     }
+  });
+
+  describe('an item nobody here can open', () => {
+    const artifactId = '33333333-3333-4333-8333-333333333333';
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const input = { artifactId, expectedRevision: revision };
+    const present = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'manager', expectedAccountId: 'manager', actionCaller: { kind: 'host' },
+      serverId: 'home', serverIdentityId: 'home', actionRequestId: 'delete-locked' } as const;
+    // The App binds its own finished confirmation to this exact delete; each one is spent once.
+    const person = () => bindPresentUserActionConfirmationV1('artifact.delete', input, present);
+    const agent: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', runtimeAccountId: 'manager', serverId: 'home', serverIdentityId: 'home',
+      actionRequestId: 'delete-locked', defaultSessionId: 'session', actionCaller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } };
+    function lockedHost(options: Readonly<{ kind: string | null; canDelete?: boolean }>, deps: Partial<ActionExecutorDeps> = {}) {
+      const boundary = openedArtifactBoundary({ artifactId, header: {}, body: null, revision, access: 'admin',
+        owner: { kind: 'team', teamId: 'team' }, canManageGrants: options.canDelete ?? true, canDelete: options.canDelete ?? true, publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 });
+      const locked = { ...boundary.read()!, header: options.kind === null ? {} : { kind: options.kind } };
+      return { boundary, executor: createActionExecutor({ ...deps, artifactAction: async args => {
+        if (args.actionId !== 'artifact.get') return await boundary.action(args);
+        args.retainLockedArtifact?.(locked);
+        return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+      } }) };
+    }
+    async function removeLocked({ context = person(), ...options }: Parameters<typeof lockedHost>[0] & Readonly<{ context?: ActionExecutorContext }>) {
+      const { boundary, executor } = lockedHost(options);
+      return { result: await executor.execute('artifact.delete', input, context), kept: boundary.read() !== null };
+    }
+
+    it('is deleted by the person whose role allows it', async () => {
+      expect(await removeLocked({ kind: PROMPT_DOC_ARTIFACT_KIND_V2 }))
+        .toEqual({ result: { ok: true, result: { artifactId, deleted: true } }, kept: false });
+    });
+    it.each([
+      ['a domain', DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1], ['a deployment receipt', DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1],
+      ['a dashboard', WIDGET_SURFACE_ARTIFACT_KIND_V1], ['an approval request', APPROVAL_ARTIFACT_KINDS_V1.builtIn],
+      ['an approval request stored with its subject', approvalArtifactSubjectIndexedKindV1('subject')],
+      ['the public copy of a Workflow', WORKFLOW_PUBLICATION_INDEXED_KIND_V1], ['an item without a stored kind', null],
+    ])('stays when it is %s', async (_name, kind) => {
+      expect(await removeLocked({ kind })).toMatchObject({ result: { ok: false,
+        errorCode: kind === null ? 'content_unavailable' : 'artifact_kind_internal' }, kept: true });
+    });
+    it.each([
+      ['an Agent', { ...agent, bypassApprovals: true }],
+      ['the command line', { ...person(), surface: 'cli' }],
+      ['the App without its own confirmation', { ...present, bypassApprovals: true }],
+    ])('stays when %s asks', async (_name, context: ActionExecutorContext) => {
+      expect(await removeLocked({ kind: PROMPT_DOC_ARTIFACT_KIND_V2, context }))
+        .toMatchObject({ result: { ok: false, errorCode: 'content_unavailable' }, kept: true });
+    });
+    it("stays when a person approves an Agent's request", async () => {
+      let stored: ApprovalRequest | null = null;
+      const { boundary, executor } = lockedHost({ kind: PROMPT_DOC_ARTIFACT_KIND_V2 }, {
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'delete-review' }; },
+        approvalsGet: async () => stored,
+        approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+        sessionSendMessage: async args => SessionInputAdmissionResultV1Schema.parse({ status: 'accepted', localId: args.localId }),
+        isApprovalExecutionOriginCurrent: async () => true,
+      });
+      expect(await executor.execute('artifact.delete', input, agent))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'delete-review' } });
+      const { actionRequestId: _request, expectedAccountId: _account, ...decider } = present;
+      expect(await executor.execute('approval.request.decide', { artifactId: 'delete-review', decision: 'approve' }, decider))
+        .toMatchObject({ result: { execution: { ok: false, errorCode: 'content_unavailable' } } });
+      expect(boundary.read()).not.toBeNull();
+    });
   });
 
   it('admits private notice evidence reads by scoped plugins without granting acknowledgement or producer authority', async () => {

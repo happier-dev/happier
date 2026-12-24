@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
+import { canDeleteArtifactV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -40,12 +42,18 @@ export function isManageableArtifact(artifact: DecryptedArtifact | null): artifa
     return artifact !== null && artifact.isDecrypted !== false && readArtifactAccessCapabilities(artifact).canManage;
 }
 
+/** An item this device can't open: the same role and kind rules as an open one, read from the kind its Home stores. */
+function canDeleteLockedArtifact(artifact: DecryptedArtifact | null): boolean {
+    return artifact?.isDecrypted === false && typeof artifact.kindHint === 'string'
+        && canDeleteArtifactV1(artifact) && getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).ownerDeleteAllowed;
+}
+
 /** Pure access & shareability policy shared by row actions, panes, and pages without per-row hooks. */
 export function readArtifactOperationCapabilities(artifact: DecryptedArtifact | null): ArtifactOperationCapabilities {
     const canRead = artifact !== null && artifact.isDecrypted !== false;
     const access = readArtifactAccessCapabilities(artifact);
     const canEdit = canRead && access.canEdit;
-    const canManage = isManageableArtifact(artifact);
+    const canManage = isManageableArtifact(artifact) || canDeleteLockedArtifact(artifact);
     const header = artifact?.rawHeader ?? artifact?.header ?? {};
     const sharing = getArtifactKindPolicyV1(header.kind);
     // A kind its owner lets people share and open by its address (a Review) is shared from its own page even when the
@@ -113,7 +121,8 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
     /** `confirmation`: the caller already asked, for a selection (`bulk`) or in place beside the control (`inline`). */
     const removeArtifact = async (artifact: DecryptedArtifact, presentFailure = true, notifyDeleted = true,
         confirmation?: 'bulk' | 'inline'): Promise<ActionExecuteResult | null> => {
-        if (!isManageableArtifact(artifact) || deletions.has(artifact.id)) return null;
+        const locked = canDeleteLockedArtifact(artifact);
+        if (!(locked || isManageableArtifact(artifact)) || deletions.has(artifact.id)) return null;
         const header = artifact.rawHeader ?? artifact.header ?? {};
         const name = artifact.title || t('artifacts.untitled');
         const dashboard = header.kind === WIDGET_SURFACE_ARTIFACT_KIND_V1;
@@ -121,6 +130,7 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
         let layout: ReturnType<typeof readWidgetSurfaceArtifactV1> = null;
         if (dashboard) {
             // A dashboard's delete is the layout owner's: ask it before offering a confirmation that it would refuse.
+            // The default can only be recognised from the content, so a dashboard nobody here can open is never deleted.
             if (!deletions.begin(artifact.id)) return null;
             try {
                 // Header-only list rows resolve their body revision through the existing read owner.
@@ -139,6 +149,9 @@ export function useArtifactOperations(artifact: DecryptedArtifact | null, onDele
             }
         }
         const confirmed = dashboard ? await confirmDashboardDelete(name)
+            : locked ? await Modal.confirm(t('artifacts.browser.locked.deleteTitle'), t('artifacts.browser.locked.deleteBody'), {
+                confirmText: t('artifacts.delete'), destructive: true,
+            })
             : confirmation !== undefined || await Modal.confirm(t('artifacts.deleteConfirm', { name }), t('approvals.irreversibleNote'), {
                 confirmText: t('artifacts.delete'), destructive: true,
             });

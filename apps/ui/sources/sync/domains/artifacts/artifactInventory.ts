@@ -1,5 +1,5 @@
 import { getArtifactKindPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { deriveArtifactKindV1, doesArtifactIndexedKindMatchV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { deriveArtifactKindV1, doesArtifactIndexedKindMatchV1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, readApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { INBOX_ARTIFACT_KINDS } from './inboxArtifacts';
@@ -13,7 +13,7 @@ export function readArtifactBrowserMembership(artifact: DecryptedArtifact): bool
     const header = artifact.rawHeader ?? artifact.header;
     if (header) return doesArtifactInventorySelectionMatchHeader('browserListed', header);
     return Object.hasOwn(artifact, 'kindHint') && artifact.kindHint !== undefined
-        ? getArtifactKindPolicyV1(artifact.kindHint).browserListed : null;
+        ? getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).browserListed : null;
 }
 
 /** Home's own classification settles a row it holds no key for; every other locked row stays unresolved. */

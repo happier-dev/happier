@@ -4517,6 +4517,8 @@ const artifactsBrowserTranslations = { ja: {
         locked: {
             title: 'アクセス待ち',
             body: 'これは暗号化されていて、あなたのアカウントにはまだ鍵がありません。この項目を管理する人がHappierで開くと、鍵が届きます。',
+            deleteTitle: 'この項目を削除しますか？',
+            deleteBody: 'この項目はここでは開けないため、内容を確認できません。削除すると全員から見えなくなり、取り消せません。',
         },
         open: {
             document: 'ドキュメントを開く',

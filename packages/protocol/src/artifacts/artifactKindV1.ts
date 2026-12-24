@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { createServerHttpRequestBodyItemBudgetV1 } from '../server/http/requestBodyBoundsV1.js';
 import { APPROVAL_ARTIFACT_KINDS_V1, ApprovalArtifactQueryHintsV1Schema, deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1,
+  isApprovalArtifactSubjectIndexedKindV1,
   readApprovalArtifactSubjectIndexedKindV1 } from '../approvals/approvalArtifactKindV1.js';
 
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, deploymentNoticeEnvironmentIndexedKindV1,
@@ -241,6 +242,14 @@ export function deriveArtifactKindV1(header: Readonly<Record<string, unknown>>):
       ?? (!isWorkflowPublicationHeaderV1(header)
         ? (typeof header.kind === 'string' && header.kind.length > 0 ? header.kind : null)
         : WORKFLOW_PUBLICATION_INDEXED_KIND_V1) };
+}
+
+/**
+ * The document's own kind behind the hint its Home stores, for an item without a readable header. The subject stored
+ * with an approval request isn't part of its kind; an open item is judged by its header, where such text is ordinary.
+ */
+export function readArtifactKindFromHintV1(kindHint: string | null | undefined): string | null {
+  return kindHint && isApprovalArtifactSubjectIndexedKindV1(kindHint) ? APPROVAL_ARTIFACT_KINDS_V1.builtIn : kindHint ?? null;
 }
 
 export function deriveArtifactStoredKindV1(header: Readonly<Record<string, unknown>>): string {

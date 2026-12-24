@@ -464,15 +464,16 @@ function useArtifactRowActions(row: ArtifactBrowserRow): CollectionRowActions {
     const phone = commands?.phone ?? false;
     return React.useMemo<CollectionRowActions>(() => {
         if (!commands || phone) return EMPTY_ROW_ACTIONS;
-        // Opening an item without a key says how the key arrives; nothing else works on it yet.
-        if (!capabilities.canRead) return { secondaryActions: [{ id: 'open', label: t('common.open') }], onSecondaryAction };
+        const remove = capabilities.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: deleting }] : [];
+        // Opening an item without a key says how the key arrives; only Delete also works on it.
+        if (!capabilities.canRead) return { busy: deleting, secondaryActions: [{ id: 'open', label: t('common.open') }, ...remove], onSecondaryAction };
         return {
             busy: deleting,
             secondaryActions: [
                 { id: 'open', label: t('common.open') },
                 ...(capabilities.canShare ? [{ id: 'share', label: t('artifacts.browser.actions.share') }] : []),
                 { id: 'history', label: t('artifacts.browser.actions.history') },
-                ...(capabilities.canManage ? [{ id: 'delete', label: t('artifacts.delete'), destructive: true, disabled: deleting }] : []),
+                ...remove,
             ],
             onSecondaryAction,
         };

@@ -293,7 +293,7 @@ import { PROJECT_SCRIPT_RUN_ACTION_ID_V1, PROJECT_SETUP_SET_ACTION_ID_V1, PROJEC
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from './specs/projectStartersActionIdsV1.js';
 import { isProjectSetupSetChildInputV1 } from '../projects/projectSetupSetV1.js';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_UPDATE_ACTION_ID_V1 } from '../artifacts/artifactActionIdsV1.js';
-import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1 } from '../artifacts/artifactKindV1.js';
+import { ANALYTICS_VIEW_ARTIFACT_KIND_V1, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1, isWorkflowPublicationHeaderV1, readArtifactKindFromHintV1 } from '../artifacts/artifactKindV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { resolveActionOriginationPreferenceFailureV1 } from './executor/actionOriginationPreferences.js';
 import { UsageSourceActionIdSchema, USAGE_SOURCE_ACTION_INPUT_SCHEMAS } from '../usage/usageSources.js';
@@ -708,6 +708,7 @@ import type {
 import { resolveActionBackendTargetSelection } from './resolveActionBackendTargetSelection.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationCredentialUseV1Schema, type ActionOperationCredentialUseV1 } from './actionExecutionResult.js';
 import { dispatchRuntimeAction } from './executor/dispatch.js';
+import type { LockedArtifactDocumentV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import type { RuntimeActionExecute } from './executor/types.js';
 import type { SessionConnectedServiceAuthSwitchRpcParams } from '../connect/sessionConnectedServiceAuthSwitch.js';
 
@@ -6993,6 +6994,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             && !getArtifactKindPolicyV1(artifactInput.kind).browserListed) return internalKindRefusal;
         let admittedDeleteKind: string | null | undefined;
         let updateOpenedArtifact: ((input: unknown) => Promise<unknown>) | undefined;
+        let lockedArtifact: LockedArtifactDocumentV1 | undefined;
         // The local workspace host admits the same row it opens for the write.
         // A signed requester or a client download still crosses the host read boundary here.
         const exportNeedsHostRead = artifactActionId === 'artifact.export'
@@ -7006,10 +7008,17 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           // It needs no recipient key repair, so it stays one exact detail read.
           const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: artifactInput.artifactId },
             readOnly: true, context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}),
-            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: (update: NonNullable<typeof updateOpenedArtifact>) => { updateOpenedArtifact = update; } } : {}) });
+            ...(artifactActionId === ARTIFACT_UPDATE_ACTION_ID_V1 ? { retainArtifactUpdate: (update: NonNullable<typeof updateOpenedArtifact>) => { updateOpenedArtifact = update; } } : {}),
+            // Only a Delete the person confirmed in the app itself may go on without the content; the stored kind then feeds
+            // the same rules. An approved request names its Artifact here and stays refused: its reader saw no such warning.
+            ...(artifactActionId === 'artifact.delete' && ctx.surface === 'ui' && isPresentUserHostInvocation(ctx)
+              && ctx.presentUserApproval?.actionId === 'artifact.delete' && ctx.presentUserApproval.artifactId === undefined
+              ? { retainLockedArtifact: (artifact: LockedArtifactDocumentV1) => { lockedArtifact = artifact; } } : {}) });
           const refusal = readActionFailureEnvelope(opened);
-          if (refusal) return refusal;
-          const admitted = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
+          const lockedKind = typeof lockedArtifact?.header.kind === 'string' ? readArtifactKindFromHintV1(lockedArtifact.header.kind) : null;
+          if (refusal && !lockedKind) return refusal;
+          const admitted = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(refusal
+            ? { artifact: { ...lockedArtifact, header: { kind: lockedKind } } } : opened);
           if (!admitted.success || admitted.data.artifact && admitted.data.artifact.artifactId !== artifactInput.artifactId)
             return invalidActionOutputFailure(admitted.success ? undefined : admitted.error);
           if (!admitted.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
@@ -7053,6 +7062,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               actionId: WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1,
               input: { definitionId: artifactId }, context: ctx, signal: ctx.signal,
               admittedArtifactDeleteRevision: expectedRevision,
+              ...(lockedArtifact ? { lockedArtifact } : {}),
             });
             const failure = readActionFailureEnvelope(deleted);
             if (failure) return failure;

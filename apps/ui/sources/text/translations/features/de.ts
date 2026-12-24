@@ -4570,6 +4570,8 @@ const artifactsBrowserTranslations = { de: {
         locked: {
             title: 'Wartet auf Zugriff',
             body: 'Das hier ist verschlüsselt, und dein Konto hat den Schlüssel noch nicht. Du bekommst ihn, sobald jemand, der dieses Element verwaltet, es in Happier öffnet.',
+            deleteTitle: 'Dieses Element löschen?',
+            deleteBody: 'Dieses Element lässt sich hier nicht öffnen, du kannst also nicht prüfen, was darin steht. Beim Löschen verschwindet es für alle, und das lässt sich nicht rückgängig machen.',
         },
         open: {
             document: 'Dokument öffnen',

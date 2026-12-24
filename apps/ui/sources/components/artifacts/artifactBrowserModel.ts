@@ -5,7 +5,7 @@ import { deriveArtifactExcerptV1 } from '@happier-dev/protocol/artifacts/artifac
 import { artifactKindIsTextDocumentV1, getArtifactKindPolicyV1, getArtifactUseTargetV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { isArtifactHtmlHeaderV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
-import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1, readArtifactKindFromHintV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactWorkspaceSourceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
@@ -80,7 +80,7 @@ export function classifyArtifactBrowserKind(artifact: ArtifactBrowserArtifact): 
     const header = artifact.rawHeader ?? artifact.header;
     // An admitted private hint can exclude an opaque row, but cannot give an
     // unopened header a domain meaning or turn unknown classification into fact.
-    if (!header && !getArtifactKindPolicyV1(artifact.kindHint).browserListed) return null;
+    if (!header && !getArtifactKindPolicyV1(readArtifactKindFromHintV1(artifact.kindHint)).browserListed) return null;
     const target = getArtifactUseTargetV1({ artifactId: artifact.id,
         header: header ?? {}, body: null });
     return target.browserListed ? (target.kind === 'open' ? readArtifactBinaryKind(artifact) : null)

@@ -512,6 +512,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         capture?.(null);
                         return { artifact: null };
                     }
+                    if (artifact.isDecrypted === false && artifact.bodyVersion !== undefined && artifact.access !== undefined) {
+                        invocation.retainLockedArtifact?.(ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.kindHint ? { kind: artifact.kindHint } : {}, body: null,
+                            ...projectArtifactOwnerFacts(artifact), access: artifact.access, publicAudience: artifact.publicAudience, seq: artifact.seq,
+                            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
+                            revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }));
+                    }
                     if (!artifact.isDecrypted || !artifact.rawHeader || artifact.bodyVersion === undefined) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
                     const document = ArtifactDocumentV1Schema.parse({ artifactId: artifact.id, header: artifact.rawHeader, body: artifact.body,
                         provenance: artifact.provenance,

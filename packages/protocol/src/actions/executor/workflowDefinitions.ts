@@ -23,6 +23,7 @@ import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionRes
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import { canDeleteArtifactV1, type ArtifactCallerAccessV1 } from '../../artifacts/artifactAccessV1.js';
@@ -655,14 +656,16 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         metadata: { ...existing.metadata, title: name } }, definition, existing, caller);
       return { definition: saved.definition, revision: saved.revision, metadata: saved.metadata, changedBlockIds: [...edited.changedBlockIds] };
     },
-    delete: async ({ definitionId, expectedRevision }: Readonly<{ definitionId: string; expectedRevision?: WorkflowArtifactRevisionV1 }>,
-      caller?: DefinitionCaller) => {
+    delete: async ({ definitionId, expectedRevision, lockedArtifact }: Readonly<{ definitionId: string;
+      expectedRevision?: WorkflowArtifactRevisionV1; lockedArtifact?: LockedArtifactDocumentV1 }>, caller?: DefinitionCaller) => {
       const options = { signal: caller?.signal, onTransportIssued: caller?.onTransportIssued };
       const readResource = params.artifactStore.readPublicLinkResource;
-      const resource = await readResource?.(definitionId, caller?.signal);
-      const artifact = readResource ? resource : await params.artifactStore.read(definitionId, options);
-      const parsedHeader = artifact ? WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header) : null;
-      if (!artifact || !parsedHeader?.success || isWorkflowPublicationHeaderV1(parsedHeader.data)) {
+      // A locked item has no readable content. Finding its anonymous copy needs the content key; Home ends the
+      // links to that copy with the delete.
+      const resource = lockedArtifact ? undefined : await readResource?.(definitionId, caller?.signal);
+      const artifact = lockedArtifact ?? (readResource ? resource : await params.artifactStore.read(definitionId, options));
+      const parsedHeader = artifact && !lockedArtifact ? WorkflowDefinitionArtifactHeaderV1ReadSchema.safeParse(artifact.header) : null;
+      if (!artifact || !lockedArtifact && (!parsedHeader?.success || isWorkflowPublicationHeaderV1(parsedHeader.data))) {
         throw Object.assign(new Error('workflow_definition_not_found'), { code: 'content_unavailable' });
       }
       // Shared read/edit/admin access never grants Artifact ownership.

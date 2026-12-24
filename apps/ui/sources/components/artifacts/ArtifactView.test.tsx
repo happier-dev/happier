@@ -34,6 +34,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { loadPendingOutboxForSession } from '@/sync/domains/state/pendingOutboxPersistence';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { PROMPT_DOC_ARTIFACT_KIND_V2 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { openStoredReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema,
     ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema,
@@ -1600,7 +1601,12 @@ describe('Artifact composed view reads', () => {
             expect(screen.findByTestId('artifact:locked')).toBeTruthy();
             expect(screen.getTextContent()).toContain(title);
             expect(screen.getTextContent()).toContain(body);
+            expect(screen.findByTestId('artifact:locked:delete') === null).toBe(true);
         }
+        // A phone's row has no menu, so the page of a locked item carries Delete for whoever may use it.
+        const screen = await renderScreen(<ArtifactView artifactId="keyless" presentation="page" artifact={{ ...locked, kindHint: PROMPT_DOC_ARTIFACT_KIND_V2,
+            access: 'admin', canDelete: true, owner: { kind: 'team', teamId: 'team-1' } }} />);
+        expect(screen.findByTestId('artifact:locked:delete') !== null).toBe(true);
     });
 
     it('retains a known Review body read refusal and retries through its Artifact owner', async () => {

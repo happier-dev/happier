@@ -4552,6 +4552,8 @@ const artifactsBrowserTranslations = { pt: {
         locked: {
             title: 'À espera de acesso',
             body: 'Isto está cifrado e a tua conta ainda não tem a chave. Vais recebê-la quando alguém que gere este item o abrir no Happier.',
+            deleteTitle: 'Eliminar este item?',
+            deleteBody: 'Este item não pode ser aberto aqui, por isso não podes verificar o que contém. Se o eliminares, desaparece para todos e não pode ser desfeito.',
         },
         open: {
             document: 'Abrir documento',

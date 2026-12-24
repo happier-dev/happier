@@ -7,6 +7,8 @@ import { readInboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { readBotTemplateRecipientRoute } from '@/components/sessions/bots/templates/botTemplateRecipientDestination';
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { readArtifactBrowserMembership } from '@/sync/domains/artifacts/artifactInventory';
 
 import {
     classifyArtifactBrowserKind,
@@ -83,6 +85,17 @@ describe('artifactBrowserModel', () => {
         expect(resolveArtifactOpenRoute(artifact('draft', { v: 1, kind: 'bot_template.v1', state: 'draft', title: 'Garden', description: '' },
             { sourceServerId: 'recipient-home' }))).toBe('/bot-template?draft=draft&serverId=recipient-home');
     });
+    it('leaves out a locked approval request stored with its subject, and keeps an own document of that name', () => {
+        const kind = approvalArtifactSubjectIndexedKindV1('subject');
+        const locked: DecryptedArtifact = { id: 'approval', title: null, header: null, rawHeader: null, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            isDecrypted: false, kindHint: kind, availability: { kind: 'locked', reason: 'key_not_held' } };
+        expect(classifyArtifactBrowserKind(locked)).toBeNull();
+        expect(readArtifactBrowserMembership(locked)).toBe(false);
+        const own = artifact('own', { kind, title: 'Own' });
+        expect(classifyArtifactBrowserKind(own)).not.toBeNull();
+        expect(readArtifactBrowserMembership(own)).toBe(true);
+    });
+
     it('excludes proven private opaque hints while retaining unresolved and readable unknown documents', () => {
         const locked = (id: string, kindHint?: string): DecryptedArtifact => ({ id, title: null, header: null, rawHeader: null,
             isDecrypted: false, storageMode: 'plain', headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,

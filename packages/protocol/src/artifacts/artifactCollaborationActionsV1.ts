@@ -2,7 +2,6 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PromptDocArtifactRefV1Schema } from '../prompts/library/promptArtifactRefsV1.js';
 import { ArtifactActionOutputSchemasV1, ArtifactDocumentV1Schema, type ArtifactActionIdV1 } from './artifactActionsV1.js';
-import type { ArtifactCoarseKindV1 } from './artifactKindV1.js';
 import { ArtifactRevisionV1Schema } from './artifactRevisionV1.js';
 import { CanvasArtifactRefV1Schema, CanvasEditProposalV1Schema, CanvasNodeRefV1Schema, DocEditProposalV1Schema, DocPassageRefV1Schema, type DocPassageRefV1 } from './artifactCollaborationV1.js';
 export { CanvasEditAcceptTransportInputV1Schema, type CanvasEditAcceptTransportInputV1 } from './artifactCollaborationV1.js';
@@ -225,15 +224,8 @@ export const DOC_EDIT_PROPOSAL_HTTP_PATHS_V1 = {
   decline: '/v1/artifacts/doc-edit-proposals/decline',
 } as const;
 
-/** A locked Team row exposes only its persisted structural kind to the keyholding host. */
-export function projectLockedTeamArtifactActionHeaderV1(kindHint: string | null | undefined,
-    kind: ArtifactCoarseKindV1 | null | undefined): z.output<typeof ArtifactDocumentV1Schema>['header'] {
-  if (kindHint) return { kind: kindHint };
-  return kind === 'other' ? { kind } : {};
-}
-
-export type ArtifactDeleteTargetV1 = Readonly<Pick<z.output<typeof ArtifactDocumentV1Schema>,
-  'artifactId' | 'owner' | 'header' | 'revision'>>;
+/** An item without its content: `header` holds at most the kind its Home stores, and `body` is null. */
+export type LockedArtifactDocumentV1 = z.output<typeof ArtifactDocumentV1Schema>;
 
 /** The mutation ports consume exactly the header addressed by the caller. */
 export function readArtifactDeleteHeaderV1(artifactId: string, value: unknown) {
@@ -253,7 +245,6 @@ export type ArtifactHostActionInvocationV1 = Readonly<{
   readOnly?: true;
   /** Kind opened by the executor's Artifact deletion admission; null when the admitted document is untyped. */
   admittedDeleteKind?: string | null;
-  deleteTarget?: ArtifactDeleteTargetV1;
   crewMutation?: true;
 }>
   | Readonly<{ actionId: 'doc.edit.accept'; input: DocEditAcceptHostInputV1 }>

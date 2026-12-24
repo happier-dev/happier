@@ -1378,8 +1378,25 @@ function ArtifactRowMenu(
     onArtifactDeleted(artifactId),
   );
   const tint = theme.colors.text.secondary;
+  const remove: DropdownMenuItem[] = operations.canManage
+    ? [
+        {
+          id: 'delete',
+          title: t('artifacts.delete'),
+          destructive: true,
+          disabled: operations.deleting,
+          icon: (
+            <Icon
+              name="trash"
+              size={16}
+              color={theme.colors.text.destructive}
+            />
+          ),
+        },
+      ]
+    : [];
   const items: DropdownMenuItem[] = !operations.canRead
-    ? []
+    ? remove
     : [
         {
           id: 'open',
@@ -1401,23 +1418,7 @@ function ArtifactRowMenu(
           title: t('artifacts.browser.actions.history'),
           icon: <Icon name="clock-counter-clockwise" size={16} color={tint} />,
         },
-        ...(operations.canManage
-          ? [
-              {
-                id: 'delete',
-                title: t('artifacts.delete'),
-                destructive: true,
-                disabled: operations.deleting,
-                icon: (
-                  <Icon
-                    name="trash"
-                    size={16}
-                    color={theme.colors.text.destructive}
-                  />
-                ),
-              },
-            ]
-          : []),
+        ...remove,
       ];
   const onSelect = (id: string, selection?: DropdownMenuSelection) => {
     if (move.select(id)) return;

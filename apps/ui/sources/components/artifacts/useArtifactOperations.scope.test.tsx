@@ -3,7 +3,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { PROMPT_DOC_ARTIFACT_KIND_V2, WORKFLOW_PUBLICATION_INDEXED_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { approvalArtifactSubjectIndexedKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
+import { WIDGET_SURFACE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/widgets';
+import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -105,6 +109,46 @@ describe('Artifact operations on a Home other than the focused Home', () => {
         expect(focused.read(artifact.id)).not.toBeNull();
         expect(home.requests.filter(request => request.method === 'DELETE').map(request => [request.home, request.accountId]))
             .toEqual([['source', 'source-owner']]);
+    });
+
+    it.each([
+        ['a Document for someone who may delete it', PROMPT_DOC_ARTIFACT_KIND_V2, true, true],
+        ['a Document for someone who may not', PROMPT_DOC_ARTIFACT_KIND_V2, false, false],
+        ['a domain', DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, true, false],
+        ['a dashboard', WIDGET_SURFACE_ARTIFACT_KIND_V1, true, false],
+        ['an approval request', approvalArtifactSubjectIndexedKindV1('subject'), true, false],
+        ['the public copy of a Workflow', WORKFLOW_PUBLICATION_INDEXED_KIND_V1, true, false],
+        ['an item without a stored kind', null, true, false],
+    ])('offers and runs Delete on a locked Team item: %s', async (_name, kindHint, canDelete, offered) => {
+        const row = { id: 'locked-item', kind: 'other' as const, kindHint, access: 'admin' as const, owner: { kind: 'team' as const, teamId: 'team' },
+            canManageGrants: canDelete, canDelete, publicAudience: 'none' as const, encryptionMode: 'e2ee' as const,
+            headerVersion: 2, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1 };
+        served = await serveActionHomes({ homes: [
+            { key: 'source', serverUrl: 'https://locked-artifact.test', accountId: 'manager', currentAccount: true },
+        ], route: request => {
+            if (request.method === 'DELETE') return Response.json({ success: true });
+            if (request.path === '/v1/artifacts/locked-item') return Response.json({ error: 'artifact_content_unavailable' }, { status: 409 });
+            if (request.path !== '/v1/artifacts/read') return undefined;
+            // As on the Home: the content is refused, the header row says it is locked and what kind it is.
+            return createArtifactReadBatchHttpResponse(request.body, artifactId => (request.body as { projection?: string }).projection === 'headers'
+                ? { artifactId, ok: true, artifact: { ...row, availability: { kind: 'locked', reason: 'encryption_material_unavailable' } } }
+                : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
+        } });
+        const { encryptionMode: _mode, ...facts } = row;
+        const artifact: DecryptedArtifact = { ...facts, title: null, header: null, body: undefined, isDecrypted: false, storageMode: 'e2ee',
+            availability: { kind: 'locked', reason: 'key_not_held' }, sourceServerId: served.homes.source!.id };
+        const onDeleted = vi.fn();
+        vi.mocked(Modal.confirm).mockClear();
+        const hook = await renderOperations(artifact, onDeleted);
+        expect(hook.getCurrent()).toMatchObject({ canRead: false, canEdit: false, canShare: false, canManage: offered });
+        let outcome: Awaited<ReturnType<ReturnType<typeof useArtifactOperations>['remove']>> = null;
+        await act(async () => { outcome = await hook.getCurrent().remove(); });
+        expect(outcome).toEqual(offered ? { ok: true, result: { artifactId: 'locked-item', deleted: true } } : null);
+        expect(vi.mocked(Modal.confirm).mock.calls.map(call => call.slice(0, 2)))
+            .toEqual(offered ? [['artifacts.browser.locked.deleteTitle', 'artifacts.browser.locked.deleteBody']] : []);
+        expect(served.requests.filter(request => request.method === 'DELETE').map(request => request.path))
+            .toEqual(offered ? ['/v1/artifacts/locked-item/revision/2/3'] : []);
+        expect(onDeleted.mock.calls).toEqual(offered ? [['locked-item']] : []);
     });
 
     it('cancels a delayed header-only removal after the mounted Artifact scope retires', async () => {
