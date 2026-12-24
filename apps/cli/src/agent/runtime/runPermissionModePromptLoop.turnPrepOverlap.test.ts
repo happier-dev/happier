@@ -112,7 +112,7 @@ describe('runPermissionModePromptLoop turn-preparation overlap', () => {
             role: {
               roleId: 'overlap-role',
               name: 'Overlap role',
-              instructions: 'ROLE_OVERLAP_INSTRUCTIONS',
+              instructions: [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text: 'ROLE_OVERLAP_INSTRUCTIONS' }],
               engine: { agentTargetKey: 'agent:codex', modelId: 'test-model' },
               runsAs: { kind: 'session' as const },
               workspaceWrites: 'allow' as const,

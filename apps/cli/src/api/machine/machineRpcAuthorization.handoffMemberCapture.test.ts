@@ -254,7 +254,7 @@ describe('Can use handoff target effects', () => {
       const admission = { ...member, role };
       const sameRoot = ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding,
         custodianAccountId: 'host', machineId: member.machineId, installationId: member.installationId,
-        target: { kind: 'machine', machineId: member.machineId }, handoffAdmission: { sessionId: 'member-session',
+        target: { kind: 'machine', machineId: member.machineId }, admittedMachineRole: role, handoffAdmission: { sessionId: 'member-session',
           sourceMachineId: member.machineId, sourceInstallationId: member.installationId,
           targetMachineId: member.machineId, targetInstallationId: member.installationId } } });
       const base = routing('prepare');

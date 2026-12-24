@@ -7,6 +7,8 @@ import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt } f
 import { runPermissionModePromptLoop } from './runPermissionModePromptLoop';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type { PermissionMode } from '@/api/types';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { sendReadyWithPushNotification } from './notifications/sendReadyWithPushNotification';
 
 function createModeQueue() {
@@ -28,21 +30,14 @@ describe('runPermissionModePromptLoop assistant text snapshots', () => {
     let promptCount = 0;
     let resolveFinalReadyAdmission!: () => void;
 
-    const session = {
+    const session = createMutableApiSessionClientFixture({
       sessionId: 'session-1',
-      sendSessionEvent: vi.fn(),
-      enqueueSessionEventCommitted: vi.fn(async () => ({ persisted: true, delivered: false })),
-      getLastObservedMessageSeq: () => promptCount,
-      getTurnAssistantTextSnapshotStore: () => snapshotStore,
-      getMetadataSnapshot: () => ({ permissionMode: 'default', permissionModeUpdatedAt: 0 }),
-      fetchLatestUserPermissionIntentFromTranscript: async () => null,
-      refreshSessionSnapshotFromServerBestEffort: async () => undefined,
-      ensureMetadataSnapshot: async () => undefined,
-      popPendingMessage: async () => false,
-      waitForMetadataUpdate: async () => false,
-      sendAgentMessage: vi.fn(),
-      markPendingProviderInputDispatched: vi.fn(),
-    };
+      metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }),
+      overrides: {
+        getLastObservedMessageSeq: () => promptCount,
+        getTurnAssistantTextSnapshotStore: () => snapshotStore,
+      },
+    });
 
     const sendReady = createReadyNotificationDispatcher({
       session,
@@ -68,8 +63,7 @@ describe('runPermissionModePromptLoop assistant text snapshots', () => {
       providerName: 'Codex',
       agentMessageType: 'codex',
       explicitPermissionMode: undefined,
-      // The loop requires the full ApiSessionClient type, but this test exercises only the methods above.
-      session: session as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['session'],
+      session,
       messageQueue: queue,
       permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
       runtime: {
