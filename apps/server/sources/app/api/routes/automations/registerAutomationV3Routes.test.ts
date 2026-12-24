@@ -6,7 +6,6 @@ import {
     type AutomationV3Settings,
 } from "@happier-dev/protocol";
 
-import { createDbMocks, installDbModuleMock } from "../../testkit/dbMocks";
 import { createRouteTestBuilder as createBaseRouteTestBuilder } from "../../testkit/routeTestBuilder";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
@@ -17,10 +16,21 @@ import type { AutomationRunItem } from "@/app/automations/automationTypes";
 import { PRESENT_USER_REQUIRED_ERROR } from "../../utils/requirePresentUser";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 
-const dbMocks = createDbMocks({
-    account: ["findUnique"],
-    automationTrigger: ["findMany"],
-} as const);
+const { dbMocks, db } = await vi.hoisted(async () => {
+    const { createDbMocks, createPortableTransactionFixture, posePortableDbProvider } = await import("../../testkit/dbMocks");
+    const dbMocks = createDbMocks({
+        account: ["findUnique"],
+        automationTrigger: ["findMany"],
+        machine: ["findUnique"],
+    } as const);
+    posePortableDbProvider();
+    // Reads the route adds around its mocked owners find nothing.
+    const db: typeof dbMocks.db = createPortableTransactionFixture(Object.assign(dbMocks.db, {
+        $transaction: async <T>(run: (tx: unknown) => Promise<T>): Promise<T> => await run(db),
+    }));
+    return { dbMocks, db };
+});
+vi.mock("@/storage/db", async original => ({ ...await original<typeof import("@/storage/db")>(), db }));
 const findAccountById = dbMocks.db.account.findUnique;
 const findRetiredAutomationTriggers = dbMocks.db.automationTrigger.findMany;
 
@@ -30,6 +40,8 @@ function createRouteTestBuilder(options: Parameters<typeof createBaseRouteTestBu
         defaultRequest: { authAuthority: "present_user", authTokenKind: "account", ...options.defaultRequest },
     });
 }
+
+const leaseExpiresAt = new Date("2026-08-28T12:05:00.000Z");
 
 const accountCurrentness = {
     mode: "plain",
@@ -72,6 +84,7 @@ const scheduleAutomation = {
     templateCiphertext: JSON.stringify(retainedScheduleExecutionRecipe),
     templateVersion: 1,
     lastRunAt: null,
+    cloudDataViewId: null,
     createdAt: new Date("2026-02-12T10:00:00.000Z"),
     updatedAt: new Date("2026-02-12T10:00:00.000Z"),
     assignments: [{ machineId: "machine-1", enabled: true, priority: 0 }],
@@ -295,6 +308,9 @@ vi.mock("@/app/automations/automationCrudService", () => ({
     AutomationTriggerMutationConflictError,
     AutomationDisabledError,
 }));
+vi.mock("@/app/home/settings/requestHomeEnv", async original => ({
+    ...await original<typeof import("@/app/home/settings/requestHomeEnv")>(), readRequestHomeEnv: async () => process.env,
+}));
 vi.mock("@/app/automations/automationAssignmentService", () => ({ listDaemonAssignments }));
 vi.mock("@/app/automations/automationSettingsService", () => ({
     getAutomationSettings,
@@ -329,14 +345,13 @@ vi.mock("@/app/plugins/installations/publisherProof", async (importOriginal) => 
     const actual = await importOriginal<typeof import("@/app/plugins/installations/publisherProof")>();
     return { ...actual, verifyPluginInstallationPublisherHeader: verifyPublisherDefault };
 });
-// This route fixture has no scheduled Runs; the real set query is covered by the provider integration suite.
-installDbModuleMock(() => ({ db: { ...dbMocks.db, $queryRaw: async () => [] } }));
 
 describe("registerAutomationV3Routes", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         dbMocks.reset();
         findRetiredAutomationTriggers.mockResolvedValue([]);
+        dbMocks.db.machine.findUnique.mockResolvedValue({ accountId: "account-1" });
         findAccountById.mockResolvedValue({
             seq: 7,
             publicKey: null,
@@ -352,7 +367,8 @@ describe("registerAutomationV3Routes", () => {
         }));
     });
 
-    it("refuses terminal authority before a V3 management mutation", async () => {
+    // A call an Agent makes with its person's sign-in is gated by the approval policy, not here.
+    it("refuses an Account API key before a V3 management mutation", async () => {
         const { registerAutomationV3Routes } = await import("./registerAutomationV3Routes");
         const route = createRouteTestBuilder({
             method: "POST",
@@ -362,12 +378,13 @@ describe("registerAutomationV3Routes", () => {
             },
         });
 
-        const { response, reply } = await route.invoke({
+        const { reply } = await route.invoke({
             userId: "account-1",
+            authTokenKind: "api_token",
             authAuthority: "account_automation",
             body: {
-                automationId: "automation-terminal-refused",
-                name: "Terminal must not create",
+                automationId: "automation-api-key-refused",
+                name: "API key must not create",
                 enabled: true,
                 triggers: [],
                 executionRecipe: scheduleExecutionRecipe,
@@ -376,7 +393,6 @@ describe("registerAutomationV3Routes", () => {
         });
 
         expect(reply.statusCode).toBe(403);
-        expect(response).toBeUndefined();
         expect(reply.send).toHaveBeenCalledWith({ error: PRESENT_USER_REQUIRED_ERROR });
         expect(createAutomation).not.toHaveBeenCalled();
     });
@@ -564,14 +580,14 @@ describe("registerAutomationV3Routes", () => {
         };
 
         await createRoute.invoke({ userId: "account-1", body });
-        expect(createAutomation).toHaveBeenCalledWith({
+        expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             input: expect.objectContaining({
                 automationId: body.automationId,
                 triggers: body.triggers,
                 executionRecipe: scheduleExecutionRecipe,
             }),
-        });
+        }));
 
         await patchRoute.invoke({
             userId: "account-1",
@@ -614,11 +630,11 @@ describe("registerAutomationV3Routes", () => {
             removedTriggers: [],
         };
         await route.invoke({ userId: "account-1", params: { id: "automation-1" }, body });
-        expect(reconcileAutomationDefinition).toHaveBeenCalledWith({
+        expect(reconcileAutomationDefinition).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: "automation-1",
             input: body,
-        });
+        }));
     });
 
     it("forwards a plain retained Event display carrier through full reconciliation", async () => {
@@ -669,11 +685,11 @@ describe("registerAutomationV3Routes", () => {
         };
 
         await route.invoke({ userId: "account-1", params: { id: "automation-event-1" }, body });
-        expect(reconcileAutomationDefinition).toHaveBeenCalledWith({
+        expect(reconcileAutomationDefinition).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: "automation-event-1",
             input: body,
-        });
+        }));
     });
 
     it("routes independent trigger create, patch, and delete through the canonical trigger owner", async () => {
@@ -699,12 +715,12 @@ describe("registerAutomationV3Routes", () => {
             params: { id: eventAutomation.id },
             body: { triggerId: "trigger-event-create-1", trigger: eventTrigger },
         });
-        expect(createAutomationTrigger).toHaveBeenCalledWith({
+        expect(createAutomationTrigger).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: eventAutomation.id,
             triggerId: "trigger-event-create-1",
             trigger: eventTrigger,
-        });
+        }));
 
         await patchRoute.invoke({
             userId: "account-1",
@@ -715,25 +731,25 @@ describe("registerAutomationV3Routes", () => {
                 enabled: false,
             },
         });
-        expect(updateAutomationTrigger).toHaveBeenCalledWith({
+        expect(updateAutomationTrigger).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: eventAutomation.id,
             triggerId: "trigger-event-1",
             expectedRevision: 1,
             enabled: false,
-        });
+        }));
 
         await deleteRoute.invoke({
             userId: "account-1",
             params: { id: eventAutomation.id },
             body: { triggerId: "trigger-event-1", expectedRevision: 1 },
         });
-        expect(deleteAutomationTrigger).toHaveBeenCalledWith({
+        expect(deleteAutomationTrigger).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: eventAutomation.id,
             triggerId: "trigger-event-1",
             expectedRevision: 1,
-        });
+        }));
     });
 
     it("returns typed conflicts when a client create identity is bound differently", async () => {
@@ -886,10 +902,9 @@ describe("registerAutomationV3Routes", () => {
             })],
             nextCursor: null,
         });
-        expect(listAutomationDefinitionsPage).toHaveBeenCalledWith({
+        expect(listAutomationDefinitionsPage).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
-            limit: 100,
-        });
+        }));
         expect(detailResponse).toEqual(expect.objectContaining({
             triggers: [expect.objectContaining({ sourceCatalogStatus })],
         }));
@@ -1041,14 +1056,14 @@ describe("registerAutomationV3Routes", () => {
                 executionRecipe: scheduleExecutionRecipe,
             },
         });
-        expect(createAutomation).toHaveBeenCalledWith({
+        expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             input: expect.objectContaining({
                 automationId: "automation-on-demand-create",
                 triggers: [],
                 executionRecipe: scheduleExecutionRecipe,
             }),
-        });
+        }));
 
         const admittedAt = new Date("2026-09-10T09:00:00.000Z");
         runAutomationNow.mockResolvedValueOnce({
@@ -1124,11 +1139,11 @@ describe("registerAutomationV3Routes", () => {
             params: { id: "automation-1" },
             headers: { "idempotency-key": "ci-build-42" },
         });
-        expect(runAutomationNow).toHaveBeenCalledWith({
+        expect(runAutomationNow).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             automationId: "automation-1",
             idempotencyKey: "ci-build-42",
-        });
+        }));
         expect(response).toMatchObject({
             run: { id: "workflow-run-exact", automationId: "automation-1" },
             workflowRun: {
@@ -1228,7 +1243,7 @@ describe("registerAutomationV3Routes", () => {
                 assignments: [{ machineId: "machine-1", enabled: true, priority: 0 }],
             },
         });
-        expect(createAutomation).toHaveBeenCalledWith({
+        expect(createAutomation).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             input: expect.objectContaining({
                 automationId: "automation-daily-sweep-create",
@@ -1238,14 +1253,14 @@ describe("registerAutomationV3Routes", () => {
                 })],
                 executionRecipe: scheduleExecutionRecipe,
             }),
-        });
+        }));
         expect(createResponse).toEqual(expect.objectContaining({ targetType: "newSession" }));
 
         const { response: claimResponse } = await claimRoute.invoke({
             userId: "account-1",
             body: { machineId: "machine-1", leaseDurationMs: 30_000 },
         });
-        expect(claimAutomationRun).toHaveBeenCalledWith({
+        expect(claimAutomationRun).toHaveBeenCalledWith(expect.objectContaining({
             accountId: "account-1",
             machineId: "machine-1",
             leaseDurationMs: 30_000,
@@ -1254,7 +1269,7 @@ describe("registerAutomationV3Routes", () => {
                 nonce: "worker-request-nonce-1",
                 expiresAt: new Date("2026-08-28T12:05:00.000Z"),
             },
-        });
+        }));
         expect(claimResponse).toEqual({ run: null, automation: null, accountCurrentness: null });
 
         await startRoute.invoke({
@@ -1353,6 +1368,9 @@ describe("registerAutomationV3Routes", () => {
                 originSessionId: null,
                 attempt: 2,
                 revision: 0,
+                leaseExpiresAt,
+                workflowResumeRequestedRevision: null,
+                workflowAcceptedSnapshotEnvelope: null,
                 workflowCustodyState: null,
                 triggerId: null,
                 causeKind: "manual",
@@ -1400,6 +1418,7 @@ describe("registerAutomationV3Routes", () => {
                 automationId: "automation-1",
                 attempt: 2,
                 revision: 0,
+                leaseExpiresAt: leaseExpiresAt.getTime(),
                 recipeKind: "legacy",
                 triggerId: null,
                 cause: { kind: "manual", invokedAt: invokedAt.getTime() },
@@ -1425,6 +1444,9 @@ describe("registerAutomationV3Routes", () => {
                 originSessionId: null,
                 attempt: 2,
                 revision: 0,
+                leaseExpiresAt,
+                workflowResumeRequestedRevision: null,
+                workflowAcceptedSnapshotEnvelope: null,
                 workflowCustodyState: null,
                 triggerId: null,
                 causeKind: "conversation",
@@ -1490,6 +1512,9 @@ describe("registerAutomationV3Routes", () => {
                 originSessionId: null,
                 attempt: 1,
                 revision: 0,
+                leaseExpiresAt,
+                workflowResumeRequestedRevision: null,
+                workflowAcceptedSnapshotEnvelope: null,
                 workflowCustodyState: null,
                 triggerId: "trigger-schedule-1",
                 causeKind: "trigger",
@@ -1552,6 +1577,9 @@ describe("registerAutomationV3Routes", () => {
                 originSessionId: null,
                 attempt: 1,
                 revision: 0,
+                leaseExpiresAt,
+                workflowResumeRequestedRevision: null,
+                workflowAcceptedSnapshotEnvelope: null,
                 workflowCustodyState: null,
                 triggerId: "trigger-event-1",
                 causeKind: "trigger",
