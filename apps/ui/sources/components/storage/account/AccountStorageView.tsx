@@ -1282,6 +1282,9 @@ function itemRoute(item: AccountStorageItem, serverId: string | null): string | 
   if (location.kind === 'artifact' && item.artifactFallback?.notice) {
     return resolveInboxNoticePageRoute(location.artifactId, item.artifactFallback.notice, serverId ?? undefined);
   }
+  // An approval request lives in the Inbox; the open route names its page there.
+  const unlisted = item.artifactFallback?.artifact;
+  if (unlisted?.isDecrypted && !opensInArtifactView(unlisted)) return resolveArtifactOpenRoute(unlisted);
   if (location.kind === 'discussion' && serverId !== null) {
     return buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId },
       discussionId: location.discussionId, messageId: location.messageId } });

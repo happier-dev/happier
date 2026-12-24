@@ -131,7 +131,7 @@ export type AccountStorageItem = Readonly<{
      * An Artifact the browser does not list (an Account notice, a layout) or whose header the read left out: its
      * header's title when readable, so the row names it and Kind says "Artifact". `null` while read or with a browser row.
      */
-    artifactFallback: Readonly<{ title: string | null; readable: boolean; notice?: AccountNoticeArtifactHeaderV1 | null }> | null;
+    artifactFallback: Readonly<{ title: string | null; readable: boolean; artifact?: DecryptedArtifact; notice?: AccountNoticeArtifactHeaderV1 | null }> | null;
     /** A Discussion file as its message names it (the page's exact read); `null` for other kinds, or where the Home left it out. */
     discussionFile: AccountStorageDiscussionFile | null;
     pluginCollectionName?: Readonly<{ title: string; qualifier?: string }>;
@@ -249,7 +249,7 @@ export function projectAccountStorageItems(items: readonly StorageInventoryItemV
             row,
             artifactFallback: row !== null || artifact === undefined || artifact === 'failed' ? null
                 : artifact === null ? { title: null, readable: true }
-                    : { title: artifact.isDecrypted ? artifact.title || null : null, readable: artifact.isDecrypted !== false,
+                    : { title: artifact.isDecrypted ? artifact.title || null : null, readable: artifact.isDecrypted !== false, artifact,
                         notice: artifact.isDecrypted ? readAccountNoticeArtifactHeaderV1(artifact.rawHeader) : null },
             discussionFile: exact && files && location.kind === 'discussion' ? {
                 name: attachment?.name ?? null,

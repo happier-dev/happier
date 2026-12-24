@@ -7,6 +7,7 @@ import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifac
 
 import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { createInboxApprovalArtifactFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
@@ -118,6 +119,19 @@ describe('Settings › Storage, Biggest items table (VISUAL-PASS-RELAUNCH3 D2)',
       await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
       await screen.pressByTestIdAsync(`storage:item:${UNNAMED}`);
       expect(push).toHaveBeenLastCalledWith(expect.stringMatching(new RegExp(`^/inbox\\?item=.*${UNNAMED}$`)));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
+  it('opens a stored approval request on its Inbox page', async () => {
+    const artifact = createInboxApprovalArtifactFixture({ id: UNNAMED });
+    const screen = await renderTable('all', artifact);
+    try {
+      await vi.waitFor(() => expect(screen.findHostByTestId(`storage:item:${UNNAMED}`)).not.toBeNull());
+      push.mockClear();
+      await screen.pressByTestIdAsync(`storage:item:${UNNAMED}`);
+      expect(push).toHaveBeenLastCalledWith(expect.stringMatching(new RegExp(`^/inbox\\?item=approval.*${UNNAMED}$`)));
     } finally {
       await screen.unmount();
     }

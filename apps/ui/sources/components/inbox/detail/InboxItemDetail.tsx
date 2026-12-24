@@ -37,7 +37,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
-import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+import { readAccountNoticeListHeader, type AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { useActiveServerAccountScope, useArtifact, useInboxArtifactBodyHydration, useMachineDisplayNamesById } from '@/sync/store/hooks';
 import {
   defaultInvestigateAction,
@@ -204,7 +204,13 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
   // An exact link can reopen a dismissed notice after its body leaves the open Inbox working set.
   const dismissed = React.useMemo(() => artifact?.header?.status === 'dismissed' ? [artifact] : [], [artifact]);
   const body = useInboxArtifactBodyHydration(dismissed, scope?.serverId, scope?.accountId, false, { includeDismissedNotices: true });
-  const entry = model?.accountNotices.find(candidate => candidate.artifact.id === props.focus.id);
+  const listed = model?.accountNotices.find(candidate => candidate.artifact.id === props.focus.id);
+  // The Inbox leaves out the notice about this device's own sign-in; its link still shows it.
+  const ownSignIn = React.useMemo<AccountNoticeArtifact | undefined>(() => {
+    const header = artifact ? readAccountNoticeListHeader(artifact, scope?.accountId) : null;
+    return artifact && header?.signInId ? { artifact, header } : undefined;
+  }, [artifact, scope?.accountId]);
+  const entry = listed ?? (model?.isLoading === false ? ownSignIn : undefined);
   const investigation = React.useMemo(() => entry && model && model.noticeInvestigation.isEligible(entry)
     ? bindNoticeInvestigation(model.noticeInvestigation, entry) : null, [model?.noticeInvestigation, entry]);
   const recovery = React.useMemo(() => entry && model ? { entry, binding: model.noticeInvestigation } : null,
@@ -225,12 +231,12 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
   const signIns = model.accountSignIns;
   const name = signInId ? signIns?.names.get(signInId) : undefined;
   const signInAction = signInId && name && signIns?.ready ? () => signIns.signOut(signInId, name) : undefined;
-  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? null}
+  const content = ownPage ? <PageDetailAdapter {...props} plugin={plugin} /> : <InboxNoticeDetail title={item?.title ?? (signInId ? t('settingsAccount.deviceSignIns.newSignIn') : entry.header.title)} body={item?.excerpt ?? entry.header.body ?? name ?? null}
     source={item?.source.displayName ?? null} createdAt={item?.createdAt ?? entry.artifact.createdAt}
     serverId={props.focus.serverId} subject={subject} investigation={investigation}
     subjectRoute={resolveInboxNoticeSubjectRoute(entry.header)}
     recovery={recovery}
-    accountSignIn={signInId ? { signOut: signInAction, followUps: <SignInNoticeFollowUps /> } : undefined}
+    accountSignIn={listed && signInId ? { signOut: signInAction, followUps: <SignInNoticeFollowUps /> } : undefined}
     onDismiss={async () => { await model.dismissAccountNotice(entry); props.onClose(); }} />;
   return entry.header.source.kind === 'plugin'
     ? <InboxPluginAvailability detail serverId={props.focus.serverId} pluginId={entry.header.source.pluginId}

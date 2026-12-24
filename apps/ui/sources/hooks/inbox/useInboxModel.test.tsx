@@ -2117,8 +2117,10 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             seedArtifacts(Object.fromEntries(notices.map(notice => [notice.id, notice])));
         accountSignInRows = [current];
         showNotices(ownNotice);
+        let opened: InboxItemFocus | null = null;
         function TerminalNoticeDetail() {
             const inbox = useInboxModel();
+            if (opened) return <InboxItemDetail focus={opened} onClose={() => {}} />;
             const item = inbox.items.find(candidate => candidate.focus.id === terminalNotice.id);
             return item ? <InboxItemDetail focus={item.focus} onClose={() => {}} /> : null;
         }
@@ -2155,6 +2157,14 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(executed).toContainEqual({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input: { signInId: terminal.id } });
             expect(screen.findByTestId('inbox.notice.sign-out')).toBeNull();
             expect(accountSignInListQueries).toEqual(hasFeed ? ['', ''] : ['', '', '']);
+
+            // Storage lists this device's own notice; the Inbox doesn't, so only its link opens it, with nothing to end here.
+            opened = { kind: 'notice', id: ownNotice.id, serverId };
+            await act(async () => { showNotices(ownNotice); });
+            await vi.waitFor(() => expect(screen.findByTestId('inbox.notice.detail')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('settingsAccount.deviceSignIns.newSignIn'));
+            expect(screen.findByTestId('inbox.notice.sign-out')).toBeNull();
+            expect(screen.findByTestId('inbox.notice.not-you')).toBeNull();
         } finally {
             confirm.mockRestore();
             await screen.unmount();
