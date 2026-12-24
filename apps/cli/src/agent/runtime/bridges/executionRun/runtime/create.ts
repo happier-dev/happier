@@ -33,9 +33,9 @@ import { readConnectedServiceChildMemberLogContextFromEnv } from '@/daemon/conne
 import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { configuration } from '@/configuration';
 import { resolveExecutionRunRuntimeBackendId, resolveExecutionRunRuntimeBackendTarget } from '../backendTargets';
-import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
+import type { ExecutionRunLaunchAuthority } from '../requesterScope';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { picksAgentSignIn, readProviderNamesOfPickedLaunch, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
+import { picksAgentSignIn, prepareAgentLaunchEnvironment, resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { assertBackendEnabledByAccountSettings } from '@/settings/backendEnabled';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
@@ -131,10 +131,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
     readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
-    /** Resolve the launch environment through the Session's name filter. */
-    filterHostEnvironment?: boolean;
-    /** Start the Agent in the requester's own native home. */
-    requesterHome?: boolean;
+    launchAuthority: ExecutionRunLaunchAuthority;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -283,7 +280,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     agentCatalogEntry: credentialResolution.agent.catalogEntry ?? null,
                     contributions: opts.engineRegistry?.contributions,
                     teamCredentialModel: opts.teamCredentialModel,
-                    operationContext: opts.teamCredentialModel
+                    launchAuthority: opts.launchAuthority,
+                    operationContext: opts.launchAuthority === 'requester' || opts.teamCredentialModel
                         ? opts.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? undefined
                         : undefined,
                     onConnectedServicesDefaultWarning: opts.onConnectedServicesDefaultWarning,
@@ -461,8 +459,8 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     ...(opts.connectedServicesDefaultServiceIds && opts.connectedServicesDefaultServiceIds.length > 0
                         ? { connectedServicesDefaultServiceIds: opts.connectedServicesDefaultServiceIds }
                         : {}),
-                    resolvedSelection:
-                        materializedConnectedServicesSelection,
+                    launchAuthority: opts.launchAuthority,
+                    resolvedSelection: materializedConnectedServicesSelection,
                     cwd: opts.cwd,
                     modelId: boundedOpenInputs?.configuration.model.value ?? opts.modelSelection?.modelId ?? opts.modelId,
                 }));
@@ -472,7 +470,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                     await opts.onConnectedServicesRegistration(connectedServicesEnv.registration);
                 }
                 // An account selected for this person already comes with their own home.
-                if (opts.requesterHome && !connectedServicesEnv) {
+                if (opts.launchAuthority === 'requester' && !connectedServicesEnv) {
                     requesterHome = await trace('requester_home', () => resolveExecutionRunRequesterHome({ signal,
                         runId: connectedServicesRunKey, agentId: credentialResolution.agentId, cwd: opts.cwd,
                         ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}) }));
@@ -527,26 +525,24 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 const picked = connected && connected.producedConnectedAccountPurposes?.length !== 0
                     || providerLaunch?.providerBinding
                     || picksAgentSignIn(agents, { secretNames: Object.keys(secretReferenceEnvironment) });
-                const unset = normalizeUnsetEnvKeys([
-                    ...(picked ? readProviderNamesOfPickedLaunch(agents, prepared) : []),
-                    ...(connected?.unsetEnvKeys ?? []),
-                    ...(providerLaunch?.unsetEnvKeys ?? []),
-                    // The Session launch owner decides these names.
-                    ...(opts.filterHostEnvironment ? readWithheldHostEnvironmentNames({
-                        processEnv: sessionProcessEnvironment(), launchEnvironment: prepared,
-                        agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId),
-                    }) : []),
-                ]);
-                const nativeHome = opts.filterHostEnvironment === false && opts.start?.retentionPolicy === 'resumable'
+                const processEnv = sessionProcessEnvironment();
+                const own = opts.launchAuthority === 'installed_account';
+                const { values, unset } = prepareAgentLaunchEnvironment({
+                    processEnv, environment: prepared, pickedSignIn: picked ? { agents, values: prepared } : undefined,
+                    connectedAccountUnsets: connected?.unsetEnvKeys, providerUnsets: providerLaunch?.unsetEnvKeys,
+                    hostSignIn: own ? { kind: 'own' } : { kind: 'withheld',
+                        agentCliPathKey: resolveAgentCliOverrideEnvKey(credentialResolution.agent.runtimeSpec?.id ?? credentialResolution.agentId) },
+                });
+                const nativeHome = own && opts.start?.retentionPolicy === 'resumable'
                     ? await resolveAgentNativeHomeLaunchEnvironment({
                         agent: credentialResolution.agent.catalogEntry,
                         settings: opts.accountSettings ?? {},
-                        environment: stripUnsetEnvironmentVariables({ ...sessionProcessEnvironment(), ...prepared }, unset),
+                        environment: stripUnsetEnvironmentVariables({ ...processEnv, ...values }, unset),
                         directory: opts.cwd,
                         signal,
                     }) : {};
-                const launch = resolveNativeAgentLaunchEnvironment({ processEnv: sessionProcessEnvironment(), unsetEnvironmentVariables: unset,
-                    environmentVariables: stripUnsetEnvironmentVariables({ ...nativeHome, ...prepared }, unset) });
+                const launch = resolveNativeAgentLaunchEnvironment({ processEnv, unsetEnvironmentVariables: unset,
+                    environmentVariables: { ...stripUnsetEnvironmentVariables(nativeHome, unset), ...values } });
                 return { unset: launch.unset, env: launch.values };
             };
             let isolationEnv: ReturnType<typeof stripUnsetEnvironmentVariables>;
@@ -804,10 +800,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
     projectContext?: CreateCliExecutionRunBackendParams['projectContext'];
     projectSetupOperation?: CreateCliExecutionRunBackendParams['projectSetupOperation'];
     resolveProjectSetupOperation?: CreateCliExecutionRunBackendParams['resolveProjectSetupOperation'];
-    /** Resolve the launch environment through the Session's name filter. */
-    filterHostEnvironment?: boolean;
-    /** Start the Agent in the requester's own native home. */
-    requesterHome?: boolean;
+    launchAuthority: ExecutionRunLaunchAuthority;
     cwd: string;
     runId?: string;
     controllerOccurrenceId?: string;
@@ -889,8 +882,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
         }
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
-            filterHostEnvironment: opts.filterHostEnvironment,
-            requesterHome: opts.requesterHome,
+            launchAuthority: opts.launchAuthority,
             ...(opts.backgroundTaskDirect ? { backgroundTaskDirect: opts.backgroundTaskDirect } : {}),
             nativeSandbox: opts.nativeSandbox,
             nativeProcessOwner: opts.nativeProcessOwner,

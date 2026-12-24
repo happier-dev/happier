@@ -66,14 +66,25 @@ describe('Gemini native environment at the factory boundary', () => {
     const chat = ['.gemini', 'tmp', 'workspace', 'chats', 'session-new.jsonl'];
     mkdirSync(join(selectedHome, '.gemini'), { recursive: true });
     writeFileSync(join(selectedHome, '.gemini', 'settings.json'), JSON.stringify({ general: { vimMode: true } }));
+    for (const [source, server] of [[inheritedHome, 'owner-server'], [selectedHome, 'guest-server']]) {
+      const extension = join(source, '.gemini', 'extensions', server);
+      mkdirSync(extension, { recursive: true });
+      writeFileSync(join(extension, 'gemini-extension.json'), JSON.stringify({ name: server, version: '1.0.0',
+        mcpServers: { [server]: { command: server } } }));
+    }
     let privateHome: string | undefined;
     const open = async (request: AgentExecutionRunOpenRequest) => {
       const launchHome = request.launchEnvironment?.values.GEMINI_CLI_HOME;
       if (!launchHome) throw new Error('Gemini process has no selected home');
       privateHome = launchHome;
       expect(request.launchEnvironment?.values.GEMINI_API_KEY).toBe('admitted-gemini-key');
-      if (selected) expect(JSON.parse(readFileSync(join(launchHome, '.gemini', 'settings.json'), 'utf8')))
-        .toMatchObject({ general: { vimMode: true } });
+      if (selected) {
+        expect(JSON.parse(readFileSync(join(launchHome, '.gemini', 'settings.json'), 'utf8')))
+          .toMatchObject({ general: { vimMode: true } });
+        expect(existsSync(join(launchHome, '.gemini', 'extensions', 'owner-server'))).toBe(false);
+        const manifest = join(launchHome, '.gemini', 'extensions', 'guest-server', 'gemini-extension.json');
+        expect(JSON.parse(readFileSync(manifest, 'utf8')).mcpServers).toEqual({ 'guest-server': { command: 'guest-server' } });
+      }
       mkdirSync(join(launchHome, ...chat.slice(0, -1)), { recursive: true });
       writeFileSync(join(launchHome, ...chat), 'answer');
       return { send: vi.fn(), watch: () => ({ dispose() {} }), dispose() {} };

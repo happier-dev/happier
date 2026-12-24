@@ -159,6 +159,7 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     contributions?: AgentSpawnPurposeContributions;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     connectedServicesDefaultServiceIds?: readonly string[];
+    launchAuthority: import('../requesterScope').ExecutionRunLaunchAuthority;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1;
     operationContext?: SavedSecretOperationContextV1;
     onConnectedServicesDefaultWarning?: (warning: ConnectedServicesDefaultUnavailableDetailsV1) => void;
@@ -209,10 +210,9 @@ export async function resolveExecutionRunConnectedServicesSelection(params: Read
     }
     if (!supportsCatalogConnectedServices) return null;
 
-    // Exact Team admission carries the requester separately from installed
-    // credentials. Neither an omitted nor a named default can borrow them.
+    // Only the installed Account's own Run may read its stored credentials.
     const credentials = params.operationContext?.credentials
-        ?? (params.teamCredentialModel ? null : await deps.readCredentials());
+        ?? (!params.teamCredentialModel && params.launchAuthority === 'installed_account' ? await deps.readCredentials() : null);
     let resolvedDefaults: Awaited<ReturnType<ResolveSessionSpawnDefaults>> = null;
     try {
         if (credentials) {
@@ -279,6 +279,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
      */
     connectedServicesDefaultServiceIds?: readonly string[];
     resolvedSelection?: ResolvedExecutionRunConnectedServicesSelection | null;
+    launchAuthority: import('../requesterScope').ExecutionRunLaunchAuthority;
     cwd: string;
     modelId?: string;
     deps?: MaterializationDeps;
@@ -300,6 +301,7 @@ export async function resolveExecutionRunConnectedServicesEnv(params: Readonly<{
             backendSourceKind: params.backendSourceKind,
             agentCatalogEntry: params.agentCatalogEntry,
             contributions: params.contributions,
+            launchAuthority: params.launchAuthority,
             signal: params.signal,
             ...(params.connectedServices !== undefined
                 ? { connectedServices: params.connectedServices }

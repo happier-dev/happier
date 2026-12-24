@@ -2191,7 +2191,7 @@ describe('materializeConnectedServicesForSpawn', () => {
       if (missingState) {
         expect(resumed).toMatchObject({ ok: false, errorCode: 'provider_session_state_unavailable_for_resume' });
         if (resumed.ok) throw new Error('Missing conversation unexpectedly materialized');
-        await expect(resolveExecutionRunConnectedServicesEnv({
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
           runId: params.materializationKey, backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in', cwd: root,
           resolvedSelection: { bindings, source: 'explicit', hadCredentials: true },
           deps: { runnerPid: process.pid, requestMaterialization: async () => resumed,

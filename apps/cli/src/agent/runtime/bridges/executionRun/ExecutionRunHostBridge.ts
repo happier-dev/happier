@@ -14,7 +14,7 @@ import { findReasoningEffortOption } from '@happier-dev/protocol/providers/catal
 import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
-import { isExecutionRunInRequesterAccountScope, isInstalledAccountExecutionRun, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunRequesterAccountId } from './requesterScope';
+import { isExecutionRunInRequesterAccountScope, isSideQuestionForAnotherAccount, isUnnamedOwnerExecutionRun, resolveExecutionRunLaunchAuthority, resolveExecutionRunRequesterAccountId } from './requesterScope';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { runWithScmExecutionRunAccountScope } from './profileStart';
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
@@ -1845,7 +1845,14 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       : this.bindInvocationAccountSettingsSnapshot(opts.projectLaunchContext?.ingress);
     // Both direct Provider launch and the daemon service check this snapshot's
     // Account scope before opening the selected credential.
-    const accountSnapshotResolver = usesSessionAccount ? sessionAccountSnapshotResolver
+    const launchAuthority = resolveExecutionRunLaunchAuthority({
+      run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId,
+    });
+    const requesterIngress = opts.projectLaunchContext?.ingress;
+    const carriesRequester = readRunRequesterAuthorization(requesterIngress) || requesterIngress?.requesterSessionBootstrap
+      || (scope === 'detached' && run?.executionAuthorization);
+    const accountSnapshotResolver = usesSessionAccount
+      ? (launchAuthority !== 'requester' || carriesRequester ? sessionAccountSnapshotResolver : undefined)
       : requesterCustody ? Object.assign(async () => requesterCustody.savedSecretOperationContext.readSnapshot(), {
         readOperationContext: () => requesterCustody.savedSecretOperationContext,
       }) : undefined;
@@ -1884,12 +1891,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ? metadata
         : undefined;
     })();
-    const ownRun = isInstalledAccountExecutionRun({ run, launch: opts.projectLaunchContext, installedAccountId: this.runtimeAccountId });
     const poolRef = opts.modelSelection && 'source' in opts.modelSelection ? opts.modelSelection : undefined;
     const contributes = opts.engineRegistry?.contributions;
     const runtime = createExecutionRunBridgeRuntime({
-      filterHostEnvironment: !ownRun,
-      requesterHome: !ownRun && !isUnnamedOwnerExecutionRun(run),
+      launchAuthority,
       nativeSandbox: opts.nativeSandbox,
       ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
       onToolNormalizationSource: (source) => { toolNormalizationSource = source; },
@@ -1950,7 +1955,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(sessionConfigurationMetadata ? { sessionConfigurationMetadata } : {}),
       ...(opts.teamCredentialModel ? { teamCredentialModel: opts.teamCredentialModel } : {}),
       // Only the pool's owner decides which of its accounts pays for a Run.
-      ...(poolRef && contributes && opts.runId && canUseInstalledAccount && (ownRun || isUnnamedOwnerExecutionRun(run)) ? {
+      ...(poolRef && contributes && opts.runId && canUseInstalledAccount && (launchAuthority === 'installed_account' || isUnnamedOwnerExecutionRun(run)) ? {
         resolvePoolTeamAccount: async (signal: AbortSignal) => {
           const [{ resolvePoolRunTeamAccount }, { createAccountServerActionDeps }] = await Promise.all([
             import('@/session/services/poolTeamCredentialLaunch'), import('@/api/accountServerActionDeps')]);
@@ -3461,10 +3466,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ...(secretReferenceOverlay || requiredMachineSecretNames?.length
           ? {
               admitSecretReferenceOverlay: async () => {
-                assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], isInstalledAccountExecutionRun({
+                assertRequiredMachineSecrets(requiredMachineSecretNames ?? [], resolveExecutionRunLaunchAuthority({
                   run: { ...preparedParams, executionAuthorization: preparedParams.requesterExecutionAuthorization },
                   launch: preparedParams.projectLaunchContext, installedAccountId: this.runtimeAccountId,
-                }) ? sessionProcessEnvironment() : undefined);
+                }) === 'installed_account' ? sessionProcessEnvironment() : undefined);
                 if (!secretReferenceOverlay) return {};
                 let snapshot: ActiveAccountSettingsSnapshot | null;
                 try {

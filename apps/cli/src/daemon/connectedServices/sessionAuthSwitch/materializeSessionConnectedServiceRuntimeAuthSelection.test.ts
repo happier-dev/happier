@@ -316,7 +316,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         controlToken: 'fixture-control-token', startedAt: 1, startedWithCliVersion: '0.3.0-dev' });
       let failure: unknown;
       try {
-        await resolveExecutionRunConnectedServicesEnv({ runId: 'refine-run', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
+        await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account', runId: 'refine-run', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
           cwd: root, connectedServices: bindings, deps: {
             runnerPid: process.pid, readCredentials: async () => credentials, resolveSessionSpawnDefaults: async () => null,
             requestMaterialization: requestExecutionRunConnectedServicesMaterialization,

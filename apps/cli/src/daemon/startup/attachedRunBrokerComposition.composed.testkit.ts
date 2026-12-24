@@ -574,6 +574,7 @@ export async function composeAttachedRunJourney(params: Readonly<{
         backendId: string = RUN_AGENT_ID,
     ) => {
         const runtime = createExecutionRunBridgeRuntime({
+            launchAuthority: 'installed_account',
             cwd: happyHomeDir,
             scope: 'session_owned',
             runId,

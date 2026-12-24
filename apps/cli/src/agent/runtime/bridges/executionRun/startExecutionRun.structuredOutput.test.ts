@@ -59,7 +59,7 @@ describe('structured analysis Run admission', () => {
           connectedServices: null, instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
           runClass: 'long_lived', ioMode: 'request_response' },
         parentProvider: 'codex', sendAcp: async () => {}, streamedTranscriptSession: null,
-        createRuntime: input => createExecutionRunRuntime({ ...input, cwd: '/repo', scope: 'detached',
+        createRuntime: input => createExecutionRunRuntime({ launchAuthority: 'installed_account', ...input, cwd: '/repo', scope: 'detached',
           engineRegistry: { ...registry, resolveForBackendId: async () => engine, resolveForAgentTarget: async () => engine },
           resolveAccountSettingsSnapshot: async () => ({ source: 'cache', settings: accountSettingsParse({}),
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: 'account:test' }),

@@ -17,7 +17,6 @@ import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/provide
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
-import { normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
 import {
   createDaemonSpawnToolResolutionContext,
   type DaemonSpawnHooks,
@@ -40,8 +39,7 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { picksAgentSignIn, readProviderNamesOfPickedLaunch } from '@/agent/runtime/launchEnvironment';
-import { readWithheldHostEnvironmentNames } from './withheldHostEnvironment';
+import { picksAgentSignIn, prepareAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
@@ -862,44 +860,26 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       literalReplacementEnvironmentKeys.add(entry.name);
     }
   }
-  const providerUnsetIdentities = new Set(providerUnsetEnvKeys.map((name) => name.toLowerCase()));
-  if (requesterNativeHome || signInPicked || parsedProviderOverlay.length > 0) {
-    for (const name of readProviderNamesOfPickedLaunch([selectedAgent],
-      { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv })) {
-      delete extraEnvForChild[name];
-      providerUnsetEnvKeys.push(name);
-      providerUnsetIdentities.add(name.toLowerCase());
-    }
-  }
-  for (const key of Object.keys(extraEnvForChild)) {
-    if (providerUnsetIdentities.has(key.toLowerCase())) {
-      delete extraEnvForChild[key];
-    }
-  }
-  Object.assign(extraEnvForChild, providerEnv);
-  const withheldIdentities = new Set(providerUnsetIdentities);
-  let unsetEnvKeys = normalizeUnsetEnvKeys([
-    ...(params.connectedServiceAuth?.unsetEnvKeys ?? []),
-    ...providerUnsetEnvKeys,
-  ]);
-  extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
   const providerNativeHome = lateProviderMaterialization?.isolatedNativeHome;
   const requesterNativeHomeRoot = providerNativeHome && providerNativeHome.environmentKey === requesterNativeHome?.homeKey
     ? providerNativeHome.root
     : requesterNativeHome?.root;
-  if (params.allowNativeAccountCredentials === false) {
-    // Windows programs find their user folder through USERPROFILE, not HOME.
-    if (process.platform === 'win32' && requesterNativeHome?.homeKey === 'HOME' && requesterNativeHomeRoot) {
-      extraEnvForChild.USERPROFILE = requesterNativeHomeRoot;
-    }
-    const withheld = readWithheldHostEnvironmentNames({
-      processEnv: params.processEnv, launchEnvironment: extraEnvForChild,
-      ...(resolvedAgentId ? { agentCliPathKey: resolveAgentCliOverrideEnvKey(selectedAgent?.runtimeSpec?.id ?? resolvedAgentId) } : {}) });
-    unsetEnvKeys = normalizeUnsetEnvKeys([...unsetEnvKeys, ...withheld]);
-    for (const name of withheld) withheldIdentities.add(name.toLowerCase());
-    // Unsetting ignores case, so a launch value that differs only by case goes too.
-    extraEnvForChild = stripUnsetEnvironmentVariables(extraEnvForChild, unsetEnvKeys);
-  }
+  const launch = prepareAgentLaunchEnvironment({
+    processEnv: params.processEnv, environment: { ...extraEnvForChild, ...providerEnv },
+    pickedSignIn: requesterNativeHome || signInPicked || parsedProviderOverlay.length > 0 ? {
+      agents: [selectedAgent], values: { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv },
+    } : undefined,
+    connectedAccountUnsets: params.connectedServiceAuth?.unsetEnvKeys,
+    providerUnsets: providerUnsetEnvKeys,
+    hostSignIn: params.allowNativeAccountCredentials === false ? {
+      kind: 'withheld',
+      agentCliPathKey: resolvedAgentId ? resolveAgentCliOverrideEnvKey(selectedAgent?.runtimeSpec?.id ?? resolvedAgentId) : undefined,
+      // Windows programs find a generic native home through USERPROFILE.
+      windowsRequesterProfile: requesterNativeHome?.homeKey === 'HOME' ? requesterNativeHomeRoot : undefined,
+    } : { kind: 'own' },
+  });
+  extraEnvForChild = launch.values;
+  const withheldIdentities = new Set([...launch.providerUnsets, ...launch.withheld].map(name => name.toLowerCase()));
   // Compare after all overlays and unsets. Only a Provider home composed from
   // the admitted requester home may replace it.
   if (requesterNativeHome && extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHomeRoot) {
@@ -1092,8 +1072,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ok: true,
     expandedEnvironmentVariables: extraEnv,
     extraEnvForChild,
-    unsetEnvKeys,
-    providerEnvKeys: Object.freeze(providerEnvKeys.concat(providerUnsetEnvKeys)),
+    unsetEnvKeys: launch.unset,
+    providerEnvKeys: Object.freeze(providerEnvKeys.concat(launch.providerUnsets)),
     ...(lateProviderMaterialization
       ? { providerBindingLaunchHandoff: lateProviderMaterialization.providerBindingLaunchHandoff }
       : {}),

@@ -57,6 +57,16 @@ over the inherited values. A host lacking this operation reports the existing
 `plugin_service_unavailable` error rather than reading another Session's
 physical process baseline.
 
+Daemon Session launch and background Run launch use
+[`prepareAgentLaunchEnvironment`](../apps/cli/src/agent/runtime/launchEnvironment.ts)
+to remove competing Provider credentials and withhold the computer's private
+environment from another person's work. Run admission supplies its launch
+authority. Only a Run known to belong to the installed Account can inherit
+that Account's environment and stored default sign-in. A guest's defaults
+come from the admitted requester Account operation, and its Agent opens the
+native home prepared for that requester. A named default absent from the
+requester's Account refuses launch.
+
 In 0.3 development, native Review tools pass the admitted values and unset keys
 through `PluginExecSpawnRequest.env` and `unsetEnvKeys`. Explicit launch values
 and selected Provider material survive by their exact keys. An unset

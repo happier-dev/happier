@@ -94,6 +94,18 @@ function createDeps(overrides: Partial<{
 }
 
 describe('resolveExecutionRunConnectedServicesEnv', () => {
+    it('refuses a named default for a Run with no requester credential instead of opening the installed Account', async () => {
+        const deps = createDeps({
+            resolveSessionSpawnDefaults: vi.fn(async () => ({ connectedServices: CONNECTED_BINDINGS })),
+        });
+        const launch = { launchAuthority: 'requester' } as const;
+        await expect(resolveExecutionRunConnectedServicesSelection({
+            ...launch, backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('codex'),
+            connectedServicesDefaultServiceIds: [OPENAI_CODEX_ACCOUNT_SERVICE_ID], deps,
+        })).rejects.toBeInstanceOf(ExecutionRunConnectedServicesError);
+        expect(deps.readCredentials).not.toHaveBeenCalled();
+    });
+
     it('releases a successful late response when its Run was cancelled before admission', async () => {
         const controller = new AbortController();
         const deps = createDeps();
@@ -103,7 +115,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             controller.abort();
             return response;
         });
-        await expect(resolveExecutionRunConnectedServicesEnv({ runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account', runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in', cwd: '/tmp/project', connectedServices: CONNECTED_BINDINGS,
             signal: controller.signal, deps,
         })).rejects.toMatchObject({ name: 'AbortError' });
@@ -114,7 +126,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     it('recovers the exact Run activation then rematerializes retained native state without prior release', async () => {
         const recoverRuntimeFailure = vi.fn(async () => ({ status: 'continue' as const, input: 'Continue where you left off', rematerialize: true }));
         const deps = createDeps({ recoverRuntimeFailure });
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project', deps,
         });
@@ -149,7 +161,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 source: 'connected', selection: 'group', groupId: 'pool-Y',
             } } }, connectedServicesUpdatedAt: 1,
         })) });
-        await resolveExecutionRunConnectedServicesEnv({
+        await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in', cwd: '/tmp/project',
             connectedServices: selected.connectedServices, modelId: selected.modelId, deps,
         });
@@ -187,7 +199,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 registration: { ...REGISTRATION, connectedServicesBindings: admitted.connectedServices },
             } };
         });
-        const opened = await resolveExecutionRunConnectedServicesEnv({
+        const opened = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in', cwd: '/tmp/project',
             connectedServices: selected.connectedServices, modelId: selected.modelId, deps,
         });
@@ -222,7 +234,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
             executionRunStart: async (_sessionId, raw) => {
                 const input = ExecutionRunStartRequestSchema.parse(raw);
-                await resolveExecutionRunConnectedServicesEnv({
+                await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
                     runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in', cwd: '/tmp/project',
                     connectedServices: input.connectedServices,
                     connectedServicesDefaultServiceIds: input.connectedServicesDefaultServiceIds,
@@ -251,7 +263,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 ? { status: 'refreshed' as const, result: { accessToken: 'access-only' } }
                 : { status: 'unavailable' as const, reason: 'wrong_activation' };
         });
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project',
             deps: { ...createDeps(), refreshRuntimeAuth },
@@ -273,7 +285,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         };
         const recoverRejectedStart = vi.fn(async (_request: ConnectedServiceRunRejectedStartRequest): Promise<ConnectedServiceRunRejectedStartResult> => ({ ok: true, retry: true }));
         const deps = createDeps({ recoverRejectedStart });
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project', modelId: 'gpt-6.1-sol', deps,
         });
@@ -310,7 +322,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             })),
         });
 
-        await expect(resolveExecutionRunConnectedServicesSelection({
+        await expect(resolveExecutionRunConnectedServicesSelection({ launchAuthority: 'installed_account',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
             deps,
@@ -334,7 +346,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     it('retains the unsupported Team service and selected backend as a non-retryable Run refusal', async () => {
         const deps = createDeps();
         const serviceId = 'happier.agent.muse/muse-account';
-        const localError = await resolveExecutionRunConnectedServicesEnv({
+        const localError = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -369,7 +381,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     it('materializes an explicit connected selection through the daemon bridge', async () => {
         const deps = createDeps();
 
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -398,7 +410,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             secretValues: ['codex-access-secret'], connectedServicesBindings: CONNECTED_BINDINGS, registration: REGISTRATION,
         } })) });
         const runSecrets = new Map<string, number>();
-        const resolved = await runInExecutionRunTranscriptSecretScope(runSecrets, () => resolveExecutionRunConnectedServicesEnv({
+        const resolved = await runInExecutionRunTranscriptSecretScope(runSecrets, () => resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project', deps,
         }));
@@ -434,7 +446,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 },
             })),
         });
-        await resolveExecutionRunConnectedServicesEnv({
+        await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project', deps,
         });
@@ -465,7 +477,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             })),
         });
 
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -507,7 +519,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             })),
         });
 
-        await resolveExecutionRunConnectedServicesEnv({
+        await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'pi', agentCatalogEntry: findCatalogEntry('pi'),
             backendSourceKind: 'built_in',
@@ -560,7 +572,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             })),
         });
 
-        await expect(resolveExecutionRunConnectedServicesSelection({
+        await expect(resolveExecutionRunConnectedServicesSelection({ launchAuthority: 'installed_account',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
             connectedServicesDefaultServiceIds: [OPENAI_CODEX_ACCOUNT_SERVICE_ID],
@@ -580,7 +592,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             // Session defaulting yields nothing for the requested service.
             resolveSessionSpawnDefaults: vi.fn(async () => null),
         });
-        await expect(resolveExecutionRunConnectedServicesEnv({
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -595,7 +607,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         const deps = createDeps();
 
         // No explicit selection, session owner resolves no defaults.
-        expect(await resolveExecutionRunConnectedServicesEnv({
+        expect(await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -604,7 +616,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         })).toBeNull();
 
         // Explicitly native selection.
-        expect(await resolveExecutionRunConnectedServicesEnv({
+        expect(await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_2',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -614,7 +626,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         })).toBeNull();
 
         // Explicit opt-out (null) suppresses defaulting entirely.
-        expect(await resolveExecutionRunConnectedServicesEnv({
+        expect(await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_3',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -624,7 +636,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         })).toBeNull();
 
         // Non-built-in backends never default into connected services.
-        expect(await resolveExecutionRunConnectedServicesEnv({
+        expect(await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_4',
             backendId: 'my-configured-acp', agentCatalogEntry: findCatalogEntry('my-configured-acp'),
             backendSourceKind: 'configured',
@@ -638,7 +650,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     it('proceeds native (null) without credentials and logs the decision', async () => {
         const deps = createDeps({ readCredentials: vi.fn(async () => null) });
 
-        expect(await resolveExecutionRunConnectedServicesEnv({
+        expect(await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -661,7 +673,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                 errorMessage: 'credential expired',
             })),
         });
-        await expect(resolveExecutionRunConnectedServicesEnv({
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -673,7 +685,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         const unreachable = createDeps({
             requestMaterialization: vi.fn(async () => ({ error: 'No daemon running, no state file found' })),
         });
-        await expect(resolveExecutionRunConnectedServicesEnv({
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -685,7 +697,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
 
     it('fails closed when an explicit connected selection targets a non-catalog backend', async () => {
         const deps = createDeps();
-        await expect(resolveExecutionRunConnectedServicesEnv({
+        await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'my-configured-acp', agentCatalogEntry: findCatalogEntry('my-configured-acp'),
             backendSourceKind: 'configured',
@@ -698,7 +710,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
 
     it('cleanup releases the run materialization exactly once', async () => {
         const deps = createDeps();
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -727,7 +739,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
             })
             .mockResolvedValueOnce({ ok: true as const, released: true });
         const deps = createDeps({ release });
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -751,7 +763,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
         const release = vi.fn()
             .mockResolvedValueOnce({ ok: false as const, errorCode: 'connected_service_run_cleanup_failed' })
             .mockResolvedValueOnce({ ok: true as const, released: true });
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1',
             backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
             backendSourceKind: 'built_in',
@@ -769,7 +781,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
 
     it('finishes cleanup when its exact activation was already released or superseded', async () => {
         const release = vi.fn(async () => ({ ok: true as const, released: false }));
-        const resolved = await resolveExecutionRunConnectedServicesEnv({
+        const resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
             runId: 'run_1', backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'), backendSourceKind: 'built_in',
             connectedServices: CONNECTED_BINDINGS, cwd: '/tmp/project', deps: createDeps({ release }),
         });
@@ -782,7 +794,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
     describe('QA2-F03 decision logging (one line per run start; values never logged)', () => {
         it('logs the materialized decision with env-key NAMES only (no values, no bindings payloads)', async () => {
             const deps = createDeps();
-            await resolveExecutionRunConnectedServicesEnv({
+            await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
                 runId: 'run_1',
                 backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
                 backendSourceKind: 'built_in',
@@ -807,7 +819,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
 
         it('logs the native decision once when no selection resolves', async () => {
             const deps = createDeps();
-            await resolveExecutionRunConnectedServicesEnv({
+            await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
                 runId: 'run_1',
                 backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
                 backendSourceKind: 'built_in',
@@ -829,7 +841,7 @@ describe('resolveExecutionRunConnectedServicesEnv', () => {
                     errorMessage: 'credential expired',
                 })),
             });
-            await expect(resolveExecutionRunConnectedServicesEnv({
+            await expect(resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
                 runId: 'run_1',
                 backendId: 'codex', agentCatalogEntry: findCatalogEntry('codex'),
                 backendSourceKind: 'built_in',

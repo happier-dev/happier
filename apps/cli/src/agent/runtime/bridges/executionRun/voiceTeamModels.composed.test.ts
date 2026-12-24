@@ -104,6 +104,7 @@ describe('Voice Team model launch composition', () => {
       const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Voice Team fixture]' });
       permissionHandler.setPermissionMode('read-only');
       const createRuntime: Parameters<typeof startExecutionRun>[0]['createRuntime'] = options => createExecutionRunRuntime({
+       launchAuthority: 'installed_account',
         ...options, backendTarget, engineRegistry, scope: 'session_owned', cwd: worker.happyHomeDir,
         happierSessionId: 'parent',
         sessionInteractionHost: { session, machineId: worker.machineId, permissionHandler,

@@ -5,6 +5,7 @@ import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/proto
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { decodeBase64 } from '@/api/encryption';
 import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { configuration } from '@/configuration';
@@ -17,6 +18,8 @@ import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { resolveDetachedRunManagedDefaults } from './resolveDetachedRunManagedDefaults';
 import { resolveExecutionRunConnectedServicesSelection } from './runtime/connectedServicesEnv';
+import { createExecutionRunRuntime } from './runtime/create';
+import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineRegistry';
 
 it.each(['new', 'retained'] as const)('uses detached Account defaults only for a new launch (%s)', async (mode) => {
   const resolved = await resolveDetachedRunManagedDefaults({
@@ -94,7 +97,8 @@ it.each(['owner', 'hosted member'] as const)('resolves the %s’s saved Muse pro
     return { status: 404, data: { error: 'unsupported' } };
   });
   try {
-    const leaf = { backendId: 'muse', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('muse'), contributions };
+    const leaf = { launchAuthority: requester === 'owner' ? 'installed_account' as const : 'requester' as const,
+      backendId: 'muse', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('muse'), contributions };
     const bindings = { v: 2, bindingsByServiceId: {
       [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId },
     } };
@@ -186,6 +190,37 @@ it('reads a local child Run’s defaults from its admitted requester Home, not t
     [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
   } } });
   expect(new Set(purposeReads)).toEqual(new Set([requesterHome]));
+
+  const stopBeforeOpeningAccount = new Error('Stopped at connected-account materialization');
+  const onConnectedServicesSelection = vi.fn(() => { throw stopBeforeOpeningAccount; });
+  const catalogEntry = findCatalogEntry('muse');
+  const engineRegistry = {
+    contributions,
+    resolveForBackendId: async () => ({ backendId: 'muse', agentId: 'muse', provenance: 'first_party',
+      backend: { id: 'muse', agentId: 'muse' }, agent: { id: 'muse', provenance: 'first_party', catalogEntry },
+      engineAdapter: { runtimeCore: { createExecutionRunBackend: () => { throw new Error('Unexpected Agent open'); } } } }),
+  } as unknown as ResolvedCliEngineRegistry;
+  const installed = vi.spyOn(persistence, 'readStoredCredentials');
+  const operation = readRequesterAccountActionContext(prepared.authorization)?.savedSecretOperationContext;
+  if (!operation) throw new Error('Requester Action has no Account operation');
+  for (const scope of ['detached', 'session_owned'] as const) {
+    purposeReads.length = 0;
+    installed.mockClear();
+    const runtime = createExecutionRunRuntime({
+      launchAuthority: 'requester', scope, runId: `requester-${scope}`, backendId: 'muse', cwd: f.directory,
+      permissionMode: 'default', connectedServicesDefaultServiceIds: [`${service.pluginId}/${service.localId}`],
+      engineRegistry, resolveAccountSettingsSnapshot: Object.assign(async () => operation.readSnapshot(),
+        { readOperationContext: () => operation }), onConnectedServicesSelection,
+    });
+    await expect(runtime.provisionRuntime()).rejects.toBe(stopBeforeOpeningAccount);
+    expect(onConnectedServicesSelection).toHaveBeenLastCalledWith(expect.objectContaining({
+      connectedServicesBindings: { v: 2, bindingsByServiceId: {
+        [`${service.pluginId}/${service.localId}`]: { source: 'connected', selection: 'profile', profileId: 'requester-muse' },
+      } },
+    }));
+    expect(purposeReads).toEqual([requesterHome]);
+    expect(installed).not.toHaveBeenCalled();
+  }
 });
 
 it('launches the locked organization model instead of the requester’s exact Team model', async () => {

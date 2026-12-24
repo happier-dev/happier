@@ -173,7 +173,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
             const factory = plugin.registration('agents', 'deepsec')?.factory;
             if (!factory) throw new Error('DeepSec registration missing');
             const agent = await factory({ plugin: context.plugin, agent: context.agent, signal });
-            resolved = await resolveExecutionRunConnectedServicesEnv({
+            resolved = await resolveExecutionRunConnectedServicesEnv({ launchAuthority: 'installed_account',
                 runId: 'deepsec-selection', backendId: 'codex', backendSourceKind: 'built_in',
                 agentCatalogEntry: findCatalogEntry('codex'), cwd: home.directory,
                 ...(selection !== undefined ? { connectedServices: selection } : {}),

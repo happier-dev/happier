@@ -189,6 +189,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       diagnostics: [],
     });
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/repo',
       scope: 'detached',
       runId: 'run-secret-overlay',
@@ -264,6 +265,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     });
 
     const initiallyAdmittedRuntime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/repo',
       scope: 'detached',
       runId: 'run-secret-overlay-resume',
@@ -280,6 +282,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     expect(createExecutionRunBackendMock).toHaveBeenCalledTimes(1);
 
     const resumedRuntime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/repo',
       scope: 'detached',
       runId: 'run-secret-overlay-resume',
@@ -392,6 +395,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
         configOptions: [{ id: 'global', name: 'Global', type: 'select', currentValue: 'off' }] },
     });
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/repo',
       scope: 'detached',
       runId: 'run-provider',
@@ -598,6 +602,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -715,6 +720,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     envScope.patch({ XDG_STATE_HOME: '/user/state', XDG_CACHE_HOME: '/user/cache', XDG_DATA_HOME: '/user/data' });
     try {
       const runtime = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: '/tmp/plugin-backend',
         scope: 'detached',
         backendId: 'acme.sample.backend',
@@ -787,6 +793,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -849,6 +856,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	    });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -936,6 +944,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	    });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -994,6 +1003,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	    });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1079,6 +1089,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 	    });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1093,6 +1104,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     resolveBackendEngineAdapterResolutionMock.mockResolvedValue(null);
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/non-plugin-backend',
       scope: 'detached',
       backendId: 'acme.sample.backend',
@@ -1346,6 +1358,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
 
     const onConnectedServicesRegistration = vi.fn(async () => undefined);
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/project',
       scope: 'detached',
       runId: 'run_cs_1',
@@ -1467,6 +1480,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
       });
 
       const runtime = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: '/tmp/project',
         scope: 'detached',
         runId: 'run_native_pi',
@@ -1536,6 +1550,7 @@ describe('createExecutionRunBackend (plugin runtimeCore adapter)', () => {
     });
 
     const runtime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: '/tmp/project',
       scope: 'detached',
       runId: 'run_cs_2',

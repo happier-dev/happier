@@ -80,6 +80,7 @@ describe('createExecutionRunRuntime (pi)', () => {
       },
     });
     const executionRuntime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: process.cwd(),
       scope: 'detached',
       backendId: 'pi',
@@ -134,6 +135,7 @@ describe('createExecutionRunRuntime (pi)', () => {
       },
     });
     const executionRuntime = createExecutionRunRuntime({
+      launchAuthority: 'installed_account',
       cwd: process.cwd(),
       scope: 'detached',
       backendId: 'pi',
@@ -179,6 +181,7 @@ describe('createExecutionRunRuntime (pi)', () => {
         },
       });
       const executionRuntime = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: process.cwd(),
         scope: 'detached',
         backendId: 'pi',
@@ -211,6 +214,7 @@ describe('createExecutionRunRuntime (pi)', () => {
     const targetKey = buildBackendTargetKey({ kind: 'builtInAgent', agentId: 'pi' });
     expect(() =>
       createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: process.cwd(),
         scope: 'detached',
         backendId: 'pi',

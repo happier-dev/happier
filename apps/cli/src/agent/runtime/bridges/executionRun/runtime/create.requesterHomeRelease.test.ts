@@ -34,7 +34,7 @@ it.each([
       catalogEntry: { prepareConnectedAccountLaunchEnvironment: () => { throw refused; } } },
     engineAdapter: { runtimeCore: { createExecutionRunBackend } }, executionSurfaces: {}, diagnostics: [] };
   const runtime = createExecutionRunRuntime({ cwd: '/repo', scope: 'session_owned', runId: 'run-with-home', backendId: 'codex',
-    runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, requesterHome: true,
+    launchAuthority: 'requester', runnerAgentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     permissionMode: 'default', connectedServices: null, start: { intent: 'delegate', retentionPolicy: 'resumable' },
     engineRegistry: { resolveForBackendId: async () => resolution, resolveForAgentTarget: async () => resolution,
       contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
@@ -46,7 +46,11 @@ it.each([
   expect(daemon.release).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-with-home', activationId: 'home-activation' }));
 });
 
-it.each([undefined, '/guest/native-home'])('uses only the guest’s admitted Gemini home (%s)', async home => {
+it.each([
+  { scope: 'detached', home: '/guest/native-home' },
+  { scope: 'session_owned', home: '/guest/native-home' },
+  { scope: 'detached', home: undefined },
+] as const)('uses only the guest’s admitted Gemini home ($scope, $home)', async ({ scope, home }) => {
   const env = home === undefined ? {} : { GEMINI_CLI_HOME: home };
   daemon.prepare.mockResolvedValue({ ok: true, result: { activationId: 'guest-home', env } } as never);
   const stopped = new Error('Stopped at the Agent process boundary');
@@ -61,8 +65,9 @@ it.each([undefined, '/guest/native-home'])('uses only the guest’s admitted Gem
       launchEnvironment = buildLaunchEnvironment(options);
       throw stopped;
     } } }, executionSurfaces: {}, diagnostics: [] };
-  const runtime = createExecutionRunRuntime({ cwd: '/repo', scope: 'detached', runId: 'guest-run', backendId: 'gemini',
-    requesterHome: true, filterHostEnvironment: true, permissionMode: 'default', connectedServices: null,
+  const launch = { launchAuthority: 'requester' } as const;
+  const runtime = createExecutionRunRuntime({ ...launch, cwd: '/repo', scope, runId: 'guest-run', backendId: 'gemini',
+    permissionMode: 'default', connectedServices: null,
     start: { intent: 'agent', retentionPolicy: 'resumable' }, engineRegistry: { resolveForBackendId: async () => resolution,
       contributions: { agentDefinitionsById: new Map(), providersByContributionKey: new Map() } } as unknown as ResolvedCliEngineRegistry });
 

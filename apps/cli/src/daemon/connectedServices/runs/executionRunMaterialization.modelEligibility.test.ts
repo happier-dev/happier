@@ -2237,6 +2237,7 @@ describe('composed finite Run model recovery', () => {
         startedWithCliVersion: '0.3.0',
       });
       host = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: scenario.root,
         runId: cancelledRunId,
         scope: 'session_owned',
@@ -2460,6 +2461,7 @@ describe('composed finite Run model recovery', () => {
           startedWithCliVersion: '0.3.0',
         });
         host = createExecutionRunRuntime({
+          launchAuthority: 'installed_account',
           cwd: scenario.root,
           runId: cancelledRunId,
           scope: 'session_owned',
@@ -2983,6 +2985,7 @@ describe('composed finite Run model recovery', () => {
         startedWithCliVersion: '0.3.0',
       });
       host = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: scenario.root,
         runId: composedRunId,
         scope: 'session_owned',

@@ -236,6 +236,7 @@ describe('fresh daemon spawn Account purpose defaults', () => {
     const onConnectedServicesDefaultWarning = vi.fn();
 
     await expect(runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveExecutionRunConnectedServicesSelection({
+      launchAuthority: 'requester',
       backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('codex'),
       contributions: runtime.registry.contributes, operationContext, onConnectedServicesDefaultWarning,
       teamCredentialModel: { kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'resource',
@@ -263,6 +264,7 @@ describe('fresh daemon spawn Account purpose defaults', () => {
         isCurrent: async () => true });
       const onConnectedServicesDefaultWarning = vi.fn();
       const result = resolveExecutionRunConnectedServicesSelection({
+      launchAuthority: 'requester',
         backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('codex'),
         contributions: runtime.registry.contributes, operationContext, onConnectedServicesDefaultWarning,
         ...(named ? { connectedServicesDefaultServiceIds: ['happier.scm.forge.github/github-account'] } : {}),

@@ -1,9 +1,14 @@
+import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveSocketRpcSameAccountSessionAuthorizationV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { SessionCapabilitySelectionV1Schema } from '@happier-dev/protocol';
+import { retainExecutionRunState, readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
+import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 import { runRequesterAttributionCase } from './testkit/admittedSessionRun.composed';
@@ -72,4 +77,48 @@ it('starts the guest\'s Review and other Runs on somebody else\'s computer, and 
     encrypted = true;
     expect(await start('subagents.delegate.start')).toMatchObject(started);
   } });
+});
+
+it('reopens the guest’s kept Run in their own Session after restarting the daemon', async () => {
+  await runRequesterAttributionCase('protected child', true, {
+    computerOwnerAccountId,
+    resume: true,
+    tools: { async executeAccountAction() { throw new Error('Unexpected Account Action'); } },
+    async run(fixture) {
+      const guest = fixture.requesterWorkAttributionV1;
+      expect(guest.accountId).not.toBe(computerOwnerAccountId);
+      const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+        fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
+      if (!agentId) throw new Error('Missing fixture Agent identity');
+      const backendTarget = { kind: 'builtInAgent' as const, agentId };
+      const runId = 'guest-kept-run';
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      // The registry holds only the durable admission and the Agent's checkpoint.
+      await retainExecutionRunState({
+        runId, callId: 'guest-kept-call', sidechainId: 'guest-kept-sidechain', sessionId: fixture.session.sessionId,
+        depth: 0, intent: 'delegate', backendId: agentId, backendTarget, instructions: 'Continue the work.',
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2, requesterWorkAttributionV1: guest,
+        admittedAccountId: guest.accountId,
+        nativeRequester: { kind: 'isolated', separationRequired: true, requester: guest },
+        launch: { cwd: join(fixture.directory, 'child-workspace'), connectedServicesSelection: null,
+          capabilitySelection: SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['skill-child'] } }) },
+        resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget),
+          providerSessionId: 'registry-native-session' },
+      });
+      await fixture.restartDaemon();
+
+      const invoke = (rpcMethod: string, extra = {}) => fixture.rpc.invokeLocal(
+        rpcMethod, { runId, ...extra }, { verifiedPeerAuthority: 'present_user' });
+      const resumed = await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE, { resume: true });
+      expect(resumed, JSON.stringify(resumed)).toMatchObject({ ok: true });
+      await native.waitForOpens(1);
+      expect(native.opens[0]).toMatchObject({ kind: 'resume', providerSessionId: 'registry-native-session' });
+      expect(native.opens[0]?.skills?.items).toEqual(expect.arrayContaining([expect.objectContaining({ skillId: 'skill-child' })]));
+      expect(native.opens[0]?.mcpServers?.happier).toBeDefined();
+      expect(await readRetainedExecutionRunRecord(runId)).toMatchObject({ state: { admittedAccountId: guest.accountId } });
+      expect(await invoke(SESSION_RPC_METHODS.EXECUTION_RUN_STOP)).toMatchObject({ ok: true });
+    },
+  });
 });

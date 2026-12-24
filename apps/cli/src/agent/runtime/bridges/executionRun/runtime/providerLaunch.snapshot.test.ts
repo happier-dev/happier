@@ -56,7 +56,7 @@ describe('execution-run pinned Provider preparation', () => {
                     resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
                     readCurrentnessRefusal: async () => null }),
             });
-            runtime = createExecutionRunRuntime({ cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+            runtime = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
                 scope: 'detached', runId: 'managed-purpose-finite-run', backendId: fixture.agentId, backendTarget,
                 modelSelection: { source: 'connected_account', purpose: fixture.gateway!.purposeBindings.bindings[0]!.purpose,
                     endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' },
@@ -130,7 +130,7 @@ describe('execution-run pinned Provider preparation', () => {
         try {
             const engineRegistry = await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry });
             if (entry === 'runtime') {
-                runtime = createExecutionRunRuntime({ cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+                runtime = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
                     scope: 'detached', runId: 'overlay-publication-run', backendId: fixture.agentId, permissionMode: 'default',
                     start: { intent: 'review' }, connectedServices: null, engineRegistry, secretReferenceOverlay,
                     resolveAccountSettingsSnapshot: scheduled });
@@ -212,7 +212,7 @@ describe('execution-run pinned Provider preparation', () => {
     it('attributes the real lazy runtime shell once without provisioning a native Agent', async () => {
         const fixture = await createManagedRunLaunchFixture();
         const diagnostics = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
-        const runtime = createExecutionRunRuntime({ cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
+        const runtime = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: fixture.happyHomeDir, happyHomeDir: fixture.happyHomeDir,
             scope: 'detached', runId: 'lazy-preparation-run', backendId: fixture.agentId, permissionMode: 'default',
             start: { intent: 'review' }, connectedServices: null,
             engineRegistry: await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry }) });

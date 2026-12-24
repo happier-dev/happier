@@ -1237,6 +1237,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: { ...createUnusedExecutionRunBridge(), start: async () => {
         await resolveExecutionRunConnectedServicesSelection({
+          launchAuthority: 'installed_account',
           backendId: 'codex', backendSourceKind: 'built_in', agentCatalogEntry: findCatalogEntry('codex'),
           connectedServices: { v: 2, bindingsByServiceId: {
             'happier.agent.muse/muse-account': { source: 'team_resource', resourceId: 'private-resource', deliveryMode: 'brokered' },

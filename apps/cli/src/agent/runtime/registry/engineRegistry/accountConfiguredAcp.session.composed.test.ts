@@ -698,6 +698,7 @@ describe('Account-configured ACP composed Session journey', () => {
       const params = await createContributedRegistryParams();
       const registry = await resolveCliEngineRegistry(params);
       const runtime = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: dir, backendId: params.backendId,
         backendTarget: { kind: 'configuredAcpBackend', backendId: BACKEND_ID },
         engineRegistry: registry, runId: 'configured-detached-result', controllerOccurrenceId: 'detached-controller',
@@ -726,6 +727,7 @@ describe('Account-configured ACP composed Session journey', () => {
       const params = await createContributedRegistryParams();
       const registry = await resolveCliEngineRegistry(params);
       const runtime = createExecutionRunRuntime({
+        launchAuthority: 'installed_account',
         cwd: dir, backendId: params.backendId,
         backendTarget: { kind: 'configuredAcpBackend', backendId: BACKEND_ID },
         engineRegistry: registry, runId: 'selected-configured-run', controllerOccurrenceId: 'selected-controller',

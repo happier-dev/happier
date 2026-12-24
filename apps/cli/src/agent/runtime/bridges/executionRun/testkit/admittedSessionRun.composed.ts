@@ -132,6 +132,8 @@ type AdmittedSessionRunOptions = Readonly<{
   profile?: boolean;
   profileIntent?: 'memory_hints' | 'review';
   directOwner?: boolean;
+  /** Whose computer the protected child runs on, when that is another Account than the Session's own person. */
+  computerOwnerAccountId?: string;
   machineRunOwner?: boolean;
   /** Native launch authority provided by a contracted Machine OS boundary. */
   machineRunAgentIsolation?: (requester: AdmittedSessionRunFixture['requesterWorkAttributionV1']) =>
@@ -829,7 +831,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
   const daemonPort = await startDaemon();
   let credentials: import('@/persistence').StoredCredentials = { token, encryption: null };
   if (source === 'protected child') {
-    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'admitted-session', attribution, credentials });
+    const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: directory, sessionId: 'admitted-session', attribution, credentials,
+      ...(options?.computerOwnerAccountId ? { homeServerIdentityId: 'srv_admitted_home',
+        machineAdmission: { custodianAccountId: options.computerOwnerAccountId, role: 'use' as const, encryptionMode: 'plain' as const } } : {}) });
     vi.stubEnv(REQUESTER_SESSION_ID_ENV, 'admitted-session');
     vi.stubEnv(REQUESTER_SESSION_CREDENTIAL_FILE_ENV, custody.path);
     const child = await readRequesterSessionCredentialsForChild(custody.path);

@@ -2,12 +2,14 @@ import { AgentLaunchEnvironmentV1Schema } from '@happier-dev/protocol/runtime/ag
 import type { AgentLaunchEnvironment } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { WITHHELD_SESSION_ACCOUNT } from '@/agent/runtime/lifecycle/withheldSessionAccount';
-import { buildScopedProcessEnv, normalizeUnsetEnvKeys } from '@/utils/processEnv/buildScopedProcessEnv';
+import { buildScopedProcessEnv, normalizeUnsetEnvKeys, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import { stripInheritedConnectedServiceEnvironment } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import type { ResolvedAgentContribution } from '@/plugins/projection/registry/types';
 import { finalizeSessionChildEnvironment, isSessionStackEnvironmentKey } from '@/session/runtime/control/finalizeSessionChildEnvironment';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
+
+import { readWithheldHostEnvironmentNames } from '@/daemon/spawn/withheldHostEnvironment';
 
 type AgentSignInDeclaration = Pick<ResolvedAgentContribution, 'cliMetadata'> & Readonly<{
     definition?: Pick<ResolvedAgentContribution['definition'], 'providerRequirements'>;
@@ -41,6 +43,43 @@ export function picksAgentSignIn(
 ): boolean {
     return agents.some(agent => agent?.cliMetadata?.auth.environmentVariables?.some(name => start.plain?.[name]?.trim()))
         || readProviderNamesOfPickedLaunch(agents, {}).some(name => start.secretNames.includes(name));
+}
+
+/** Prepare the authored environment and the inherited names the Agent must never receive. */
+export function prepareAgentLaunchEnvironment(input: Readonly<{
+    processEnv: ProcessEnvInput;
+    environment: ProcessEnvInput;
+    pickedSignIn?: Readonly<{
+        agents: readonly (AgentSignInDeclaration | null | undefined)[];
+        values: Readonly<Record<string, string>>;
+    }>;
+    connectedAccountUnsets?: readonly string[];
+    providerUnsets?: readonly string[];
+    hostSignIn: Readonly<{ kind: 'own' }> | Readonly<{
+        kind: 'withheld';
+        agentCliPathKey?: string;
+        windowsRequesterProfile?: string;
+    }>;
+}>) {
+    const providerUnsets = [
+        ...input.providerUnsets ?? [],
+        ...(input.pickedSignIn ? readProviderNamesOfPickedLaunch(input.pickedSignIn.agents, input.pickedSignIn.values) : []),
+    ];
+    const selectedUnsets = [...input.connectedAccountUnsets ?? [], ...providerUnsets];
+    const authored = stripUnsetEnvironmentVariables(input.environment, selectedUnsets);
+    if (input.hostSignIn.kind === 'withheld' && process.platform === 'win32' && input.hostSignIn.windowsRequesterProfile) {
+        authored.USERPROFILE = input.hostSignIn.windowsRequesterProfile;
+    }
+    const withheld = input.hostSignIn.kind === 'withheld' ? readWithheldHostEnvironmentNames({
+        processEnv: input.processEnv, launchEnvironment: authored, agentCliPathKey: input.hostSignIn.agentCliPathKey,
+    }) : [];
+    const unset = normalizeUnsetEnvKeys([...selectedUnsets, ...withheld]);
+    return {
+        values: input.hostSignIn.kind === 'withheld' ? stripUnsetEnvironmentVariables(authored, unset) : authored,
+        unset,
+        providerUnsets,
+        withheld,
+    };
 }
 
 /**

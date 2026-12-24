@@ -73,6 +73,17 @@ export function isUnnamedOwnerExecutionRun(
     run.personStarterAccountId].every(identity => identity === undefined);
 }
 
+export type ExecutionRunLaunchAuthority = 'installed_account' | 'requester' | 'unattributed';
+
+export function resolveExecutionRunLaunchAuthority(
+  input: Parameters<typeof isInstalledAccountExecutionRun>[0] & Readonly<{
+    run?: Parameters<typeof isUnnamedOwnerExecutionRun>[0];
+  }>,
+): ExecutionRunLaunchAuthority {
+  if (isInstalledAccountExecutionRun(input)) return 'installed_account';
+  return isUnnamedOwnerExecutionRun(input.run) ? 'unattributed' : 'requester';
+}
+
 /** A side question in a Session that belongs to another Account. */
 export function isSideQuestionForAnotherAccount(
   run: Pick<ExecutionRunState, 'intent' | 'sessionId' | 'admittedAccountId' | 'requesterWorkAttributionV1' | 'executionAuthorization'>,

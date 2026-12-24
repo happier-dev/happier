@@ -35,7 +35,7 @@ async function openRun(
       launch = buildLaunchEnvironment(options);
       throw stopped;
     } } }, executionSurfaces: {}, diagnostics: [] };
-  const runtime = createExecutionRunRuntime({ cwd: '/repo', scope, runId: 'run-inherited-key', backendId: 'codex',
+  const runtime = createExecutionRunRuntime({ launchAuthority: 'installed_account', cwd: '/repo', scope, runId: 'run-inherited-key', backendId: 'codex',
     permissionMode: 'default', connectedServices: null, start: { intent: 'delegate', retentionPolicy: 'resumable' },
     ...(secretReferenceEnvironment ? { secretReferenceEnvironment } : {}),
     ...(prepareRunTeamCredentialProviderBinding ? {

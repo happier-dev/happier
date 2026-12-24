@@ -643,6 +643,7 @@ else if (args[0] === 'review') {
               sessionDirectory: fixture.happyHomeDir, materializedRoot: `${fixture.happyHomeDir}/environment-home` } } };
         });
         const run = createExecutionRunRuntime({
+          launchAuthority: 'installed_account',
           engineRegistry, happyHomeDir: fixture.happyHomeDir, cwd: fixture.happyHomeDir,
           backendId: agentId, backendTarget: { kind: 'builtInAgent', agentId },
           runnerAgentTarget: { kind: 'agent', identity: agent },

@@ -55,6 +55,7 @@ describe('createExecutionRunBackend (descriptor fallback governance)', () => {
         resolveBackendEngineAdapterResolutionMock.mockResolvedValue(null);
 
         const backend = createExecutionRunRuntime({
+            launchAuthority: 'installed_account',
             cwd: '/tmp',
             scope: 'detached',
             backendId: TEST_SECONDARY_BACKEND_ID,
@@ -92,6 +93,7 @@ describe('createExecutionRunBackend (descriptor fallback governance)', () => {
         });
 
         const backend = createExecutionRunRuntime({
+            launchAuthority: 'installed_account',
             cwd: '/tmp',
             scope: 'detached',
             backendId: reviewId,
