@@ -203,10 +203,10 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             if (attemptPurpose !== statePurpose || flowFromState !== "connect" || !supporterAttempt) {
                 return refuseInvalidState();
             }
-            return reply.redirect(await completeSupporterGitHubLink({
-                attempt: supporterAttempt, env: requestHomeEnv, code: oauthError ? undefined : code,
+            return completeSupporterGitHubLink({
+                reply, attempt: supporterAttempt, env: requestHomeEnv, code: oauthError ? undefined : code,
                 pkceCodeVerifier: attemptParsed.data.pkceCodeVerifier,
-            }));
+            });
         }
         const isAccountSecurityAttempt = attemptPurpose === "account_encryption_first_key"
             || attemptPurpose === "account_password_enrollment";

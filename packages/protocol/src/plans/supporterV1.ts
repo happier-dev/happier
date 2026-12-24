@@ -82,6 +82,13 @@ export const SupporterRingSetRefusalV1Schema = lazyZodSchema(() => z.strictObjec
   error: z.literal('not_a_supporter'),
 }));
 
+/** A merged-pull-request grant with its own permanent number and ISO 8601 grant date. */
+export const ContributorPassV1Schema = lazyZodSchema(() => z.object({
+  number: z.int().check(z.positive()),
+  since: z.iso.datetime(),
+}));
+export type ContributorPassV1 = z.infer<typeof ContributorPassV1Schema>;
+
 /** Public facts about a supporter record. `number` null = pending (code minted, nothing paid yet). */
 export const SupporterRecordFactsV1Schema = lazyZodSchema(() => z.object({
   number: z.nullable(z.int().check(z.minimum(1))),
@@ -90,6 +97,11 @@ export const SupporterRecordFactsV1Schema = lazyZodSchema(() => z.object({
   recurringActive: z.boolean(),
   recurringSince: z.optional(z.nullable(z.int())),
   revokedAt: z.nullable(z.int()),
+  /** The Contributor pass claimed with this code. A 0.2 Cloud sends `true` for an old grant without its own number: nothing to import. */
+  contributor: z.optional(z.pipe(
+    z.transform((value: unknown) => value === true ? undefined : value),
+    z.optional(z.nullable(ContributorPassV1Schema)),
+  )),
 }));
 export type SupporterRecordFactsV1 = z.infer<typeof SupporterRecordFactsV1Schema>;
 

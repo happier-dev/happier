@@ -7,6 +7,7 @@ import {
     type SupporterRecordFactsV1,
 } from "@happier-dev/protocol";
 
+import { importContributorPassInTx } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 
 /**
@@ -91,15 +92,16 @@ export async function transferSupporterRecordInTx(tx: Tx, from: string, to: stri
     return true;
 }
 
-export function toSupporterFactsV1(record: SupporterRecordRow): SupporterRecordFactsV1 {
-    const kind = SupporterKindV1Schema.safeParse(record.kind);
+/** A code can carry a Contributor pass without a supporter record. */
+export function toSupporterFactsV1(record: SupporterRecordRow | null): SupporterRecordFactsV1 {
+    const kind = SupporterKindV1Schema.safeParse(record?.kind);
     return {
-        number: record.number,
+        number: record?.number ?? null,
         kind: kind.success ? kind.data : null,
-        grantedAt: record.grantedAt?.getTime() ?? null,
-        recurringActive: record.recurringActive,
-        recurringSince: record.recurringSince?.getTime() ?? null,
-        revokedAt: record.revokedAt?.getTime() ?? null,
+        grantedAt: record?.grantedAt?.getTime() ?? null,
+        recurringActive: record?.recurringActive ?? false,
+        recurringSince: record?.recurringSince?.getTime() ?? null,
+        revokedAt: record?.revokedAt?.getTime() ?? null,
     };
 }
 
@@ -193,7 +195,7 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
 
 /**
  * Self-hosted write from the Account's own app: a freshly minted code (pending) or the facts the app
- * read from Happier Cloud's lookup for that code. Touches the supporter row only, never the plan.
+ * read from Happier Cloud's lookup for that code, with the Contributor pass claimed with it. Never the plan.
  * Erasing an Account leaves its row detached with the code, so the code's next holder takes that row over.
  */
 export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
@@ -205,7 +207,11 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
     if (existing && existing.code !== params.code) return "conflict";
     // A code without facts is pending; re-sending the stored code keeps what it already settled.
     if (!params.facts && existing) return { changed: false, record: existing };
-    const facts = params.facts;
+    // Paid support always has a kind. 0.2's first Contributor grants took a Supporter number without one.
+    const facts = params.facts?.kind === null ? null : params.facts;
+    // Permanent: an answer without the pass withdraws nothing.
+    const contributorChanged = params.facts?.contributor
+        ? (await importContributorPassInTx(tx, params.accountId, params.facts.contributor)).changed : false;
     const next = {
         code: params.code,
         number: facts?.number ?? null,
@@ -215,7 +221,7 @@ export async function writeAccountSupporterRecordInTx(tx: Tx, params: Readonly<{
         recurringSince: facts?.recurringActive && facts.recurringSince != null ? new Date(facts.recurringSince) : null,
         revokedAt: facts?.revokedAt != null ? new Date(facts.revokedAt) : null,
     };
-    if (existing && sameSupporterRow(existing, next)) return { changed: false, record: existing };
+    if (existing && sameSupporterRow(existing, next)) return { changed: contributorChanged, record: existing };
     if (existing) {
         await tx.supporterRecord.update({ where: { id: existing.id }, data: next, select: { id: true } });
     } else {

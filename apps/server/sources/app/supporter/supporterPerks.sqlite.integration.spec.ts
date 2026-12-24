@@ -74,6 +74,7 @@ function mockGitHub(readPage: (after: string | null) => Readonly<{ nodes: GitHub
             return Response.json({ access_token: "github-user-token" });
         }
         if (input.origin !== "https://api.github.com") throw new Error(`Unexpected GitHub origin: ${input.origin}`);
+        if (input.pathname === "/search/issues") return Response.json({ total_count: 0 });
         if (input.pathname === "/user") return Response.json({ id: 41, login: "SponsorOne" });
         if (input.pathname !== "/graphql") throw new Error(`Unexpected GitHub request: ${input.pathname}`);
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer github-user-token");
@@ -180,7 +181,10 @@ describe("Cloud supporter perks on SQLite", () => {
             await db.supporterRecord.update({ where: { id: record.id }, data: { revokedAt: new Date() } });
             expect(await readWall()).toEqual({ total: 0, entries: [], githubLabels: [] });
             expect((await app.inject({ method: "PATCH", url: "/v1/supporter/profile", headers, payload: profile })).statusCode).toBe(404);
-            expect((await app.inject({ method: "POST", url: "/v1/supporter/github/start", headers, payload: {} })).statusCode).toBe(404);
+            // A sponsorship cannot bring a refunded record back.
+            const again = await completeGitHubConsent(app, { headers, payload: { returnUrl: appReturnUrl } });
+            expect((await confirmGitHubClaim(app, again.pending, { headers })).json()).toEqual({ linked: "none" });
+            expect((await readWall()).total).toBe(0);
         }, realAuth);
     });
 

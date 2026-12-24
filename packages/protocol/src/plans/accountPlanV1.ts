@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { hostedVoiceBalanceSchema, hostedVoicePackOfferSchema, voicePackExpirySchema } from '../voice/hostedVoice.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
-import { SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
+import { ContributorPassV1Schema, SupporterCodeStatusV1Schema, SupporterKindV1Schema } from './supporterV1.js';
 
 /** Account change entity for the plan and supporter read model. */
 export const ACCOUNT_PLAN_CHANGE_ENTITY_ID = 'plan';
@@ -608,10 +608,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
   supporterRing: z.boolean(),
   supporterKind: z.optional(z.nullable(SupporterKindV1Schema)),
   /** An independently numbered merged-PR grant. Older responses can omit it. */
-  contributor: z.optional(z.nullable(z.object({
-    number: z.int().check(z.positive()),
-    since: z.iso.datetime(),
-  }))),
+  contributor: z.optional(z.nullable(ContributorPassV1Schema)),
   /** Missing on servers that do not report their Discord OAuth configuration. */
   discordAvailable: z.optional(z.boolean()),
   /** Configuration of each Wallet issuer on this server. */

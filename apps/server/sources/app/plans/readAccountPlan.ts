@@ -14,6 +14,7 @@ import { resolvePolarSupporterProduct } from "@/app/billing/supporterCheckout";
 import { hasCustomerReferralPrice } from "@/app/billing/customerReferralEligibility";
 import { isActiveSupporterRecord } from "@/app/billing/supporterRecords";
 import { countAccountPinsInTx } from "@/app/session/organization/sessionPinLimit";
+import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 import { resolveHostedVoicePackOffers } from "@/app/voice/hostedVoiceQuota";
 import { resolvePublishedHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
@@ -108,7 +109,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     });
     const contributor = await tx.contributorRecord.findUnique({
         where: { accountId: params.accountId },
-        select: { number: true, createdAt: true },
+        select: CONTRIBUTOR_PASS_SELECT,
     });
     if (!entitlement) return null;
     const { account, resolved, team } = entitlement;
@@ -200,7 +201,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
             recurringSince: supporterActive ? record.recurringSince?.getTime() ?? null : null,
         },
         supporterRing: account.supporterRing,
-        contributor: contributor ? { number: contributor.number, since: contributor.createdAt.toISOString() } : null,
+        contributor: contributor ? toContributorPass(contributor) : null,
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
             deploymentCredentialCustody: readDeploymentCredentialCustody(),

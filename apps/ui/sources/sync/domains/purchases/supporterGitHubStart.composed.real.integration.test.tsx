@@ -1,15 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { AccountSupporterPutRequestV1Schema, type AccountSupporterPutRequestV1 } from '@happier-dev/protocol/plans/supporterV1';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { registerOAuthCallbackRoute } from '../../../../../server/sources/app/api/routes/connect/oauthExternal/registerOAuthCallbackRoute';
 import { withAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
+import { registerSupporterRoutes } from '../../../../../server/sources/app/billing/registerSupporterRoutes';
 import { registerSupporterGitHubStart } from '../../../../../server/sources/app/supporter/supporterLinks';
 import { db } from '../../../../../server/sources/storage/db';
 import { createAccountTokenForTests, createLightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';
 
-import { claimGithubSponsorship, completeSupporterGitHubClaim } from './purchaseFlow';
+import { checkPurchaseAgain, claimGithubSponsorship, completeSupporterGitHubClaim } from './purchaseFlow';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 
@@ -61,6 +63,7 @@ async function createSignedAccount() {
 
 const registerRoutes: Parameters<typeof withAuthenticatedTestApp>[0] = (app) => {
     registerSupporterGitHubStart(app, oauthEnv);
+    registerSupporterRoutes(app, { billingConfigured: true });
     registerOAuthCallbackRoute(app);
 };
 
@@ -77,6 +80,7 @@ it('completes a signed GitHub claim through the real App after its App return', 
                 } },
             } });
         }
+        if (input.origin === 'https://api.github.com' && input.pathname === '/search/issues') return Response.json({ total_count: 0 });
         throw new Error('Unexpected GitHub network request');
     });
     const account = await createSignedAccount();
@@ -112,7 +116,7 @@ it('completes a signed GitHub claim through the real App after its App return', 
             const consent = await app.inject({ url: `${callbackPath}?${new URLSearchParams({ code: 'fixture-code', state })}` });
             expect(consent.statusCode).toBe(302);
             expect(githubHttp.mock.calls.map(([url]) => url.pathname)).toEqual([
-                '/login/oauth/access_token', '/graphql',
+                '/login/oauth/access_token', '/graphql', '/search/issues',
             ]);
             const location = new URL(String(consent.headers.location));
             expect(location.origin + location.pathname).toBe(`${appOrigin}/settings/plan`);
@@ -128,6 +132,62 @@ it('completes a signed GitHub claim through the real App after its App return', 
         } finally {
             vi.unstubAllGlobals();
             await home.dispose();
+        }
+    }, realAuth);
+});
+
+it('claims a Contributor pass with a self-hosted Home and brings its number back there', async () => {
+    githubHttp.mockReset().mockImplementation(async (input: URL) => {
+        if (input.pathname === '/login/oauth/access_token') return Response.json({ access_token: 'fixture-access-token' });
+        if (input.pathname === '/search/issues') return Response.json({ total_count: 1 });
+        if (input.pathname === '/graphql') {
+            return Response.json({ data: { viewer: { login: 'FixtureContributor', sponsorshipsAsSponsor: {
+                nodes: [], pageInfo: { hasNextPage: false, endCursor: null },
+            } } } });
+        }
+        throw new Error('Unexpected GitHub network request');
+    });
+    const homeOrigin = 'https://my-home.example.test:8443';
+    const opened = vi.fn<(url: string, target: string, features: string) => null>(() => null);
+    const saved: AccountSupporterPutRequestV1[] = [];
+    await withAuthenticatedTestApp(registerRoutes, async (app) => {
+        const homes = await serveActionHomes({
+            homes: [
+                { key: 'cloud', serverUrl: HAPPIER_CLOUD_ORIGIN, accountId: 'cloud-account', accountMode: 'plain' },
+                { key: 'self-hosted', serverUrl: homeOrigin, accountId: 'home-account', accountMode: 'plain' },
+            ],
+            route: async (request) => {
+                if (request.home === 'self-hosted' && request.path === '/v1/account/supporter') {
+                    if (request.method === 'PUT') saved.push(AccountSupporterPutRequestV1Schema.parse(request.body));
+                    const code = saved.at(-1)?.code;
+                    return Response.json({ record: code
+                        ? { number: null, kind: null, grantedAt: null, recurringActive: false, revokedAt: null, code } : null });
+                }
+                if (request.home !== 'cloud' || !request.path.startsWith('/v1/supporter/')) return undefined;
+                // Cloud learns the supporter code only, never a Home credential.
+                expect(request.headers.get('authorization')).toBeNull();
+                const result = await app.inject({
+                    method: 'POST', url: request.path, headers: { 'content-type': 'application/json' }, payload: JSON.stringify(request.body),
+                });
+                return Response.json(result.json(), { status: result.statusCode });
+            },
+        });
+        vi.stubGlobal('window', { location: new URL(`${homeOrigin}/settings/plan`) });
+        vi.stubGlobal('open', opened);
+        try {
+            expect(await claimGithubSponsorship('home-account')).toBe(true);
+            const state = new URL(opened.mock.calls[0]![0]).searchParams.get('state') ?? '';
+            const consent = await app.inject({ url: `${callbackPath}?${new URLSearchParams({ code: 'fixture-code', state })}` });
+            const back = new URL(consent.body.match(/href="([^"]+)"/)?.[1] ?? '');
+            expect(back.origin + back.pathname).toBe(`${homeOrigin}/settings/plan`);
+
+            expect(await completeSupporterGitHubClaim('home-account', back.searchParams.get('github') ?? '')).toBe(true);
+            await checkPurchaseAgain();
+            const issued = await db.contributorRecord.findUniqueOrThrow({ where: { code: saved[0]!.code } });
+            expect(saved.at(-1)?.facts?.contributor).toEqual({ number: issued.number, since: issued.createdAt.toISOString() });
+        } finally {
+            vi.unstubAllGlobals();
+            await homes.dispose();
         }
     }, realAuth);
 });

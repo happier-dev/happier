@@ -403,6 +403,12 @@ async function postSupporterGitHub(
     }
 }
 
+/** Cloud publishes no GitHub name for a claim that returns to another Home's own web address (`other_web`). */
+export function canPublishGitHubLogin(): boolean {
+    const returnUrl = resolvePlanReturnUrl();
+    return !returnUrl.startsWith('http') || returnUrl.startsWith(`${HAPPIER_APP_LINK_ORIGIN}/`);
+}
+
 export async function openSupporterGitHubClaim(accountId: string, publishGitHubLogin = false): Promise<boolean> {
     // Where GitHub sends the person once they approve: this app, not happier.dev.
     const started = await postSupporterGitHub(accountId, '/v1/supporter/github/start', {

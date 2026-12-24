@@ -246,6 +246,23 @@ describe('PlanSupporterScreen after GitHub', () => {
     await screen.unmount();
   });
 
+  it('offers no GitHub name choice when the claim returns to another web address', async () => {
+    confirm.mockResolvedValue(true);
+    vi.stubGlobal('window', { ...globalThis.window, location: new URL('https://my-home.example.test:8443/settings/plan') });
+    try {
+      const screen = await renderScreen(<PlanSupporterScreen plans={false} supporter />);
+      await vi.waitFor(() => expect(screen.findAllByTestId('plan-already-github').length).toBeGreaterThan(0));
+      await screen.pressByTestIdAsync('plan-already-github');
+      await vi.waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(1));
+      expect(confirmGitHub).not.toHaveBeenCalled();
+      expect(homes.requestsFor('/v1/supporter/github/start').map((request) => request.input))
+        .toEqual([{ returnUrl: 'https://my-home.example.test:8443/settings/plan' }]);
+      await screen.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('finishes the claim with this Account and checks again once when GitHub sends the person back', async () => {
     plan = contributorPlan;
     homes.answer(serverId, 'POST /v1/supporter/github/complete', { body: { linked: 'supporter' } });

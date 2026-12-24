@@ -59,6 +59,10 @@ describe('AccountPlanResponseV1Schema', () => {
     expect(AccountPlanResponseV1Schema.safeParse({ ...legacyResponse, supporterKind: 'contributor' }).success).toBe(false);
     const facts = { number: 42, kind: null, grantedAt: 1, recurringActive: false, revokedAt: null };
     expect(SupporterRecordFactsV1Schema.parse(facts)).toEqual(facts);
+    const contributor = { number: 3, since: '2026-12-01T00:00:00.000Z' };
+    expect(SupporterRecordFactsV1Schema.parse({ ...facts, contributor })).toEqual({ ...facts, contributor });
+    // A 0.2 Cloud marks an old grant with `true`: accepted, and nothing to import.
+    expect(SupporterRecordFactsV1Schema.parse({ ...facts, contributor: true })).toEqual(facts);
   });
 });
 
