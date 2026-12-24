@@ -180,6 +180,7 @@ import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { resolveCliAgentStartContextV1 } from '@/session/actions/resolveCliAgentStartContextV1';
@@ -5403,8 +5404,12 @@ describe('Custom ACP fresh daemon launch composition', () => {
           [bindRestrictedSessionSocketSigningPathV1(sessionId), `/v2/sessions/${sessionId}`].includes(path)
             ? { ...socketProof, [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: `installed-signature ${path}` } : { 'x-test-action-proof': 'member' } } };
     retainRestrictedSessionBirthCarrier(authorization, { birth });
-    // The member's device sealed their picked account to this installation for this Session.
-    const grant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId },
+    // The member's device sealed their picked account to this installation for this Session, under the Session's own key.
+    const sessionCipher = {
+      seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, dataKey)),
+      open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), dataKey),
+    };
+    const grant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId },
       subject: { v: 1, kind: 'session', sessionId, machineId, installationId: identity.installationId,
         credential: { kind: 'connectedService', service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'member-work' } },
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
@@ -5428,7 +5433,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     if (!declaredOrigin) throw new Error('Expected the Claude Agent to declare a purpose for its Anthropic service');
     const teamSubject = { v: 1 as const, kind: 'session' as const, sessionId, machineId, installationId: identity.installationId,
       credential: { kind: 'teamCredential' as const, ...team } };
-    const teamGrant = await sealMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, subject: teamSubject,
+    const teamGrant = await sealMachineSessionSecretGrantV1({ sessionCipher, issuer: { homeId, accountId: binding.accountId }, subject: teamSubject,
       installationXWingPublicKey: decodeBase64(installationXWingPk, 'base64url'),
       content: { kind: 'teamCredential', payload: { v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: homeId,
         ...team, recipientAccountId: binding.accountId,
@@ -5538,7 +5543,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
-    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach'], ownerReads: [] });
+    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
   it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
@@ -5573,7 +5578,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(teamKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // The grant read carries the Team material; nothing reads the Machine owner's Account.
-    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach'], ownerReads: [] });
+    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
   });
 
   it("refuses a member's direct Team pick with the Team's reason when the Home withholds it", async () => {

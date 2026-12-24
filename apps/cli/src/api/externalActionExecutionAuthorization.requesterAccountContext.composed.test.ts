@@ -2729,7 +2729,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
           expect(request.grants.map(({ credential }) => credential)).toEqual(secrets.map(({ resourceId, revision }) => ({
             kind: 'savedSecret', resourceId, resourceRevision: revision,
           })));
-          const opened = await Promise.all(request.grants.map(grant => openMachineSessionSecretGrantV1({
+          const opened = await Promise.all(request.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null,
             issuer: { homeId: homeIdentityId, accountId: 'bob' }, grant, machineId: 'alice-machine',
             installationId: 'alice-installation', sessionId: 'created-session', installationXWingSeed,
           })));

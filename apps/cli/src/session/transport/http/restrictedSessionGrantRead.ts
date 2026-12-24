@@ -2,6 +2,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev
 import { machineSecretGrantSubjectKey, type MachineSessionSecretGrantSubjectV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { computeSessionSecretGrantRequestDigestV1, openMachineSessionSecretGrantV1, SessionSecretGrantResultV1Schema,
   type MachineSessionSecretGrantContentV1, type SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { signMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 
 import axios from '@/api/client/credentialAxios';
@@ -18,6 +19,8 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   installationPrivateKey: string;
   installationXWingSeed: Uint8Array;
   credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
+  /** The key this Session's messages use, asked for once its grants are there. `null` for a plain Session, `undefined` when it can't be opened. */
+  readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
@@ -51,13 +54,15 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   }
   const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
   const opened = new Map<string, MachineSessionSecretGrantContentV1>();
+  if (asked.size === 0) return opened;
+  if ([...asked].some(key => grants.get(key)?.length !== 1)) return null;
+  const sessionCipher = await input.readSessionCipher();
+  if (sessionCipher === undefined) return null;
   for (const credential of input.credentials) {
     const key = subjectKey(credential);
     if (opened.has(key)) continue;
-    const matches = grants.get(key) ?? [];
-    if (matches.length !== 1) return null;
-    const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: matches[0]!,
-      installationXWingSeed: input.installationXWingSeed });
+    const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: grants.get(key)![0]!,
+      installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();
     if (content?.kind !== credential.kind) return null;
     opened.set(key, content);

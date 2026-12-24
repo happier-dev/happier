@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { SessionDataKeyCipher } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import type { MachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import {
     openMachineSessionRefreshForAccountV1,
@@ -25,6 +26,7 @@ const random = (length: number) => new Uint8Array(randomBytes(length));
 export async function refreshSessionConnectedServiceGrant(input: Readonly<{
     grant: MachineSessionSecretGrantV1;
     sessionId: string;
+    sessionCipher: SessionDataKeyCipher | null;
     installation: Readonly<{
         machineId: string;
         installationId: string;
@@ -43,7 +45,7 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
 }>): Promise<ConnectedServiceContent | null> {
     const current = await openMachineSessionSecretGrantV1({ issuer: input.pairedAccount, grant: input.grant, sessionId: input.sessionId,
         machineId: input.installation.machineId, installationId: input.installation.installationId,
-        installationXWingSeed: input.installation.xWingSeed });
+        installationXWingSeed: input.installation.xWingSeed, sessionCipher: input.sessionCipher });
     if (current?.kind !== 'connectedService') return null;
     const { sealedContent: _previous, ...subject } = input.grant;
     if (!await verifyMachineSessionRefreshGrantV1({ issuer: input.pairedAccount, subject, content: current })) return null;
@@ -60,7 +62,7 @@ export async function refreshSessionConnectedServiceGrant(input: Readonly<{
     const refreshed: ConnectedServiceContent = { ...current, payload: { v: 1, values: { ...current.payload.values, ...values } } };
     const [grant, accountRefreshEnvelope] = await Promise.all([
         sealMachineSessionSecretGrantV1({ issuer: input.pairedAccount, subject, installationXWingPublicKey: input.installation.xWingPublicKey,
-            content: refreshed, randomBytes: random }),
+            content: refreshed, sessionCipher: input.sessionCipher, randomBytes: random }),
         sealMachineSessionRefreshForAccountV1({ ...signer, accountXWingPublicKey,
             content: refreshed, randomBytes: random }),
     ]);

@@ -4,6 +4,8 @@ import { describe, expect, it } from 'vitest';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
 import { deriveEd25519KeyPair } from '../crypto/ed25519.js';
 import { deriveAccountSigningSeedV2 } from '../crypto/keyDerivation.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { signMachineInstallationBindingV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
@@ -50,23 +52,49 @@ describe('Session-scoped Machine secret grants', () => {
     it('opens only for the exact Session it names on the admitted installation', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', savedSecret);
-        const grant = await sealMachineSessionSecretGrantV1({ issuer, subject, installationXWingPublicKey: installation.publicKey,
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject, installationXWingPublicKey: installation.publicKey,
             content: { kind: 'savedSecret', value: 'session-a-sentinel' }, randomBytes: random });
         expect(JSON.stringify(grant)).not.toContain('session-a-sentinel');
         const reader = { ...recipientIds, installationXWingSeed: installation.seed };
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-a', grant }))
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a', grant }))
             .toEqual({ kind: 'savedSecret', value: 'session-a-sentinel' });
         // A second Session on the same installation cannot read the first Session's grant.
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-b', grant: { ...grant, sessionId: 'session-b' } }))
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-b', grant: { ...grant, sessionId: 'session-b' } }))
             .toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-a',
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a',
             grant: { ...grant, credential: { ...savedSecret, resourceRevision: 5 } } })).toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-a', installationId: 'replacement', grant }))
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a', installationId: 'replacement', grant }))
             .toBeNull();
         const other = await recipientKeys();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-a', installationXWingSeed: other.seed, grant }))
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a', installationXWingSeed: other.seed, grant }))
             .toBeNull();
+    });
+
+    it.each([
+        [savedSecret, { kind: 'savedSecret' as const, value: 'member-value' }],
+        [connected, { kind: 'connectedService' as const, authenticationModeId: 'token', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+            payload: { v: 1 as const, values: { token: 'member-value' } } }],
+        [teamCredential, { kind: 'teamCredential' as const, payload: teamPayload }],
+    ])("opens an encrypted Session's grant only with that Session's own key ($kind)", async (credential, content) => {
+        const cipher = (key: Uint8Array) => ({
+            seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+            open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+        });
+        const installation = await recipientKeys();
+        const sessionCipher = cipher(random(32));
+        const seal = (sealedWith: typeof sessionCipher | null) => sealMachineSessionSecretGrantV1({ issuer, sessionCipher: sealedWith,
+            subject: subjectFor('session-a', credential), installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
+        const open = async (grant: Awaited<ReturnType<typeof seal>>, openedWith: typeof sessionCipher | null) =>
+            await openMachineSessionSecretGrantV1({ issuer, ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed,
+                grant, sessionCipher: openedWith });
+        const grant = await seal(sessionCipher);
+        expect(await open(grant, sessionCipher)).toEqual(content);
+        expect(await open(grant, cipher(random(32)))).toBeNull();
+        expect(await open(grant, null)).toBeNull();
+        // Sealed to the right installation, with nothing of the Session's key inside.
+        expect(await open(await seal(null), sessionCipher)).toBeNull();
+        expect(await open(await seal(cipher(random(32))), sessionCipher)).toBeNull();
     });
 
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
@@ -74,41 +102,41 @@ describe('Session-scoped Machine secret grants', () => {
         const subject = subjectFor('session-a', connected);
         const content = { kind: 'connectedService' as const, authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
             payload: { v: 1 as const, values: { refresh_token: 'r' } } };
-        const grant = await sealMachineSessionSecretGrantV1({ issuer, subject, installationXWingPublicKey: installation.publicKey,
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject, installationXWingPublicKey: installation.publicKey,
             content, randomBytes: random });
         const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed, grant };
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader })).toEqual(content);
-        expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, homeId: 'srv_otherHome' }, ...reader })).toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer: { ...issuer, accountId: 'account-other' }, ...reader })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader })).toEqual(content);
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: { ...issuer, homeId: 'srv_otherHome' }, ...reader })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: { ...issuer, accountId: 'account-other' }, ...reader })).toBeNull();
     });
 
     it('delivers one Team direct credential for its exact Team resource revision and Session', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', teamCredential);
         const content = { kind: 'teamCredential' as const, payload: teamPayload };
-        const grant = await sealMachineSessionSecretGrantV1({ issuer, subject, installationXWingPublicKey: installation.publicKey,
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject, installationXWingPublicKey: installation.publicKey,
             content, randomBytes: random });
         expect(JSON.stringify(grant)).not.toContain('team-sentinel');
         const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed };
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, grant })).toEqual(content);
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, grant })).toEqual(content);
         // A newer revision, another resource or another Team is a different subject the Machine cannot read.
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader,
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader,
             grant: { ...grant, credential: { ...teamCredential, resourceRevision: 1 } } })).toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader,
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader,
             grant: { ...grant, credential: { ...teamCredential, teamId: 'team-2' } } })).toBeNull();
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-b', grant })).toBeNull();
     });
 
     it('refuses Team material that names another resource, revision or Team than its subject', async () => {
         const installation = await recipientKeys();
-        const seal = (payload: typeof teamPayload) => sealMachineSessionSecretGrantV1({ issuer,
+        const seal = (payload: typeof teamPayload) => sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer,
             subject: subjectFor('session-a', teamCredential), installationXWingPublicKey: installation.publicKey,
             content: { kind: 'teamCredential', payload }, randomBytes: random });
         await expect(seal({ ...teamPayload, resourceRevision: 1 })).rejects.toThrow();
         await expect(seal({ ...teamPayload, resourceId: 'team-resource-2' })).rejects.toThrow();
         await expect(seal({ ...teamPayload, teamId: 'team-2' })).rejects.toThrow();
         // A Team credential grant never carries a refresh: the Team, not the member, owns its source.
-        await expect(sealMachineSessionSecretGrantV1({ issuer, subject: subjectFor('session-a', teamCredential),
+        await expect(sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject: subjectFor('session-a', teamCredential),
             installationXWingPublicKey: installation.publicKey, content: { kind: 'teamCredential', payload: teamPayload },
             authorizeRefresh: { recoverySecret: random(32), accountMlDsa65Pk: 'unused' }, randomBytes: random })).rejects.toThrow();
     });
@@ -133,11 +161,11 @@ describe('Session-scoped Machine secret grants', () => {
         const content = { kind: 'connectedService' as const, authenticationModeId: 'oauth',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', payload: { v: 1 as const,
                 values: { access_token: 'access-1', refresh_token: 'refresh-1' } } };
-        const grant = await sealMachineSessionSecretGrantV1({ issuer, subject: subjectFor('session-a', connected),
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject: subjectFor('session-a', connected),
             installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
-        expect(await openMachineSessionSecretGrantV1({ issuer, ...recipientIds, sessionId: 'session-a',
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...recipientIds, sessionId: 'session-a',
             installationXWingSeed: installation.seed, grant })).toEqual(content);
-        await expect(sealMachineSessionSecretGrantV1({ issuer, subject: subjectFor('session-a', savedSecret),
+        await expect(sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, subject: subjectFor('session-a', savedSecret),
             installationXWingPublicKey: installation.publicKey, content, randomBytes: random })).rejects.toThrow();
     });
 
@@ -158,10 +186,10 @@ describe('Session-scoped Machine secret grants', () => {
         const refreshed = { kind: 'connectedService' as const, authenticationModeId: 'oauth',
             credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', payload: { v: 1 as const,
                 values: { access_token: 'access-2', refresh_token: 'refresh-2' } } };
-        const grant = await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, subject, content: refreshed,
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer: pairedAccount, subject, content: refreshed,
             authorizeRefresh: { recoverySecret, accountMlDsa65Pk: pairedAccount.accountMlDsa65Pk },
             installationXWingPublicKey: installation.publicKey, randomBytes: random });
-        const issued = await openMachineSessionSecretGrantV1({ issuer: pairedAccount, grant, ...recipientIds,
+        const issued = await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer: pairedAccount, grant, ...recipientIds,
             sessionId: subject.sessionId, installationXWingSeed: installation.seed });
         if (issued?.kind !== 'connectedService') throw new Error('Expected the Account-issued refresh authorization');
         const writer = { binding, installationEd25519SecretKey: ed25519.secretKey, accountXWingPublicKey: account.publicKey };

@@ -23,6 +23,7 @@ import {
   SESSION_DATA_KEY_BYTES,
   SESSION_DATA_KEY_NONCE_BYTES,
   SESSION_DATA_KEY_TAG_BYTES,
+  type SessionDataKeyCipher,
 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import { stringifySerializedJsonValue } from '@happier-dev/protocol/crypto/serializedJsonValue';
 import type { Base64Variant } from '@happier-dev/protocol';
@@ -419,6 +420,17 @@ export function decrypt(key: Uint8Array, variant: 'legacy' | 'dataKey', data: Ui
 
 export function decryptResult(key: Uint8Array, variant: 'legacy' | 'dataKey', data: Uint8Array): DecryptionResult {
   return variant === 'legacy' ? decryptLegacyResult(data, key) : decryptWithDataKeyResult(data, key);
+}
+
+/** Node AES-GCM for Protocol owners that seal JSON under a data key. */
+export function createSessionDataKeyCipher(key: Uint8Array): SessionDataKeyCipher {
+  return {
+    seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
+    open: async sealed => {
+      try { return decryptResult(key, 'dataKey', decodeBase64(sealed)); }
+      catch { return { status: 'authentication_failed' }; }
+    },
+  };
 }
 
 /**

@@ -14,6 +14,7 @@ import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/met
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -27,9 +28,10 @@ import { createRequesterAccountOperationContext } from '@/daemon/externalActions
 import { prepareSessionCreationTarget } from '@/session/creation/prepareSessionCreationTarget';
 import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionDataEncryptionKey';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
-import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -323,6 +325,16 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.order).toEqual(['mint', 'birth', 'key', 'grants', 'receipt', 'attach']);
       expect(f.home.grants).toMatchObject([{ sessionId: started.session.sessionId, machineId,
         grants: [{ credential: { kind: 'connectedService', service: anthropic, accountId: 'work' } }] }]);
+      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
+      if (!sessionKey) throw new Error('The guest cannot open the step Session');
+      const lent = f.home.grants[0] as { grants: [Parameters<typeof openMachineSessionSecretGrantV1>[0]['grant']] };
+      const installationXWingSeed = await readOrCreateInstallationXWingSeed(f.installation);
+      const open = (key: Uint8Array | null) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant: lent.grants[0],
+        sessionId: started.session.sessionId, machineId, installationId: f.installation.installationId,
+        installationXWingSeed, sessionCipher: key && createSessionDataKeyCipher(key) });
+      expect(await open(sessionKey)).toEqual(content('fixture-work-key'));
+      expect(await open(null)).toBeNull();
       // The Home sees sealed bytes only, and the Session is given nothing about the other account.
       const published = JSON.stringify([f.home.grants, f.births, started.session]);
       for (const secret of ['fixture-work-key', 'fixture-private-key', '"private"']) expect(published).not.toContain(secret);

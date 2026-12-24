@@ -13,15 +13,10 @@ import {
 import { ACCOUNT_SCOPED_BLOB_V2_PREFIX, ACCOUNT_SCOPED_RAW_KV_KIND_BYTE, readAccountScopedCiphertextKindByte } from './accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { parseSerializedJsonValue } from './serializedJsonValue.js';
-import { serializeSessionDataKeyValue, type SessionDataKeyOpenResult } from './sessionDataKeyBundleV0.js';
+import { serializeSessionDataKeyValue, type SessionDataKeyCipher } from './sessionDataKeyBundleV0.js';
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
 import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 
-/** Platform adapters implement AES-GCM V0; selection and legacy reads live here. */
-export type AccountKvDataKeyCipher = Readonly<{
-  seal: (value: unknown) => Promise<string>;
-  open: (encoded: string) => Promise<SessionDataKeyOpenResult>;
-}>;
 export type AccountKvCipher = Readonly<{
   seal: (value: unknown) => Promise<string>;
   /** Ciphertext for a higher-level wire envelope, without a second KV transport wrapper. */
@@ -45,7 +40,8 @@ export class AccountKvCipherError extends Error {
 export function createAccountKvCipher(params: Readonly<{
   mode: 'plain' | 'e2ee';
   material: AccountScopedContentCryptoMaterial | null;
-  dataKeyCipher: (key: Uint8Array) => AccountKvDataKeyCipher;
+  /** Platform adapters implement AES-GCM V0; selection and legacy reads live here. */
+  dataKeyCipher: (key: Uint8Array) => SessionDataKeyCipher;
   /** Opening requires no write authorization. Sealing encrypted rows does. */
   writePolicy?: AdmittedAccountWritePolicy;
   randomBytes?: (length: number) => Uint8Array;
@@ -57,7 +53,7 @@ export function createAccountKvCipher(params: Readonly<{
   if (params.mode === 'e2ee' && !material) {
     throw new AccountKvCipherError('account_stored_json_encryption_material_unavailable');
   }
-  let aes: AccountKvDataKeyCipher | undefined;
+  let aes: SessionDataKeyCipher | undefined;
   let v2Key: Uint8Array | undefined;
   function readAes() {
     if (!material || material.type === 'contentRoot') throw new AccountKvCipherError('account_kv_content_unreadable');

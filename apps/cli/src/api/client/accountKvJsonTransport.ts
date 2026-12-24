@@ -11,7 +11,7 @@ import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryption';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { clearRecoverySelectedResealHistory, createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { readAccountEncryptionCurrentnessForRead } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness, isAccountEncryptionCurrentnessRouteAbsent } from './accountEncryptionCurrentness';
@@ -295,13 +295,7 @@ export function createCliAccountKvCipher(
   return createAccountKvCipher({ mode: admitted.mode, material: admitted.material,
     writePolicy: admitted.admittedWritePolicy,
     readPredecessorHistory: readHistory ?? undefined,
-    dataKeyCipher: key => ({
-      seal: async value => encodeBase64(encrypt(key, 'dataKey', value)),
-      open: async encoded => {
-        try { return decryptResult(key, 'dataKey', decodeBase64(encoded)); }
-        catch { return { status: 'authentication_failed' }; }
-      },
-    }),
+    dataKeyCipher: createSessionDataKeyCipher,
   });
 }
 

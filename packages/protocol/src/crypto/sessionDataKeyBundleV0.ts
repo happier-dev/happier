@@ -8,6 +8,12 @@ export type SessionDataKeyOpenResult =
   | Readonly<{ status: 'authenticated'; value: unknown }>
   | Readonly<{ status: 'authentication_failed' | 'unsupported' | 'invalid_payload' }>;
 
+/** One JSON value sealed under a data key, in the framing every Session client reads. Each platform brings its own AES-GCM. */
+export type SessionDataKeyCipher = Readonly<{
+  seal: (value: unknown) => Promise<string>;
+  open: (sealed: string) => Promise<SessionDataKeyOpenResult>;
+}>;
+
 export type SessionDataKeyBundleReadResult =
   | (Extract<SessionDataKeyBundleV0ReadResult, { status: 'ready' }> & Readonly<{ version: 0 | 1 }>)
   | Readonly<{ status: 'unsupported' }>;

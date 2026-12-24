@@ -36,6 +36,7 @@ import { RestrictedSpawnBeforeActionSelectionV1Schema } from '@happier-dev/proto
 import nacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -977,6 +978,13 @@ describe('captured Account Action response decoding', () => {
         } });
         const sessionId = 'accepted-encrypted-birth';
         let sessionDataKey: Uint8Array | undefined;
+        // What the started Session's own key opens; the installation's key alone is not enough.
+        const sessionCipher = () => {
+            const key = sessionDataKey;
+            if (!key) throw new Error('Expected the started Session key');
+            return { seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+                open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key) };
+        };
         homes.answer(serverId, actionPath, { select: body => {
             const { envelope, executionAuthorization: authorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!authorization || envelope.v !== 2) throw new Error('Expected the exact encrypted invocation');
@@ -1054,7 +1062,7 @@ describe('captured Account Action response decoding', () => {
                 if (grantRequest.operation !== 'set') throw new Error('Expected the sealed connected account');
                 expect(grantRequest.grants.map(grant => grant.credential)).toEqual([{ kind: 'connectedService', service, accountId: 'own-account' }]);
                 // The Machine gets the access token and never the refresh token.
-                await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
+                await expect(openMachineSessionSecretGrantV1({ sessionCipher: sessionCipher(), issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
                     machineId, installationId, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) })).resolves.toEqual({
                     kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: ownCredentialRevision,
                     payload: { v: 1, values: { accessToken: 'own-access', expiresAtMs: ownExpiry } } });
@@ -1068,7 +1076,7 @@ describe('captured Account Action response decoding', () => {
             expect(grantRequest.grants.map(grant => grant.credential)).toEqual([
                 { kind: 'teamCredential', teamId: 'team', resourceId: 'team-resource', resourceRevision: 5 }]);
             // Only the installed Machine opens it, and it gets exactly the Team's payload.
-            await expect(openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
+            await expect(openMachineSessionSecretGrantV1({ sessionCipher: sessionCipher(), issuer: { homeId, accountId: binding.accountId }, grant: grantRequest.grants[0]!,
                 machineId, installationId, sessionId, installationXWingSeed: new Uint8Array(32).fill(74) }))
                 .resolves.toEqual({ kind: 'teamCredential', payload });
             return { body: { ok: true, grants: [] } };
@@ -2115,7 +2123,7 @@ describe('captured Account Action response decoding', () => {
             expect(grantRequest.grants).toHaveLength(1);
             const [grant] = grantRequest.grants;
             expect(grant.credential).toEqual({ kind: 'savedSecret', resourceId: 'selected-for-session', resourceRevision: 2 });
-            await expect(openMachineSessionSecretGrantV1({
+            await expect(openMachineSessionSecretGrantV1({ sessionCipher: null,
                 issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
                 grant, machineId: row.id, installationId: row.installationId, sessionId: 'created-session', installationXWingSeed: guestSeed,
             })).resolves.toEqual({ kind: 'savedSecret', value: 'launch-only-value' });

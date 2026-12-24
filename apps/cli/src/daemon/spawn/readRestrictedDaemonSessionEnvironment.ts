@@ -5,11 +5,13 @@ import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpaw
 import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 
 import type { ApiMachineClient } from '@/api/apiMachine';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { readInstalledRestrictedSessionGrants } from '@/session/transport/http/restrictedSessionGrantRead';
 
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
+import type { openRestrictedDaemonSession } from './resolveRestrictedDaemonSessionAttach';
 
 export type RestrictedDaemonSessionConnectedServiceGrant = Readonly<{
   account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
@@ -43,6 +45,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
   /** The member's direct Team picks, delivered as this Session's own grants. */
   teamSelection: readonly TeamDirectSelection[];
+  /** Opens this Session with the key its grants were made with. */
+  openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
@@ -90,6 +94,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     wake?.();
   });
   let seed: Uint8Array | undefined;
+  let sessionKey: Uint8Array | undefined;
   try {
     seed = await readOrCreateInstallationXWingSeed(confirmed.installation);
     const budget = input.remainingStartupMs?.() ?? 0;
@@ -103,6 +108,14 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
         installationXWingSeed: seed, credentials,
+        readSessionCipher: async () => {
+          if (binding.accountEncryptionMode === 'plain') return null;
+          const session = await input.openSession();
+          if (session?.material.mode !== 'e2ee') return undefined;
+          sessionKey?.fill(0);
+          sessionKey = session.material.dataEncryptionKey;
+          return createSessionDataKeyCipher(sessionKey);
+        },
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
       if (grants && 'withheld' in grants) return grants;
@@ -125,6 +138,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     return null;
   } finally {
     seed?.fill(0);
+    sessionKey?.fill(0);
     unsubscribe?.();
   }
 }

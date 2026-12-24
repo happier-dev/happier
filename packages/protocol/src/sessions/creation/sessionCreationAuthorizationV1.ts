@@ -15,6 +15,7 @@ import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1R
 import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import type { MachineInstallationBindingPayloadV1 } from '../../machines/identity/installationKeySchemas.js';
+import type { SessionDataKeyCipher } from '../../crypto/sessionDataKeyBundleV0.js';
 import type { MachineSessionSecretGrantContentV1, SessionSecretGrantRequestV1 } from '../../deployments/machineSessionSecretGrantV1.js';
 import type { MachineSessionSecretGrantSubjectV1 } from '../../deployments/machineSecretGrantV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
@@ -255,10 +256,13 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
   binding: ExternalActionExecutionAuthorizationBindingV1;
   installation: NonNullable<ExternalActionExecutionAuthorizationV1['sessionSpawnInstallation']>;
   sessionId: string;
+  /** The Session's own data key. `null` only for a plain Session. */
+  sessionCipher: SessionDataKeyCipher | null;
   selected: readonly RestrictedSpawnSelectedGrantV1[];
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<Extract<SessionSecretGrantRequestV1, { operation: 'set' }> | null> {
-  const { binding, installation, sessionId } = input;
+  const { binding, installation, sessionId, sessionCipher } = input;
+  if ((binding.accountEncryptionMode === 'e2ee') !== (sessionCipher !== null)) return null;
   if (binding.actionId !== 'session.spawn_new' || binding.accountId === binding.custodianAccountId
     || binding.installationId !== installation.installationId) return null;
   const installationXWingPublicKey = decodeCanonicalBase64UrlFixedLength(installation.installationXWingPublicKey,
@@ -277,7 +281,7 @@ export async function sealRestrictedSpawnSelectedGrantsV1(input: Readonly<{
     if (content === null) return null;
     grants.push(await sealMachineSessionSecretGrantV1({
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
-      subject, content, installationXWingPublicKey, randomBytes: input.randomBytes,
+      subject, content, installationXWingPublicKey, sessionCipher, randomBytes: input.randomBytes,
     }));
     sealed.add(key);
   }
@@ -322,14 +326,16 @@ export async function publishRestrictedSpawnSessionKeyV1(input: RestrictedSpawnK
 /** Publish the grants and Machine binding for an accepted signed Session Start. */
 export async function publishRestrictedSpawnSessionV1(input: RestrictedSpawnKeyPublicationInput & Readonly<{
   authorization: Pick<ExternalActionExecutionAuthorizationV1, 'token'>;
+  createSessionCipher: (dataKey: Uint8Array) => SessionDataKeyCipher;
   selected: readonly RestrictedSpawnSelectedGrantV1[];
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
 }>): Promise<void> {
-  const { authorization: { binding, token }, installation, sessionId, randomBytes, checkCurrent, request } = input;
+  const { authorization: { binding, token }, installation, sessionId, dataKey, randomBytes, checkCurrent, request } = input;
   const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER, SessionSecretGrantResultV1Schema } =
     await import('../../deployments/machineSessionSecretGrantV1.js');
   const sealSelected = async () => {
-    const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes });
+    const grants = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId, selected: input.selected, randomBytes,
+      sessionCipher: dataKey ? input.createSessionCipher(dataKey) : null });
     if (!grants) throw new Error('Selected Session grants are unavailable');
     await checkCurrent();
     return grants;

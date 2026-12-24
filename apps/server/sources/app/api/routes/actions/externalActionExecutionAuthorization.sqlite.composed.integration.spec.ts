@@ -4714,7 +4714,7 @@ describe("external Action execution authorization", () => {
                         material: { type: 'contentRoot', contentRoot: requester.rotatedRoot }, randomBytes,
                         payload: { v: 1, values: { token: 'member-token' } } }) },
                     metadata: { scopes: [] } })).status).toBe('written');
-                const connectedGrant = await sealMachineSessionSecretGrantV1({ randomBytes,
+                const connectedGrant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, randomBytes,
                     issuer: { homeId, accountId: requester.accountId }, installationXWingPublicKey: shared.installation.publicKey,
                     subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
                         credential: { kind: 'connectedService', service, accountId: 'work' } },
@@ -4736,7 +4736,7 @@ describe("external Action execution authorization", () => {
                 expect(await db.teamMembership.count({ where: { teamId: credentialTeam.team.id, accountId: fixture.account.id } })).toBe(0);
                 const teamSubject = { v: 1 as const, kind: 'session' as const, sessionId, machineId, installationId,
                     credential: { kind: 'teamCredential' as const, teamId: credentialTeam.team.id, resourceId: resource.id, resourceRevision: resource.revision } };
-                const teamGrant = await sealMachineSessionSecretGrantV1({ randomBytes, issuer: { homeId, accountId: requester.accountId },
+                const teamGrant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, randomBytes, issuer: { homeId, accountId: requester.accountId },
                     installationXWingPublicKey: shared.installation.publicKey, subject: teamSubject,
                     content: { kind: 'teamCredential', payload: credentialTeam.payload } });
                 const pick = { v: 1, slot: credentialTeam.input.slot, resourceId: resource.id, expectedResourceRevision: resource.revision,
@@ -5762,7 +5762,7 @@ describe("external Action execution authorization", () => {
                 storedContent: { t: 'plain', v: { v: 1, name: 'Token', kind: 'token', value: selectedValue } },
             }))).toEqual({ ok: true, value: { resourceId, revision: 1 } });
             const target = { sessionId, machineId, installationId };
-            const grant = await sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+            const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
                 subject: { v: 1, kind: 'session', ...target,
                     credential: { kind: 'savedSecret', resourceId, resourceRevision: 1 } },
                 content: { kind: 'savedSecret', value: selectedValue },
@@ -5816,7 +5816,7 @@ describe("external Action execution authorization", () => {
             const decoded = SessionSecretGrantResultV1Schema.parse(grants.json());
             expect(decoded).toEqual({ ok: true, grants: [grant] });
             if (!decoded.ok || !decoded.grants[0]) throw new Error('Expected one selected grant');
-            expect(await openMachineSessionSecretGrantV1({ issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
+            expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
                 .toEqual({ kind: 'savedSecret', value: selectedValue });
             const wrongGrantSigner = await installed('POST', grantPath, grantRead(sessionId, requester.id));
             expect(wrongGrantSigner.statusCode, wrongGrantSigner.body).toBe(403);

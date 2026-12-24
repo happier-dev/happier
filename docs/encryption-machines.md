@@ -945,7 +945,11 @@ needs sealed to its own installation X-Wing key, and opens nothing else.
 Session secret grants (`machineSessionSecretGrantV1`) also bind the Home and the issuing
 Account into their X-Wing context, and so do their Account refresh envelopes. One
 installation key is shared by every Home and Account on a CLI install, so a grant
-issued under one of them cannot open under another.
+issued under one of them cannot open under another. In an encrypted Session the grant's
+subject and content are first sealed with that Session's data key, in the Session's own
+V0 AES-GCM framing, and then to the installation. The Machine opens them with the key it
+uses for that Session's messages. A grant that does not open with it refuses the start.
+A plain Session's grant is sealed to the installation only.
 
 The Session owner issues selected Saved Secret revisions and connected credentials
 through the Session grant endpoint using a signed-in app credential. Home checks

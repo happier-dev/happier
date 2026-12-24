@@ -25,6 +25,7 @@ import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
+import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
 import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
@@ -1426,7 +1427,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 if (!selection) throw new Error('Expected revision-pinned Saved Secrets for the installed Session');
                 await publishRestrictedSpawnSessionV1({
                     authorization, installation, sessionId,
-                    dataKey: restrictedSessionDataKey, randomBytes: getRandomBytes,
+                    dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes: getRandomBytes,
                     checkCurrent: () => { current.assertCurrent(); publishSignal?.throwIfAborted(); },
                     teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
                     selected: [...selection.map(({ ref, credential }) => ({ credential, open: async () => {

@@ -100,7 +100,7 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         let accountCopy = { credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', values: { access_token: 'access-1', refresh_token: 'refresh-1' } };
         // Home boundary: the Session grant row and its pending Account refresh.
         let row: { grant: MachineSessionSecretGrantV1; accountRefreshEnvelope: string | null } = {
-            grant: await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, subject, authorizeRefresh, installationXWingPublicKey: installation.xWingPublicKey,
+            grant: await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer: pairedAccount, subject, authorizeRefresh, installationXWingPublicKey: installation.xWingPublicKey,
                 randomBytes: length => new Uint8Array(randomBytes(length)),
                 content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: accountCopy.credentialRevision,
                     payload: { v: 1, values: accountCopy.values } } }),
@@ -108,7 +108,7 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         };
 
         const refreshed = await refreshSessionConnectedServiceGrant({
-            grant: row.grant, sessionId: 'session-a',
+            sessionCipher: null, grant: row.grant, sessionId: 'session-a',
             installation, pairedAccount, readCurrentAccountRecipientProof: async () => accountRecipientProof,
             refreshProvider: values => provider.refresh(values),
             writeBack: async ({ grant, accountRefreshEnvelope }) => { row = { grant, accountRefreshEnvelope }; },
@@ -160,14 +160,14 @@ describe('Session connected-service refresh on a Restricted Machine', () => {
         const account = await recipientKeys();
         const { pairedAccount, accountRecipientProof, installation, authorizeRefresh } = await pairedInstallation(account.publicKey);
         const provider = createRotatingProvider();
-        const grant = await sealMachineSessionSecretGrantV1({ issuer: pairedAccount, authorizeRefresh, randomBytes: length => new Uint8Array(randomBytes(length)),
+        const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer: pairedAccount, authorizeRefresh, randomBytes: length => new Uint8Array(randomBytes(length)),
             subject: { v: 1, kind: 'session', machineId: 'machine', installationId: 'installation', sessionId: 'session-a',
                 credential: { kind: 'connectedService', service: { pluginId: 'example.oauth', localId: 'mail' }, accountId: 'acct-1' } },
             installationXWingPublicKey: installation.xWingPublicKey,
             content: { kind: 'connectedService', authenticationModeId: 'oauth', credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
                 payload: { v: 1, values: { access_token: 'access-1', refresh_token: 'refresh-1' } } } });
         let wrote = false;
-        const input = { grant, sessionId: 'session-a', installation, pairedAccount, readCurrentAccountRecipientProof: async () => accountRecipientProof,
+        const input = { sessionCipher: null, grant, sessionId: 'session-a', installation, pairedAccount, readCurrentAccountRecipientProof: async () => accountRecipientProof,
             refreshProvider: provider.refresh, writeBack: async () => { wrote = true; } };
         expect(await refreshSessionConnectedServiceGrant({ ...input, sessionId: 'session-b' })).toBeNull();
         expect(await refreshSessionConnectedServiceGrant({ ...input,

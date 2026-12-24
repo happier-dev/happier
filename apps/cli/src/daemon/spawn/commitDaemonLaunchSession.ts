@@ -38,7 +38,7 @@ import { mapExistingSessionAttachFailureToSpawnError } from './resolveSpawnBacke
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
 import { readRestrictedDaemonSessionEnvironment, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
-import { resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
+import { openRestrictedDaemonSession, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamDirectSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
@@ -159,16 +159,18 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       offerBirthReceipt(birth.sessionId);
       await bindingWork;
     }
+    // The grants and the Session open with one key: the one the person's sealed start brought.
+    const sessionRead = { sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
+      sessionKeyDigest: readScopedSessionRequester({ token, options })?.sessionKeyDigest };
     const grants = await readRestrictedDaemonSessionEnvironment({
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
+      openSession: () => openRestrictedDaemonSession(sessionRead),
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
-    const attach = await resolveRestrictedDaemonSessionAttach({
-      sessionId: birth.sessionId, binding: authorization.binding, authority, token, signal,
-      sessionKeyDigest: readScopedSessionRequester({ token, options })?.sessionKeyDigest,
+    const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,
       ...(scopedSessionReopen ? { waitingMessageId: scopedSessionReopen.waitingMessageId } : {}),
     });
     if (attach && 'unopenedMessage' in attach) return { ok: false as const, result: {

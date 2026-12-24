@@ -12,6 +12,7 @@ import {
     verifyMachineInstallationBindingV1,
     type MachineInstallationBindingV1,
 } from '../machines/identity/machineInstallationBindingV1.js';
+import type { SessionDataKeyCipher } from '../crypto/sessionDataKeyBundleV0.js';
 import { decodeCanonicalBase64UrlFixedLength, encodeCanonicalBase64Url } from '../machines/peer/mediation/strictBase64Url.js';
 import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from '../connect/connectedServiceSchemas.js';
@@ -93,20 +94,28 @@ function contentMatchesSubject(subject: MachineSessionSecretGrantSubjectV1, cont
         && content.payload.resourceRevision === subject.credential.resourceRevision;
 }
 
-function encodeEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): Uint8Array {
+function admitEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): z.infer<typeof envelopeSchema> {
     const admitted = envelopeSchema.safeParse({ subject, content });
     if (!admitted.success || !contentMatchesSubject(admitted.data.subject, admitted.data.content)) {
         throw new Error('Session grant content does not match its subject');
     }
-    return new TextEncoder().encode(JSON.stringify(admitted.data));
+    return admitted.data;
+}
+
+function encodeEnvelope(subject: MachineSessionSecretGrantSubjectV1, content: MachineSessionSecretGrantContentV1): Uint8Array {
+    return new TextEncoder().encode(JSON.stringify(admitEnvelope(subject, content)));
+}
+
+function readEnvelope(value: unknown, subject: MachineSessionSecretGrantSubjectV1): MachineSessionSecretGrantContentV1 | null {
+    const opened = envelopeSchema.safeParse(value);
+    if (!opened.success || !contentMatchesSubject(opened.data.subject, opened.data.content)
+        || machineSecretGrantSubjectKey(opened.data.subject) !== machineSecretGrantSubjectKey(subject)) return null;
+    return opened.data.content;
 }
 
 function decodeEnvelope(plaintext: Uint8Array, subject: MachineSessionSecretGrantSubjectV1): MachineSessionSecretGrantContentV1 | null {
     try {
-        const opened = envelopeSchema.safeParse(JSON.parse(new TextDecoder().decode(plaintext)));
-        if (!opened.success || !contentMatchesSubject(opened.data.subject, opened.data.content)
-            || machineSecretGrantSubjectKey(opened.data.subject) !== machineSecretGrantSubjectKey(subject)) return null;
-        return opened.data.content;
+        return readEnvelope(JSON.parse(new TextDecoder().decode(plaintext)), subject);
     } catch {
         return null;
     }
@@ -117,6 +126,8 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
     issuer: MachineSecretGrantIssuerV1;
     subject: MachineSessionSecretGrantSubjectV1;
     installationXWingPublicKey: Uint8Array;
+    /** The Session's own data key. `null` only for a plain Session. */
+    sessionCipher: SessionDataKeyCipher | null;
     content: MachineSessionSecretGrantContentV1;
     /** Supplied only by the Account at initial issuance of a refreshable connected-service grant. */
     authorizeRefresh?: Readonly<{ recoverySecret: Uint8Array; accountMlDsa65Pk: string }>;
@@ -133,7 +144,9 @@ export async function sealMachineSessionSecretGrantV1(input: Readonly<{
             throw new Error('Current Account key is required to authorize Session grant refresh');
         }
     }
-    const plaintext = encodeEnvelope(input.subject, content);
+    const plaintext = input.sessionCipher
+        ? new TextEncoder().encode(await input.sessionCipher.seal(admitEnvelope(input.subject, content)))
+        : encodeEnvelope(input.subject, content);
     try {
         const sealedContent = await sealMachineSecretGrantBoxV1({ plaintext, recipientXWingPublicKey: input.installationXWingPublicKey,
             context: machineSecretGrantXWingContextV1(input.subject, input.issuer), randomBytes: input.randomBytes });
@@ -152,6 +165,8 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
     installationId: string;
     sessionId: string;
     installationXWingSeed: Uint8Array;
+    /** The Session's own data key. `null` only for a plain Session: an encrypted one's grant opens with its key or not at all. */
+    sessionCipher: SessionDataKeyCipher | null;
 }>): Promise<MachineSessionSecretGrantContentV1 | null> {
     const parsed = MachineSessionSecretGrantV1Schema.safeParse(input.grant);
     if (!parsed.success || parsed.data.machineId !== input.machineId || parsed.data.installationId !== input.installationId
@@ -161,7 +176,9 @@ export async function openMachineSessionSecretGrantV1(input: Readonly<{
         context: machineSecretGrantXWingContextV1(subject, input.issuer) });
     if (!plaintext) return null;
     try {
-        return decodeEnvelope(plaintext, subject);
+        if (!input.sessionCipher) return decodeEnvelope(plaintext, subject);
+        const opened = await input.sessionCipher.open(new TextDecoder().decode(plaintext));
+        return opened.status === 'authenticated' ? readEnvelope(opened.value, subject) : null;
     } finally {
         plaintext.fill(0);
     }

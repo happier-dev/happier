@@ -43,7 +43,7 @@ describe('installed Restricted Session birth', () => {
     const signed = { ...binding, target: { kind: 'machine', machineId: binding.machineId },
       accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 1 } } as const;
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
-    const grant = await sealMachineSessionSecretGrantV1({
+    const grant = await sealMachineSessionSecretGrantV1({ sessionCipher: null,
       issuer: { homeId: binding.serverIdentityId, accountId: binding.accountId },
       subject: { v: 1, kind: 'session', sessionId, machineId: binding.machineId, installationId: binding.installationId,
         credential: { kind: 'savedSecret', resourceId: 'secret-resource', resourceRevision: 7 } },
@@ -77,7 +77,7 @@ describe('installed Restricted Session birth', () => {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const read = () => readInstalledRestrictedSessionGrants({ sessionId, binding,
+      const read = () => readInstalledRestrictedSessionGrants({ readSessionCipher: async () => null, sessionId, binding,
         serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
         installationXWingSeed: seed, credentials: [grant.credential],
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
@@ -201,7 +201,7 @@ describe('installed Restricted Session birth', () => {
       return { credential: { kind: 'connectedService' as const, service: pick.service, accountId: `${pick.service.localId}-member` },
         open: async () => lent.content };
     });
-    const set = await sealRestrictedSpawnSelectedGrantsV1({ binding: signed, sessionId, selected, randomBytes,
+    const set = await sealRestrictedSpawnSelectedGrantsV1({ sessionCipher: null, binding: signed, sessionId, selected, randomBytes,
       installation: { installationId: binding.installationId,
         installationPublicKey: Buffer.from(installation.publicKey).toString('base64url'),
         installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url') } });
@@ -213,7 +213,7 @@ describe('installed Restricted Session birth', () => {
       await once(server, 'listening');
       const address = server.address();
       if (!address || typeof address === 'string') throw new Error('Missing fixture address');
-      const opened = await readInstalledRestrictedSessionGrants({ sessionId, binding,
+      const opened = await readInstalledRestrictedSessionGrants({ readSessionCipher: async () => null, sessionId, binding,
         serverUrl: `http://127.0.0.1:${address.port}`, installationPrivateKey: Buffer.from(installation.secretKey).toString('base64url'),
         installationXWingSeed: seed, credentials: selected.map(pick => pick.credential),
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,

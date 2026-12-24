@@ -167,7 +167,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
                 principal: { kind: "account", accountId: f.account.id }, level: "view",
             }))).toMatchObject({ kind: "saved", readiness: "ready" });
         }
-        const sealSavedSecret = (resourceRevision: number) => sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+        const sealSavedSecret = (resourceRevision: number) => sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
             subject: { v: 1, kind: "session", ...target,
                 credential: { kind: "savedSecret", resourceId: "resource-1", resourceRevision } },
             content: { kind: "savedSecret", value: "selected-session-test-value" },
@@ -189,7 +189,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             if (placement === "shared") {
                 // Restricted: none of the person's sign-ins go to another person's Machine, only what a Saved Secret holds.
                 await f.connectAccount();
-                const connected = await sealMachineSessionSecretGrantV1({ issuer, installationXWingPublicKey, randomBytes,
+                const connected = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
                     subject: { v: 1, kind: "session", ...target, credential: f.connectedGrant(target.sessionId).credential },
                     content: { kind: "connectedService", authenticationModeId: "token", credentialRevision: `csr_${"a".repeat(22)}`,
                         payload: { v: 1, values: { token: "member-token" } } } });
@@ -206,7 +206,7 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             const decoded = SessionSecretGrantResultV1Schema.parse(read.json());
             expect(decoded).toEqual({ ok: true, grants: [grant] });
             if (!decoded.ok || !decoded.grants[0]) throw new Error("Expected the admitted Session grant");
-            expect(await openMachineSessionSecretGrantV1({ issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
+            expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: decoded.grants[0], installationXWingSeed }))
                 .toEqual({ kind: "savedSecret", value: "selected-session-test-value" });
             const other = await send(f.signed({ operation: "read", ...f.target(f.sessionB.id) }));
             expect(other.json()).toEqual({ ok: true, grants: [] });

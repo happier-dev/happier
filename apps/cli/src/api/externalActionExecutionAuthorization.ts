@@ -36,6 +36,7 @@ import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1
   type ReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallReadRequestSchema } from '@happier-dev/protocol/daemon/agentInstallJobs';
 import { buildMachineAgentsDetectRequest, MachineAcpInventoryRequestSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
+import { createSessionDataKeyCipher } from './encryption';
 import { mintExternalActionExecutionAuthorization } from './externalActionAuthorizationHttp';
 import { projectExternalActionHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { projectRelayedHomeAuthorizationFailure, readSignedHomeAuthorizationHttpError, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -2418,7 +2419,7 @@ async function prepareOriginalAccountAction(
             let selectedMaterials: ReturnType<typeof readSelectedMaterials> | undefined;
             await publishRestrictedSpawnSessionV1({
               authorization, installation: sessionSpawnInstallation, sessionId,
-              dataKey: restrictedSessionDataKey, randomBytes, checkCurrent,
+              dataKey: restrictedSessionDataKey, createSessionCipher: createSessionDataKeyCipher, randomBytes, checkCurrent,
               teamCredentialBindings: teamDirectPicks.map(({ pick }) => pick),
               selected: [...selection.map(({ credential }) => ({ credential, open: async () => {
                 await checkCurrent();

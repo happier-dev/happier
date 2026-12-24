@@ -13,6 +13,7 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { retainRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealMachineSessionSecretGrantV1, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { PluginConnectedAccountAuthenticationV2Schema, resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PLUGIN_MANIFEST as CODEX_MANIFEST } from '@happier-dev/plugins-codex/manifest';
@@ -306,6 +307,7 @@ describe('commitDaemonLaunchSession', () => {
     { mode: 'e2ee', fixture: 'pending content root', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'key of the Home', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'connected grant', machine: 'signed Restricted' },
+    { mode: 'e2ee', fixture: 'grant without the Session key', machine: 'signed Restricted' },
     { mode: 'e2ee', fixture: 'expiring connected grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'exact grant', machine: 'unsigned Full' },
     { mode: 'e2ee', fixture: 'unsigned Before selection', machine: 'signed Restricted' },
@@ -334,13 +336,20 @@ describe('commitDaemonLaunchSession', () => {
         if (unsignedFull) await installed.installUnsigned({ accountId: custodianAccountId, machineId });
         else await installed.install({ binding: paired, token, accountMlDsa65PublicKey });
         const resourceId = 'selected-secret';
-        const grant = await sealMachineSessionSecretGrantV1({
-          issuer: { homeId, accountId },
+        const dataKey = new Uint8Array(randomBytes(32));
+        const cipherOf = (key: Uint8Array) => ({
+          seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+          open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+        });
+        const sessionCipher = mode === 'plain' || fixture === 'grant without the Session key' ? null : cipherOf(dataKey);
+        const sealSecretGrant = (sessionCipher: ReturnType<typeof cipherOf> | null) => sealMachineSessionSecretGrantV1({
+          issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
             credential: { kind: 'savedSecret', resourceId, resourceRevision: 7 } },
           installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
           content: { kind: 'savedSecret', value: 'selected-launch-value' }, randomBytes,
         });
+        let grant = await sealSecretGrant(sessionCipher);
         expect(grant).not.toBeNull();
         // The member's picked connected account, sealed by their device to this installation for this Session.
         const expiring = fixture === 'expiring connected grant';
@@ -369,7 +378,7 @@ describe('commitDaemonLaunchSession', () => {
           connectedContent = lent.content;
         }
         const connectedGrant = await sealMachineSessionSecretGrantV1({
-          issuer: { homeId, accountId },
+          issuer: { homeId, accountId }, sessionCipher,
           subject: { v: 1, kind: 'session', sessionId, machineId, installationId,
             credential: { kind: 'connectedService', service, accountId: 'member-work' } },
           installationXWingPublicKey: decodeBase64(installed.installationXWingPk, 'base64url'),
@@ -406,14 +415,13 @@ describe('commitDaemonLaunchSession', () => {
           },
         } };
         let sessionDataKey: Uint8Array | undefined;
-        // Anyone can seal a key to this installation, so the Home could serve a Session under a key of its own.
+        // Anyone can seal to this installation, so the Home could serve a Session under a key of its own, with a grant made with that key.
         const homeKey = new Uint8Array(randomBytes(32));
         let serveHomeKey: (() => Promise<void>) | undefined;
         let waitingMessage: unknown;
         let encryptedBirth: { ownerMetadata: ReturnType<typeof sealSessionOwnerMetadataEnvelopeV1>; dataEncryptionKey: string } | undefined;
         let machineEnvelope: string | null = null;
         if (mode === 'e2ee') {
-          const dataKey = new Uint8Array(randomBytes(32));
           sessionDataKey = new Uint8Array(dataKey);
           encryptedBirth = {
             ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
@@ -445,6 +453,7 @@ describe('commitDaemonLaunchSession', () => {
             const reseal = (value: string) => encodeBase64(encrypt(homeKey, 'dataKey', decrypt(dataKey, 'dataKey', decodeBase64(value))));
             bornSession = { ...bornSession, metadata: reseal(bornSession.metadata), agentState: bornSession.agentState && reseal(bornSession.agentState) };
             machineEnvelope = await sealSessionKey(homeKey);
+            grant = await sealSecretGrant(cipherOf(homeKey));
           };
         }
         let bornSession: ReturnType<typeof createSessionRecordFixture> | undefined;
@@ -540,8 +549,8 @@ describe('commitDaemonLaunchSession', () => {
             return;
           }
           if (fixture === 'exact grant' || connected) {
-            // Saved Secrets and connected accounts arrive in the same one grant read.
-            expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', 'placed attach', 'socket proof']);
+            // Saved Secrets and connected accounts arrive in the same one grant read, and the Session's own key opens them.
+            expect(order).toEqual(['birth', 'receipt', 'grant read', 'grant read', ...(mode === 'e2ee' ? ['placed attach'] : []), 'placed attach', 'socket proof']);
             expect(result).toMatchObject({ ok: true, session: { sessionId,
               restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' },
               attachPayload: { encryptionMode: mode, restrictedSessionRuntime: { sessionId, machineId, accountId, serverIdentityId: homeId, machineBearer: token, proof: socketProof, detailProof },
@@ -563,14 +572,15 @@ describe('commitDaemonLaunchSession', () => {
             expect(result.ok && Boolean(result.session.options.connectedServiceMaterializationIdentityV1)).toBe(connected);
             if (sessionDataKey && !connected && !unsignedFull) {
               // The Home says a message waits. Only one the person's device sealed for this Session starts its Agent again.
-              const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization } } });
+              const requester = readScopedSessionRequester({ token, options: { spawnActionContext: { externalActionExecutionAuthorization: authorization },
+                secretReferenceOverlay: { v: 1, bindings: { PROVIDER_KEY: { ref: formatSharedSavedSecretRefV1(resourceId), revision: 7 } } } } });
               if (!requester) throw new Error('Expected the kept start');
               const reopen = async (content: unknown) => {
                 waitingMessage = content;
                 return await commitDaemonLaunchSession({
                   api: { getOrCreateSession: async () => { throw new Error('Unexpected Account creator'); } },
                   credentials: { token, encryption: null }, directory: '/repo',
-                  options: { directory: '/repo', scopedSessionReopen: { sessionId, waitingMessageId: 'waiting-message', requester },
+                  options: { directory: '/repo', scopedSessionReopen: { sessionId, waitingMessageId: 'waiting-message', requester }, ...requester.picks,
                     spawnActionContext: { externalActionExecutionAuthorization: authorization } },
                 });
               };
@@ -579,7 +589,8 @@ describe('commitDaemonLaunchSession', () => {
               for (const unopened of [undefined, seal(new Uint8Array(randomBytes(32))), { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'go on' } } }]) {
                 expect(await reopen(unopened)).toMatchObject({ ok: false, result: { runtimeFailureReason: 'encryption_material_unavailable' } });
               }
-              expect(await reopen(seal(sessionDataKey))).toMatchObject({ ok: true, session: { sessionId, created: false } });
+              expect(await reopen(seal(sessionDataKey))).toMatchObject({ ok: true, session: { sessionId, created: false,
+                restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
               await serveHomeKey?.();
               expect(await reopen(seal(homeKey))).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
             }
@@ -592,6 +603,9 @@ describe('commitDaemonLaunchSession', () => {
                 credentialRevision: connectedContent.credentialRevision,
               });
             }
+          } else if (fixture === 'grant without the Session key') {
+            expect(order).not.toContain('socket proof');
+            expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
           } else {
             expect(detail.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });

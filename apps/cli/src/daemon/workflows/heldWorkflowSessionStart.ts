@@ -16,6 +16,7 @@ import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import axios from '@/api/client/credentialAxios';
+import { createSessionDataKeyCipher } from '@/api/encryption';
 import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey';
 import { mintExternalActionExecutionAuthorization } from '@/api/externalActionAuthorizationHttp';
 import { projectExternalActionRequesterHttpAuthorization, type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
@@ -115,7 +116,8 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
               headers: { Authorization: `Bearer ${token}`, ...headers }, ...(signal ? { signal } : {}), maxRedirects: 0, validateStatus: () => true });
             return { status: response.status, ok: response.status === 200, body: response.data };
           } };
-        if (lent.selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected: lent.selected });
+        if (lent.selected.length > 0) await publishRestrictedSpawnSessionV1({ ...publication, authorization, selected: lent.selected,
+          createSessionCipher: createSessionDataKeyCipher });
         else await publishRestrictedSpawnSessionKeyV1(publication);
       } } });
     return { authorization, admission: { ...input.admission, context: { ...input.admission.context,

@@ -114,16 +114,19 @@ describe('credentials a person picks for a start on another person\'s Machine', 
       // Two names for the same resource and revision become one grant.
       { credential: savedSecret.credential, open: async () => ({ kind: 'savedSecret' as const, value: 'member-key' }) },
     ] as Parameters<typeof sealRestrictedSpawnSelectedGrantsV1>[0]['selected'];
-    const sealed = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', selected, randomBytes });
+    const sealed = await sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', selected, randomBytes, sessionCipher: null });
     if (!sealed) throw new Error('Expected both picked credentials to be sealed');
     expect(sealed).toMatchObject({ operation: 'set', sessionId: 'session', machineId: 'machine', installationId: 'installation' });
-    const opened = await Promise.all(sealed.grants.map(grant => openMachineSessionSecretGrantV1({ grant, machineId: 'machine',
+    const opened = await Promise.all(sealed.grants.map(grant => openMachineSessionSecretGrantV1({ sessionCipher: null, grant, machineId: 'machine',
       installationId: 'installation', sessionId: 'session', installationXWingSeed: seed,
       issuer: { homeId: 'srv_sharedHome', accountId: 'requester' } })));
     expect(opened).toEqual([{ kind: 'savedSecret', value: 'member-key' }, accountContent]);
     expect(sealed.grants.map(grant => grant.credential)).toEqual([savedSecret.credential, connected.credential]);
 
-    await expect(sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', randomBytes,
+    await expect(sealRestrictedSpawnSelectedGrantsV1({ binding, installation, sessionId: 'session', randomBytes, sessionCipher: null,
       selected: [selected[0]!, { ...selected[1]!, open: async () => null }] })).resolves.toBeNull();
+    // An encrypted Session's grants are never made without its key.
+    await expect(sealRestrictedSpawnSelectedGrantsV1({ binding: { ...binding, accountEncryptionMode: 'e2ee' }, installation,
+      sessionId: 'session', selected, randomBytes, sessionCipher: null })).resolves.toBeNull();
   });
 });
