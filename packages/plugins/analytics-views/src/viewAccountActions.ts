@@ -39,7 +39,7 @@ export function createAnalyticsViewAccountActions(queryReadAction: PluginContrib
             inputSchema: AnalyticsViewSeriesInputV1Schema,
             resultSchema: defineProtocolUnion([WorkflowMetricSeriesResultV1ProtocolSchema, AnalyticsViewSourceEstimateV1Schema]),
             run(input: AnalyticsViewSeriesInputV1, context: PluginAccountActionContext) {
-                return readAnalyticsViewSeries(context, input, runViewStatement);
+                return readAnalyticsViewSeries(context, input, runViewStatement, queryReadAction);
             },
             async observeRead({ viewRef }: AnalyticsViewSeriesInputV1, invalidate: PluginActionReadInvalidation, context: PluginAccountActionContext) {
                 const view = await readAnalyticsViewSeriesDefinition(context, viewRef);

@@ -963,7 +963,7 @@ it('preserves both View failure causes and keeps the accepted BigQuery bill only
   const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
   const engine = await import('../../../../../packages/plugins/database-bigquery/src/index');
   const { plugin: views } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
-  const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+  const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema, SAVED_DATABASE_QUERY_READ_ACTION_V1 } = await import('@happier-dev/database-protocol/v1');
   const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
   const { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } = await import('@happier-dev/protocol/actions/actionIds');
   const { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } = await import('@happier-dev/plugin-sdk/database');
@@ -1040,6 +1040,9 @@ it('preserves both View failure causes and keeps the accepted BigQuery bill only
             const execute = (async (target: string | import('@happier-dev/plugin-sdk').PluginContributionRef, input: JsonValue) => {
               if (target === ARTIFACT_GET_ACTION_ID_V1) return { artifact: { ...artifact, ...viewRef,
                 ownerAccountId: requesterAccount.accountId, access: 'owner', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
+              if (typeof target === 'object' && target.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+                return { ...query.ref, parameters: [{ name: 'value' }, { name: 'from' }, { name: 'to' }] };
+              }
               expect(target).toEqual({ pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) });
               const operand = DatabaseStatementReadSavedQueryInputV1Schema.parse(input);
               const result = await query.invokeStatement(operand, requesterAccount.accountId, { caller: viewCaller });

@@ -26,7 +26,7 @@ describe("W86-UI-SURFACES-P4 analytics chart cost contract", () => {
         try {
             const output = String(await analyticsViewDocumentResource.runtime.read(context));
             const parsed = JSON.parse(output);
-            expect(parsed.root.children.at(-1).data.value.rows.length).toBe(400);
+            expect(parsed.root.children.find((child: { data?: unknown }) => child.data !== undefined).data.value.rows.length).toBe(400);
             const pointStringifyCalls = stringifySpy.mock.calls.filter(([arg]) =>
                 arg !== null && typeof arg === "object" && !Array.isArray(arg)
                 && "key" in arg && "value" in arg && "partial" in arg

@@ -54,11 +54,12 @@ async function seriesFixture({ mode = 'complete' }: {
             return { artifact: { ...artifact, ...viewRef, ownerAccountId: 'view-owner', access: 'view',
                 publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1 } };
         }
-        calls.push({ action, input });
-        expect(action).toEqual(statement);
-        if (mode === 'undeclared' && typeof input === 'object' && input !== null && 'range' in input) {
-            throw new PluginError({ code: 'range_parameters_not_declared' });
+        if (mode !== 'refused' && typeof action === 'object' && action.localId === SAVED_DATABASE_QUERY_READ_ACTION_V1.localId) {
+            expect(input).toEqual(queryRef);
+            return { ...queryRef, parameters: mode === 'undeclared' ? [] : [{ name: 'from' }, { name: 'to' }] };
         }
+        calls.push({ action, input });
+        if (mode !== 'refused') expect(action).toEqual(statement);
         if (mode === 'refused') throw new PluginError({ code: 'collection_unavailable' });
         return { ok: true, operation: 'statement.run', results: [source] };
     };
@@ -134,8 +135,9 @@ describe('declared analytics view series Action', () => {
                 periods: Array.from({ length: 7 }, (_, index) => ({ value: index })),
                 provenance: { queryRef, completeness: { complete: true } },
             });
-            const saved = { savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters };
-            expect(fixture.databaseCalls().map(({ input }) => input)).toEqual([{ ...saved, range }, saved]);
+            // No refused read with a range first: a refusal lands in the person's Inbox.
+            expect(fixture.databaseCalls().map(({ input }) => input))
+                .toEqual([{ savedQuery: queryRef, operation: 'statement.run', mode: 'read', parameters }]);
         } finally { await fixture.kit.dispose(); }
     });
 
