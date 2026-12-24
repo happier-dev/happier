@@ -63,7 +63,8 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
             bodies.push(body);
             return Response.json({ didWrite: true, localId: body.replacementLocalId, pending: { localId: body.localId ?? body.replacementLocalId }, requestedAction: body.requestedAction });
         };
-        const enqueue = (localId: string) => enqueuePendingMessageV2({ sessionId, text: 'commit this', localId, encryption: null, request, outboxScope });
+        const enqueue = (localId: string) => enqueuePendingMessageV2({ sessionId, text: 'commit this', localId, encryption: null, request, outboxScope,
+            serverWireMode: 'pending_input_v1' });
         const sealed = () => bodies.at(-1)!.content!.v.meta.sealedGitIdentityV1;
         const open = (messageId: string) => openSessionGitIdentityV1({ ...host, accountId: outboxScope.accountId, messageId, sealed: sealed()! });
 
@@ -277,6 +278,7 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
                 }),
             },
             messageRole: 'user',
+            usageTimingV1: { v: 1, minMs: null, maxMs: null },
         });
         expect(storage.getState().sessionPending[sessionId]?.messages).toEqual([
             expect.objectContaining({
