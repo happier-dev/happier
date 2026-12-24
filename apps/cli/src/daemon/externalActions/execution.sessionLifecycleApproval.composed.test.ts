@@ -2,8 +2,6 @@ import axios, { AxiosHeaders } from 'axios';
 import Fastify from 'fastify';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import nacl from 'tweetnacl';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { setActionAudiencePolicy } from '@happier-dev/protocol/actions/actionAudiencePolicy';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -20,13 +18,11 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcError } from '@happier-dev/protocol/rpcErrors';
-import { openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1,
   MachineSessionTerminalCaptureRequestV1Schema, MachineSessionTerminalFinalizeRequestV1Schema } from '@happier-dev/protocol/sessions/control/machineSessionTerminalV1';
 import { SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import type { RpcHandlerContext } from '@/api/rpc/types';
 import { resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -35,13 +31,12 @@ import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegis
 import { readProcessIdentityByPid } from '@/daemon/processIdentity';
 import { releaseUnretainedRequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { hashProcessCommand } from '@/daemon/sessionRegistry';
+import { readTrackedSessionRequester } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createInstalledProjectAgentDaemonFixture } from '@/daemon/testkit/installedProjectAgentDaemonFixture';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
-import { encodeRequesterCredentials, updateSettings } from '@/persistence';
+import { updateSettings } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
-import { logger } from '@/ui/logger';
 import { executeExternalAction } from './executeExternalAction';
 import * as machineRpcTransport from '@/session/transport/rpc/machineRpc';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
@@ -80,7 +75,9 @@ it.each([
   { actionId: 'session.stop', asked: 'with its own approval request', placement: 'another Account’s Machine', custodianId: 'custodian' },
   { actionId: 'session.stop', asked: 'with its own approval request', placement: 'the person’s own Machine', custodianId: 'requester' },
 ] as const)('replays approved Agent $actionId, asked $asked, on $placement', async ({ actionId, asked, custodianId }) => {
-  const deliversToAnotherPerson = asked !== 'by calling it' && custodianId !== 'requester';
+  const deliversToAnotherPerson = custodianId !== 'requester';
+  // On another Account's Machine the Agent acts with the sign-in its requester lent that Machine, not with a signed root.
+  const usesLentSignIn = asked === 'by calling it' && custodianId !== 'requester';
   const askedActionId = asked === 'by calling it' ? actionId : 'approval.request.create';
   onTestFinished(() => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; resetServerFeaturesClientForTests();
@@ -121,6 +118,7 @@ it.each([
   h.machine.setRPCHandlers({ spawnSession: h.daemon.spawnSession, stopSession: h.daemon.stopSession, requestShutdown() {} }, {
     externalActionIngressOwner: owner,
     requesterSessionRuntime: { serverId, resolve: h.resolveRequesterRuntime,
+      readSessionRequester: id => readTrackedSessionRequester(h.trackedSessionsByKey.values(), id, serverId),
       release: runtime => releaseUnretainedRequesterSessionRuntimeContext(runtime,
         [...h.trackedSessionsByKey.values()].map(session => session.requesterSessionRuntimeContext)) },
   });
@@ -148,7 +146,7 @@ it.each([
   const identity = await readProcessIdentityByPid(pid);
   if (!identity) throw new Error('Missing owned target runner identity');
   const target = { ...h.tracked, trackingKey: legacyPidSessionTrackingKey(pid), happySessionId: targetId,
-    requesterWorkAttributionV1: undefined, pid, sessionRunnerPid: pid, childProcess: runner,
+    requesterWorkAttributionV1: custodianId === 'requester' ? undefined : h.f.bootstrap.attribution, pid, sessionRunnerPid: pid, childProcess: runner,
     processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) };
   h.trackedSessionsByKey.set(target.trackingKey, target);
   let archivedAt: number | null = null;
@@ -169,7 +167,7 @@ it.each([
     const effect = headers.get(EXTERNAL_ACTION_EFFECT_ACTION_HEADER);
     stopWrites.push({ root, effect });
     // What an Agent proposes reaches Home as the asking Account's automation, never as the person who allowed it.
-    const admitted = asked === 'by calling it' ? root === `${actionId}-root` && effect === 'session.stop'
+    const admitted = asked === 'by calling it' && !usesLentSignIn ? root === `${actionId}-root` && effect === 'session.stop'
       : ownsArtifact(headers.get('Authorization')) && headers.get(AUTHORITY_CEILING_HEADER_V1) === 'account_automation';
     if (!admitted) return { status: 403, data: { error: 'access_denied' } };
     const patch = SessionMetadataTuplePatchV1Schema.parse(body);
@@ -203,9 +201,6 @@ it.each([
   let artifactId: string | undefined;
   const rootActions: Array<{ actionId: string; accountId: string }> = [];
   const delivered: Array<{ method: string; result: unknown }> = [];
-  const phaseLog = vi.spyOn(logger, 'warnLocalFile');
-  let personDecisionRoot: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
-  let personDecisionDelivery: typeof personDecisionRoot;
   const archiveAttempts: boolean[] = [];
   // On another person's Machine the requester's sign-in is one limited to that Machine.
   const ownsArtifact = (authorization: unknown) => typeof authorization === 'string'
@@ -259,7 +254,6 @@ it.each([
     if (path === '/v1/actions/approval.request.decide') {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(JSON.stringify(args[1])));
       if (request.executionAuthorization?.binding.accountId === 'requester') {
-        personDecisionDelivery = request.executionAuthorization;
         // Another person's Machine records the requester's Allow itself, so this one arrives.
         if (deliversToAnotherPerson) {
           const answered = await executeExternalAction({ ...owner, actionId: 'approval.request.decide', envelope: request.envelope,
@@ -292,7 +286,6 @@ it.each([
       ...(request.sessionActionSource ? { sessionActionSource: request.sessionActionSource } : {}),
       ...(decision && request.envelope.v === 1 ? { approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(request.envelope.input) } : {}),
     } });
-    if (decision && accountId === 'requester') personDecisionRoot = minted;
     return { status: 200, data: minted };
   });
 
@@ -300,6 +293,17 @@ it.each([
   // the real installed admission and let it decide whether the Agent origin
   // authorizes this RPC. A successful replay does not issue this raw child.
   vi.spyOn(machineRpcTransport, 'callMachineRpc').mockImplementation(async request => {
+    if (usesLentSignIn && request.method === RPC_METHODS.STOP_SESSION) {
+      expect(readAccountIdFromToken(request.credentials.token)).toBe('requester');
+      const result = await manager.handleRequest({ method: `${request.machineId}:${request.method}`,
+        params: request.request, authorization: request.authorization, callerAuthority: 'account_automation',
+        machineAdmission: { actorAccountId: 'requester', custodianAccountId: custodianId, machineId: 'machine',
+          installationId: h.f.installation.installationId, role, encryptionMode: 'plain' },
+      }, undefined, 'authenticated_home_socket');
+      const reply = typeof result === 'string' ? JSON.parse(result) : result;
+      delivered.push({ method: request.method, result: reply });
+      return reply;
+    }
     const authorization = request.externalAction?.context.externalActionExecutionAuthorization;
     if (request.method !== RPC_METHODS.STOP_SESSION || !authorization?.binding.sessionActionOrigin) {
       throw new Error(`Unexpected Home Machine RPC: ${request.method}`);
@@ -341,7 +345,9 @@ it.each([
   const admittedApprovalId = artifactId;
   const store = createCliApprovalsArtifactStore({ credentials: requester, serverHttpBaseUrl: url });
   const readApproval = async () => ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: admittedApprovalId }));
-  expect(await readApproval()).toMatchObject({ status: 'open', executionOriginV1: { externalActionExecutionAuthorization: {
+  expect(await readApproval()).toMatchObject({ status: 'open', executionOriginV1: usesLentSignIn ? {
+    accountId: 'requester', machineId: 'machine', caller: { kind: 'session', sessionId: h.sessionId },
+  } : { externalActionExecutionAuthorization: {
     binding: { actionId: askedActionId, accountId: 'requester', custodianAccountId: custodianId,
       sessionActionOrigin: { caller: { kind: 'session', sessionId: h.sessionId } } },
   } } });
@@ -354,25 +360,38 @@ it.each([
   expect(await readApproval()).toMatchObject({ status: 'open' });
   expect(active()).toBe(true);
   expect(delivered).toEqual([]);
-
   const decided = await decide(person);
   const consent = await readApproval();
   expect(consent.decision?.kind, JSON.stringify({ decided, rootActions })).toBe('approve');
+  const expectFinished = async () => {
+    const hold = readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
+      rawSession: session, credentials: requester, accountEncryptionMode: 'plain',
+    }));
+    if (actionId === 'session.stop' && usesLentSignIn) expect(hold).toMatchObject({ requestId: expect.any(String) });
+    else if (actionId === 'session.stop') expect(hold).toMatchObject({ requestId: (await readApproval()).executionOriginV1
+      ?.externalActionExecutionAuthorization?.binding.requestId });
+    else expect(hold).toBeNull();
+    expect(rootActions.filter(root => root.actionId === askedActionId)).toEqual(usesLentSignIn ? [] : [{ actionId: askedActionId, accountId: 'requester' }]);
+    expect(archiveAttempts).toEqual(actionId === 'session.archive' ? [true, false] : []);
+    expect(archivedAt).toBe(actionId === 'session.archive' ? 1234 : null);
+  };
   if (deliversToAnotherPerson) {
     expect({ status: consent.status, execution: consent.execution }, JSON.stringify({ decided, rootActions, stopWrites }))
       .toMatchObject({ status: 'executed', execution: { ok: true } });
     await exit;
     expect(active()).toBe(false);
-    expect(stopWrites.length).toBeGreaterThan(0);
+    // Archive only ends the process; a person's Stop is what keeps a Session from starting again.
+    expect(stopWrites.length > 0).toBe(actionId === 'session.stop');
+    await expectFinished();
     return;
   }
   // Model delivery of already recorded consent when its first response did
   // not reach the caller. Home supplies an admission and the same receiver
   // opens private custody from the original Agent Session authorization.
-  const replay = (accountId: string, callerInputAuthorization?: RpcHandlerContext['callerInputAuthorization']) =>
+  const replay = (accountId: string) =>
     manager.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId: admittedApprovalId }, {
       signal: h.signal,
-      rpcContext: { callerAuthority: 'present_user', callerInputAuthorization,
+      rpcContext: { callerAuthority: 'present_user',
         machineAdmission: { actorAccountId: accountId, custodianAccountId: custodianId,
           machineId: 'machine', installationId: h.f.installation.installationId, role, encryptionMode: 'plain' },
         verifyMachineAdmissionCurrent: async () => !h.signal.aborted },
@@ -381,35 +400,8 @@ it.each([
   expect(await replay('stranger')).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
   expect((await readApproval()).status).toBe('approved');
   expect(active()).toBe(true);
-  const preparePersonAuthorization = async () => {
-    if (!personDecisionRoot) throw new Error('Home did not mint human Decision admission');
-    const purpose = { kind: 'external_action' as const };
-    const decidingAuthorization = personDecisionDelivery?.requesterAccountContext ? personDecisionDelivery
-      : sealExternalActionRequesterAccountContextV1({
-      authorization: personDecisionRoot, purpose,
-      invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'present_user' },
-      credentials: await encodeRequesterCredentials(person), accountProofKeys: resolveAccountProofKeys(person),
-      installationPublicKey: decodeBase64(h.f.installation.publicKey, 'base64url'), randomBytes: nacl.randomBytes,
-    });
-    const open = openExternalActionRequesterAccountContextV1({ authorization: decidingAuthorization, purpose,
-      machineId: 'machine', installationId: h.f.installation.installationId, serverIdentityId: homeId,
-      installationPrivateKey: decodeBase64(h.f.installation.privateKey, 'base64url'), includeInvocation: true });
-    expect(Boolean(open), 'The Home wire root must round-trip with the installed fixture key').toBe(true);
-    const start = phaseLog.mock.calls.length;
-    const prepared = await owner.prepareRequesterAccountContext?.({ authorization: decidingAuthorization, signal: h.signal });
-    if (!prepared) {
-      const refusals = phaseLog.mock.calls.slice(start).flatMap(([message, witness]) =>
-        message === '[external-action-phase]' && witness && typeof witness === 'object'
-          ? [{ phase: Reflect.get(witness, 'phase'), branch: Reflect.get(witness, 'refusalBranch'),
-            stack: Reflect.get(witness, 'stackFrames'), code: Reflect.get(witness, 'errorCode') }] : []);
-      throw new Error(`The deciding person’s custody was unavailable ${JSON.stringify({ refusals })}`);
-    }
-    onTestFinished(async () => { await prepared.dispose?.(); });
-    return prepared.authorization;
-  };
   const localStop = vi.spyOn(h.machine, 'invokeLocalMachineAction');
-  const personAuthorization = custodianId === 'requester' ? undefined : await preparePersonAuthorization();
-  const result = await replay('requester', personAuthorization);
+  const result = await replay('requester');
   delivered.push({ method: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, result });
   const { status, execution } = await readApproval();
   expect({ status, execution }, JSON.stringify({ decided, delivered, rootActions, archiveAttempts, stopWrites }))
@@ -419,13 +411,5 @@ it.each([
   expect(stopWrites.length).toBeGreaterThan(0);
   await exit;
   expect(active()).toBe(false);
-  const hold = readSessionExplicitStopV1FromMetadata(tryDecryptSessionOwnerMetadataView({
-    rawSession: session, credentials: requester, accountEncryptionMode: 'plain',
-  }));
-  if (actionId === 'session.stop') expect(hold).toMatchObject({ requestId: (await readApproval()).executionOriginV1
-    ?.externalActionExecutionAuthorization?.binding.requestId });
-  else expect(hold).toBeNull();
-  expect(rootActions.filter(root => root.actionId === askedActionId)).toEqual([{ actionId: askedActionId, accountId: 'requester' }]);
-  expect(archiveAttempts).toEqual(actionId === 'session.archive' ? [true, false] : []);
-  expect(archivedAt).toBe(actionId === 'session.archive' ? 1234 : null);
+  await expectFinished();
 });
