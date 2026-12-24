@@ -6260,8 +6260,6 @@ describe('Channels mounted binding editor', () => {
       expect(updateInputs).toEqual([{
         bindingId: 'binding-1',
         expectedRevision: 1,
-        allowBotSenders: true,
-        inputMode: 'addressedMessages',
         inboundDebounceMs: 1_250,
         linkPreviewPolicy: 'providerDefault',
         senderFeedback: 'eligibleRefusals',
@@ -6446,7 +6444,6 @@ describe('Channels mounted binding editor', () => {
             },
           },
           allowBotSenders: false,
-          inputMode: 'directMentionsOnly',
           inboundDebounceMs: 0,
           linkPreviewPolicy: 'suppress',
           senderFeedback: 'off',
@@ -9917,7 +9914,7 @@ describe('Channels offline Account-local binding policy', () => {
         action: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
         input: expect.objectContaining({
           bindingId: 'binding-1', expectedRevision: 5, enabled,
-          inputMode: narrowing ? 'directMentionsOnly' : 'allAllowedMessages',
+          ...(narrowing ? { inputMode: 'directMentionsOnly' } : {}),
           senderFeedback: narrowing ? 'off' : 'eligibleRefusals',
         }),
       }));

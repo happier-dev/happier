@@ -222,13 +222,13 @@ describe('Channels core manifest', () => {
       .toMatchObject({ confirmationWhen: { presentUserUi: false } });
   });
 
-  it('declares binding and connection changes as confirmed by the person\'s own UI click, asking again only where an edit widens', () => {
+  it('declares binding and connection changes as confirmed by the person\'s own UI click, asking again only where an edit may let more people speak', () => {
     const parsed = parsePluginManifest(PLUGIN_MANIFEST);
     if (!parsed.ok) throw new Error(parsed.diagnostics.map(diagnostic => diagnostic.message).join('; '));
-    const widening: readonly string[] = [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate,
-      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate];
-    // A create started on the page was already confirmed by the page's own step.
+    const widening: readonly string[] = [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate];
+    // The page's own step or switch already said it.
     const pageConfirmed: readonly string[] = [CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingCreate,
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingSetEnabled, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionUpdate,
       CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionCreate, CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPairingFinalize];
     for (const id of [...widening, ...pageConfirmed]) {
       const action = parsed.manifest.contributes.actions?.find(declaration => declaration.id === id);

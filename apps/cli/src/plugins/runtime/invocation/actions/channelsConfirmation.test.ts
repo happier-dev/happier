@@ -38,7 +38,10 @@ describe('Channels management confirmation through the host policy owner', () =>
         ['binding/create-v1', { enabled: false }],
         ['binding/update-v1', { enabled: false }],
         ['connection/update-v1', { enabled: false }],
-    ] as const)('saves a paused %s without a second own-UI decision (%j)', (id, input) => {
+        ['connection/update-v1', { enabled: true }],
+        ['binding/update-v1', { enabled: true }],
+        ['binding/set-enabled-v1', { bindingId: 'binding-1', expectedRevision: 1, enabled: true }],
+    ] as const)('saves %s without a second own-UI decision (%j)', (id, input) => {
         const action = declaredAction(id);
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', input, 'present_user')).toBe(false);
         expect(pluginActionRequiresPresentUserIntent(action, 'ui', input, 'account_automation')).toBe(true);
@@ -48,11 +51,11 @@ describe('Channels management confirmation through the host policy owner', () =>
     });
 
     it.each([
-        ['connection/update-v1', { enabled: true }],
-        ['binding/update-v1', { enabled: true }],
-        ['binding/set-enabled-v1', { bindingId: 'binding-1', expectedRevision: 1, enabled: true }],
-    ] as const)('asks a person again when %s starts routing outside messages', (id, input) => {
-        expect(pluginActionRequiresPresentUserIntent(declaredAction(id), 'ui', input, 'present_user')).toBe(true);
+        { audienceSelection: {} },
+        { allowBotSenders: true },
+        { inputMode: 'allAllowedMessages' },
+    ] as const)('asks a person again when a linked conversation may let more people speak to the Agent (%j)', input => {
+        expect(pluginActionRequiresPresentUserIntent(declaredAction('binding/update-v1'), 'ui', input, 'present_user')).toBe(true);
     });
 
     it('uses the in-flow own-UI decision for a new binding while automation and Ask remain held', () => {

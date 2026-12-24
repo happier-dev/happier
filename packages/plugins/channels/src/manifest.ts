@@ -156,18 +156,13 @@ import {
 export { CHANNELS_PROVIDER_POINT_ID } from './targetedContributions.js';
 
 /**
- * A press on the owning plugin's own mounted page asks only when it widens who or what the Channel reaches.
- * A predicate sees the Action's input, never the saved row, so these name the fields that can widen access and
- * everything else is treated as narrowing: review them whenever one of these Actions gains a field.
- * A binding is created disabled unless the input enables it, so a create widens only when it enables;
- * enabling it later asks through set-enabled or update. A new connection and a finalized pairing always
- * open the Channel to someone, so they always ask.
+ * The person's press on the page answers for what they set there. It asks again only when more people may speak to the
+ * Agent. A predicate sees the Action's input, never the saved row, so the page sends these fields only when they changed.
  */
-const CHANNELS_ENABLES_INPUT: InputPredicate = { op: 'eq', path: 'enabled', value: true };
-const CHANNELS_BINDING_POLICY_WIDENS_INPUT: InputPredicate = {
+const CHANNELS_BINDING_SPEAKERS_MAY_WIDEN_INPUT: InputPredicate = {
   op: 'or',
   any: [
-    CHANNELS_ENABLES_INPUT,
+    { op: 'truthy', path: 'audienceSelection' },
     { op: 'eq', path: 'allowBotSenders', value: true },
     {
       op: 'and',
@@ -176,14 +171,6 @@ const CHANNELS_BINDING_POLICY_WIDENS_INPUT: InputPredicate = {
         { op: 'not', predicate: { op: 'eq', path: 'inputMode', value: 'directMentionsOnly' } },
       ],
     },
-    { op: 'truthy', path: 'target' },
-    { op: 'truthy', path: 'audienceSelection' },
-    // Replies to refused senders and provider link previews both reach people outside the Account.
-    { op: 'eq', path: 'senderFeedback', value: 'eligibleRefusals' },
-    { op: 'eq', path: 'linkPreviewPolicy', value: 'providerDefault' },
-    // Another approval profile can allow more without asking, and so can clearing one (explicit null).
-    { op: 'truthy', path: 'defaultApprovalProfileId' },
-    { op: 'eq', path: 'defaultApprovalProfileId', value: null },
   ],
 };
 
@@ -1009,7 +996,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.channels.text.updateConversationConnectionQuestion', fallback: 'Update conversation connection?' },
           body: { key: 'plugins.channels.text.thisSavesTheEditedConnectionPolicyTo', fallback: 'This saves the edited connection policy to this Happier Account.' },
@@ -1133,7 +1120,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: CHANNELS_BINDING_POLICY_WIDENS_INPUT },
+        confirmationWhen: { presentUserUi: CHANNELS_BINDING_SPEAKERS_MAY_WIDEN_INPUT },
         confirmation: {
           title: { key: 'plugins.channels.text.updateConversationBindingQuestion', fallback: 'Change this linked conversation?' },
           body: { key: 'plugins.channels.text.thisSavesTheEditedExternalConversationBinding', fallback: 'This saves the conversation’s new settings.' },
@@ -1150,7 +1137,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         surfaces: ['cli', 'ui', 'agent', 'mcp', 'plugin'],
         placementBindings: ['primary'],
         dangerLevel: 'writesLocal',
-        confirmationWhen: { presentUserUi: CHANNELS_ENABLES_INPUT },
+        confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.channels.text.changeConversationBindingEnabledStateQuestion', fallback: 'Turn this conversation on or off?' },
           body: { key: 'plugins.channels.text.thisChangesWhetherTheBindingMayRoute', fallback: 'While it’s on, messages from the people you allowed are passed on.' },

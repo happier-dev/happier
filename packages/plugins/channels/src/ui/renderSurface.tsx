@@ -492,8 +492,8 @@ type BindingPolicyInput = Readonly<{
   /** Senders withdrawn from the retained audience; admitting one stays online-only. */
   revokedPrincipalIds?: readonly string[];
   defaultApprovalProfileId?: string | null;
-  allowBotSenders: boolean;
-  inputMode: BindingInputMode;
+  allowBotSenders?: boolean;
+  inputMode?: BindingInputMode;
   inboundDebounceMs: number;
   linkPreviewPolicy: 'suppress' | 'providerDefault';
   senderFeedback: 'off' | 'eligibleRefusals';
@@ -4853,6 +4853,16 @@ function bindingEditorDraftFromBinding(binding: ConversationBindingV1): BindingE
   };
 }
 
+/** Who may speak, sent only when the person changed it: the confirmation reads the input, not the saved row. */
+function changedBindingSpeakers(draft: BindingEditorDraft, saved: ConversationBindingV1) {
+  return {
+    // A newly chosen bot needs `allowBotSenders` beside it, changed or not.
+    ...(draft.audienceSelection === undefined && draft.allowBotSenders === saved.allowBotSenders
+      ? {} : { allowBotSenders: draft.allowBotSenders }),
+    ...(draft.inputMode === saved.inputMode ? {} : { inputMode: draft.inputMode }),
+  };
+}
+
 /** A Session is named as everywhere else, never by its id. */
 function useBindingEditorTargetLabel(target: BindingEditorTarget | undefined, t: Translate): string {
   const session = useSessionState(target?.kind === 'session' ? target.sessionId : null, { select: selectChannelsSessionTitle, includeActivity: false });
@@ -8338,8 +8348,7 @@ function BindingEditJourney(props: Readonly<{
       ...(draft.audienceSelection === undefined ? {} : { audienceSelection: draft.audienceSelection }),
       ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
         ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
-      allowBotSenders: draft.allowBotSenders,
-      inputMode: draft.inputMode,
+      ...changedBindingSpeakers(draft, detail.binding),
       inboundDebounceMs: debounceMs,
       linkPreviewPolicy: draft.linkPreviewPolicy,
       senderFeedback: draft.senderFeedback,
@@ -9705,8 +9714,7 @@ function AccountLocalBindingPolicyEditor(props: Readonly<{
       ...(revokedPrincipalIds.length === 0 ? {} : { revokedPrincipalIds }),
       ...(draft.defaultApprovalProfileId === detail.binding.defaultApprovalProfileId
         ? {} : { defaultApprovalProfileId: draft.defaultApprovalProfileId }),
-      allowBotSenders: draft.allowBotSenders,
-      inputMode: draft.inputMode,
+      ...changedBindingSpeakers(draft, detail.binding),
       inboundDebounceMs: debounceMs,
       linkPreviewPolicy: draft.linkPreviewPolicy,
       senderFeedback: draft.senderFeedback,

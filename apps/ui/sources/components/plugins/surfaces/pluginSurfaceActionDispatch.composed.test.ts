@@ -8749,7 +8749,7 @@ describe('client Action declared SessionTarget admission', () => {
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
     });
 
-    // OG-H5: the person's own click answers a narrowing change; turning something on or letting more in still asks,
+    // OG-H5: the person's own click answers what they set on the page; letting more people speak still asks,
     // so one declared predicate decides for the online and the offline editor alike.
     it.each([
         { actionKind: 'bindingUpdate', change: 'widening', asks: true, input: { bindingId: 'binding-1', expectedRevision: 5, allowBotSenders: true } },
@@ -8757,9 +8757,9 @@ describe('client Action declared SessionTarget admission', () => {
         // The page's Link conversation step already confirmed a create (one confirmation, in place).
         { actionKind: 'bindingCreate', change: 'enabled creation', asks: false, input: { enabled: true } },
         { actionKind: 'bindingCreate', change: 'disabled creation', asks: false, input: { enabled: false } },
-        { actionKind: 'bindingSetEnabled', change: 'resuming', asks: true, input: { bindingId: 'binding-1', expectedRevision: 5, enabled: true } },
+        { actionKind: 'bindingSetEnabled', change: 'resuming', asks: false, input: { bindingId: 'binding-1', expectedRevision: 5, enabled: true } },
         { actionKind: 'bindingSetEnabled', change: 'pausing', asks: false, input: { bindingId: 'binding-1', expectedRevision: 5, enabled: false } },
-    ] as const)('uses the real Channels $actionKind click only to answer a narrowing change, and keeps ordinary Ask for agent/MCP/Plugin ($change)', async ({ actionKind, input, asks }) => {
+    ] as const)('uses the real Channels $actionKind click unless more people may speak, and keeps ordinary Ask for agent/MCP/Plugin ($change)', async ({ actionKind, input, asks }) => {
         const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
         const { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } = await import('@happier-dev/channels-protocol/v1');
         const parsed = parsePluginManifest(PLUGIN_MANIFEST);
@@ -13707,31 +13707,29 @@ describe('present-user confirmation for daemon-target Actions', () => {
     });
 
     // OG-H5: an own active mounted surface's admission reads the declared `presentUserUi` policy, so offline
-    // Channels writes ask when they turn something on or widen who or what gets in, and are free when they only
-    // narrow. The declarations are the real Channels ones; nothing here re-derives widening.
+    // Channels writes ask only when more people may speak to the Agent. The declarations are the real Channels ones; nothing here re-derives widening.
     it.each([
         ['connectionUpdate', { connectionId: 'connection-1', expectedRevision: 2, enabled: false }, false],
-        ['connectionUpdate', { connectionId: 'connection-1', expectedRevision: 2, enabled: true }, true],
+        ['connectionUpdate', { connectionId: 'connection-1', expectedRevision: 2, enabled: true }, false],
         ['bindingSetEnabled', { bindingId: 'binding-1', expectedRevision: 2, enabled: false }, false],
-        ['bindingSetEnabled', { bindingId: 'binding-1', expectedRevision: 2, enabled: true }, true],
+        ['bindingSetEnabled', { bindingId: 'binding-1', expectedRevision: 2, enabled: true }, false],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
             inputMode: 'directMentionsOnly', inboundDebounceMs: 0 }, false],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: true, allowBotSenders: false,
-            inputMode: 'directMentionsOnly' }, true],
+            inputMode: 'directMentionsOnly' }, false],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: true,
             inputMode: 'directMentionsOnly' }, true],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
             inputMode: 'addressedMessages' }, true],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
-            inputMode: 'directMentionsOnly', target: { kind: 'session' } }, true],
-        // Changing or clearing the approval profile asks even when nothing else widens.
+            inputMode: 'directMentionsOnly', target: { kind: 'session' } }, false],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, audienceSelection: { expectedConnectionRevision: 1 } }, true],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
-            inputMode: 'directMentionsOnly', defaultApprovalProfileId: 'approval-profile-other' }, true],
+            inputMode: 'directMentionsOnly', defaultApprovalProfileId: 'approval-profile-other' }, false],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, allowBotSenders: false,
-            inputMode: 'directMentionsOnly', defaultApprovalProfileId: null }, true],
-        // Replies to refused senders and provider link previews reach outsiders; keeping them off stays free.
-        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, senderFeedback: 'eligibleRefusals' }, true],
-        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, linkPreviewPolicy: 'providerDefault' }, true],
+            inputMode: 'directMentionsOnly', defaultApprovalProfileId: null }, false],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, senderFeedback: 'eligibleRefusals' }, false],
+        ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, linkPreviewPolicy: 'providerDefault' }, false],
         ['bindingUpdate', { bindingId: 'binding-1', expectedRevision: 2, enabled: false, senderFeedback: 'off', linkPreviewPolicy: 'suppress' }, false],
         // An explicit confirmation on the page already approved the exact create or finalize.
         ['bindingCreate', { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: false, target: { kind: 'session' } }, false],
@@ -13818,7 +13816,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['html', 'scm-github', 'github/releases/draft-edit', 'asks', ''],
         ['html', 'channels', 'binding/read-v1', 'runs', ''],
         ['own_page', 'channels', 'binding/update-v1', 'runs', 'narrowing'],
-        ['own_page', 'channels', 'binding/update-v1', 'asks', 'clearing the approval profile'],
+        ['own_page', 'channels', 'binding/update-v1', 'asks', 'letting bots speak'],
         // The Action's own page in front is the person's press, as when that page asks for admission first,
         // also when the Action reaches outside. Only a destructive one, or one that doesn't take the press, still asks.
         ['own_page', 'channels', 'binding/create-v1', 'runs', ''],
@@ -13897,7 +13895,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         const { hostOrigin: _hostOrigin, ...machineAction } = action;
         const input = localId === 'binding/update-v1' ? { bindingId: 'binding-1', expectedRevision: 2, enabled: false,
             allowBotSenders: false, inputMode: 'directMentionsOnly',
-            ...(variant === 'clearing the approval profile' ? { defaultApprovalProfileId: null } : {}) }
+            ...(variant === 'letting bots speak' ? { allowBotSenders: true } : {}) }
             : localId === 'binding/create-v1' ? { connectionId: 'connection-1', expectedConnectionRevision: 2, enabled: true }
             : localId === 'connection/create-v1' ? variant === 'durable-push continuation' ? { selectedTransport: 'durablePush',
                 endpointContinuation: { endpointId: 'endpoint-1', registrationSecret: 'fixture-secret' } } : { selectedTransport: 'checkpointedPull' }
@@ -14207,7 +14205,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
 
     it.each([
         ['a press on its active page, narrowing', true, { enabled: false }, 0],
-        ['a press on its active page, clearing the approval profile', true, { enabled: false, defaultApprovalProfileId: null }, 1],
+        ['a press on its active page, letting bots speak', true, { enabled: false, allowBotSenders: true }, 1],
         ['a request from its page while inactive, narrowing', false, { enabled: false }, 1],
     ] as const)('admits a Channels Save through the mounted host handoff (%s)', async (_label, active, change, prompts) => {
         const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
