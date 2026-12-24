@@ -89,7 +89,7 @@ export const automationTriggerWorkflowSummarySelect = {
     ...automationActionTriggerConfigurationSelect,
     id: true, kind: true, enabled: true, deletedAt: true,
     scheduleKind: true, scheduleExpr: true, everyMs: true, timezone: true, nextRunAt: true, scheduledAt: true,
-    eventPluginId: true, eventLocalId: true,
+    eventPluginId: true, eventLocalId: true, sourceContractVersion: true, sourceSelectorId: true,
     sessionLifecycleEventsJson: true, sessionLifecycleFilterJson: true, sessionLifecyclePolicyKind: true,
     sessionLifecycleMatchCount: true, remainingOccurrences: true,
     sourceSessionId: true, sourceTurnId: true,

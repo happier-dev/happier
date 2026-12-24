@@ -9,6 +9,7 @@ import {
   readHealthCheckHttpTargetV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { readHomeMonitorHealthCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readDeploymentDomainHostnameV1, type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -226,18 +227,7 @@ export function readServiceCheckDefinitions(
 type HomeCheckSeed = Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }>;
 
 export function projectHomeServiceCheckDefinition(seed: HomeCheckSeed): ServiceCheckDefinitionFacts {
-  const previous = storedHealthSource.safeParse(seed.machineTrigger?.sourceConfig);
-  const checkId = previous.success ? previous.data.checks[0]?.checkId ?? seed.triggerId : seed.triggerId;
-  return projectServiceCheckDefinition(previous.success ? previous.data : null, homeServiceCheck(seed, checkId));
-}
-
-/** The Home's saved definition as the check it is. */
-export function homeServiceCheck({ definition, triggerId }: HomeCheckSeed, checkId: string = triggerId) {
-  return {
-    checkId, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: definition.kind },
-    binding: { kind: 'healthCheck' as const }, config: definition.target,
-    periodMs: definition.intervalSeconds * 1_000, consecutiveFailuresBeforeAlerting: definition.consecutiveFailuresBeforeAlerting,
-  };
+  return projectServiceCheckDefinition(null, readHomeMonitorHealthCheckV1(seed.definition, seed.triggerId));
 }
 
 function bundledCheckKindTitle(kind: Readonly<{ pluginId: string; localId: string }>): string | null {

@@ -177,7 +177,9 @@ export function startHomeMonitorWorker(options: Readonly<{
                 if (updated.count === 0 || fence.status !== 'ready') return;
                 const result = await admitHomeMonitorFailureInTx({ tx, accountId, trigger, scopeSessionId: trigger.automation.scopeSessionId, definition: state.definition,
                     due: new Date(pending.dueMs), now: new Date(checkedAt) });
-                if (!result || result.kind === 'ineligible') {
+                // A check that starts nothing keeps its result and has nothing to wait for.
+                const observed = result?.kind === 'ineligible' && result.reason === 'observationOnly';
+                if (!observed && (!result || result.kind === 'ineligible')) {
                     if (!state.pending) warn({ module: 'home-monitor', triggerId: trigger.id,
                         reason: result?.reason }, 'Home monitor transition awaiting Automation admission');
                     const reason = result?.reason ?? pending.reason;

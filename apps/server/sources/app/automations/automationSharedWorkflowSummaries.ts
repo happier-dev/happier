@@ -253,6 +253,8 @@ function projectWorkflowSummaryTrigger(trigger: WorkflowSummaryTriggerRow): Work
                 pluginId: requiredSummaryField(trigger.eventPluginId, 'eventPluginId'),
                 localId: requiredSummaryField(trigger.eventLocalId, 'eventLocalId'),
             },
+            sourceContractVersion: trigger.sourceContractVersion,
+            sourceSelectorId: trigger.sourceSelectorId,
         };
     }
     if (trigger.kind === 'sessionLifecycle') {

@@ -68,8 +68,13 @@ export function showHomeCheckSheet(props: HomeCheckSheetProps): string {
 export function readHomeCheck(check: FieldCheck): Check | null {
   if (!check) return null;
   const candidate = check as Check;
-  return buildHealthCheckMonitorPlacementInputV1({ placement: 'home', automationId: 'new',
+  return buildHealthCheckMonitorPlacementInputV1({ automationId: 'new',
     triggerId: '00000000-0000-4000-8000-000000000000', expectedRevision: null, check: candidate }) ? candidate : null;
+}
+
+/** Where the Home checks from, and on an encrypted Account what of the check it can read. */
+export function homeCheckAddressHint(encrypted: boolean, named: boolean): string {
+  return t(!encrypted ? `${h}.addressHint` : named ? `${h}.addressAndNameHintEncrypted` : `${h}.addressHintEncrypted`);
 }
 
 function describeTarget(check: Check): string {
@@ -185,7 +190,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
               {room.packDetail}
             </FieldCardRowsContext.Provider>}
           <HomeHealthCheckFields initialDraft={props.initialDraft} onChange={changeFields}
-            hostHint={t(plain ? `${h}.addressHint` : `${h}.addressHintEncrypted`)} />
+            hostHint={homeCheckAddressHint(!plain, check?.name !== undefined)} />
         </View>
       </CorePluginUiPresentationScope>
       <ItemGroup title={t(`${h}.whenFails`)}>

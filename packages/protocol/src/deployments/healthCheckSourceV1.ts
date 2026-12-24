@@ -183,6 +183,18 @@ export function isHealthCheckEventSourceV1(source: Pick<AutomationPluginEventTri
     return isMachineHealthCheckEventSourceV1(source) || isHomeMonitorEventSourceV1(source);
 }
 
+/**
+ * A Machine source switched off because its only check moved to the Home, whose trigger then carries the source's
+ * selector. It waits for the check to come back and is no check of its own: nothing lists it as a second or paused one.
+ */
+export function isHealthCheckSourceMovedToHomeV1<T extends Readonly<{ kind: string; enabled: boolean }>>(trigger: T, siblings: readonly T[]): boolean {
+    type Event = Readonly<{ sourceSelectorId?: string | null }> & Parameters<typeof isHealthCheckEventSourceV1>[0];
+    const source = trigger as T & Event;
+    return trigger.kind === 'pluginEvent' && !trigger.enabled && Boolean(source.sourceSelectorId) && isMachineHealthCheckEventSourceV1(source)
+        && siblings.some(sibling => sibling.kind === 'pluginEvent' && isHomeMonitorEventSourceV1(sibling as T & Event)
+            && (sibling as T & Event).sourceSelectorId === source.sourceSelectorId);
+}
+
 /** Display scope comes from the admitted source, independently of the observing Machine. */
 export function readHealthCheckEventSubjectV1(sourceConfig: unknown): HealthCheckSubjectV1 | null {
     const source = HealthCheckSourceConfigV1Schema.safeParse(sourceConfig);
@@ -337,21 +349,23 @@ export const MAX_HOME_MONITOR_PROBE_TIMEOUT_MS = 30_000;
 
 /** Explicit Home-readable settings for a Home-placed built-in check. */
 export const HomeMonitorDefinitionV1Schema = lazyZodSchema(() => {
-  const timing = {
+  const shared = {
+    /** The person's own name for the check; the Home can read it like the address. */
+    name: HealthCheckDefinitionV1Schema.shape.name,
     intervalSeconds: z.int().check(z.positive()),
     timeoutMs: z.int().check(z.positive(), z.maximum(2_147_483_647)),
     consecutiveFailuresBeforeAlerting: z.int().check(z.positive()),
   };
   const httpTarget = z.omit(HealthCheckServiceHttpConfigV1Schema, { keyword: true });
   return z.discriminatedUnion('kind', [
-    z.strictObject({ ...timing, kind: z.literal('http'), target: httpTarget }),
-    z.strictObject({ ...timing, kind: z.literal('certificate'), target: z.extend(httpTarget, {
+    z.strictObject({ ...shared, kind: z.literal('http'), target: httpTarget }),
+    z.strictObject({ ...shared, kind: z.literal('certificate'), target: z.extend(httpTarget, {
       minimumValidForMs: z.optional(z.int().check(z.minimum(0))),
     }) }),
-    z.strictObject({ ...timing, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
-    z.strictObject({ ...timing, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
-    z.strictObject({ ...timing, kind: z.literal('heartbeat'), target: HealthCheckHeartbeatConfigV1Schema }),
-    z.strictObject({ ...timing, kind: z.literal('daemon_offline'), target: z.strictObject({ machineId: id }) }),
+    z.strictObject({ ...shared, kind: z.literal('tcp'), target: HealthCheckTcpConfigV1Schema }),
+    z.strictObject({ ...shared, kind: z.literal('dns'), target: HealthCheckDnsConfigV1Schema }),
+    z.strictObject({ ...shared, kind: z.literal('heartbeat'), target: HealthCheckHeartbeatConfigV1Schema }),
+    z.strictObject({ ...shared, kind: z.literal('daemon_offline'), target: z.strictObject({ machineId: id }) }),
   ]).check(z.refine(definition => definition.intervalSeconds <= 2_147_483_647 / 1_000
     && definition.timeoutMs <= definition.intervalSeconds * 1_000
     && (definition.kind !== 'certificate' || new URL(definition.target.endpoint).protocol === 'https:')));

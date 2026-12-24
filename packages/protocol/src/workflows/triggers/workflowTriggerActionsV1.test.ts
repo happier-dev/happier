@@ -3,6 +3,7 @@ import { WorkflowActionIdV1Schema } from '../../actions/actionIds.js';
 import { WorkflowActionInputSchemasV1 } from '../actionsV1.js';
 import { WorkflowActionFailureV1Schema } from '../workflowProgressV1.js';
 import { SessionTriggerListResultV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerSummaryInputV1Schema, WorkflowTriggerSummaryV1Schema, summarizeWorkflowTriggerInputsV1, summarizeWorkflowTriggerRowsV1 } from './workflowTriggerActionsV1.js';
+import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import { DEPLOYMENT_RECEIPT_EVENT_REFS_V1 } from '../../deployments/deploymentReceiptEventsV1.js';
 import { AutomationTriggerListItemSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationDeleteResponseSchema } from '../../automations/automationApiV3.js';
@@ -125,6 +126,18 @@ describe('workflow trigger Action boundary', () => {
     const id = WorkflowActionIdV1Schema.parse('workflow.trigger.list');
     expect(WorkflowActionInputSchemasV1[id].parse({ scope: 'account_inline' })).toEqual({ scope: 'account_inline' });
     expect(WorkflowActionInputSchemasV1[id].safeParse({ scope: 'account_inline', workflow: 'builtin:keep-going' }).success).toBe(false);
+  });
+  it('never lists the switched-off source of a check that moved to the Home', () => {
+    const source = { id: 'source', kind: 'pluginEvent' as const, enabled: false, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
+      sourceContractVersion: 1, sourceSelectorId: '00000000-0000-4000-8000-000000000001' };
+    const home = { ...source, id: 'home', enabled: true, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor };
+    const kept = (triggers: readonly (typeof source | typeof home)[]) => summarizeWorkflowTriggerInputsV1({ id: 'auto-1', enabled: true, triggers })
+      .triggers.map(trigger => 'eventRef' in trigger && trigger.eventRef.localId);
+    expect(kept([source, home])).toEqual([home.eventRef.localId]);
+    // A paused check, and one beside a Home check that came from elsewhere, stay listed.
+    expect(kept([source])).toEqual([source.eventRef.localId]);
+    expect(kept([source, { ...home, sourceSelectorId: '00000000-0000-4000-8000-000000000002' }])).toHaveLength(2);
+    expect(kept([{ ...source, enabled: true }, home])).toHaveLength(2);
   });
   it('D3-C4: projects filter (attentionKind) on sessionLifecycle trigger summaries', () => {
     const filter = { v: 1 as const, all: [{ field: '/attentionKind', op: 'eq' as const, value: 'decision' }] };

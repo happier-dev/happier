@@ -13,7 +13,7 @@ import { AutomationTriggerIdSchema } from '../../automations/automationTriggerId
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
   readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
-import { HealthCheckSourceConfigV1Schema, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
+import { HealthCheckSourceConfigV1Schema, isHealthCheckSourceMovedToHomeV1, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
 import { isFolderFileArrivedEventRefV1 } from '../../plugins/events/machineServiceObservationV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
@@ -496,7 +496,7 @@ async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
   if (!deps.openPluginEventTrigger) refuse('source_unavailable');
   for (const row of await automationRows(deps.automations.listDetails, { healthCheckSources: selection })) {
     for (const trigger of row.triggers) {
-      if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger)
+      if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger) || isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)
         || (triggerIds !== undefined && !triggerIds.has(trigger.id))) continue;
       const definition = await deps.openPluginEventTrigger(row, trigger);
       // Transition listeners use these Events without defining saved probes.
@@ -1201,6 +1201,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     const triggers: WorkflowTriggerSetV1['triggers'] = [];
     const scheduleOccurrences = new Map(row.scheduleOccurrences?.map(occurrence => [occurrence.triggerId, occurrence]));
     for (const trigger of row.triggers) {
+      if (isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)) continue;
       if (trigger.kind === 'sessionLifecycle') {
         if (!deps.openSessionLifecycleTrigger) refuse('target_unavailable');
         const definition = await deps.openSessionLifecycleTrigger(row, trigger);

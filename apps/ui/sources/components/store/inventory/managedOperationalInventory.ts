@@ -9,7 +9,7 @@ import { useInstalledScope, type InstalledScopeAdmission } from '../catalog/stor
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from '../catalog/storeKinds';
 import type { MachineSetupSourceEntryV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { machineSetupSourceOriginKeyV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
-import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHealthCheckSourceMovedToHomeV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { getStorage, useStorage } from '@/sync/domains/state/storageStore';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
@@ -248,7 +248,8 @@ export function useManagedConfiguredChecks(input: StoreInstalledInput, demand: S
         if (!listed || !scope) return EMPTY_CHECK_ROWS;
         const byKey = new Map(previous.current.map(row => [row.key, row]));
         const next = automations.flatMap(native => native.triggers.flatMap((trigger): ManagedConfiguredCheckRow[] => {
-            if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
+            if ((triggerId !== undefined && trigger.id !== triggerId) || !isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)
+                || isHealthCheckSourceMovedToHomeV1(trigger, native.triggers)) return [];
             const definitionFacts = definitions.byTrigger.get(configuredCheckDefinitionKey(native.id, trigger.id)) ?? CONFIGURED_CHECK_DEFINITION_LOADING;
             const lastResults = definitionFacts.kind === 'available' && definitionFacts.home
                 ? homeCheckResults(definitionFacts.home.state.result, definitionFacts.checks[0]?.checkId ?? trigger.id)

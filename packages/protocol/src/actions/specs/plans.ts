@@ -234,7 +234,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
   homeDomainActionRow({
     id: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
     title: 'Configure a Home health monitor',
-    description: 'Place a built-in health monitor on the current Home, move it back to a Machine, or disable Home placement.',
+    description: 'Place a built-in health monitor on the current Home, or turn it off there.',
     approval: { result: 'required' },
     approvalPolicy: { agentDefault: 'authority' },
     safety: 'safe',
@@ -243,7 +243,7 @@ export const PLANS_ACTION_SPECS = lazyActionSpecArray(() => [
     path: '/v1/automations/home-monitor/placement',
     inputSchema: HomeMonitorPlacementSetInputV1Schema,
     outputSchema: HomeMonitorPlacementSetResultV1Schema,
-    inputHints: { description: 'Choose whether the built-in health monitor runs on this Home, on a Machine or is turned off.', fields: [
+    inputHints: { description: 'Choose whether the built-in health monitor runs on this Home or is turned off.', fields: [
       { path: 'automationId', title: 'Automation', widget: 'text', required: true },
       { path: 'placement', title: 'Placement', widget: 'text', required: true },
     ] },

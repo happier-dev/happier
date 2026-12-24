@@ -8,6 +8,7 @@ import { ActionRefusalDiagnosticV1Schema } from '../../actions/actionRefusalDiag
 import { DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentBackupActionsV1.js';
 import { DeploymentEnvironmentRefV1Schema, DeploymentPreviewTemplateRefV1Schema } from '../../deployments/deploymentEnvironmentRefV1.js';
 import { isCloudDeploymentReceiptTriggerV1, isDeploymentReceiptChangedEventV1, isEnvironmentDeploymentSucceededTriggerV1, readDeploymentPreviewReceiptTemplateV1 } from '../../deployments/deploymentReceiptEventsV1.js';
+import { isHealthCheckSourceMovedToHomeV1 } from '../../deployments/healthCheckSourceV1.js';
 import { WorkflowDefinitionSavedByV1Schema } from '../workflowDefinitionV1.js';
 import { ArtifactSavedByPersonV1Schema } from '../../artifacts/artifactBinaryV1.js';
 import { ArtifactCallerAccessV1Schema } from '../../artifacts/artifactAccessV1.js';
@@ -163,6 +164,8 @@ export type WorkflowTriggerSummarySourceTriggerV1 =
   | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
       kind: 'pluginEvent';
       eventRef: Extract<WorkflowTriggerSummaryInputV1, { kind: 'pluginEvent' }>['eventRef'];
+      sourceContractVersion?: number | null;
+      sourceSelectorId?: string | null;
     }>)
   | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
       kind: 'sessionLifecycle';
@@ -204,7 +207,9 @@ export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
           if (nextRunAt !== null) summary.nextRunAt = summary.nextRunAt === null ? nextRunAt : Math.min(summary.nextRunAt, nextRunAt);
           break;
         }
-        case 'pluginEvent': summary.triggers.push({ ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef }); break;
+        case 'pluginEvent':
+          if (!isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)) summary.triggers.push({ ...historyIdentity, kind: trigger.kind, eventRef: trigger.eventRef });
+          break;
         case 'sessionLifecycle': summary.triggers.push({
           ...historyIdentity,
           kind: trigger.kind,

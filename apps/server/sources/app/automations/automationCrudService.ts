@@ -7257,7 +7257,6 @@ type AutomationTriggerUpdate = AutomationCrudPoolPreflight & Readonly<{
     expectedRevision: number;
     enabled?: boolean;
     trigger?: AutomationTriggerDefinition;
-    replaceHomeMonitor?: boolean;
     onDeletedWebhookConsumer?: (consumer: DeletedManagedWebhookConsumer) => void;
     triggerDefinitionEnvelope?: AutomationTriggerPatchRequest["triggerDefinitionEnvelope"];
 }>;
@@ -7287,7 +7286,7 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
     return await inTx(async (tx) => {
         const admitted = await admitAutomationTriggerMutationInTx(tx, { ...params,
             ...(onlyDisablesPreflight ? { removal: true } : {}),
-            ...(onlyDisablesPreflight && params.allowEnvironmentWithdrawal && !params.replaceHomeMonitor
+            ...(onlyDisablesPreflight && params.allowEnvironmentWithdrawal
                 ? { environmentWithdrawal: 'pauseSchedule' } : {}),
         });
         if (!admitted) return null;
@@ -7317,7 +7316,6 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             (trigger) => trigger.id === params.triggerId,
         );
         if (!existing) return null;
-        if (params.replaceHomeMonitor && !isHomeMonitorTrigger(existing)) return null;
         if (existing.revision !== params.expectedRevision) {
             throw new AutomationTriggerMutationConflictError();
         }

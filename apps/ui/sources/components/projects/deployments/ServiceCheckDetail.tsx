@@ -347,15 +347,20 @@ export function ServiceCheckDetail(
     setDeleting(true);
     try {
       if (home || settings?.sourceCheckCount === 1) {
+        // The computer's source that waited for this check goes with it, unless it holds more.
+        const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
+        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
-        if (row.native.observationOnly && row.native.triggers.length === 1) {
+        if (row.native.observationOnly && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting)) {
           await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime });
         } else {
           // The Action prompts for removing a whole Automation. Deleting its Check needs its own UI confirmation.
           const confirmed = await Modal.confirm(t(`${k}.deleteCheck`), saved.name,
             { confirmText: t('common.delete'), destructive: true });
           if (!confirmed) return;
-          await removeWorkflowTrigger({ automationId: row.automationId, triggerId: saved.triggerId }, { accountLifetime: lifetime });
+          for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
+            await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
+          }
         }
       } else {
         if (!sharedCheckWatcher || !settings) return;
@@ -571,7 +576,7 @@ export function ServiceCheckDetail(
         ) : null}
         {editField === 'expect' ? checkEditor : null}
         {/* Check from: a Machine (this row) or Always-On on the Home, where the Home offers it. */}
-        <ServiceCheckPlacement row={row} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={chosen => settings ? (
+        <ServiceCheckPlacement row={row} checkId={selectedCheckId ?? settings?.run.check.checkId ?? null} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={chosen => settings ? (
           <Item
             testID="services.check.settings.from"
             title={t(chosen ? 'contextBar.machine' : `${k}.checkFrom`)}
@@ -589,7 +594,9 @@ export function ServiceCheckDetail(
           />
         ) : null}
         {editField === 'alert' ? checkEditor : null}
-        {home ? <HomeCheckWhenFailsRow row={row} /> : null}
+        {!home ? null : row.native.observationOnly ? <Item testID="services.check.settings.whenFails" mode="info"
+          title={t(`${m}.homeCheck.whenFails`)} subtitle={t(`${m}.homeCheck.nothingStarts`)} subtitleLines={0} />
+          : <HomeCheckWhenFailsRow row={row} />}
         <Item
           testID="services.check.settings.paused"
           title={t(`${k}.paused`)}

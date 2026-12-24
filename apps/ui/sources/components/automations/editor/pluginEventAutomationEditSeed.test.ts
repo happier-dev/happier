@@ -33,6 +33,7 @@ function eventDefinition(
     observationKind: 'checkpointedPull' | 'socket' = 'checkpointedPull',
     storedFields: Readonly<Record<string, PluginJsonValueV2>> = {},
     eventRef = { pluginId: 'acme.github', localId: 'issue-opened' },
+    sourceContractVersion = 3,
 ) {
     const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('11111111-1111-4111-8111-111111111111');
     const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
@@ -63,7 +64,7 @@ function eventDefinition(
         assignments: [{ machineId: 'machine-1', enabled: true, priority: 100, updatedAt: null }],
         triggers: [{
             id: triggerId, revision, enabled: false, createdAt: 1, updatedAt: 2, kind: 'pluginEvent',
-            eventRef, sourceSelectorId, sourceContractVersion: 3,
+            eventRef, sourceSelectorId, sourceContractVersion,
             observation: {
                 kind: observationKind,
                 watcher: {
@@ -91,7 +92,7 @@ function eventDefinition(
 }
 
 describe('pluginEventAutomationEditSeed', () => {
-    it('reads both monitor placements and builds a return to the original Machine at the live Home revision', () => {
+    it('reads a check in both placements, with the source it can go back to', () => {
         const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
         const check = {
             checkId: 'ready',
@@ -104,42 +105,39 @@ describe('pluginEventAutomationEditSeed', () => {
             sourceConfig: { v: 1, subject, checks: [check] },
             displayLabel: 'Service readiness',
         };
-        const machine = eventDefinition(4, 'checkpointedPull', source, HEALTH_CHECK_EVENT_REFS_V1.status);
+        const machine = eventDefinition(4, 'checkpointedPull', source, HEALTH_CHECK_EVENT_REFS_V1.status, 1);
         if (machine.detail.kind !== 'available') throw new Error('Expected Machine detail');
         const seed = readHealthCheckMonitorPlacementEditSeed(machine, triggerId, { mode: 'plain' });
         if (seed?.placement !== 'machine') throw new Error('Expected Machine placement seed');
-        expect(seed.trigger).toEqual({ ...source, kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
-            sourceContractVersion: 3, filter: null, maximumObservationAgeMs: null,
-            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
-                machineId: 'machine-1', pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'github-1',
-            } },
-        });
-        expect(seed.check).toEqual(check);
-        const request = buildHealthCheckMonitorPlacementInputV1({
-            automationId: seed.automationId, triggerId: seed.triggerId, expectedRevision: seed.expectedRevision,
-            placement: 'home', check: seed.check, timeoutMs: 4_000,
-        });
-        if (request?.placement !== 'server') throw new Error('Expected Home placement request');
-        const [trigger] = machine.detail.value.triggers;
-        const home = createAutomationDefinitionFromDetail(AutomationDefinitionDetailSchema.parse({
-            ...machine.detail.value,
-            triggers: [{
-                ...trigger, revision: 5, enabled: true, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
-                sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null },
+        expect(seed).toMatchObject({ homeChecks: [], source: { triggerId, revision: 4, enabled: false, config: source.sourceConfig,
+            trigger: { ...source, kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceContractVersion: 1,
+                filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                    machineId: 'machine-1', pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'github-1' } } } } });
+        const homeTriggerId = AutomationTriggerIdSchema.parse('trigger-home-1');
+        const request = buildHealthCheckMonitorPlacementInputV1({ automationId: seed.automationId, triggerId: homeTriggerId,
+            expectedRevision: null, check, timeoutMs: 4_000 });
+        if (!request) throw new Error('Expected Home placement request');
+        const detail = machine.detail.value;
+        const homeOf = (sourceSelectorId: string) => createAutomationDefinitionFromDetail(AutomationDefinitionDetailSchema.parse({
+            ...detail,
+            triggers: [...detail.triggers, {
+                ...detail.triggers[0], id: homeTriggerId, revision: 5, enabled: true, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor,
+                sourceSelectorId, observation: { kind: 'checkpointedPull', watcher: null },
                 triggerDefinitionEnvelope: JSON.stringify({ v: 1, definition: request.definition, consecutiveFailures: 0 }),
             }],
         }));
-        const homeSeed = readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'e2ee' });
-        expect(homeSeed).toEqual({
-            automationId: machine.id, triggerId, expectedRevision: 5, enabled: true,
-            placement: 'home', definition: request.definition, state: {},
+        const home = homeOf('11111111-1111-4111-8111-111111111111');
+        expect(readHealthCheckMonitorPlacementEditSeed(home, homeTriggerId, { mode: 'plain' })).toEqual({
+            automationId: machine.id, triggerId: homeTriggerId, expectedRevision: 5, enabled: true,
+            placement: 'home', definition: request.definition, state: {}, machineSource: { ...seed.source, cameFrom: true },
         });
-        if (homeSeed?.placement !== 'home') throw new Error('Expected Home placement seed');
-        expect(buildHealthCheckMonitorPlacementInputV1({
-            automationId: homeSeed.automationId, triggerId: homeSeed.triggerId, expectedRevision: homeSeed.expectedRevision,
-            placement: 'machine', trigger: seed.trigger,
-        })).toEqual({ automationId: machine.id, triggerId, expectedRevision: 5, placement: 'machine', trigger: seed.trigger });
-        expect(readPluginEventAutomationEditSeed(home, triggerId, { mode: 'plain' })).toBeNull();
+        // A source that is off and gave the Home another check is no place to put this one.
+        const elsewhere = readHealthCheckMonitorPlacementEditSeed(homeOf('22222222-2222-4222-8222-222222222222'), homeTriggerId, { mode: 'plain' });
+        expect(elsewhere).toMatchObject({ placement: 'home' });
+        expect(elsewhere).not.toHaveProperty('machineSource');
+        expect(readHealthCheckMonitorPlacementEditSeed(home, triggerId, { mode: 'plain' })).toMatchObject({
+            homeChecks: [{ triggerId: homeTriggerId, definition: request.definition }] });
+        expect(readPluginEventAutomationEditSeed(home, homeTriggerId, { mode: 'plain' })).toBeNull();
     });
 
     it('retains observation-only intent when reopening a definition without an execution recipe', () => {

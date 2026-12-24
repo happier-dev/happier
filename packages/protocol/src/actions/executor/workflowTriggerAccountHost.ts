@@ -1037,6 +1037,9 @@ if (trigger.kind === 'sessionLifecycle') {
           randomBytes: params.randomBytes, binding, definition: projectAutomationPullRequestTriggerDefinitionV1(trigger) })) };
   };
   const isPrivateTrigger = automationTriggerHasPrivateDefinitionV1;
+  // The Home reads and writes its own check, so an edit beside it neither opens nor reseals it.
+  const isAccountEvent = (trigger: AutomationDefinitionDetail['triggers'][number]) =>
+    trigger.kind === 'pluginEvent' && !isHomeMonitorEventSourceV1(trigger);
   const privateTriggerMatches = async (row: AutomationDefinitionDetail, retained: AutomationDefinitionDetail['triggers'][number],
     requested: AutomationTriggerDefinitionInput, current: AvailableAutomationAccountEncryptionV1,
     deploymentPreview?: Awaited<ReturnType<typeof savedPreview>>): Promise<boolean> => {
@@ -1246,7 +1249,7 @@ if (trigger.kind === 'sessionLifecycle') {
             }
             const retained = row.triggers.find(trigger => trigger.id === item.triggerId);
             if (!retained || retained.revision !== item.expectedRevision) unavailable('currentness_conflict');
-            if (retained.kind !== 'pluginEvent') return [];
+            if (retained.kind !== 'pluginEvent' || !isAccountEvent(retained)) return [];
             const { definition } = await storedEvent(row, retained.id, current);
             return [{ eventRef: retained.eventRef, sourceInstanceId: definition.sourceInstanceId, sourceConfig: definition.sourceConfig,
               watcher: retainedWatcher(retained) }];
@@ -1278,7 +1281,7 @@ if (trigger.kind === 'sessionLifecycle') {
           const retained = row.triggers.find((trigger) => trigger.id === item.triggerId);
           if (!retained || retained.revision !== item.expectedRevision) unavailable('currentness_conflict');
           if (!current) return item;
-          if (mustStoreObservationDisplay && observationDisplay !== null && retained.kind === 'pluginEvent'
+          if (mustStoreObservationDisplay && observationDisplay !== null && retained.kind === 'pluginEvent' && isAccountEvent(retained)
             && item.trigger === undefined) {
             observationDisplayStored = true;
             return resealRetainedObservationDisplay(row, retained,
@@ -1304,7 +1307,8 @@ if (trigger.kind === 'sessionLifecycle') {
               requested, current, previous, row.workflowDefinitionId, deploymentPreview);
             return { ...item, trigger: AutomationTriggerDefinitionSchema.parse(trigger) };
           }
-          if (item.enabled === undefined || !isPrivateTrigger(retained)) return item;
+          if (item.enabled === undefined || !isPrivateTrigger(retained)
+            || (retained.kind === 'pluginEvent' && !isAccountEvent(retained))) return item;
           // The Event envelope authenticates its trigger revision. A plain
           // observation-only status change therefore re-seals its incumbent
           // display carrier instead of leaving it bound to the old revision.

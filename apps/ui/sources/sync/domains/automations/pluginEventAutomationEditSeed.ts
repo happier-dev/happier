@@ -12,7 +12,7 @@ import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEven
 import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
     HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
-    type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1,
+    type HealthCheckSourceConfigV1, type HomeMonitorDefinitionV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -87,15 +87,28 @@ export type HomeCheckState = Readonly<{
     waitingAlert?: Readonly<{ failedAt: number; reason?: string }>;
 }>;
 
+/** One computer's saved source of checks, opened on this device. */
+export type HealthCheckMachineSource = Readonly<{
+    triggerId: AutomationTriggerId;
+    revision: AutomationTriggerRevision;
+    enabled: boolean;
+    sourceSelectorId?: string;
+    trigger: AutomationPluginEventDefinitionTrigger;
+    config: HealthCheckSourceConfigV1;
+}>;
+
 export type HealthCheckMonitorPlacementEditSeed = Readonly<{
     automationId: string;
     triggerId: AutomationTriggerId;
     expectedRevision: AutomationTriggerRevision;
     enabled: boolean;
 }> & (
-    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; machineTrigger?: AutomationPluginEventDefinitionTrigger;
-        state: HomeCheckState }>
-    | Readonly<{ placement: 'machine'; check: HealthCheckDefinitionV1; trigger: AutomationPluginEventDefinitionTrigger }>
+    /** `machineSource`: the source this check came from, else one of the same Automation that is on. */
+    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; state: HomeCheckState;
+        machineSource?: HealthCheckMachineSource & Readonly<{ cameFrom: boolean }> }>
+    /** `homeChecks`: what the Home already runs for the same Automation. `sealed`: this device opened the source and the Home cannot. */
+    | Readonly<{ placement: 'machine'; source: HealthCheckMachineSource; sealed?: true;
+        homeChecks: readonly Readonly<{ triggerId: AutomationTriggerId; definition: HomeMonitorDefinitionV1 }>[] }>
 );
 
 export type PluginEventAutomationStoredContentAccess =
@@ -210,6 +223,30 @@ export function createPluginEventAutomationPrivateDetailReader(access: PluginEve
 
 const storedHealthCheckSource = createStoredReadSchema(HealthCheckSourceConfigV1Schema);
 
+function readHealthCheckMachineSource(
+    definition: AutomationDefinition,
+    trigger: PluginEventTriggerDetail,
+    access: PluginEventAutomationStoredContentAccess,
+): HealthCheckMachineSource | null {
+    const { eventRef, observation, sourceContractVersion } = trigger;
+    const status = HEALTH_CHECK_EVENT_REFS_V1.status;
+    if (eventRef.pluginId !== status.pluginId || eventRef.localId !== status.localId
+        || observation.kind === 'durablePush' || !observation.watcher) return null;
+
+    const privateDetail = openPluginEventAutomationPrivateDetail(definition.id, trigger, access,
+        parseStoredEnvelope(trigger.triggerDefinitionEnvelope)).detail;
+    if (!privateDetail) return null;
+    const { v: _version, webhookRoutingSourceInstanceId: _routing, ...source } = privateDetail.storedDefinition;
+    const config = storedHealthCheckSource.safeParse(source.sourceConfig);
+    const { machineInstallationId: _installation, ...watcherMaterializationRef } = observation.watcher;
+    const machine = AutomationPluginEventDefinitionTriggerSchema.safeParse({
+        ...source, kind: 'pluginEvent', eventRef, sourceContractVersion,
+        observationTransport: { kind: observation.kind, watcherMaterializationRef },
+    });
+    return config.success && machine.success ? { triggerId: trigger.id, revision: trigger.revision, enabled: trigger.enabled,
+        sourceSelectorId: trigger.sourceSelectorId, trigger: machine.data, config: config.data } : null;
+}
+
 /** Reads placement without presenting a Home probe as a Machine-hosted plugin Event. */
 export function readHealthCheckMonitorPlacementEditSeed(
     definition: AutomationDefinition | null,
@@ -218,41 +255,32 @@ export function readHealthCheckMonitorPlacementEditSeed(
 ): HealthCheckMonitorPlacementEditSeed | null {
     const trigger = readCurrentPluginEventTrigger(definition, triggerId);
     if (!definition || !trigger) return null;
-    const { eventRef, observation, sourceContractVersion } = trigger;
     const identity = {
         automationId: definition.id, triggerId: trigger.id, expectedRevision: trigger.revision, enabled: trigger.enabled,
     };
-    if (isHomeMonitorEventSourceV1(trigger)) {
-        const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
-        if (!stored) return null;
-        const { definition: monitor, machineTrigger, previousStatus, pending } = stored;
-        const status = pending?.status ?? previousStatus;
-        return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }), state: {
+    const siblings = definition.triggers.flatMap(sibling => sibling.id === trigger.id ? []
+        : readCurrentPluginEventTrigger(definition, sibling.id) ?? []);
+    if (!isHomeMonitorEventSourceV1(trigger)) {
+        const source = readHealthCheckMachineSource(definition, trigger, access);
+        return source && { ...identity, placement: 'machine', source, ...(access.mode === 'e2ee' && { sealed: true as const }),
+            homeChecks: siblings.flatMap(sibling => {
+                const saved = isHomeMonitorEventSourceV1(sibling) ? readHomeMonitorStoredAutomationDefinitionV1(sibling.triggerDefinitionEnvelope) : null;
+                return saved ? [{ triggerId: sibling.id, definition: saved.definition }] : [];
+            }) };
+    }
+    const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
+    if (!stored) return null;
+    const { definition: monitor, previousStatus, pending } = stored;
+    const status = pending?.status ?? previousStatus;
+    const sources = siblings.flatMap(sibling => readHealthCheckMachineSource(definition, sibling, access) ?? []);
+    const origin = sources.find(source => source.sourceSelectorId === trigger.sourceSelectorId);
+    const machineSource = origin ?? sources.find(source => source.enabled);
+    return { ...identity, placement: 'home', definition: monitor,
+        ...(machineSource && { machineSource: { ...machineSource, cameFrom: machineSource === origin } }), state: {
             // The Home saves the check each time it looks.
             ...(status && { result: { status, observedAt: trigger.updatedAt } }),
             ...(pending && { waitingAlert: { failedAt: pending.dueMs, ...(pending.reason && { reason: pending.reason }) } }),
         } };
-    }
-    // The placement Action can move a Machine source to Home only for a plain Account.
-    const status = HEALTH_CHECK_EVENT_REFS_V1.status;
-    if (access.mode !== 'plain' || eventRef.pluginId !== status.pluginId || eventRef.localId !== status.localId
-        || observation.kind === 'durablePush' || !observation.watcher) return null;
-
-    const privateDetail = openPluginEventAutomationPrivateDetail(definition.id, trigger, access,
-        parseStoredEnvelope(trigger.triggerDefinitionEnvelope)).detail;
-    if (!privateDetail) return null;
-    const { v: _version, webhookRoutingSourceInstanceId: _routing, ...source } = privateDetail.storedDefinition;
-    const parsedSource = storedHealthCheckSource.safeParse(source.sourceConfig);
-    if (!parsedSource.success || parsedSource.data.checks.length !== 1) return null;
-    const check = parsedSource.data.checks[0];
-    if (!check) return null;
-
-    const { machineInstallationId: _installation, ...watcherMaterializationRef } = observation.watcher;
-    const machine = AutomationPluginEventDefinitionTriggerSchema.safeParse({
-        ...source, kind: 'pluginEvent', eventRef, sourceContractVersion,
-        observationTransport: { kind: observation.kind, watcherMaterializationRef },
-    });
-    return machine.success ? { ...identity, placement: 'machine', check, trigger: machine.data } : null;
 }
 
 function readEditSeedObservation(

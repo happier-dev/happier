@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { projectHomeServiceCheckDefinition, readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
@@ -253,7 +253,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
                 return [{ key, home: seed?.placement === 'home' ? seed : null,
                     source: null, observation: null, loading: definition.detail.kind === 'unloaded' }];
             }
-            if (!isMachineHealthCheckEventSourceV1(trigger)) return [];
+            if (!isMachineHealthCheckEventSourceV1(trigger) || isHealthCheckSourceMovedToHomeV1(trigger, definition.triggers)) return [];
             const privateDetail = current.privateDetails[key];
             return [{ key, home: null,
                 source: privateDetail?.storedDefinition ?? null,
@@ -262,8 +262,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         }));
     }, [presented, current, lifetime, automations, triggerId]);
     const sourceIds = React.useMemo(() => !current || sources.some(entry => !entry.home && !entry.source) ? undefined
-        : sources.flatMap(entry => entry.source ? [entry.source.sourceInstanceId]
-            : entry.home?.machineTrigger ? [entry.home.machineTrigger.sourceInstanceId] : []).sort(), [current, sources]);
+        : sources.flatMap(entry => entry.source ? [entry.source.sourceInstanceId] : []).sort(), [current, sources]);
     const base = React.useMemo(() => sources.map(entry => ({ ...entry,
         checks: entry.source ? readServiceCheckDefinitions(entry.source) : null })), [sources]);
     const domainIds = React.useMemo(() => [...new Set(base.flatMap(entry => entry.checks?.flatMap(check =>

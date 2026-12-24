@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
+import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { useAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -96,8 +97,7 @@ export type AlwaysOnLookAfter = Readonly<{
 
 /** The Home's own refusals for a check it cannot run (as opposed to no room or no plan). */
 const MONITOR_HOME_UNSUPPORTED_CODES: ReadonlySet<string> = new Set([
-    'observation_monitor_requires_machine', 'machine_monitor_requires_separate_source', 'monitor_interval_too_short',
-    'heartbeat_endpoint_unavailable',
+    'monitor_interval_too_short', 'heartbeat_endpoint_unavailable',
 ]);
 
 /** What an Always-On change's typed outcome says in place; null when there is nothing to say. */
@@ -112,6 +112,9 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
     if (outcome.kind === 'checkoutUnavailable') return t('planSurface.checkoutUnavailable');
     if (outcome.kind === 'capacityPending') return t('alwaysOnLookAfter.capacityUpdating', { home });
     if (outcome.kind === 'needsMachine') return t('alwaysOnLookAfter.monitorNeedsMachine', { home });
+    if (outcome.kind === 'runsInBoth') {
+        return `${t('alwaysOnLookAfter.monitorRunsInBoth')} ${resolveWorkflowProblemPresentation(outcome.error).message}`;
+    }
     if (outcome.kind === 'homeUnsupported' || (outcome.code !== null && MONITOR_HOME_UNSUPPORTED_CODES.has(outcome.code))) {
         return t('alwaysOnLookAfter.monitorHomeUnsupported', { home });
     }

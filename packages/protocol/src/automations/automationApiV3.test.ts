@@ -156,7 +156,7 @@ describe('buildHealthCheckMonitorPlacementInputV1', () => {
   } satisfies HealthCheckDefinitionV1;
 
   it('projects a status-only saved check to the Home wire arm', () => {
-    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', check, timeoutMs: 4_000 });
+    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, check, timeoutMs: 4_000 });
     expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({
       ...identity, placement: 'server', definition: {
         kind: 'http', target: check.config, intervalSeconds: 120, timeoutMs: 4_000, consecutiveFailuresBeforeAlerting: 3,
@@ -166,34 +166,22 @@ describe('buildHealthCheckMonitorPlacementInputV1', () => {
 
   it('defaults the Home probe deadline to the worker ceiling, bounded by the check cadence', () => {
     const build = (periodMs: number) => Api.buildHealthCheckMonitorPlacementInputV1({
-      ...identity, placement: 'home', check: { ...check, periodMs },
+      ...identity, check: { ...check, periodMs },
     });
     expect(build(120_000)).toMatchObject({ definition: { timeoutMs: 30_000 } });
     expect(build(5_000)).toMatchObject({ definition: { timeoutMs: 5_000 } });
   });
 
   it('refuses a saved HTTP keyword check instead of dropping its body assertion', () => {
-    expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'home', timeoutMs: 4_000,
+    expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, timeoutMs: 4_000,
       check: { ...check, config: { ...check.config, keyword: 'ready' } },
     })).toBeNull();
   });
 
-  it('restores the original Machine trigger with the current placement revision', () => {
-    const { enabled: _enabled, ...original } = eventInput;
-    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
-    const subject = { kind: 'environment', environmentId: 'environment-1' } as const;
-    const trigger = {
-      ...original,
-      eventRef,
-      sourceInstanceId: createHealthCheckSourceInstanceIdV1(subject),
-      sourceConfig: { v: 1, subject, checks: [check] },
-      observationTransport: {
-        ...original.observationTransport,
-        watcherMaterializationRef: { ...original.observationTransport.watcherMaterializationRef, pluginId: eventRef.pluginId },
-      },
-    };
-    const request = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, placement: 'machine', trigger });
-    expect(Api.HomeMonitorPlacementSetInputV1Schema.parse(request)).toEqual({ ...identity, placement: 'machine', trigger });
+  it('sends the name the person gave the check, and none when there is none', () => {
+    const named = Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, check: { ...check, name: 'Checkout' } });
+    expect(named?.definition).toMatchObject({ name: 'Checkout' });
+    expect(Api.buildHealthCheckMonitorPlacementInputV1({ ...identity, check })?.definition).not.toHaveProperty('name');
   });
 });
 

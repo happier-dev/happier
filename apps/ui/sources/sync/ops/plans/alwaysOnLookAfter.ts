@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/protocol/actions/actionIds';
 import {
     buildHealthCheckMonitorPlacementInputV1,
+    type HealthCheckMonitorPlacementInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -18,7 +19,6 @@ import { Modal } from '@/modal';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { listWorkflowTriggerSets, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { canPurchasePlanHere, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
@@ -33,8 +33,9 @@ import { getPreferredLanguage, t, tLoose } from '@/text';
  * the Home takes it on once that purchase lands and the person asks again (only the Home's signed webhook raises
  * capacity). `checkoutUnavailable` means this app cannot sell it here (the phone apps never open an outside purchase
  * page, App Store 3.1.1(a)); `capacityPending` means the added server is bought but the Home has not counted it yet.
- * `needsMachine` means a check that opened on the Home has no Machine trigger here to go back to;
- * `homeUnsupported` means the check is not one the Home can run.
+ * `needsMachine` means no computer is left here to take a check back from the Home;
+ * `homeUnsupported` means the check is not one the Home can run; `runsInBoth` means a move added the check at its new
+ * place and could not take it out of the old one: the same move again finishes it.
  */
 export type AlwaysOnLookAfterOutcome =
     | Readonly<{ kind: 'done'; offlineAlertUnsaved?: true }>
@@ -46,6 +47,7 @@ export type AlwaysOnLookAfterOutcome =
     | Readonly<{ kind: 'approvalPending' }>
     | Readonly<{ kind: 'needsMachine' }>
     | Readonly<{ kind: 'homeUnsupported' }>
+    | Readonly<{ kind: 'runsInBoth'; error: unknown }>
     | Readonly<{ kind: 'refused'; code: string | null }>;
 
 const DONE: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'done' });
@@ -53,7 +55,6 @@ const CHECKOUT: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'checkout' });
 const APPROVAL_PENDING: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'approvalPending' });
 const CHECKOUT_UNAVAILABLE: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'checkoutUnavailable' });
 const CAPACITY_PENDING: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'capacityPending' });
-const NEEDS_MACHINE: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'needsMachine' });
 const HOME_UNSUPPORTED: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'homeUnsupported' });
 
 function refused(failure: Pick<HomeDomainFailure<string>, 'code'> | null): AlwaysOnLookAfterOutcome {
@@ -198,13 +199,13 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
     }
 }
 
-/** A check that starts on the Home: `create` saves what its failure starts, once the Home has room for one more. */
-export type NewHomeHealthCheck = Readonly<{
+/** A check the Home does not run yet. `create` saves what its failure starts, once the Home has room for one more. */
+export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus'> & {
     placement: 'new';
     automationId: string;
     triggerId: string;
     check: HealthCheckDefinitionV1;
-    create: () => Promise<unknown>;
+    create?: () => Promise<unknown>;
 }>;
 
 /** The Home's own check with other settings; it keeps its place and what its failure starts. */
@@ -217,52 +218,43 @@ export type EditedHomeHealthCheck = Readonly<{
 }>;
 
 /** A saved check on a cloud computer needs the permission to start it again: saving another check ends it. */
-async function keepCloudComputerStart(automationId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
+export async function keepCloudComputerStart(automationId: string, accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const [set] = await listWorkflowTriggerSets({ automationId }, { accountLifetime });
     if (!set?.enabled || set.project?.sessionPlacement?.kind !== 'preset') return;
     await updateWorkflowTrigger({ automationId, expectedRevision: set.revision, patch: { enabled: true, project: set.project } }, { accountLifetime });
 }
 
 /**
- * Where one check runs ("Check from"): a Machine, or Always-On on the Home. A Home that sells Always-On to an
- * Account without it opens that plan's checkout first. Otherwise the placement Action moves the check: to the Home
- * from its saved Machine check, back to its retained Machine trigger, when one exists. The Home
- * decides everything else (limits, observation-only Automations, intervals) and says so with a typed refusal.
+ * Put one check on the Home, or save the Home's own check with other settings. A Home that sells Always-On to an Account
+ * without it opens that plan's checkout first. The Home decides everything else (limits, intervals) and says so with a
+ * typed refusal.
  */
 export async function setHealthCheckMonitorPlacement(params: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     offer: AlwaysOnOffer;
-    seed: HealthCheckMonitorPlacementEditSeed | NewHomeHealthCheck | EditedHomeHealthCheck;
-    placement: 'home' | 'machine';
+    seed: NewHomeHealthCheck | EditedHomeHealthCheck;
 }>): Promise<AlwaysOnLookAfterOutcome> {
-    const { lifetime, offer, seed, placement } = params;
+    const { lifetime, offer, seed } = params;
     const { scope } = lifetime;
     if (offer.kind === 'unavailable') return refused(null);
-    if (seed.placement === placement) return DONE;
-    const target = { automationId: seed.automationId, triggerId: seed.triggerId };
-    let input: ReturnType<typeof buildHealthCheckMonitorPlacementInputV1>;
-    if (seed.placement !== 'home') {
-        if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
-        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'home', check: seed.check,
-            expectedRevision: seed.placement === 'new' ? null : seed.expectedRevision });
-        if (!input) return HOME_UNSUPPORTED;
-    } else {
-        if (!seed.machineTrigger) return NEEDS_MACHINE;
-        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'machine', trigger: seed.machineTrigger,
-            expectedRevision: seed.expectedRevision });
-        if (!input) return refused(null);
-    }
+    if (offer.kind === 'hosted' && offer.status === 'available') return await openAlwaysOnPlanCheckout(scope, offer);
+    const { automationId, triggerId, check } = seed;
+    const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
+        ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision } : { expectedRevision: null,
+            ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
+            ...(seed.previousStatus && { previousStatus: seed.previousStatus }) }) });
+    if (!input) return HOME_UNSUPPORTED;
     try {
         // Every cloud check in use: one more pack first, as the press named it.
-        if (input.placement === 'server' && seed.placement !== 'edited' && resolveCloudCheckUsage(offer)?.full) {
+        if (seed.placement === 'new' && resolveCloudCheckUsage(offer)?.full) {
             const added = await buyServerMonitorPack({ scope, offer });
             if (added.kind !== 'done') return added;
         }
-        if (seed.placement === 'new') await seed.create();
+        if (seed.placement === 'new') await seed.create?.();
         const placed = await runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
         if (placed.kind !== 'succeeded') return refused(placed.failure);
-        if (seed.placement !== 'new') await keepCloudComputerStart(seed.automationId, lifetime);
+        if (seed.placement === 'edited') await keepCloudComputerStart(seed.automationId, lifetime);
         return DONE;
     } catch (error) {
         if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;

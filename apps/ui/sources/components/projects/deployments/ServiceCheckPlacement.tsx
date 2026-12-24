@@ -1,10 +1,12 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
 import {
   AlwaysOnPlacementChoice,
   type AlwaysOnPlacement,
 } from '@happier-dev/plugin-ui/components';
+import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
@@ -17,13 +19,17 @@ import { resolveWorkflowProblemPresentation } from '@/components/workflows/prese
 import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { setHealthCheckMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
+import { findHomeCopy, moveHealthCheckToHome, moveHealthCheckToMachine } from '@/sync/ops/plans/moveHealthCheck';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { buildServiceCheckHref } from './deploymentNavigation';
+import { homeCheckAddressHint } from './HomeCheckSheet';
 import { describeHomeCheckRoom } from './homeCheckRoom';
 
 const TEST_ID = 'services.check.settings.placement';
+const h = 'projects.deployments.monitoring.homeCheck' as const;
 
 /**
  * The Home answers with the trigger's new revision only: its Automation is read again through its owner (a
@@ -34,24 +40,35 @@ export async function readSavedCheckAgain(lifetime: ServerAccountScopeLifetime, 
   await sync.refreshAutomationDefinitionDetail(automationId, { afterTriggerMutation: true }).catch(() => null);
 }
 
+/** The computer already treated this failure as one, so the Home starts nothing for it a second time. */
+function readKnownFailure(row: ManagedConfiguredCheckRow, check: HealthCheckDefinitionV1 | undefined): 'down' | 'degraded' | undefined {
+  if (!check || !row.native.enabled || row.lastResults.kind !== 'available') return undefined;
+  const last = row.lastResults.checks.find(candidate => candidate.checkId === check.checkId);
+  const status = last?.result.status;
+  return (status === 'down' || status === 'degraded') && (last?.failureStreak ?? 0) >= check.consecutiveFailuresBeforeAlerting ? status : undefined;
+}
+
 type Keyed<T> = Readonly<{ key: string; value: T }>;
 
 /**
  * "Check from" (lab: Always-On monitoring): one of the person's machines, or Always-On on the active Home, through the
  * one placement choice every Always-On surface uses. The Machine row keeps the check's own Machine setting inside it.
  * A Home without Always-On, or a check whose placement this Account cannot read, keeps the Machine setting alone.
- * A change applies on its own press and says the Home's typed outcome in place. With Always-On active the Home row
+ * A change applies on its own press and says its typed outcome in place; a moved check opens where it is saved now. With Always-On active the Home row
  * says how many cloud checks are in use; moving one more check there when they are all in use opens the check pack in
  * the row and the press buys it first. A purchase this app cannot make here (App Store 3.1.1(a)) shows no priced press.
  */
 export function ServiceCheckPlacement(props: Readonly<{
   row: ManagedConfiguredCheckRow;
+  /** The one check the page shows, of the several a computer's source can hold. */
+  checkId: string | null;
   placementSeed: HealthCheckMonitorPlacementEditSeed | null;
   onPlacementChanged: () => void;
   /** The check's own Machine setting; `chosen` when it stands inside the choice, which then names the field. */
   machineDetail: (chosen: boolean) => React.ReactNode;
 }>) {
-  const { row, placementSeed: seed, onPlacementChanged } = props;
+  const { row, checkId, placementSeed: seed, onPlacementChanged } = props;
+  const router = useRouter();
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
   const offer = useActiveHomeAlwaysOnOffer(row.scope.serverId);
   const [choice, setChoice] = React.useState<Keyed<AlwaysOnPlacement> | null>(null);
@@ -67,10 +84,14 @@ export function ServiceCheckPlacement(props: Readonly<{
   const value = choice?.key === key ? choice.value : saved;
   const home = offer.homeName;
   const room = value === 'alwaysOn' ? describeHomeCheckRoom(offer) : null;
+  const check = seed.placement === 'machine' ? seed.source.config.checks.find(candidate => candidate.checkId === checkId) : undefined;
+  const halfMoved = seed.placement === 'machine' && findHomeCopy(seed, checkId) !== undefined;
   // Only a check that moves to the Home needs room there; one already on it keeps its place.
-  const moving = value !== saved ? room : null;
-  const canApply = value !== saved && !moving?.blocked;
-  const notice = outcome?.key === key ? outcome.value : room?.notice ?? null;
+  const moving = value !== saved && !halfMoved ? room : null;
+  // Either place takes a check by running it, which a check that is off must not do.
+  const offNotice = value !== saved && !halfMoved && !(row.native.enabled && seed.enabled) ? t(`${h}.moveWhenOn`) : null;
+  const canApply = value !== saved && !moving?.blocked && offNotice === null;
+  const notice = offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
   const apply = async () => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
@@ -78,13 +99,23 @@ export function ServiceCheckPlacement(props: Readonly<{
     let line: string | null;
     let settled = true;
     try {
-      const result = await setHealthCheckMonitorPlacement({ lifetime, offer, seed, placement: value === 'alwaysOn' ? 'home' : 'machine' });
+      const result = seed.placement === 'home' ? await moveHealthCheckToMachine({ lifetime, seed })
+        : await moveHealthCheckToHome({ lifetime, offer, seed, checkId: checkId ?? '', previousStatus: readKnownFailure(row, check) });
+      if (result.kind === 'moved') {
+        if (!lifetime.isCurrent()) return;
+        await readSavedCheckAgain(lifetime, row.automationId);
+        if (!lifetime.isCurrent()) return;
+        router.replace(buildServiceCheckHref({ automationId: row.automationId, triggerId: result.triggerId, checkId: result.checkId }));
+        if (result.startError) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(result.startError).message);
+        return;
+      }
       line = alwaysOnOutcomeLine(result, home);
-      settled = result.kind === 'done';
+      settled = result.kind === 'runsInBoth';
     } catch (error) {
       line = resolveWorkflowProblemPresentation(error).message;
+    } finally {
+      setApplying(false);
     }
-    setApplying(false);
     if (!lifetime.isCurrent()) return;
     setOutcome(line ? { key, value: line } : null);
     if (settled) {
@@ -110,6 +141,12 @@ export function ServiceCheckPlacement(props: Readonly<{
       ) : null}
       {notice ? (
         <SurfaceStateCard testID={`${TEST_ID}.notice`} kind="unavailable" size="line" title={notice} />
+      ) : null}
+      {canApply && seed.placement === 'machine' ? (
+        <Text testID={`${TEST_ID}.moveHint`} variant="meta" style={styles.usage}>
+          {[homeCheckAddressHint(seed.sealed === true, check?.name !== undefined), row.native.observationOnly ? t(`${h}.nothingStarts`) : null]
+            .filter(Boolean).join(' ')}
+        </Text>
       ) : null}
       {canApply ? (
         <View style={styles.actions}>

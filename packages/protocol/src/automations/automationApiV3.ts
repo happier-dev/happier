@@ -1,8 +1,8 @@
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
-import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
+import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -48,6 +48,7 @@ import {
 } from './automationEventV1.js';
 import { AutomationStoredContentEnvelopeV1Schema } from './automationStoredContentEnvelopeV1.js';
 import { AutomationEventPositiveSafeIntegerV1Schema } from './automationColumnBoundsV1.js';
+import { AutomationSourceSelectorIdV1Schema } from './automationEventJsonBoundsV1.js';
 import {
   AutomationEventSourceCatalogStatusStateV1Schema,
   OPAQUE_CURSOR_SCHEMA,
@@ -72,8 +73,6 @@ import {
 import { PluginMachineMaterializationRefV1Schema } from '../plugins/availability/materializationRefV1.js';
 export { AutomationRunCauseSchema, type AutomationRunCause, type AutomationRunCauseDeclarationV1 };
 import {
-  AutomationPluginEventDefinitionTriggerSchema,
-  AutomationPluginEventEncryptedDefinitionTriggerSchema,
   AutomationEncryptedTriggerDefinitionEnvelopeV1Schema,
   AutomationScheduleTriggerSchema,
   AutomationTriggerDefinitionSchema,
@@ -1859,9 +1858,8 @@ export const AutomationDeleteResponseSchema = lazyZodSchema(() => z.strictObject
 }));
 export type AutomationDeleteResponse = z.infer<typeof AutomationDeleteResponseSchema>;
 
-/** The stored trigger for a moved plain-Account check retains its exact Machine source. */
+/** The Home's own trigger for a check, with what its worker keeps about it. */
 export const HomeMonitorStoredAutomationDefinitionV1Schema = lazyZodSchema(() => z.extend(HomeMonitorStoredDefinitionV1Schema, {
-  machineTrigger: z.optional(AutomationPluginEventDefinitionTriggerSchema),
   /** The last settled result of the Home's own look; absent before the first one. */
   previousStatus: z.optional(HealthCheckStatusV1Schema),
   /** A failure whose Run the Home could not start yet, and why. It tries again while the check still fails. */
@@ -1885,50 +1883,38 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
     expectedRevision: z.nullable(z.int().check(z.nonnegative())), definition: HomeMonitorDefinitionV1Schema,
+    /** A new check that takes over from a Machine source holding nothing else: they share its selector, and the source is switched off. */
+    sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
+    /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */
+    previousStatus: z.optional(z.enum(['down', 'degraded'])),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
     expectedRevision: z.int().check(z.nonnegative()),
   }),
-  z.strictObject({
-    placement: z.literal('machine'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
-    expectedRevision: z.int().check(z.nonnegative()),
-    trigger: z.union([AutomationPluginEventDefinitionTriggerSchema, AutomationPluginEventEncryptedDefinitionTriggerSchema])
-      .check(z.refine(({ eventRef }) => eventRef.pluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
-        && eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId)),
-  }),
 ]));
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
-export type HealthCheckMonitorPlacementInputV1 = Readonly<{
+export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
+/** `expectedRevision: null`: a check the Home does not run yet. */
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'expectedRevision'> & {
   automationId: string;
   triggerId: string;
-}> & (
-  /** `null`: a check that starts on the Home. */
-  | Readonly<{ placement: 'home'; expectedRevision: number | null; check: HealthCheckDefinitionV1; timeoutMs?: number }>
-  | Readonly<{ placement: 'machine'; expectedRevision: number; trigger: Extract<HomeMonitorPlacementSetInputV1, { placement: 'machine' }>['trigger'] }>
-);
+  check: HealthCheckDefinitionV1;
+  timeoutMs?: number;
+}>;
 
-/**
- * Builds the placement Action input for a saved check, or for one that starts on the Home. Machine placement needs the complete
- * Machine trigger, including any encrypted configuration. Checks the Home cannot represent return null.
- */
+/** Builds the placement Action input that puts one check on the Home. Checks the Home cannot represent return null. */
 export function buildHealthCheckMonitorPlacementInputV1(
   input: HealthCheckMonitorPlacementInputV1,
-): HomeMonitorPlacementSetInputV1 | null {
-  const { automationId, triggerId, expectedRevision } = input;
-  const target = { automationId, triggerId, expectedRevision };
-  if (input.placement === 'machine') {
-    const result = HomeMonitorPlacementSetInputV1Schema.safeParse({ ...target, placement: 'machine', trigger: input.trigger });
-    return result.success ? result.data : null;
-  }
-
-  const { check, timeoutMs } = input;
+): HomeCheckPlacementInputV1 | null {
+  const { check, timeoutMs, ...target } = input;
   if (check.binding.kind !== 'healthCheck' || check.kind.pluginId !== HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1
       || !HEALTH_CHECK_KINDS_V1.some(kind => kind === check.kind.localId)) return null;
   const result = HomeMonitorPlacementSetInputV1Schema.safeParse({
     ...target,
     placement: 'server',
     definition: {
+      ...(check.name !== undefined && { name: check.name }),
       kind: check.kind.localId,
       target: check.config,
       intervalSeconds: check.periodMs / 1_000,
@@ -1936,15 +1922,25 @@ export function buildHealthCheckMonitorPlacementInputV1(
       consecutiveFailuresBeforeAlerting: check.consecutiveFailuresBeforeAlerting,
     },
   });
-  return result.success ? result.data : null;
+  return result.success && result.data.placement === 'server' ? result.data : null;
+}
+
+/** The check a Home definition describes: what the builder above put there, as a Machine source saves it. */
+export function readHomeMonitorHealthCheckV1(definition: HomeMonitorDefinitionV1, checkId: string): HealthCheckDefinitionV1 {
+  return {
+    checkId, ...(definition.name !== undefined && { name: definition.name }),
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: definition.kind }, binding: { kind: 'healthCheck' },
+    config: definition.target, periodMs: definition.intervalSeconds * 1_000,
+    consecutiveFailuresBeforeAlerting: definition.consecutiveFailuresBeforeAlerting,
+  };
 }
 
 export const HomeMonitorPlacementSetResultV1Schema = lazyZodSchema(() => z.strictObject({
-  ok: z.literal(true), placement: z.enum(['server', 'machine', 'disabled']), revision: z.int().check(z.nonnegative()),
+  ok: z.literal(true), placement: z.enum(['server', 'disabled']), revision: z.int().check(z.nonnegative()),
 }));
 export const HomeMonitorPlacementSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.enum(['not_found', 'revision_conflict', 'plan_config_unavailable',
     'monitor_interval_too_short', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
-    'machine_monitor_unavailable', 'machine_monitor_requires_separate_source', 'observation_monitor_requires_machine']) }),
+    'machine_monitor_unavailable']) }),
 ]));

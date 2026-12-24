@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { HomeHealthCheckFields } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
-import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { readHomeMonitorHealthCheckV1 } from '@happier-dev/protocol/automations/automationApiV3';
 
 import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
@@ -16,9 +16,8 @@ import type { CustomModalInjectedProps } from '@/modal/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { setHealthCheckMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
 import { t } from '@/text';
-import { readHomeCheck, type FieldCheck } from './HomeCheckSheet';
+import { homeCheckAddressHint, readHomeCheck, type FieldCheck } from './HomeCheckSheet';
 import { readSavedCheckAgain } from './ServiceCheckPlacement';
-import { homeServiceCheck } from './serviceCheckPresentation';
 
 const h = 'projects.deployments.monitoring.homeCheck' as const;
 const TEST_ID = 'home-check-edit';
@@ -54,8 +53,12 @@ function HomeCheckEditSheet({ lifetime, seed, setChrome, onClose }: Props & Cust
     const retirement = lifetime.onRetire(onClose);
     return () => retirement.dispose();
   }, [lifetime, onClose]);
-  const saved = React.useMemo(() => homeServiceCheck(seed) as HealthCheckDefinitionV1, [seed]);
-  const check = React.useMemo(() => readHomeCheck(fields), [fields]);
+  const saved = React.useMemo(() => readHomeMonitorHealthCheckV1(seed.definition, seed.triggerId), [seed]);
+  // Its form has no name field: the name stays as it is.
+  const check = React.useMemo(() => {
+    const next = readHomeCheck(fields);
+    return next && (saved.name === undefined ? next : { ...next, name: saved.name });
+  }, [fields, saved]);
   const canSave = check !== null && offer.kind !== 'unavailable' && !saving;
 
   const save = async () => {
@@ -65,7 +68,7 @@ function HomeCheckEditSheet({ lifetime, seed, setChrome, onClose }: Props & Cust
     let line: string | null;
     let done = false;
     try {
-      const outcome = await setHealthCheckMonitorPlacement({ lifetime, offer, placement: 'home', seed: { placement: 'edited',
+      const outcome = await setHealthCheckMonitorPlacement({ lifetime, offer, seed: { placement: 'edited',
         automationId: seed.automationId, triggerId: seed.triggerId, expectedRevision: seed.expectedRevision, check } });
       line = alwaysOnOutcomeLine(outcome, offer.homeName);
       done = outcome.kind === 'done';
@@ -94,7 +97,7 @@ function HomeCheckEditSheet({ lifetime, seed, setChrome, onClose }: Props & Cust
   return <View style={{ paddingHorizontal: gutter }}>
     <CorePluginUiPresentationScope translationNamespace="machineServices.healthSetup">
       <HomeHealthCheckFields savedCheck={saved} onChange={next => { setStatus(null); setFields(next); }}
-        hostHint={t(plain ? `${h}.addressHint` : `${h}.addressHintEncrypted`)} />
+        hostHint={homeCheckAddressHint(!plain, saved.name !== undefined)} />
     </CorePluginUiPresentationScope>
   </View>;
 }

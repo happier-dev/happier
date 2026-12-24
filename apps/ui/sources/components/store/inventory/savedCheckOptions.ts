@@ -1,5 +1,5 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { readSavedCheckPresenceV1, type SavedCheckPresenceV1 } from '@happier-dev/protocol/deployments/savedCheckPresenceV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import {
@@ -97,7 +97,8 @@ function readSavedServiceChecks(
 ): readonly SavedServiceCheck[] {
   return automations.flatMap(native =>
     native.triggers.flatMap((trigger): SavedServiceCheck[] => {
-      if (!isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
+      if (!isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)
+        || isHealthCheckSourceMovedToHomeV1(trigger, native.triggers)) return [];
       const home = isHomeMonitorEventSourceV1(trigger);
       const placement = home ? readHealthCheckMonitorPlacementEditSeed(native, trigger.id, { mode: 'plain' }) : null;
       const detail = privateDetails[configuredCheckDefinitionKey(native.id, trigger.id)];

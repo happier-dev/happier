@@ -3,16 +3,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AutomationDefinitionDetailSchema,
   AutomationDefinitionListItemSchema,
+  type AutomationDefinitionDetail,
   type HomeMonitorPlacementSetInputV1,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import type { HealthCheckSourceConfigV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import type { AlwaysOnPlacement } from '@happier-dev/plugin-ui/components';
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
-import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
+import { createAutomationDefinitionFromDetail, createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import {
@@ -21,6 +24,8 @@ import {
   installProviderSettingsRpcBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createWorkflowAutomationHttpBoundary, createWorkflowAutomationTriggerDetailFixture } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const routerMock = await vi.hoisted(async () =>
@@ -45,6 +50,11 @@ const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArti
 const { useManagedInventory } = await import('@/components/store/inventory/useManagedInventory');
 const { renderHook } = await import('@/dev/testkit');
 const { sync } = await import('@/sync/sync');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { ModalProvider } = await import('@/modal');
+const { buildServiceCheckHref } = await import('./deploymentNavigation');
+const { listWorkflowTriggerSets } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { readPluginEventAutomationPrivateDetail } = await import('@/sync/domains/automations/pluginEventAutomationEditSeed');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 
@@ -102,77 +112,104 @@ function plan(state: HomeState): AccountPlanResponseV1 {
 }
 
 const id = 'storefront-check';
+const HOME_ID = `srv_${'d'.repeat(32)}`;
 const triggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333341');
-const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('22222222-2222-4222-8222-222222222241');
+const homeTriggerId = AutomationTriggerIdSchema.parse('33333333-3333-4333-8333-333333333342');
+const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('00000000-0000-4000-8000-000000000001');
 const observer = createMachineFixture({ id: 'observer-place', active: true, activeAt: Date.now(), storageMode: 'plain' });
 const check = {
   checkId: 'readiness', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' as const },
   binding: { kind: 'healthCheck' as const }, config: { endpoint: ENDPOINT, expectStatus: 200 }, periodMs: 60_000,
   consecutiveFailuresBeforeAlerting: 1,
 };
-const sourceConfig = { v: 1, subject: { kind: 'machineService', machineId: observer.id, serviceId: 'systemd:storefront' }, checks: [check] };
-const watcher = { machineId: observer.id, machineInstallationId: 'observer-installation',
-  pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'machine-services-observer' };
+const otherCheck = { ...check, checkId: 'login', config: { endpoint: 'https://storefront.example/login', expectStatus: 200 } };
+const service = { kind: 'machineService', machineId: observer.id, serviceId: 'systemd:storefront' } as const;
+const staging = { kind: 'environment', environmentId: 'staging' } as const;
+const slack = { channels: [{ channelId: 'happier.slack', destination: { channel: 'C-storefront' } }], phases: ['open' as const, 'recovered' as const] };
+const alertsOff = { channels: [], phases: [] };
 const HOME_DEFINITION = { kind: 'http' as const, target: { endpoint: ENDPOINT, expectStatus: 200 }, intervalSeconds: 60,
   timeoutMs: 30_000, consecutiveFailuresBeforeAlerting: 1 };
-
-function trigger(placement: 'machine' | 'home', revision: number) {
-  const base = { id: triggerId, kind: 'pluginEvent', revision, enabled: true, createdAt: 1, updatedAt: 1, sourceSelectorId,
-    sourceStatus: null, sourceCatalogStatus: null };
-  if (placement === 'home') return { ...base, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceContractVersion: 1,
-    observation: { kind: 'checkpointedPull', watcher: null } };
-  return { ...base, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceContractVersion: 1,
-    observation: { kind: 'checkpointedPull', watcher } };
-}
-
 const MACHINE_TRIGGER = {
   kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceContractVersion: 1,
   sourceInstanceId: 'storefront-source', displayLabel: 'Storefront checks', filter: null, maximumObservationAgeMs: null,
-  sourceConfig, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
-    machineId: watcher.machineId, pluginId: watcher.pluginId, materializationId: watcher.materializationId,
+  observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+    machineId: observer.id, pluginId: HEALTH_CHECK_EVENT_REFS_V1.status.pluginId, materializationId: 'machine-services-observer',
   } },
 } as const;
 
-function detail(placement: 'machine' | 'home', revision: number, movedFromMachine = false) {
-  const summary = AutomationDefinitionListItemSchema.parse({
-    id, name: 'Storefront', description: null, enabled: true, targetType: 'newSession', existingSessionId: null,
-    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-    assignments: [{ machineId: observer.id, enabled: true, priority: 100, updatedAt: null }],
-    triggers: [trigger(placement, revision)],
-  });
-  const triggerDefinitionEnvelope = placement === 'home'
-    ? JSON.stringify({ v: 1, definition: HOME_DEFINITION, consecutiveFailures: 0, ...(movedFromMachine ? { machineTrigger: MACHINE_TRIGGER } : {}) })
-    : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      mode: 'plain',
-      binding: { v: 1, automationId: id, triggerId, triggerRevision: revision, triggerKind: 'pluginEvent',
-        eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceSelectorId },
-      definition: { v: 1, sourceInstanceId: 'storefront-source', displayLabel: 'Storefront checks', filter: null,
-        maximumObservationAgeMs: null, sourceConfig },
-    }));
-  // An ordinary Automation (its own recipe): an observation-only one is the Home's typed refusal, exercised below.
-  const executionRecipe = { v: 1, templateVersion: 1, template: { t: 'plain', v: { v: 1, prompt: 'Investigate the failing check.' } },
-    triggerEvidence: null, target: { kind: 'newSession', spawn: {
-      executionTarget: { serverId: 'server-1', machineId: observer.id }, directory: { kind: 'path', path: '/workspace' },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } };
-  return { summary, detail: AutomationDefinitionDetailSchema.parse({ ...summary, executionRecipe,
-    triggers: [{ ...summary.triggers[0], triggerDefinitionEnvelope }] }) };
+type SavedSource = Pick<HealthCheckSourceConfigV1, 'subject' | 'checks'> & Partial<Pick<HealthCheckSourceConfigV1, 'alerts'>>;
+/** An encrypted Account seals the Machine source; a check with a Workflow starts it, others only keep what they observe. */
+type SavedAs = Readonly<{
+  source?: SavedSource; sourceEnabled?: boolean; home?: typeof HOME_DEFINITION & Readonly<{ name?: string }>; homeSelectorId?: string;
+  secret?: Uint8Array; startsWorkflow?: true; enabled?: boolean; homeEnabled?: boolean; lastResults?: ManagedConfiguredCheckRow['lastResults'];
+}>;
+
+const seal = (secret: Uint8Array, revision: number, sourceConfig: object) => sealAutomationTriggerDefinitionStoredEnvelopeV1({
+  mode: 'e2ee', material: { type: 'legacy', secret }, randomBytes: length => new Uint8Array(length).fill(7),
+  writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+  binding: { v: 1, automationId: id, triggerId, triggerRevision: revision, triggerKind: 'pluginEvent',
+    eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceSelectorId },
+  definition: { v: 1, sourceInstanceId: 'storefront-source', displayLabel: 'Storefront checks', filter: null,
+    maximumObservationAgeMs: null, sourceConfig } });
+
+function homeTrigger(checkTriggerId: string, revision: number, definition: object, selector: string, previousStatus?: string) {
+  return { id: checkTriggerId, kind: 'pluginEvent', revision, enabled: true, createdAt: 1, updatedAt: 1, sourceSelectorId: selector,
+    sourceStatus: null, sourceCatalogStatus: null, eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceContractVersion: 1,
+    observation: { kind: 'checkpointedPull', watcher: null },
+    triggerDefinitionEnvelope: JSON.stringify({ v: 1, definition, consecutiveFailures: 0, ...(previousStatus && { previousStatus }) }) };
 }
 
-/** One saved check on its Home: the Automation detail moves with each accepted placement, as the Home stores it. */
-async function mount(state: HomeState, placement: 'machine' | 'home', placementAnswer?: (input: HomeMonitorPlacementSetInputV1) =>
-  Readonly<{ status?: number; body: unknown }>) {
-  let current = detail(placement, 1);
+function savedAutomation(savedAs: SavedAs): AutomationDefinitionDetail {
+  const { source, secret } = savedAs;
+  const sourceConfig = source && { v: 1, ...source };
+  const machine = sourceConfig && createWorkflowAutomationTriggerDetailFixture(id, { triggerId,
+    trigger: { ...MACHINE_TRIGGER, sourceConfig, enabled: savedAs.sourceEnabled ?? true } } as never, 1);
+  return AutomationDefinitionDetailSchema.parse({
+    id, name: 'Storefront', description: null, enabled: savedAs.enabled ?? true, existingSessionId: null,
+    templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, scheduleOccurrences: [], scopeSessionId: null, workflowDefinitionId: null,
+    ...(savedAs.startsWorkflow ? { targetType: 'newSession', assignments: [{ machineId: observer.id, enabled: true, priority: 100, updatedAt: null }],
+      executionRecipe: { v: 1, templateVersion: 1, template: { t: 'plain', v: { v: 1, prompt: 'Investigate the failing check.' } },
+        triggerEvidence: null, target: { kind: 'newSession', spawn: {
+          executionTarget: { serverId: 'server-1', machineId: observer.id }, directory: { kind: 'path', path: '/workspace' },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } } } }
+      : { targetType: null, assignments: [], observationOnly: { kind: 'observationOnly', templateVersion: 1 } }),
+    triggers: [
+      ...(machine ? [secret ? { ...machine, triggerDefinitionEnvelope: JSON.stringify(seal(secret, 1, sourceConfig)) } : machine] : []),
+      ...(savedAs.home ? [{ ...homeTrigger(homeTriggerId, 1, savedAs.home, savedAs.homeSelectorId ?? sourceSelectorId),
+        enabled: savedAs.homeEnabled ?? true }] : []),
+    ],
+  });
+}
+
+const oneCheck: SavedAs = { source: { subject: service, checks: [check] } };
+const cameFromMachine: SavedAs = { ...oneCheck, sourceEnabled: false, home: HOME_DEFINITION };
+
+/** One saved check on its Home: the Automation changes with each accepted write, as the Home stores it. */
+async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAnswer?: (input: HomeMonitorPlacementSetInputV1) =>
+  Readonly<{ status?: number; body: unknown }> | undefined) {
+  const automations = createWorkflowAutomationHttpBoundary();
+  automations.rows.set(id, savedAutomation(savedAs));
   const placements: HomeMonitorPlacementSetInputV1[] = [];
   const events: string[] = [];
-  const scope = await account.restore({ machines: [observer], httpAnswers: {
+  const persist = async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
+    if (request.init?.method === 'PUT') events.push('source');
+    const response = await automations.handle(new URL(request.url), request.init);
+    if (!response) throw new Error(`Automation boundary has no answer for ${request.init?.method} ${request.url}`);
+    return { status: response.status, body: await response.json() as unknown };
+  };
+  await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines: [observer],
+    ...(savedAs.secret ? { e2eeSecret: savedAs.secret } : {}), httpAnswers: {
     [`POST ${ADD_ON_PATH}`]: { select: (input: unknown) => {
       events.push(`addOn:${JSON.stringify(input)}`);
       return { body: { ok: true, kind: 'updated', units: 1 } };
     } },
-    ['GET /v3/automations/' + id]: { select: () => ({ body: current.detail }) },
+    ...Object.fromEntries([`GET /v3/automations/${id}`, `PUT /v3/automations/${id}`, `DELETE /v3/automations/${id}`, 'GET /v3/automations']
+      .map(route => [route, { select: persist }])),
+    'POST /v3/automations/query': { select: (input: unknown, request: Parameters<typeof persist>[1]) => (input as { savedHealthWatchers?: unknown }).savedHealthWatchers
+      ? { body: { savedHealthWatchers: [], nextCursor: null } } : persist(input, request) },
+    ...(savedAs.secret ? { '/v1/account/encryption/currentness': {
+      body: await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: savedAs.secret, homeId: HOME_ID, accountId: 'account-a' }) } } : {}),
     '/v1/account/plan': { body: plan(state) },
-    'GET /v3/automations': { select: () => ({ body: { automations: [current.summary], nextCursor: null } }) },
-    'POST /v3/automations/query': { select: () => ({ body: { automations: [current.detail], nextCursor: null } }) },
     'POST /v1/billing/checkout': { select: input => ({
       body: { url: (input as { product: string }).product === 'plan:always-on:month' ? CHECKOUT_URL : 'https://checkout.example/alternate' },
     }) },
@@ -182,20 +219,34 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
       events.push(`placement:${request.placement}`);
       const answer = placementAnswer?.(request);
       if (answer) return answer;
-      const next = request.placement === 'server' ? 'home' : 'machine';
-      current = detail(next, request.expectedRevision === null ? 1 : request.expectedRevision + 1, request.placement === 'server');
-      return { body: { ok: true, placement: request.placement, revision: current.summary.triggers[0]!.revision } };
+      if (request.placement !== 'server') throw new Error('Expected a check placed on the Home');
+      const row = automations.rows.get(id)!;
+      const templateVersion = row.templateVersion + 1;
+      automations.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
+        ...(row.observationOnly ? { observationOnly: { ...row.observationOnly, templateVersion } } : {}),
+        triggers: [...row.triggers.filter(trigger => trigger.id !== request.triggerId), homeTrigger(request.triggerId, 0, request.definition,
+          request.sourceSelectorId ?? '00000000-0000-4000-8000-000000000009', request.previousStatus)] }));
+      return { body: { ok: true, placement: 'server', revision: 0 } };
     } },
   } });
-  const row = (): ManagedConfiguredCheckRow => ({
-    kind: 'configuredCheck', key: id, scope, automationId: id, triggerId,
-    native: createAutomationDefinitionSummary(current.summary),
-    definitionFacts: { kind: 'available', observerMachineId: placement === 'machine' ? observer.id : null, checks: [{ checkId: check.checkId,
-      name: 'HTTP', targetLabel: ENDPOINT, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
-    lastResults: { kind: 'available', checks: [] },
-  });
-  const screen = await renderScreen(<ServiceCheckDetail row={row()} nowMs={NOW} />);
-  const rerender = async () => { await act(async () => screen.update(<ServiceCheckDetail row={row()} nowMs={NOW} />)); };
+  const scope = captureActiveServerAccountScopeLifetime()!.scope;
+  const saved = () => automations.rows.get(id)!;
+  const opened = savedAs.home ? homeTriggerId : triggerId;
+  const row = (): ManagedConfiguredCheckRow => {
+    const { executionRecipe: _recipe, scheduleOccurrences: _occurrences, triggers, ...summary } = saved();
+    const native = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({ ...summary,
+      triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger) }));
+    const home = savedAs.home && { placement: 'home' as const, automationId: id, triggerId: homeTriggerId, expectedRevision: 1, enabled: true,
+      definition: savedAs.home, state: {} };
+    return { kind: 'configuredCheck', key: id, scope, automationId: id, triggerId: opened, native,
+      definitionFacts: { kind: 'available', observerMachineId: home ? null : observer.id, ...(home ? { home: home as never } : {}),
+        checks: [{ checkId: home ? homeTriggerId : check.checkId, customName: null,
+          name: 'HTTP', targetLabel: ENDPOINT, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
+      lastResults: savedAs.lastResults ?? { kind: 'available', checks: [] } };
+  };
+  const page = () => <ModalProvider><ServiceCheckDetail row={row()} checkId={savedAs.home ? homeTriggerId : check.checkId} nowMs={NOW}
+    renderHeader={actions => actions} /></ModalProvider>;
+  const screen = await renderScreen(page());
   const choice = () => screen.root.findAll(node => node.props.testIDPrefix === 'services.check.settings.placement'
     && typeof node.props.onChange === 'function')[0];
   const choose = async (next: AlwaysOnPlacement) => {
@@ -205,6 +256,8 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
   };
   const apply = () => screen.root.findAll(node => node.props.testID === 'services.check.settings.placement.apply'
     && typeof node.props.onPress === 'function')[0];
+  const save = async () => { await act(async () => apply()!.props.onPress()); };
+  const rerender = async () => { await act(async () => screen.update(page())); };
   const notice = () => screen.root.findAll(node => node.props.testID === 'services.check.settings.placement.notice'
     && typeof node.props.title === 'string')[0]?.props.title as string | undefined;
   const has = (testID: string) => screen.root.findAll(node => node.props.testID === testID).length > 0;
@@ -212,69 +265,191 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
   const text = (testID: string) => (screen.root.findAll(node => node.props.testID === testID)[0]
     ?.findAll(child => typeof child.children?.[0] === 'string').map(child => String(child.children[0])) ?? [])
     .join(' ');
+  /** What the computer's source says now, read with the Account's own material, and the checks the Home runs. */
+  const source = () => {
+    const trigger = saved().triggers.find(candidate => candidate.id === triggerId);
+    if (trigger?.kind !== 'pluginEvent') return null;
+    const access = savedAs.secret ? { mode: 'e2ee' as const, material: { type: 'legacy' as const, secret: savedAs.secret } } : { mode: 'plain' as const };
+    const privateDetail = readPluginEventAutomationPrivateDetail(createAutomationDefinitionFromDetail(saved()), triggerId, access);
+    return { enabled: trigger.enabled, ...(privateDetail!.storedDefinition.sourceConfig as SavedSource) };
+  };
+  const homeChecks = () => saved().triggers.flatMap(trigger => trigger.kind === 'pluginEvent'
+    && trigger.eventRef.localId === HOME_MONITOR_EVENT_REFS_V1.monitor.localId
+    ? [{ triggerId: trigger.id, ...JSON.parse(trigger.triggerDefinitionEnvelope) as { definition: object; previousStatus?: string } }] : []);
   await vi.waitFor(() => expect(choice()).toBeDefined());
-  return { screen, rerender, choice, choose, apply, notice, placements, events, has, text, scope };
+  return { screen, rerender, choice, choose, apply, save, notice, placements, events, has, text, scope, automations, source, homeChecks };
 }
 
+const h = 'projects.deployments.monitoring.homeCheck' as const;
+
 describe('Check from: where a saved check runs (Always-On monitor placement)', () => {
-  it('Pro: moves a Machine check to the Home, then back to the same Machine trigger it came from', async () => {
-    const view = await mount('pro', 'machine');
+  it('moves a computer\'s only check to the Home, switches its source off, and opens the check there', async () => {
+    const view = await mount('pro');
     try {
       expect(view.choice()?.props.value).toBe('machine');
       expect(view.apply()).toBeUndefined();
-
       await view.choose('alwaysOn');
       expect(view.apply()?.props.title).toBe(t('common.save'));
-      await act(async () => view.apply()!.props.onPress());
-      await vi.waitFor(() => expect(view.placements).toEqual([{ placement: 'server', automationId: id, triggerId,
-        expectedRevision: 1, definition: HOME_DEFINITION }]));
-      await view.rerender();
-      await vi.waitFor(() => expect(view.choice()?.props.value).toBe('alwaysOn'));
-      expect(view.notice()).toBeUndefined();
-
-      await view.choose('machine');
-      await act(async () => view.apply()!.props.onPress());
-      await vi.waitFor(() => expect(view.placements).toHaveLength(2));
-      expect(view.placements[1]).toEqual({ placement: 'machine', automationId: id, triggerId, expectedRevision: 2,
-        trigger: MACHINE_TRIGGER });
+      await view.save();
+      await vi.waitFor(() => expect(view.source()?.enabled, view.notice()).toBe(false));
+      expect(view.placements).toEqual([{ placement: 'server', automationId: id, triggerId: expect.any(String), expectedRevision: null,
+        definition: HOME_DEFINITION, sourceSelectorId }]);
+      expect(view.events).toEqual(['placement:server', 'source']);
+      const [moved] = view.homeChecks();
+      await vi.waitFor(() => expect(routerMock.module.router.replace).toHaveBeenLastCalledWith(
+        buildServiceCheckHref({ automationId: id, triggerId: moved!.triggerId, checkId: moved!.triggerId })));
     } finally {
       await view.screen.unmount();
     }
   });
 
-  it('keeps the moved check in refreshed Services inventory and opens its saved address on a fresh page', async () => {
-    const view = await mount('pro', 'machine');
+  it('moves a check back to the computer it came from, with what was changed on the Home meanwhile', async () => {
+    const view = await mount('pro', { ...cameFromMachine, home: { ...HOME_DEFINITION, intervalSeconds: 300 } });
+    try {
+      expect(view.choice()?.props.value).toBe('alwaysOn');
+      await view.choose('machine');
+      await view.save();
+      await vi.waitFor(() => expect(view.homeChecks(), view.notice()).toEqual([]));
+      expect(view.source()).toMatchObject({ enabled: true, checks: [{ ...check, periodMs: 300_000 }] });
+      expect(routerMock.module.router.replace).toHaveBeenLastCalledWith(
+        buildServiceCheckHref({ automationId: id, triggerId, checkId: check.checkId }));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it.each([['plain', undefined], ['encrypted', new Uint8Array(32).fill(23)]] as const)(
+    'keeps whom a staging Environment tells when its check moves (%s Account)', async (_mode, secret) => {
+      const view = await mount('pro', { source: { subject: staging, checks: [check], alerts: slack }, secret });
+      try {
+        await view.choose('alwaysOn');
+        await view.save();
+        await vi.waitFor(() => expect(view.source()?.checks, view.notice()).toEqual([]));
+        expect(view.source()).toMatchObject({ enabled: true, alerts: slack });
+        expect(view.homeChecks()).toHaveLength(1);
+      } finally {
+        await view.screen.unmount();
+      }
+    });
+
+  it('keeps a production Environment\'s alerts off when its check moves', async () => {
+    const view = await mount('pro', { source: { subject: staging, checks: [check], alerts: alertsOff } });
+    try {
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.source()?.checks, view.notice()).toEqual([]));
+      expect(view.source()?.alerts).toEqual(alertsOff);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('moves the one check the page shows and leaves the computer\'s other check running', async () => {
+    const view = await mount('pro', { source: { subject: service, checks: [check, otherCheck] } });
+    try {
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.source(), view.notice()).toMatchObject({ enabled: true, checks: [otherCheck] }));
+      expect(view.homeChecks()).toEqual([expect.objectContaining({ definition: HOME_DEFINITION })]);
+      expect(view.placements[0]).not.toHaveProperty('sourceSelectorId');
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('says when a move stopped half way, and Save again finishes it without a second check on the Home', async () => {
+    const view = await mount('pro', { source: { subject: service, checks: [check, otherCheck] } });
+    try {
+      let refused = false;
+      view.automations.respondWith(method => {
+        if (method !== 'PUT' || refused) return undefined;
+        refused = true;
+        return Response.json({ error: 'storage_unavailable' }, { status: 503 });
+      });
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.notice()).toContain(t('alwaysOnLookAfter.monitorRunsInBoth')));
+      expect(view.homeChecks()).toHaveLength(1);
+      expect(view.source()?.checks).toHaveLength(2);
+      await view.rerender();
+      await vi.waitFor(() => expect(view.apply()?.props.loading).toBe(false));
+      await view.save();
+      await vi.waitFor(() => expect(view.source()?.checks).toEqual([otherCheck]));
+      expect(view.homeChecks()).toHaveLength(1);
+      expect(view.placements).toHaveLength(1);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it.each([
+    { name: 'the computer already treated as one', failureStreak: 3, status: 'down' as const, previousStatus: 'down' },
+    { name: 'below the count that starts something', failureStreak: 2, status: 'down' as const, previousStatus: undefined },
+    { name: 'the computer could not judge', failureStreak: 3, status: 'unknown' as const, previousStatus: undefined },
+  ])('tells the Home about a failure $name: $previousStatus', async ({ failureStreak, status, previousStatus }) => {
+    const slow = { ...check, consecutiveFailuresBeforeAlerting: 3 };
+    const view = await mount('pro', { source: { subject: service, checks: [slow] }, lastResults: { kind: 'available',
+      checks: [{ checkId: check.checkId, failureStreak, result: { status, observedAt: NOW } }] } as never });
+    try {
+      await view.choose('alwaysOn');
+      await view.save();
+      await vi.waitFor(() => expect(view.placements, view.notice()).toHaveLength(1));
+      expect((view.placements[0] as { previousStatus?: string }).previousStatus).toBe(previousStatus);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('says before moving an encrypted Account\'s check that the Home will read its address, and its name when it has one', async () => {
+    const secret = new Uint8Array(32).fill(23);
+    const hint = async (checks: SavedSource['checks']) => {
+      const view = await mount('pro', { source: { subject: service, checks }, secret });
+      try {
+        expect(view.has('services.check.settings.placement.moveHint')).toBe(false);
+        await view.choose('alwaysOn');
+        const words = view.text('services.check.settings.placement.moveHint');
+        await view.save();
+        await vi.waitFor(() => expect(view.homeChecks(), view.notice()).toHaveLength(1));
+        return { words, definition: view.homeChecks()[0]!.definition };
+      } finally {
+        await view.screen.unmount();
+      }
+    };
+    const unnamed = await hint([check]);
+    expect(unnamed.words).toContain(t(`${h}.addressHintEncrypted`));
+    expect(unnamed.definition).not.toHaveProperty('name');
+    const named = await hint([{ ...check, name: 'Checkout' }]);
+    expect(named.words).toContain(t(`${h}.addressAndNameHintEncrypted`));
+    expect(named.definition).toMatchObject({ name: 'Checkout' });
+  });
+
+  it.each([['starts nothing', undefined], ['starts a Workflow', true]] as const)('says before the move what a failure of a check does that %s', async (_name, startsWorkflow) => {
+    const view = await mount('pro', { ...oneCheck, startsWorkflow });
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.moveHint')).toBe([t(`${h}.addressHint`),
+        ...(startsWorkflow ? [] : [t(`${h}.nothingStarts`)])].join(' '));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('lists a moved check once, never its computer\'s switched-off source, and opens it on a fresh page', async () => {
+    const view = await mount('pro', cameFromMachine);
     const query = { scope: view.scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const };
     const inventory = await renderHook(() => useManagedInventory(query), {
       wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>,
     });
     try {
       await act(async () => { await sync.refreshAutomations(); });
-      await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual([id]));
-      await view.choose('alwaysOn');
-      await act(async () => view.apply()!.props.onPress());
-      await vi.waitFor(() => expect(view.placements.map(request => request.placement)).toEqual(['server']));
-      await act(async () => { await sync.refreshAutomations(); });
-      await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([
-        expect.objectContaining({ automationId: id, triggerId, native: expect.objectContaining({
-          triggers: [expect.objectContaining({ eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor })],
-        }) }),
-      ]));
-      routerMock.module.router.setParams({ automation: id, trigger: triggerId, check: check.checkId });
+      await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.triggerId)).toEqual([homeTriggerId]));
+      const [set] = await listWorkflowTriggerSets({ automationId: id });
+      expect(set?.triggers.map(trigger => trigger.id)).toEqual([homeTriggerId]);
+      routerMock.module.router.setParams({ automation: id, trigger: homeTriggerId, check: homeTriggerId });
       const page = await renderAccountScreen(<ServiceCheckPage />);
       try {
         await vi.waitFor(() => expect(page.findHostByTestId('services.check.settings.placement')).toBeTruthy());
         expect(page.findHostByTestId('services.check.page.missing')).toBeNull();
-        const placement = page.root.findAll(node => node.props.testIDPrefix === 'services.check.settings.placement'
-          && typeof node.props.onChange === 'function')[0];
-        expect(placement?.props.value).toBe('alwaysOn');
-        await act(async () => placement!.props.onChange('machine'));
-        const save = page.root.findAll(node => node.props.testID === 'services.check.settings.placement.apply'
-          && typeof node.props.onPress === 'function')[0];
-        await act(async () => save!.props.onPress());
-        await vi.waitFor(() => expect(view.placements.at(-1)).toEqual({
-          placement: 'machine', automationId: id, triggerId, expectedRevision: 2, trigger: MACHINE_TRIGGER,
-        }));
       } finally {
         await page.unmount();
       }
@@ -284,21 +459,56 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     }
   });
 
-  it('a check already on the Home opens there and says moving it back needs its Machine, without a request', async () => {
-    const view = await mount('pro', 'home');
+  it('deletes a moved check together with the source that waited for it', async () => {
+    const view = await mount('pro', cameFromMachine);
     try {
-      expect(view.choice()?.props.value).toBe('alwaysOn');
-      await view.choose('machine');
-      await act(async () => view.apply()!.props.onPress());
-      await vi.waitFor(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
-      expect(view.placements).toEqual([]);
-      routerMock.module.router.setParams({ automation: id, trigger: triggerId, check: check.checkId });
-      const page = await renderAccountScreen(<ServiceCheckPage />);
-      try {
-        await vi.waitFor(() => expect(page.findHostByTestId('services.check.settings.placement')).toBeTruthy());
-      } finally {
-        await page.unmount();
-      }
+      await view.screen.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(view.screen.findByTestId('services.check.menu.delete')).not.toBeNull());
+      await view.screen.pressByTestIdAsync('services.check.menu.delete');
+      const approve = 'actions.confirmation-review.decision-approve';
+      await vi.waitFor(() => expect(view.screen.findByTestId(approve)).not.toBeNull());
+      await view.screen.pressByTestIdAsync(approve);
+      await vi.waitFor(() => expect(view.automations.rows.has(id)).toBe(false));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('says plainly what to do when no computer is left to take the check back', async () => {
+    const never = await mount('pro', { home: HOME_DEFINITION });
+    try {
+      await never.choose('machine');
+      await never.save();
+      await vi.waitFor(() => expect(never.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
+      expect(never.homeChecks()).toHaveLength(1);
+    } finally {
+      await never.screen.unmount();
+    }
+    const gone = await mount('pro', cameFromMachine);
+    try {
+      gone.automations.respondWith(method => method === 'PUT'
+        ? Response.json({ error: 'event_watcher_not_current' }, { status: 409 }) : undefined);
+      await gone.choose('machine');
+      await gone.save();
+      await vi.waitFor(() => expect(gone.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
+      expect(gone.homeChecks()).toHaveLength(1);
+    } finally {
+      await gone.screen.unmount();
+    }
+  });
+
+  it.each([
+    ['a paused check', 'alwaysOn', { ...oneCheck, enabled: false }],
+    ['a check whose trigger is off', 'alwaysOn', { ...oneCheck, sourceEnabled: false }],
+    ['a paused Home check', 'machine', { ...cameFromMachine, enabled: false }],
+    ['a Home check whose trigger is off', 'machine', { ...cameFromMachine, homeEnabled: false }],
+  ] as const)('asks to turn %s on before it moves, since its new place would start it', async (_name, place, savedAs) => {
+    const view = await mount('pro', savedAs);
+    try {
+      await view.choose(place);
+      expect(view.notice()).toBe(t(`${h}.moveWhenOn`));
+      expect(view.apply()).toBeUndefined();
+      expect(view.events).toEqual([]);
     } finally {
       await view.screen.unmount();
     }
@@ -308,7 +518,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     Platform.OS = 'web';
     const open = vi.fn();
     vi.stubGlobal('open', open);
-    const view = await mount('free', 'machine');
+    const view = await mount('free');
     try {
       await view.choose('alwaysOn');
       expect(view.apply()?.props.title).toBe(t('alwaysOnLookAfter.start', { price: '$19' }));
@@ -344,7 +554,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   });
 
   it('self-hosted (plans: []): the Home is offered with no price and its press places the check there', async () => {
-    const view = await mount('selfHosted', 'machine');
+    const view = await mount('selfHosted');
     try {
       await view.choose('alwaysOn');
       expect(view.apply()?.props.title).toBe(t('common.save'));
@@ -356,7 +566,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   });
 
   it('Pro: says how many cloud checks are in use beside the Home', async () => {
-    const view = await mount('pro', 'machine');
+    const view = await mount('pro');
     try {
       await view.choose('alwaysOn');
       expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 8, capacity: 25 }));
@@ -368,7 +578,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
 
   it('Pro with every cloud check in use (web/desktop): the pack opens in the Home row and its press buys it, then places the check', async () => {
     Platform.OS = 'web';
-    const view = await mount('proChecksFull', 'machine');
+    const view = await mount('proChecksFull');
     try {
       await view.choose('alwaysOn');
       expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 25, capacity: 25 }));
@@ -376,7 +586,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.apply()?.props.title).toBe(t('alwaysOnLookAfter.addChecks', { count: 25, price: '$5' }));
       await act(async () => view.apply()!.props.onPress());
       await vi.waitFor(() => expect(view.events).toEqual([
-        `addOn:${JSON.stringify({ addOn: 'serverMonitors', units: 1 })}`, 'placement:server']));
+        `addOn:${JSON.stringify({ addOn: 'serverMonitors', units: 1 })}`, 'placement:server', 'source']));
     } finally {
       await view.screen.unmount();
     }
@@ -384,7 +594,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
 
   it.each(['ios', 'android'] as const)('every cloud check in use on %s: the limit without a price and no press (App Store 3.1.1(a))', async (os) => {
     Platform.OS = os;
-    const view = await mount('proChecksFull', 'machine');
+    const view = await mount('proChecksFull');
     try {
       await view.choose('alwaysOn');
       const pack = view.text('cloud-check-pack');
@@ -399,7 +609,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
 
   it.each(['ios', 'android'] as const)('Free on %s: no "Start Always-On ($19/mo)" press, a plain line instead', async (os) => {
     Platform.OS = os;
-    const view = await mount('free', 'machine');
+    const view = await mount('free');
     try {
       await view.choose('alwaysOn');
       expect(view.apply()).toBeUndefined();
@@ -412,10 +622,10 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   it.each([
     { status: 409, body: { ok: false, error: 'server_monitor_limit', included: 25, current: 25, pricePreview: null },
       line: () => t('alwaysOnLookAfter.monitorLimit', { home: HOME }) },
-    { status: 409, body: { ok: false, error: 'observation_monitor_requires_machine' },
+    { status: 409, body: { ok: false, error: 'monitor_interval_too_short' },
       line: () => t('alwaysOnLookAfter.monitorHomeUnsupported', { home: HOME }) },
   ])('says the Home\'s typed refusal $body.error in place and keeps the check where it was', async ({ status, body, line }) => {
-    const view = await mount('pro', 'machine', () => ({ status, body }));
+    const view = await mount('pro', oneCheck, () => ({ status, body }));
     try {
       await view.choose('alwaysOn');
       await act(async () => view.apply()!.props.onPress());
@@ -430,7 +640,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     const editSeedSpy = vi.spyOn(sync, 'getAutomationPluginEventEditSeed');
     const placementSeedSpy = vi.spyOn(sync, 'getHealthCheckMonitorPlacementEditSeed');
     const combinedSeedSpy = vi.spyOn(sync, 'getHealthCheckEditAndPlacementSeed');
-    const view = await mount('pro', 'machine');
+    const view = await mount('pro');
     try {
       expect(view.screen.findByTestId('services.check.settings.placement')).not.toBeNull();
       const totalSeedReads =
