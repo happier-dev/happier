@@ -250,8 +250,11 @@ Happier can read the failed Run for a direct Review, the Review shows the
 failure and offers **New round**. If the Review asks you to re-link the
 Machine, re-link it before retrying.
 
-Start a **New round** when you want another pass on changed code. Resumable
-Agents may offer follow-up; single-run engines start again. Optional
+Start a **New round** when you want another pass on changed code. A reviewer
+whose session is still there continues it. One that ended, or whose session
+can't be opened again, starts fresh, and its row says so before you start.
+Follow-up questions need the reviewer you asked, so they stay unavailable once
+it has ended. Optional
 [clawpatch](/agents/clawpatch) examines repository Hunts and retains its
 native slice state outside the repository. [roborev](/agents/roborev)
 preserves native member attribution and stops its per-run daemon when finished

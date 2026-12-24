@@ -3,22 +3,24 @@ import { describe, expect, it } from 'vitest';
 import { resolveReviewRunContinuityV1 } from './reviewRoundActionsV1.js';
 
 describe('native Review round continuity', () => {
-  it('uses the host lifecycle for bounded continuation and refuses absent recovery evidence', () => {
+  it('continues a reviewer the host can resume and starts it fresh without recovery evidence', () => {
     const run = { status: 'succeeded', retentionPolicy: 'resumable',
       lifecycle: { v: 1, state: 'recoverable_with_input' } } as const;
     expect(resolveReviewRunContinuityV1(run, { kind: 'new_round' }))
       .toEqual({ ok: true, continuity: 'continues' });
     expect(resolveReviewRunContinuityV1({ ...run, lifecycle: undefined }, { kind: 'new_round' }))
+      .toEqual({ ok: true, continuity: 'fresh' });
+    expect(resolveReviewRunContinuityV1({ ...run, lifecycle: undefined }, { kind: 'follow_up' }))
       .toMatchObject({ ok: false, errorCode: 'review_follow_up_resume_unavailable' });
   });
 
-  it('requires an explicit fresh choice after an ended retained review', () => {
+  it('starts an ended reviewer fresh in a new round and refuses it a follow-up question', () => {
     const run = { status: 'failed', retentionPolicy: 'resumable',
       lifecycle: { v: 1, state: 'unavailable' } } as const;
     expect(resolveReviewRunContinuityV1(run, { kind: 'new_round' }))
-      .toMatchObject({ ok: false, errorCode: 'review_follow_up_ended' });
-    expect(resolveReviewRunContinuityV1(run, { kind: 'new_round', fresh: true }))
       .toEqual({ ok: true, continuity: 'fresh' });
+    expect(resolveReviewRunContinuityV1(run, { kind: 'follow_up' }))
+      .toMatchObject({ ok: false, errorCode: 'review_follow_up_ended' });
   });
 
   it('retries prepared finite work after cancellation and keeps an explicit fresh round available', () => {

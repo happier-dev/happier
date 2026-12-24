@@ -70,17 +70,20 @@ export type ReviewRunContinuityV1 =
   | Readonly<{ ok: false; errorCode: 'review_follow_up_ended' | 'review_follow_up_not_resumable'
     | 'review_follow_up_resume_unavailable'; error: string }>;
 
-/** Continuity from exact host facts; ordinary active-run admission remains with the Run owner. */
+/**
+ * Continuity from exact host facts; ordinary active-run admission remains with the Run owner.
+ * A new round starts a reviewer that cannot continue fresh; a follow-up question needs the reviewer that was asked.
+ */
 export function resolveReviewRunContinuityV1(
   run: Pick<ExecutionRunPublicState, 'status' | 'retentionPolicy' | 'lifecycle' | 'reviewSavedWorkAvailable'>,
   input: Readonly<{ kind: 'new_round'; fresh?: boolean } | { kind: 'follow_up' }>,
 ): ReviewRunContinuityV1 {
-  if (input.kind === 'new_round' && !input.fresh && run.reviewSavedWorkAvailable) {
-    return { ok: true, continuity: 'continues', savedWork: true };
+  if (input.kind === 'new_round') {
+    if (input.fresh) return { ok: true, continuity: 'fresh' };
+    if (run.reviewSavedWorkAvailable) return { ok: true, continuity: 'continues', savedWork: true };
+    const retained = resolveReviewRunContinuityV1(run, { kind: 'follow_up' });
+    return retained.ok ? retained : { ok: true, continuity: 'fresh' };
   }
-  const continueRetained = input.kind === 'follow_up'
-    || (!input.fresh && run.retentionPolicy === 'resumable');
-  if (!continueRetained) return { ok: true, continuity: 'fresh' };
   if (run.status === 'cancelled' || run.status === 'failed' || run.status === 'timeout') {
     return { ok: false, errorCode: 'review_follow_up_ended', error: 'The review ended without a resumable result' };
   }
@@ -94,7 +97,7 @@ export function resolveReviewRunContinuityV1(
   return { ok: true, continuity: 'continues' };
 }
 
-/** A fresh native retry is always an explicit choice after unavailable continuation. */
+/** `fresh` asks for a new reviewer although the previous one could continue; one that cannot starts fresh anyway. */
 export const ReviewNativeNewRoundInputV1Schema = lazyZodSchema(() => z.strictObject({
   fresh: z.optional(z.boolean()),
   scope: z.optional(ReviewNewRoundScopeV1Schema),

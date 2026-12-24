@@ -749,7 +749,7 @@ describe('Artifact composed view reads', () => {
                     && 'includeStructured' in request.params && request.params.includeStructured === true))).toHaveLength(0);
         } finally { await confirmation?.unmount(); await screen.unmount(); }
     });
-    it.each(['session', 'detached', 'unavailable', 'late-unavailable', 'saved-work'] as const)('previews native Review New round continuity before one explicit start (%s)', async mode => {
+    it.each(['session', 'detached', 'ended', 'saved-work'] as const)('previews native Review New round continuity before one explicit start (%s)', async mode => {
         const serverIdentityId = `srv_review_new_round_${mode}`;
         const reviewId = `review-new-round-${mode}`;
         const run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-reviewer', callId: 'call', sidechainId: 'sidechain',
@@ -758,7 +758,7 @@ describe('Artifact composed view reads', () => {
             // A finite engine that resumes an interrupted scan reports saved work on its retained Run.
             ...(mode === 'saved-work' ? { reviewSavedWorkAvailable: true } : {}),
             runClass: 'bounded', ioMode: 'request_response', status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
-            lifecycle: { v: 1, state: mode === 'unavailable' ? 'unavailable' : 'current' } });
+            lifecycle: { v: 1, state: mode === 'ended' ? 'unavailable' : 'current' } });
         const reference = { kind: 'execution', runId: run.runId, machineId: 'review-machine',
             ...(mode === 'session' ? { sessionId: 'review-session' } : {}) };
         const record: DecryptedArtifact = { id: reviewId, title: 'Native Review', isDecrypted: true,
@@ -770,8 +770,6 @@ describe('Artifact composed view reads', () => {
         let reads = 0;
         const nativeStart = (input: unknown) => {
             starts.push(input);
-            if (mode === 'late-unavailable' && starts.length === 1) return { ok: false,
-                errorCode: 'review_follow_up_resume_unavailable', error: 'The retained reviewer session is unavailable' };
             return { ok: true, result: { runId: 'next-reviewer', callId: 'next-call', sidechainId: 'next-sidechain',
                 reviewRound: { reviewId, roundOrdinal: 2 } } };
         };
@@ -836,6 +834,7 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction?.title)
                 .toBe('reviewWalkthrough.detail.newRound'));
             await act(async () => screen.tree.root.findByProps({ testID: 'review-detail:header' }).props.pagePrimaryAction.onPress());
+            await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalled());
             const dialog = vi.mocked(Modal.show).mock.calls.at(-1)?.[0];
             if (!dialog) throw new Error('Expected New round confirmation');
             const chrome = { current: null as import('@/modal/types').CustomModalChromeCardConfig | null };
@@ -847,10 +846,9 @@ describe('Artifact composed view reads', () => {
             await waitForHomeGovernance(() => expect(confirmation!.findByTestId(`review-new-round:reviewer:${run.runId}`)).not.toBeNull());
             expect(reads).toBe(1);
             expect(starts).toHaveLength(0);
-            expect(JSON.stringify(confirmation.tree.toJSON())).toContain(mode === 'session' || mode === 'late-unavailable'
+            expect(JSON.stringify(confirmation.tree.toJSON())).toContain(mode === 'session'
                 ? 'reviewWalkthrough.detail.continuesSession' : mode === 'saved-work' ? 'reviewWalkthrough.detail.continuesSavedWork'
-                : mode === 'detached' ? 'reviewWalkthrough.detail.startsFresh' : 'common.unavailable');
-            if (mode === 'unavailable') await confirmation.pressByTestIdAsync('review-new-round:fresh');
+                : 'reviewWalkthrough.detail.startsFresh');
             if (!chrome.current) throw new Error('Expected confirmation footer');
             const footer = await renderScreen(<>{chrome.current.footer}</>);
             try {
@@ -861,29 +859,12 @@ describe('Artifact composed view reads', () => {
                 await footer.pressByTestIdAsync('review-new-round:start');
                 await waitForHomeGovernance(() => expect(starts).toHaveLength(1));
             } finally { await footer.unmount(); }
-            if (mode === 'late-unavailable') {
-                await waitForHomeGovernance(() => expect(confirmation!.findByTestId('review-new-round:fresh')).not.toBeNull());
-                expect(closed).not.toHaveBeenCalled();
-                expect(starts).toHaveLength(1);
-                await confirmation.pressByTestIdAsync('review-new-round:fresh');
-                const retryFooter = await renderScreen(<>{chrome.current!.footer}</>);
-                try {
-                    await waitForHomeGovernance(async () => {
-                        await retryFooter.update(<>{chrome.current!.footer}</>);
-                        expect(retryFooter.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false);
-                    });
-                    await retryFooter.pressByTestIdAsync('review-new-round:start');
-                    await waitForHomeGovernance(() => expect(starts).toHaveLength(2));
-                } finally { await retryFooter.unmount(); }
-                expect(starts[1]).toMatchObject({ runId: run.runId, target: { kind: 'detached' }, fresh: true });
-            }
             await waitForHomeGovernance(() => expect(closed).toHaveBeenCalledOnce());
             if (mode === 'session') {
                 expect(starts[0]).toMatchObject({ runId: run.runId, actionId: 'review.new_round', input: {} });
             } else {
                 expect(starts[0]).toMatchObject({ runId: run.runId, target: { kind: 'detached' } });
-                if (mode === 'unavailable') expect(starts[0]).toMatchObject({ fresh: true });
-                else expect(starts[0]).not.toHaveProperty('fresh');
+                expect(starts[0]).not.toHaveProperty('fresh');
             }
         } finally { await confirmation?.unmount(); await screen.unmount(); }
     });

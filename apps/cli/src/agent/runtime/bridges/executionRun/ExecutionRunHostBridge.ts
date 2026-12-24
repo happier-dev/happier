@@ -5128,12 +5128,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         startRun: async (startParams) => {
           startParams = { ...startParams,
             ...(startParams.roleId ? { resolvedRole: opts?.agentStartContext?.roles[startParams.roleId] } : {}) };
-          if (params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1 && startParams.resumeHandle === null) {
-            return await this.startWithRetainedRuntime({ ...startParams, requestedBy,
-              ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
-              ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
-            }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
-          }
+          const newRound = params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
+          const startFresh = () => this.startWithRetainedRuntime({ ...startParams, resumeHandle: null, requestedBy,
+            ...(opts?.readNativeOfferedModel ? { readNativeOfferedModel: opts.readNativeOfferedModel } : {}),
+            ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
+          }, undefined, { resolveAccountSettingsSnapshot: accountSnapshotResolver });
+          if (newRound && startParams.resumeHandle === null) return await startFresh();
           const parentId = runId;
           // Establish the retained occurrence even for a finished reviewer. Its
           // controller is the one input authority while a child borrows the native conversation.
@@ -5142,7 +5142,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ...(requester ? { actionRequestAttributionV1: requester } : {}),
             ...(opts?.projectLaunchContext ? { projectLaunchContext: opts.projectLaunchContext } : {}),
             ...(opts?.causalPermissionAuthority ? { causalPermissionAuthority: opts.causalPermissionAuthority } : {}) });
-          if (!ensured.ok) throw createExecutionRunCodedError(ensured.errorCode, ensured.error);
+          if (!ensured.ok) {
+            // Nothing was asked yet, so a new round reads the code with a fresh reviewer.
+            if (newRound) return await startFresh();
+            throw createExecutionRunCodedError(ensured.errorCode, ensured.error);
+          }
           const controller = this.controllers.get(parentId);
           if (controller?.kind !== 'backend') {
             throw createExecutionRunCodedError('execution_run_not_allowed', 'The retained reviewer is unavailable');

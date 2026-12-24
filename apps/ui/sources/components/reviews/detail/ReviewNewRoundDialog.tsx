@@ -8,7 +8,6 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
@@ -74,7 +73,6 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     loading?: boolean;
     reason?: string | null;
     reasonCode?: string;
-    onFresh?: () => void;
     onRetry?: () => void;
     /** The reviewers being retried (they didn't finish), by the page's names: the dialog says only they run again. */
     retrying?: readonly string[];
@@ -203,8 +201,6 @@ export function ReviewNewRoundDialog(
         ))}
       </ItemGroup>
       <ReviewCostConsentRows costs={costs} disabled={busy} />
-      {props.onFresh ? <View style={styles.inset}><TextLinkButton testID="review-new-round:fresh" label={t('reviewWalkthrough.detail.startsFresh')}
-        onPress={() => { setFailure(null); props.onFresh?.(); }} /></View> : null}
       {props.pullRequest ? <UnpushedCommitsNote pullRequest={props.pullRequest} /> : null}
       <Text variant="body" style={styles.note}>
         {t('reviewWalkthrough.detail.newRoundNote', {
@@ -236,5 +232,4 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.text.secondary,
     paddingHorizontal: theme.space.s16,
   },
-  inset: { paddingHorizontal: theme.space.s16, alignItems: 'flex-start' },
 }));

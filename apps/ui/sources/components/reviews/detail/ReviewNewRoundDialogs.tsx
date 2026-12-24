@@ -193,8 +193,6 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     execute: Execution['execute']; people: readonly ReviewNewRoundReviewer[];
 }>) {
     const { theme } = useUnistyles();
-    const [fresh, setFresh] = React.useState(false);
-    const [continuationFailure, setContinuationFailure] = React.useState<string | null>(null);
     const [refresh, retry] = React.useReducer(value => value + 1, 0);
     const source = React.useMemo(() => props.reference.sessionId
         ? { kind: 'execution_run' as const, sessionId: props.reference.sessionId, runId: props.reference.runId }
@@ -223,33 +221,25 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
             .catch(error => { if (active) setCosts({ ready: false, failure: previewFailure(error) }); });
         return () => { active = false; };
     }, [nativeSelection, props.execute, props.reference.machineId, refresh, Boolean(run)]);
-    const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round', ...(fresh ? { fresh: true } : {}) }) : null;
-    const continuationUnavailable = !fresh && continuationFailure !== null;
-    const ready = Boolean(run && costs.ready && continuity?.ok && !continuationUnavailable && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
+    const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round' }) : null;
+    const ready = Boolean(run && costs.ready && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
     const reviewer: ReviewNewRoundReviewer | null = run ? { id: run.runId,
         label: resolveExecutionRunBackendLabel(run.backendTarget) ?? resolveExecutionRunTitle(run),
         mark: <ExecutionRunAgentMark agentId={resolveExecutionRunAgentMarkId(run.backendTarget, theme)} size={18} />,
         // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
-        continuity: !continuity?.ok || continuationUnavailable ? 'unavailable'
-            : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
+        continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
         ...(costs.costConsent ? { costConsent: costs.costConsent } : {}) } : null;
     const onStart: ReviewNewRoundStart = async costConsent => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
-            ...(fresh ? { fresh: true } : {}), ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
+            ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
             executionRunTargetMachineId: props.reference.machineId });
-        if (!result.ok && !fresh && (result.errorCode === 'review_follow_up_resume_unavailable'
-            || result.errorCode === 'review_follow_up_ended' || result.errorCode === 'review_follow_up_not_resumable')) {
-            setContinuationFailure(resolveActionExecutionErrorMessage(result, t('common.unavailable')));
-        }
         return projectReviewNewRoundStart(result, props.onRangeRefusal);
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}
         ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !costs.ready && !costs.failure)} onStart={onStart}
-        reason={costs.failure?.message ?? (continuationUnavailable ? continuationFailure : continuity && !continuity.ok ? resolveActionExecutionErrorMessage(continuity, t('common.unavailable'))
-            : failed ? t('common.unavailable') : null)}
-        onFresh={(continuationUnavailable || continuity && !continuity.ok) && !failed ? () => setFresh(true) : undefined}
+        reason={costs.failure?.message ?? (failed ? t('common.unavailable') : null)}
         reasonCode={costs.failure?.code} onRetry={failed || costs.failure ? retry : undefined} />;
 }

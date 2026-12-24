@@ -87,6 +87,8 @@ import {
   type ReviewCommentPreparedRecordV1,
 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
+import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { runWithScmAccountScope } from '@/scm/accountScope';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
 import { SessionInputRequestV1Schema, SessionMessageProvenanceV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
@@ -2010,6 +2012,57 @@ describe('ExecutionRunManager (review intent)', () => {
     expect(prompts.at(-1)).toContain('Please clarify why this matters.');
     expect(manager.getStructuredMeta(followUpRunId)?.kind).toBe('review_follow_up.v1');
     expect((manager.getStructuredMeta(followUpRunId) as any)?.payload?.requestMarkdown).toBe('Please clarify why this matters.');
+  });
+
+  it('starts the reviewer fresh in a new round when its session does not come back', async () => {
+    const provisioned: Array<string | null> = [];
+    const createRuntime = () => createPromptRuntime((promptRuntime) => {
+      promptRuntime.emitMessage({ type: 'event', name: 'provider_session_id', payload: { sessionId: 'vendor_review_lost' } } as AgentMessage);
+      promptRuntime.emitMessage({ type: 'model-output', fullText: JSON.stringify({ summary: 'Read.', overviewMarkdown: 'Overview.',
+        findings: [], questions: [], assumptions: [] }) });
+    }, { resumeSupported: true, onProvisionRuntime: async (opts) => {
+      provisioned.push(opts?.resumeRuntimeId ?? null);
+      if (opts?.resumeRuntimeId) throw new Error('No conversation found with that session id');
+    } });
+    let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;
+    let revision = 0;
+    const save = (input: Omit<NonNullable<typeof row>, 'revision'>) => {
+      revision++;
+      row = { ...input, revision: { headerVersion: revision, bodyVersion: revision } };
+      return row;
+    };
+    // The Review store is the network boundary.
+    const reviewRecords = createReviewRecordPortV1({ read: async () => row, create: async input => save(input),
+      update: async input => ({ ok: true, revision: save(input).revision }) });
+    const { reviewRound } = await reviewRecords.start({ reviewId: 'lost-session-review', title: 'Review', subjectKind: 'repository',
+      sourceKind: 'direct', reviewerIds: ['first'], startedAt: 1 });
+    const manager = createExecutionRunManager({
+      ...createReviewManagerAccountFixture(),
+      parentProvider: TEST_PRIMARY_BACKEND_ID, cwd: process.cwd(), createRuntime, sendAcp: async () => {},
+      reviewComments: createReviewRunCommentService({ cwd: defaultExecutionRunManagerTestCwd,
+        scope: { workspace: { machineId: 'manager-fixture-machine', path: defaultExecutionRunManagerTestCwd } },
+        execute: async () => { throw new Error('No findings to save'); }, reviewRecords }),
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1', intent: 'review',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        instructions: 'Review.', permissionMode: 'read_only',
+        intentInput: { instructions: 'Review.', reviewers: [{ kind: 'engine', engineId: TEST_PRIMARY_BACKEND_ID }],
+          reviewRound, reviewReviewerId: 'first', reviewRoundSettlement: 'execution' },
+        retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming',
+      });
+      await manager.waitForTerminal(started.runId);
+      const next = await runWithScmAccountScope(managerFixtureAccountId, () =>
+        manager.applyAction(started.runId, { actionId: 'review.new_round', input: {} }));
+      expect(next, JSON.stringify(next)).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 2 } } });
+      const nextRunId = String((next as { result?: { runId?: string } }).result?.runId ?? '');
+      await manager.waitForTerminal(nextRunId);
+      expect(manager.get(nextRunId)?.status, JSON.stringify(manager.get(nextRunId)?.error)).toBe('succeeded');
+      expect(provisioned).toEqual([null, 'vendor_review_lost', null]);
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it('keeps a reviewer launch secret masked in its Run scope for every follow-up round that borrows its runtime', async () => {
