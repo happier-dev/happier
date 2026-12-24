@@ -8,17 +8,21 @@ import {
 } from '@/hooks/server/connectedServices/useProjectedQualifiedConnectedAccountTargetPresentations';
 import type { QualifiedConnectedAccountTargetPresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 
-/** The account or pool the limit was recorded against; null when the limit names none. */
-export function readUsageLimitAccountTarget(
+const NO_TARGETS: readonly ProjectedQualifiedConnectedAccountTarget[] = [];
+
+/** The account the limit was recorded against and the pool it was used from; empty when the limit names none. */
+function readUsageLimitAccountTargets(
     issue: Pick<SessionRuntimeIssueV1, 'usageLimit'> | null | undefined,
-): ProjectedQualifiedConnectedAccountTarget | null {
+): readonly ProjectedQualifiedConnectedAccountTarget[] {
     const connected = issue?.usageLimit?.connectedService;
     const service = connected ? parseQualifiedPluginContributionKey(connected.serviceId) : null;
-    if (!connected || !service) return null;
-    if (connected.groupId) return { key: 'limited', target: { kind: 'group', service, groupId: connected.groupId } };
-    return connected.profileId
-        ? { key: 'limited', target: { kind: 'account', account: { service, accountId: connected.profileId } } }
-        : null;
+    if (!connected || !service) return NO_TARGETS;
+    // When every account of the pool is used up, the pool itself reached its limit.
+    const accountId = connected.groupId && connected.groupExhausted ? null : connected.profileId;
+    return [
+        ...(accountId ? [{ key: 'account', target: { kind: 'account' as const, account: { service, accountId } } }] : []),
+        ...(connected.groupId ? [{ key: 'pool', target: { kind: 'group' as const, service, groupId: connected.groupId } }] : []),
+    ];
 }
 
 /** The shared target presenter's name plus the identity that tells same-named accounts apart. */
@@ -29,17 +33,17 @@ export function formatUsageLimitAccountLabel(
     return [presentation.primaryLabel, presentation.identityLabel].filter(Boolean).join(' · ') || null;
 }
 
-const NO_TARGETS: readonly ProjectedQualifiedConnectedAccountTarget[] = [];
-
-/** Mounted only with the usage-limit card: names the limited account through the one target presenter. */
+/**
+ * Mounted only with the usage-limit card: names the limited account and its pool through the one target presenter.
+ * The names come from the viewer's own Account. The limit is the Session owner's, so another person gets no name:
+ * an account or pool of theirs with the same id is a different one.
+ */
 export function useUsageLimitAccountLabel(
     issue: SessionRuntimeIssueV1 | null | undefined,
     serverId: string | null | undefined,
+    viewerOwnsSession: boolean,
 ): string | null {
-    const targets = React.useMemo(() => {
-        const target = readUsageLimitAccountTarget(issue);
-        return target ? [target] : NO_TARGETS;
-    }, [issue]);
+    const targets = React.useMemo(() => viewerOwnsSession ? readUsageLimitAccountTargets(issue) : NO_TARGETS, [issue, viewerOwnsSession]);
     const { presentationsByKey } = useProjectedQualifiedConnectedAccountTargetPresentations(serverId, targets);
-    return formatUsageLimitAccountLabel(presentationsByKey.limited);
+    return [presentationsByKey.account, presentationsByKey.pool].map(formatUsageLimitAccountLabel).filter(Boolean).join(' · ') || null;
 }

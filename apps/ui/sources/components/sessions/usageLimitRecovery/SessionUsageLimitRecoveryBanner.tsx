@@ -107,7 +107,10 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
  * The card as the Session mounts it: the limited account is named by the shared target presenter here,
  * in the leaf that exists only while the card shows.
  */
-export function SessionUsageLimitRecoveryCard({ serverId, ...props }: Omit<Props, 'accountLabel'> & Readonly<{ serverId: string | null | undefined }>) {
-    const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId);
+export function SessionUsageLimitRecoveryCard({ serverId, viewerOwnsSession, ...props }: Omit<Props, 'accountLabel'> & Readonly<{
+    serverId: string | null | undefined;
+    viewerOwnsSession: boolean;
+}>) {
+    const accountLabel = useUsageLimitAccountLabel(props.runtimeIssue, serverId, viewerOwnsSession);
     return <SessionUsageLimitRecoveryBanner {...props} accountLabel={accountLabel} />;
 }

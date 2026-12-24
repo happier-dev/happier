@@ -7245,6 +7245,7 @@ export function useSessionComposerController({
                 <ComposerAuxiliaryFrame>
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
+                        viewerOwnsSession={ownsSession}
                         runtimeIssue={session.lastRuntimeIssue}
                         deliveryRecovery={sessionDeliveryFailure?.recovery ?? null}
                         hasPinnedPool={Boolean(activePoolPin)}
