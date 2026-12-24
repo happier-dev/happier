@@ -6,6 +6,10 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "imports": {
+    "#database-workbench-sqlite": {
+      "happier-source": "./src/sqlite.ts",
+      "default": "./dist/sqlite.js"
+    },
     "#database-workbench-sqlite-worker": {
       "happier-source": "./src/sqliteWorker.ts",
       "default": "./dist/sqliteWorker.js"

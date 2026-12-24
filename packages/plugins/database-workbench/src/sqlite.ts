@@ -13,7 +13,8 @@ export interface SqliteConnection {
 }
 
 export async function openSqliteConnection(filePath: string, options: { readOnly: boolean }): Promise<SqliteConnection> {
-    // Source and packaged entries resolve this specifier in Workbench's package.
+    // This specifier resolves only in Workbench's package. The "#database-workbench-sqlite" import
+    // in package.json keeps this module there; a shared host chunk could not find the worker.
     const packageRequire = createRequire(import.meta.url);
     const workerUrl = pathToFileURL(packageRequire.resolve('#database-workbench-sqlite-worker'));
     const worker = new Worker(workerUrl, {

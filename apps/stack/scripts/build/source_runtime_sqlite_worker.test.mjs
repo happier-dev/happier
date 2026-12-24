@@ -72,7 +72,8 @@ for (const { name, host, plugin } of layouts) {
       db.close();
       const { openDatabaseConnection } = await import(pathToFileURL(join(root, host, 'caller.js')).href);
       const connectionString = `sqlite:${pathToFileURL(file).href.slice('file:'.length)}`;
-      const connection = await openDatabaseConnection({ connectionString, access: 'read' });
+      const connection = await openDatabaseConnection({ connectionString, access: 'read',
+        databaseEngines: { list: () => [], mayUseComputerFiles: async () => true } });
       try {
         const result = await connection.execute({
           operation: 'statement.run', mode: 'read',
