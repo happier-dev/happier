@@ -121,7 +121,11 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     if (owner === approvalRequestDecideActionId && record(envelope?.details)?.status === 'not_sent') {
       return t('voicePresence.browserWork.notSent');
     }
-    return resolveActionExecutionFailureMessage(entry.result, unknown) ?? unknown;
+    const message = resolveActionExecutionFailureMessage(entry.result, unknown) ?? unknown;
+    if (owner !== approvalRequestDecideActionId || message !== unknown) return message;
+    const { decision } = record(entry.t === VOICE_ACTION_EXECUTE_TOOL_NAME ? record(entry.args)?.input : entry.args) ?? {};
+    // Only a yes starts anything, so after a no that could not be saved the request at most still waits.
+    return decision === 'reject' || decision === 'cancel' ? t('voiceSurface.approvalTapRequired') : unknown;
   }
   const openRequest = resolveOpenRequestOutcome(envelope);
   if (openRequest) return openRequest;

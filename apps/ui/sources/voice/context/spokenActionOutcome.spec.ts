@@ -258,6 +258,13 @@ describe('spoken Action owner outcomes', () => {
     })).toBe(t('voiceSurface.approvalTapRequired'));
   });
 
+  it('says that nothing happened when a no could not be saved, and never that of a yes', () => {
+    const result = { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
+    const says = (decision: string) => [{ t: 'approval_request_decide', args: { artifactId: 'request-1', decision }, result },
+      { t: 'action_execute', args: { actionId: 'approval.request.decide', input: { artifactId: 'request-1', decision } }, result }].map(entry => resolveSpokenActionOutcome(entry));
+    for (const no of ['reject', 'cancel']) expect(says(no)).toEqual([t('voiceSurface.approvalTapRequired'), t('voiceSurface.approvalTapRequired')]);
+    expect(says('approve')).toEqual([t('errors.scmOutcomeUnknown'), t('errors.scmOutcomeUnknown')]);
+  });
   it('says that the answer came before the question was finished instead of asking for a tap', () => {
     expect(resolveSpokenActionOutcome({ t: 'approval_request_decide', args: { artifactId: 'request-1', decision: 'approve' },
       result: { ok: false, errorCode: 'spoken_decision_required', error: 'spoken_decision_required' },
