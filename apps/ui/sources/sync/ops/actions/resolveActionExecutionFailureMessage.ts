@@ -577,7 +577,10 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
     // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.
     const error = typeof record.error === 'string' && !runtimeRefusal ? record.error.trim() : '';
-    if (error.length > 0 && error !== code) return error;
+    if (error.length > 0 && error !== code) {
+        // An error text can be a bare code itself; it reads as that code, and never as words for a person.
+        return /^[a-z0-9]+(_[a-z0-9]+)+$/.test(error) ? readFailureFallbackMessage({ errorCode: error }, options) : error;
+    }
     const errorMessage = typeof record.errorMessage === 'string' ? record.errorMessage.trim() : '';
     if (errorMessage.length > 0 && errorMessage !== code) return errorMessage;
     // A provider's typed refusal is true for any Action. Every other cause leaves the caller its own sentence; a failed

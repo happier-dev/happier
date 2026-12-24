@@ -892,6 +892,13 @@ describe('Action failure presentation', () => {
         expect(refused('team_visibility_required')).toBe(t('session.startFailure.teamCredentialBinding.runTeamVisibilityRequired'));
     });
 
+    it('reads an error text that is itself a code as that code, never raw', () => {
+        const says = (error: string) => presentActionExecutionFailure({ ok: false, errorCode: 'action_failed', error }).reason;
+        expect(says('server_unreachable')).toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(says('some_future_code')).toBe(t('common.requestFailed'));
+        expect(says('The disk is full.')).toBe('The disk is full.');
+    });
+
     it('says that a reply Happier could not read was unreadable, never the raw code', () => {
         // The exact-Home Session reader's typed cause reaches the person as the Action's own code.
         const failure = { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
