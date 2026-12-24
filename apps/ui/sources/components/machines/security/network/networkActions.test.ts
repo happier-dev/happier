@@ -130,7 +130,7 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       await hook.rerender({ enabled: true, needsManage: false });
       await vi.waitFor(() => expect(hook.getCurrent()).toHaveProperty('services.rows', [row]));
       expect(reads).toBe(1);
-      expect(requests).toHaveLength(1);
+      await vi.waitFor(() => expect(requests).toHaveLength(1));
       services = { ...services, services: [{ ...row, configuration: { ports: [{ target: 8080, published: '49154',
         bindAddress: '0.0.0.0', protocol: 'tcp' }] } }] };
       await vi.waitFor(() => expect(follow.opened).toBeGreaterThan(0));
@@ -153,7 +153,8 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     expect(await inspectMachineNetwork(target, plan.basis.change, context)).toMatchObject({ ok: true, result: { plan } });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ actionId: 'machines.reachability.inspect',
-      target: { kind: 'machine', machineId: observed.machineId }, input: { ...target, change: plan.basis.change } });
+      target: { kind: 'machine', machineId: observed.machineId },
+      input: { serverId: 'srv_network_actions', machineId: observed.machineId, change: plan.basis.change } });
   });
 
   it('configures only the reviewed owned-field basis through the same Action executor', async () => {
@@ -162,7 +163,7 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       .toMatchObject({ ok: true, result: { status: 'applied', machineId: observed.machineId } });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ actionId: 'machines.reachability.configure',
-      target: { kind: 'machine', machineId: observed.machineId }, input: { serverId, machineId: observed.machineId,
+      target: { kind: 'machine', machineId: observed.machineId }, input: { serverId: 'srv_network_actions', machineId: observed.machineId,
         change: plan.basis.change, reviewedPlanBasis: plan.basis, reviewedPlanDigest: plan.reviewedPlanDigest } });
   });
 

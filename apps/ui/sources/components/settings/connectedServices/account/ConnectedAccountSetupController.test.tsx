@@ -342,6 +342,14 @@ describe('ConnectedAccountSetupController real ownership', () => {
         return screen;
     }
 
+    /** The phone reads its sign-in from its own secure store, so the restored Account is saved there too. */
+    async function continueOnIos() {
+        platform.os = 'ios';
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        expect(await TokenStorage.setCredentialsForServerUrl(account.home.serverUrl, { serverId: account.home.id },
+            account.credentials)).toBe(true);
+    }
+
     /** Native RPC replies publish their finite address at the real HTTP boundary. */
     async function installNativeConfigurationAttemptBoundary(machineId = selection.selectedTarget!.machineId) {
         const [{ captureLazyActionAccountContext }, { createNativeAttemptAddressBoundary, answerAttemptTransaction }] = await Promise.all([
@@ -2072,7 +2080,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         { surface: 'setup-panel', enrolled: false }, { surface: 'setup-sheet', enrolled: false },
     ] as const)('offers native Account device sign-in without Machine work and waits for explicit intent ($surface, enrolled: $enrolled)', async ({ surface, enrolled }) => {
         // Codex declares its device endpoint browser-unreachable. The iOS HTTP adapter can call it directly.
-        platform.os = 'ios';
+        await continueOnIos();
         const draftService = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
         const descriptor = BUNDLED_ACCOUNT_CONNECTED_SERVICE_DECLARATIONS['happier.agent.codex/openai-codex']!.descriptor;
         installDescription({ ...described, service: draftService, descriptor }, 'openai-codex');
@@ -3012,7 +3020,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it('uses the generated legacy identity only to reach fresh revisioned setup, then submits through the daemon owner', async () => {
-        platform.os = 'ios';
+        await continueOnIos();
         const compatibility = BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID.github;
         const modeId = compatibility.authenticationModeByCredentialKind.token!;
         installDescription({ ...described, service: compatibility.service,
@@ -4926,10 +4934,10 @@ describe('ConnectedAccountSetupController real ownership', () => {
             expect(group.members).toEqual([]);
             expect(approvals).toEqual([]);
         } else {
-            await vi.waitFor(() => expect(approvals).toHaveLength(1));
-            expect(approvals[0]).toMatchObject({ actionId: 'connectedServices.pools.members.remove', status: 'open' });
-            expect(removed).toEqual([]);
-            expect(group.members).toHaveLength(1);
+            // The person's own Ask is the confirmation they just answered; no request waits in the Inbox.
+            await vi.waitFor(() => expect(removed).toHaveLength(1));
+            expect(group.members).toEqual([]);
+            expect(approvals).toEqual([]);
         }
         expect(platform.confirm).toHaveBeenCalledOnce();
         await screen.unmount();

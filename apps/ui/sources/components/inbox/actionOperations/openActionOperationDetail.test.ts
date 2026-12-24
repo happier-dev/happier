@@ -135,7 +135,7 @@ describe('openActionOperationDetail', () => {
             expect(actionOperationStore.getSnapshot().operationsByKey.get(JSON.stringify([serverId, summary.operationId]))
                 ?.snapshotComplete).toBe(true);
             if (recovery) {
-                expect(screen.getTextContent()).toContain('Review latest changes');
+                expect(screen.getTextContent()).toContain('deploymentRecovery.action.deployment_conflict');
                 await screen.pressByTestIdAsync('action-operation-recovery-action');
                 expect(push.mock.calls.map(([href]) => href)).toEqual([{
                     pathname: '/deployments/[projectSourceId]',

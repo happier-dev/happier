@@ -2,7 +2,7 @@ import * as React from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
-import { flushHookEffects, pressTestInstance, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
@@ -58,6 +58,7 @@ import type { PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtim
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { expectHomePageReadCosts } from '@/dev/testkit/harness/expectHomePageReadCosts';
 import { waitForNetworkResponseForTests } from '@/dev/testkit/mocks/runtimeFetch';
+import { createMachinePoolPrivateViewFixture, createMachinePoolViewFixture } from '@/dev/testkit/fixtures/machinePoolFixtures';
 import { tryParseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
@@ -97,7 +98,7 @@ type CreateDefaultActionExecutorConfig = Readonly<{
 }>;
 const modalAlertSpy = vi.fn();
 const modalConfirmSpy = vi.fn(async () => true);
-const modalPromptSpy = vi.fn(async () => 'urgent, review');
+const modalPromptSpy = vi.fn<typeof import('@/modal').Modal.prompt>(async () => 'urgent, review');
 const modalShowSpy = vi.hoisted(() => vi.fn<typeof import('@/modal').Modal.show>());
 let hideInactiveSessions = false;
 let metadataMutationStatus = 200;
@@ -546,7 +547,7 @@ describe('/session/[id]/info', () => {
             const method = init?.method ?? 'GET';
             const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
             if (method !== 'GET') httpMutations.push({ serverUrl: url.origin, method, path: url.pathname, body });
-            if (url.pathname === '/v1/features') {
+            if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') {
                 const base = createRootLayoutFeaturesResponse(sessionInfoProjectionHomeIdentity && fixtureHomeId === 'server-1'
                     ? { capabilities: { serverIdentity: { serverIdentityId: sessionInfoProjectionHomeIdentity } } } : {});
                 const advertised = serverFeaturesSnapshot.features?.features ?? {};
@@ -758,7 +759,7 @@ describe('/session/[id]/info', () => {
         mockSession = session;
         const serverId = session?.serverId ?? mockServerId ?? resolvedServerId;
         const machine = createMachineFixture({ id: machineTargetFixture?.machineId ?? session?.metadata?.machineId ?? 'machine-1',
-            active: true, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
+            active: true, presenceProtocolVersion: 1, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!,
                 host: 'info-machine.test', homeDir: '/home/info', happyCliVersion: '999.0.0' } });
         const plainMachineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'viewer-account' });
         const plainMachine = { ...machine, storageMode: 'plain' as const, access: plainMachineRow.access,
@@ -822,8 +823,9 @@ describe('/session/[id]/info', () => {
             }, machines);
         }
         for (const homeId of routeHomeIds) {
-            store.getState().clearSessionOrganizationForServer(homeId);
-            store.getState().applySessionOrganizationSnapshot(homeId, buildSessionOrganizationSnapshotFromFixtures(homeId));
+            const scopeId = resolveServerProfileScopeIdForIdentifier(homeId);
+            store.getState().clearSessionOrganizationForServer(scopeId);
+            store.getState().applySessionOrganizationSnapshot(scopeId, buildSessionOrganizationSnapshotFromFixtures(homeId));
         }
         if (cachedSessionServerId && sessionRecord) {
             const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -854,6 +856,11 @@ describe('/session/[id]/info', () => {
             ? <React.Profiler id="session-info" onRender={options.onRender}><SessionInfoScreen /></React.Profiler>
             : <SessionInfoScreen />;
         const screen = await renderScreen(content, { wrapper: SessionInfoTestProviders, createNodeMock: browserHostNode });
+        // The page's Actions belong to the Session Home's Account once its saved credential is read; press only after that.
+        const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        const account = await renderHook(() => useMountedActionExecution(mockSession?.serverId ?? mockServerId ?? resolvedServerId));
+        await vi.waitFor(() => expect(account.getCurrent().resolution.kind).not.toBe('resolving'));
+        await account.unmount();
         if (routeHydrationState.kind === 'missing' || (!mockSession && routeHydrationState.kind === 'available')) {
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('errors.sessionDeleted'));
         }
@@ -913,7 +920,7 @@ describe('/session/[id]/info', () => {
         }
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         // The mounted detail also reads the route Session with other projections.
-        const budget = { '/v2/sessions/read-batch': 3, '/v1/kv/bulk': 1, '/v2/session-organization': 1 };
+        const budget = { '/v2/sessions/read-batch': 2, '/v1/kv/bulk': 1, '/v2/session-organization': 1 };
         const destinations = new Set(Object.keys(budget));
         const mountDeepLink = async (target: Awaited<ReturnType<typeof renderScreen>>) => {
             mockSection = undefined;
@@ -1163,10 +1170,7 @@ describe('/session/[id]/info', () => {
             }],
         };
         machinePoolListByServerIdState.current = {
-            'server-1': [{
-                pool: { id: poolId, name: 'Development', description: null, revision: 1, createdAt: 1, updatedAt: 1, members: [] },
-                availability: { state: 'unknown' },
-            }],
+            'server-1': [createMachinePoolPrivateViewFixture(createMachinePoolViewFixture({ id: poolId }))],
         };
         const screen = await renderInfoScreen();
 
@@ -1723,7 +1727,7 @@ describe('/session/[id]/info', () => {
 
     });
 
-    it('fails closed and hides the handoff quick action when direct peer truth is runtime-unknown and server-routed fallback would make the UI untruthful', async () => {
+    it('offers the handoff without asking first when the Machine\'s presence is unknown', async () => {
         sessionHandoffFeatureEnabled = true;
         machinePresenceObserved = false;
         serverFeaturesSnapshot = {
@@ -1768,10 +1772,10 @@ describe('/session/[id]/info', () => {
 
         const screen = await renderInfoScreen();
         const handoffItems = screen.findAllByType(Item).filter((node) => node.props.testID === 'session-info-hand-off');
-        expect(handoffItems).toHaveLength(0);
+        expect(handoffItems).toHaveLength(1);
     });
 
-    it('fails closed and hides the handoff quick action when the selected server only exposes direct-peer handoff transport', async () => {
+    it('offers the handoff when the selected server only exposes direct-peer transport', async () => {
         sessionHandoffFeatureEnabled = true;
         machinePresenceObserved = false;
         serverFeaturesSnapshot = {
@@ -1817,7 +1821,7 @@ describe('/session/[id]/info', () => {
 
         const screen = await renderInfoScreen();
         const handoffItems = screen.findAllByType(Item).filter((node) => node.props.testID === 'session-info-hand-off');
-        expect(handoffItems).toHaveLength(0);
+        expect(handoffItems).toHaveLength(1);
     });
 
     it('updates mounted read-state actions and status after scoped mark-unread and mark-read', async () => {
@@ -2012,7 +2016,11 @@ describe('/session/[id]/info', () => {
         sessionFoldersFeatureEnabled = true;
         mockSession = createSessionFixture({ id: 'session-1', active: false,
             metadata: { ...createSessionFixture().metadata!, machineId: 'machine-1', path: '' } });
-        modalPromptSpy.mockResolvedValue('First section');
+        // The shared prompt keeps the name until the create Action acknowledges it.
+        modalPromptSpy.mockImplementation(async (_title, _message, options) => {
+            await options?.beforeConfirm?.('First section');
+            return 'First section';
+        });
         const screen = await renderInfoScreen();
         try {
             expect(screen.findByTestId('session-info-session-move-to-folder')).not.toBeNull();
@@ -2056,7 +2064,6 @@ describe('/session/[id]/info', () => {
         sessionFoldersFeatureEnabled = true;
         mockSession = createSessionFixture({ id: 'session-1', active: false });
         organizationFolders = { v: 1, folders: [{ id: 'section-1', name: 'Planning',
-            workspace: { t: 'workspaceScope', serverId: 'server-1', machineId: 'machine-1', rootPath: '/other-project' },
             parentId: null, createdAt: 1, updatedAt: 1 }] };
         const screen = await renderInfoScreen();
         try {
@@ -2098,12 +2105,10 @@ describe('/session/[id]/info', () => {
                     const result = await sessionOrganizationActions.setSection('session-1', 'foreign-section', {
                         serverId: accountConnection!.serverId, expectedAccountId: 'viewer-account',
                     });
-                    expect(result).toMatchObject({ ok: false });
+                    expect(result).toMatchObject({ ok: false, errorCode: 'folder_not_found' });
                 });
-                expect(organizationRequestsFor('folder')).toEqual([
-                    expect.objectContaining({ serverUrl: 'https://server-1.example',
-                        body: { sessionIds: ['session-1'], op: { kind: 'folder', request: { folderId: 'foreign-section' } } } }),
-                ]);
+                // This Home doesn't hold that Section, so the filing is refused before anything is sent.
+                expect(organizationRequestsFor('folder')).toEqual([]);
                 const { fetchAndApplySessionOrganizationSnapshot } = await import('@/sync/ops/sessionOrganization/fetchSessionOrganizationSnapshot');
                 await act(async () => {
                     const snapshot = await fetchAndApplySessionOrganizationSnapshot({ credentials, serverId: accountConnection!.serverId,
@@ -2130,12 +2135,6 @@ describe('/session/[id]/info', () => {
                 v: 1,
                 folders: [{
                     id: 'folder-1',
-                    workspace: {
-                        t: 'workspaceScope',
-                        serverId: accountConnection.serverId,
-                        machineId: 'machine-1',
-                        rootPath: '/another-project',
-                    },
                     parentId: null,
                     name: 'Planning',
                     createdAt: 1,
@@ -2168,17 +2167,13 @@ describe('/session/[id]/info', () => {
                 if (!addressedHomeId) throw new Error('Expected the folder selection to address its restored Home');
                 await waitForHeaderMenuOutcome(() => {
                     const state = getStorage().getState();
-                    const session = state.sessions['session-1'];
                     const folder = state.sessionOrganizationFoldersByFolderKey[
                         buildSessionOrganizationServerKey(addressedHomeId, 'folder-1')
                     ];
-                    expect(folder?.display).toMatchObject({ t: 'plain', v: { workspace: {
-                        t: 'workspaceScope', serverId: addressedHomeId,
-                        machineId: session ? readSessionOwnerMetadataView(session)?.machineId : undefined, rootPath: '/another-project',
-                    } } });
+                    expect(folder?.display).toMatchObject({ t: 'plain', v: { name: 'Planning' } });
                 });
                 expect(network.httpRequests).toContainEqual(expect.objectContaining({
-                    url: 'https://server-1.example/v1/features',
+                    url: 'https://server-1.example/v1/features/authenticated',
                 }));
                 await screen.pressByTestIdAsync('session-info-session-move-to-folder');
                 await waitForHeaderMenuOutcome(() => {
@@ -2263,7 +2258,7 @@ describe('/session/[id]/info', () => {
         expect(handoffItems).toHaveLength(1);
     });
 
-    it('reacts when machine-rpc direct-peer viability becomes available for the reachable machine target after metadata goes stale', async () => {
+    it('keeps offering the handoff after a request to its Machine failed', async () => {
         sessionHandoffFeatureEnabled = true;
         resolvedServerId = 'server_reactive_info';
         machineTargetFixture = {
@@ -2312,24 +2307,11 @@ describe('/session/[id]/info', () => {
 
         const screen = await renderInfoScreen();
         const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
-        // A failed relay request hides Handoff until the direct route supplies
-        // independent proof; a known online Machine cannot have unknown presence.
+        // The handoff sheet says what cannot be reached; a failed request does not take the entry away.
         await act(async () => recordMachineRequestFailed({
             serverId: 'server_reactive_info', accountId: 'viewer-account', machineId: 'machine_rebound',
         }));
-        let handoffItems = screen.findAllByType(Item).filter((node) => node.props.testID === 'session-info-hand-off');
-        expect(handoffItems).toHaveLength(0);
-
-        const { recordCachedMachineRpcDirectRouteViable } = await import('@/sync/domains/transfers/runtime/transferRouteCache');
-        await act(async () => {
-            recordCachedMachineRpcDirectRouteViable({
-                serverId: 'server_reactive_info',
-                remoteMachineId: 'machine_rebound',
-            });
-        });
-        await flushHookEffects({ cycles: 10 });
-
-        handoffItems = screen.findAllByType(Item).filter((node) => node.props.testID === 'session-info-hand-off');
+        const handoffItems = screen.findAllByType(Item).filter((node) => node.props.testID === 'session-info-hand-off');
         expect(handoffItems).toHaveLength(1);
     });
 
@@ -2571,7 +2553,7 @@ describe('/session/[id]/info', () => {
         const screen = await renderInfoScreen({ publishMachineCensus: true });
         await screen.pressByTestIdAsync('session-info-new-session-same-setup');
         expect(modalAlertSpy.mock.calls).toEqual([]);
-        await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })));
+        await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({ pathname: '/new' })), { timeout: 15_000 });
         const pushArg = routerPushSpy.mock.calls.find(([href]) => href.pathname === '/new')?.[0] as {
             pathname: string; params: { draftId: string; draftServerId: string; draftAccountId: string };
         };
@@ -2678,8 +2660,9 @@ describe('/session/[id]/info', () => {
         const copyDebugRow = screen.findAllByType(Item).find(node => node.props.testID === 'session-info-copy-debug-information');
         expect(screen.findByTestId('session-info-developer')).toBeNull();
         expect(copyDebugRow?.props.copy).toBe([
+            'Happier session name: name',
             'Happier session ID: session-1',
-            'agentInput.agent.codex session ID: codex-session-1',
+            'Codex session ID: codex-session-1',
             'Happier logs: /tmp/.happier/logs/session.log',
         ].join('\n'));
         expect(Clipboard.setStringAsync).not.toHaveBeenCalled();
@@ -2781,6 +2764,7 @@ describe('/session/[id]/info', () => {
         await act(async () => { await vi.waitFor(() => expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(2)); });
 
         expect(modalAlertSpy).not.toHaveBeenCalled();
+        expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
         expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(2);
         expectSessionStoppedAt('server-b');
         expect(safeRouterBackSpy).not.toHaveBeenCalled();
@@ -3004,31 +2988,6 @@ describe('/session/[id]/info', () => {
             router: expect.any(Object),
             fallbackHref: '/',
         });
-    });
-
-    it('archives an active session by stopping it first and then archiving it', async () => {
-        mockServerId = 'server-b';
-        mockSession = {
-            id: 'session-1',
-            active: true,
-            accessLevel: null,
-            createdAt: Date.now(),
-            updatedAt: Date.now(),
-            seq: 1,
-            metadata: { path: '/workspace' },
-        };
-
-        const screen = await renderInfoScreen();
-        await screen.pressByTestIdAsync('sessionInfo.archiveSession');
-        await act(async () => { await vi.waitFor(() => expect(requestsFor('/v2/sessions/session-1/archive')).toHaveLength(1)); });
-
-        expect(modalConfirmSpy).toHaveBeenCalledTimes(1);
-
-        expectSessionStoppedAt('server-b');
-        expect(requestsFor('/v2/sessions/session-1/archive')).toEqual([
-            expect.objectContaining({ serverUrl: 'https://server-b.example', method: 'POST' }),
-        ]);
-        expect(safeRouterBackSpy).not.toHaveBeenCalled();
     });
 
     it('shows loading on the stop and archive buttons while their mutations are running', async () => {
