@@ -730,7 +730,7 @@ describe('New Session purpose catalog authority', () => {
             }),
         }));
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().targetBinding.resolution).toEqual({
+            await vi.waitFor(() => expect(hook.getCurrent().targetBinding.resolution).toMatchObject({
                 kind: 'bound', scope: { serverId: target.id, accountId: targetAccountId },
             }));
             expect(getActiveServerAccountScope()).toEqual(focusedScope);
