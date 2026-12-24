@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Crea una vista di analisi",
+  "plugins.analytics-views.actions.create": "Crea vista dati",
   "plugins.analytics-views.widget.description": "I risultati di una query salvata, per il periodo che scegli.",
-  "plugins.analytics-views.actions.list": "Elenca le viste di analisi",
-  "plugins.analytics-views.actions.read": "Consulta una vista di analisi",
-  "plugins.analytics-views.actions.read-series": "Consulta le serie di una vista di analisi",
-  "plugins.analytics-views.actions.update": "Aggiorna una vista di analisi",
-  "plugins.analytics-views.actions.hosted-consent": "Autorizza l’hosting di una vista di analisi",
-  "plugins.analytics-views.actions.board-place": "Aggiungi una vista di analisi alla bacheca di lavoro",
-  "plugins.analytics-views.actions.open-view": "Apri una vista salvata",
-  "plugin.analyticsViews.name": "Viste di analisi",
+  "plugins.analytics-views.actions.list": "Elenca le viste dati",
+  "plugins.analytics-views.actions.read": "Consulta una vista dati",
+  "plugins.analytics-views.actions.read-series": "Consulta le serie di una vista dati",
+  "plugins.analytics-views.actions.update": "Aggiorna una vista dati",
+  "plugins.analytics-views.actions.hosted-consent": "Autorizza l’hosting di una vista dati",
+  "plugins.analytics-views.actions.board-place": "Aggiungi una vista dati alla bacheca",
+  "plugins.analytics-views.actions.open-view": "Apri la vista dati",
+  "plugin.analyticsViews.name": "Viste dati",
   "plugin.analyticsViews.description": "Legge le query salvate e mette i risultati sulle tue bacheche.",
-  "plugin.analyticsViews.savedView": "Vista salvata",
-  "plugin.analyticsViews.widget": "Vista di analisi"
+  "plugin.analyticsViews.savedView": "Vista dati",
+  "plugin.analyticsViews.widget": "Vista dati"
 }

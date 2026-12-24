@@ -347,8 +347,20 @@ export function Toggle(props: ToggleProps): ReactElement {
 }
 
 function ToggleLocal(props: ToggleLocalProps): ReactElement {
-  return <HappierToggle {...props} theme={usePluginTheme()} />;
+  const withinField = useHappierIsWithinField();
+  const namedByRow = isHappierFieldNamedByRow(useContext(HappierPageRowFieldLayoutContext));
+  const control = <HappierToggle {...props} theme={usePluginTheme()} />;
+  // A field or a row names the switch it places; standing alone, the switch says what it is for.
+  if (withinField || namedByRow) return control;
+  return (
+    <Row gap="small" align="center">
+      {control}
+      <View style={TOGGLE_LABEL_STYLE}><Text variant="label" value={props.label} /></View>
+    </Row>
+  );
 }
+
+const TOGGLE_LABEL_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
 
 export type SelectOption = FormOption;
 export type SelectProps = Readonly<{

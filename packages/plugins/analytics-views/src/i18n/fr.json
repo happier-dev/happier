@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Créer une vue d’analyse",
+  "plugins.analytics-views.actions.create": "Créer une vue de données",
   "plugins.analytics-views.widget.description": "Les résultats d’une requête enregistrée, sur la période que tu choisis.",
-  "plugins.analytics-views.actions.list": "Lister les vues d’analyse",
-  "plugins.analytics-views.actions.read": "Consulter une vue d’analyse",
-  "plugins.analytics-views.actions.read-series": "Consulter les séries d’une vue d’analyse",
-  "plugins.analytics-views.actions.update": "Mettre à jour une vue d’analyse",
-  "plugins.analytics-views.actions.hosted-consent": "Autoriser l’hébergement d’une vue d’analyse",
-  "plugins.analytics-views.actions.board-place": "Ajouter une vue d’analyse au tableau de travail",
-  "plugins.analytics-views.actions.open-view": "Ouvrir une vue enregistrée",
-  "plugin.analyticsViews.name": "Vues d’analyse",
+  "plugins.analytics-views.actions.list": "Lister les vues de données",
+  "plugins.analytics-views.actions.read": "Consulter une vue de données",
+  "plugins.analytics-views.actions.read-series": "Consulter les séries d’une vue de données",
+  "plugins.analytics-views.actions.update": "Mettre à jour une vue de données",
+  "plugins.analytics-views.actions.hosted-consent": "Autoriser l’hébergement d’une vue de données",
+  "plugins.analytics-views.actions.board-place": "Ajouter une vue de données au tableau",
+  "plugins.analytics-views.actions.open-view": "Ouvrir la vue de données",
+  "plugin.analyticsViews.name": "Vues de données",
   "plugin.analyticsViews.description": "Lit les requêtes enregistrées et place les résultats sur vos tableaux.",
-  "plugin.analyticsViews.savedView": "Vue enregistrée",
-  "plugin.analyticsViews.widget": "Vue d’analyse"
+  "plugin.analyticsViews.savedView": "Vue de données",
+  "plugin.analyticsViews.widget": "Vue de données"
 }

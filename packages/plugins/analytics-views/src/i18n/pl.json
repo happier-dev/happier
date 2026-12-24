@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Utwórz widok analityczny",
+  "plugins.analytics-views.actions.create": "Utwórz widok danych",
   "plugins.analytics-views.widget.description": "Wyniki zapisanego zapytania dla wybranego okresu.",
-  "plugins.analytics-views.actions.list": "Wyświetl widoki analityczne",
-  "plugins.analytics-views.actions.read": "Odczytaj widok analityczny",
-  "plugins.analytics-views.actions.read-series": "Odczytaj serie danych widoku analitycznego",
-  "plugins.analytics-views.actions.update": "Zaktualizuj widok analityczny",
-  "plugins.analytics-views.actions.hosted-consent": "Zezwól na hostowanie widoku analitycznego",
-  "plugins.analytics-views.actions.board-place": "Dodaj widok analityczny do tablicy roboczej",
-  "plugins.analytics-views.actions.open-view": "Otwórz zapisany widok",
-  "plugin.analyticsViews.name": "Widoki analityczne",
+  "plugins.analytics-views.actions.list": "Wyświetl widoki danych",
+  "plugins.analytics-views.actions.read": "Odczytaj widok danych",
+  "plugins.analytics-views.actions.read-series": "Odczytaj serie widoku danych",
+  "plugins.analytics-views.actions.update": "Zaktualizuj widok danych",
+  "plugins.analytics-views.actions.hosted-consent": "Zezwól na hostowanie widoku danych",
+  "plugins.analytics-views.actions.board-place": "Dodaj widok danych do tablicy",
+  "plugins.analytics-views.actions.open-view": "Otwórz widok danych",
+  "plugin.analyticsViews.name": "Widoki danych",
   "plugin.analyticsViews.description": "Odczytuje zapisane zapytania i umieszcza wyniki na Twoich tablicach.",
-  "plugin.analyticsViews.savedView": "Zapisany widok",
-  "plugin.analyticsViews.widget": "Widok analityczny"
+  "plugin.analyticsViews.savedView": "Widok danych",
+  "plugin.analyticsViews.widget": "Widok danych"
 }

@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Crear vista de analítica",
+  "plugins.analytics-views.actions.create": "Crear vista de datos",
   "plugins.analytics-views.widget.description": "Los resultados de una consulta guardada, en el periodo que elijas.",
-  "plugins.analytics-views.actions.list": "Listar vistas de analítica",
-  "plugins.analytics-views.actions.read": "Consultar vista de analítica",
-  "plugins.analytics-views.actions.read-series": "Consultar series de una vista de analítica",
-  "plugins.analytics-views.actions.update": "Actualizar vista de analítica",
-  "plugins.analytics-views.actions.hosted-consent": "Autorizar el alojamiento de la vista de analítica",
-  "plugins.analytics-views.actions.board-place": "Añadir vista de analítica al tablero de trabajo",
-  "plugins.analytics-views.actions.open-view": "Abrir vista guardada",
-  "plugin.analyticsViews.name": "Vistas de análisis",
+  "plugins.analytics-views.actions.list": "Listar vistas de datos",
+  "plugins.analytics-views.actions.read": "Consultar vista de datos",
+  "plugins.analytics-views.actions.read-series": "Consultar series de una vista de datos",
+  "plugins.analytics-views.actions.update": "Actualizar vista de datos",
+  "plugins.analytics-views.actions.hosted-consent": "Autorizar el alojamiento de la vista de datos",
+  "plugins.analytics-views.actions.board-place": "Añadir vista de datos al tablero",
+  "plugins.analytics-views.actions.open-view": "Abrir vista de datos",
+  "plugin.analyticsViews.name": "Vistas de datos",
   "plugin.analyticsViews.description": "Lee consultas guardadas y coloca los resultados en tus tableros.",
-  "plugin.analyticsViews.savedView": "Vista guardada",
-  "plugin.analyticsViews.widget": "Vista de análisis"
+  "plugin.analyticsViews.savedView": "Vista de datos",
+  "plugin.analyticsViews.widget": "Vista de datos"
 }

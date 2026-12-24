@@ -46,10 +46,10 @@ with the Board, so reopening it restores the selections.
 
 In current 0.3 development source, choose a metric in the Product tab and
 select **More → Create Data View**. You can save Visits, Bounce rate, or
-Conversion for the selected named funnel. Add the saved view to a Board as an
-**Analytics view** widget.
+Conversion for the selected named funnel. Add it to a Board as a
+**Data View** widget.
 
-For an **Analytics view** widget, set **Period** or **Query parameters** in the
+For a **Data View** widget, set **Period** or **Query parameters** in the
 Board's filter bar, then open the widget's **Edit inputs** and choose
 **Following group** for each input you want to share. A period uses a JSON
 object with `from` and `to` Unix timestamps in milliseconds. Saved database
@@ -58,9 +58,9 @@ to use that period. For a saved database query, **Query parameters** takes a JSO
 array of typed values in parameter order, such as `[{ "type": "text", "value": "paid" }]`.
 Leave either input unset to use the saved View's settings.
 
-Choose **Open saved view** on an Analytics view widget to open it with the
+Choose **Open Data View** on the widget to open it with the
 same period and query parameters. Choose **Ask agent** on that screen to start
-a Side Chat about the view. If you can edit a saved database chart, you can
+a Side Chat about it. If you can edit a saved database chart, you can
 [change its mapping](/extras/database-workbench#private-connections-and-saved-query-revisions)
 from that screen.
 

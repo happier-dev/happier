@@ -8,7 +8,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DATABASE_CONNECTION_RESOURCE_ID_V1 } from '@happier-dev/database-protocol';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
-import { DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
+import { ANALYTICS_VIEW_DETAIL_SURFACE_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import {
   computeSha256HexDigest,
   PluginError,
@@ -297,6 +297,7 @@ async function mountConsole(
     descriptor?: DatabaseDescriptorV1;
     holdSqliteConnection?: true;
     createAnalyticsView?: (input: PluginUiTestkitExecuteActionInput['input']) => JsonValue;
+    openSurface?: PluginUiTestkitHostHandlers['openSurface'];
     invokeAnalyticsView?: (localId: string, input: JsonValue | undefined, remote: Awaited<ReturnType<typeof daemon>>) => Promise<JsonValue>;
   }>,
 ) {
@@ -424,6 +425,7 @@ async function mountConsole(
         };
       },
       notify: () => {},
+      ...(options.openSurface ? { openSurface: options.openSurface } : {}),
       setUnsavedChanges: async () => {},
       readMachineDisplayName: async () => ({
         status: 'ready',
@@ -782,9 +784,11 @@ describe('saved queries in the Console', () => {
 
   it('hides Verify and Deprecate for a verified revision the reader can only view', async () => {
     const createAnalyticsView = vi.fn(() => ({ artifactId: 'data-view', revision: { headerVersion: 1, bodyVersion: 1 } }));
+    const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>();
     const { page, control, instance, targetKey } = await mountConsole({
       sql: '',
       createAnalyticsView,
+      openSurface,
     });
     const shared = {
       ownerAccountId: 'someone-else',
@@ -818,6 +822,9 @@ describe('saved queries in the Console', () => {
       title: 'Team revenue', presentation: { kind: 'table' },
       source: { kind: 'database-query', savedQuery: { ownerAccountId: 'someone-else', rowId: 'q:1', revision: 1 } },
     });
+    // The new View has no list of its own: saving it is the way to it.
+    await vi.waitFor(() => expect(openSurface.mock.calls.map(([call]) => call)).toEqual([
+      expect.objectContaining({ view: ANALYTICS_VIEW_DETAIL_SURFACE_V1, input: { artifactId: 'data-view' } })]));
   });
 
   it('creates and edits a chart from an exact saved query revision and reopens the same View', { timeout: 15_000 }, async () => {
@@ -975,7 +982,7 @@ describe('saved queries in the Console', () => {
       expect.objectContaining({ kind: 'chart', label: 'orders', data: { kind: 'value', value: {
         rows: [
           { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
-          { key: '2026-12-10T00:00:00.000Z (to date)', value: 4, partial: true },
+          { key: '2026-12-10T00:00:00.000Z', value: 4, partial: true },
         ],
       } } }),
     ]));
@@ -1142,7 +1149,7 @@ describe('saved queries in the Console', () => {
         kind: 'chart', label: 'total', data: { kind: 'value', value: {
           rows: [
             { key: '2026-12-09T00:00:00.000Z', value: 12, partial: false },
-            { key: '2026-12-10T00:00:00.000Z (to date)', value: 12, partial: true },
+            { key: '2026-12-10T00:00:00.000Z', value: 12, partial: true },
           ],
         } },
       })]) } },

@@ -1,5 +1,6 @@
 import type { HappierUiTheme } from '../../environment/types.js';
-import { createHappierSeriesCategoryPoint, type HappierDataPoint } from './dataModel.js';
+import { createHappierPeriodReading, createHappierSeriesCategoryPoint, type HappierDataPoint } from './dataModel.js';
+import { useHappierDataTextStyles } from './dataText.js';
 import { StackedSeriesChart, type StackedSeriesChartProps } from './StackedSeriesChart.js';
 
 export type HappierDataChartProps = Readonly<{
@@ -7,6 +8,8 @@ export type HappierDataChartProps = Readonly<{
   style: 'bar' | 'line';
   points: readonly (HappierDataPoint & { partial?: boolean })[];
   partialLabel?: string;
+  /** The x axis is time: each `x` that is a UTC instant starts a period and reads as its date. */
+  period?: boolean;
   theme: HappierUiTheme;
   viewportHeight?: number;
   /** The room for the whole chart, axis names and Details included (see the series owner). */
@@ -23,12 +26,15 @@ export type HappierDataChartProps = Readonly<{
  * The caller marks incomplete points using the source's coverage.
  */
 export function HappierDataChart(props: HappierDataChartProps) {
+  const { locale } = useHappierDataTextStyles(props.theme);
+  const readPeriod = props.period ? createHappierPeriodReading(props.points.map(point => point.x), locale) : undefined;
   const occurrences = new Map<string, number>();
   const points = props.points.map(point => {
     const category = createHappierSeriesCategoryPoint(point.x, point.y);
     const occurrence = occurrences.get(category.id) ?? 0;
     occurrences.set(category.id, occurrence + 1);
-    return { ...point, id: occurrence === 0 ? category.id : `${category.id}:${occurrence}` };
+    const label = readPeriod?.(point.x);
+    return { ...point, ...(label === undefined ? {} : { label }), id: occurrence === 0 ? category.id : `${category.id}:${occurrence}` };
   });
   const { partialLabel } = props;
   const partialIds = partialLabel === undefined ? [] : points.filter(point => point.partial).map(point => point.id);

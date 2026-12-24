@@ -12,7 +12,7 @@ import { resolveHappierTypeScale } from '../presentation/text/typeScale.js';
 import { HappierSelect, HappierValidationMessage } from '../presentation/form/Fields.js';
 import { mountThroughReactNativeWeb } from '../rnwMount.testSupport.js';
 import { createHostApiStub, createSurfaceContext, SURFACE_THEME_FIXTURE } from '../surfaceFixture.testSupport.js';
-import { Form } from './index.js';
+import { Form, Item } from './index.js';
 import { PluginUiProvider } from './PluginUiProvider.js';
 import {
   PluginUiPresentationHostProviderInternal,
@@ -506,6 +506,21 @@ describe('canonical Action Form presentation', () => {
     try {
       expect(mount.container.querySelector('[role="switch"]')?.getAttribute('aria-label'))
         .toBe('Change sync availability');
+    } finally { mount.unmount(); }
+  });
+
+  it('shows what a standalone Toggle is for, and leaves a Field or a row to name its own', () => {
+    const mount = mountForm(
+      <>
+        <Form.Toggle label="Create missing labels" value={false} onChange={() => undefined} />
+        <Form.Field label="Open as draft"><Form.Toggle label="Open as draft" value={false} onChange={() => undefined} /></Form.Field>
+        <Item title="Pin issue" accessory={<Form.Toggle label="Pin issue" value={false} onChange={() => undefined} />} />
+      </>,
+    );
+    try {
+      for (const label of ['Create missing labels', 'Open as draft', 'Pin issue']) {
+        expect(mount.container.textContent?.split(label)).toHaveLength(2);
+      }
     } finally { mount.unmount(); }
   });
 

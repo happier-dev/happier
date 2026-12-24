@@ -257,18 +257,26 @@ export type PluginUiWaitingMachine = Readonly<{
   action?: Readonly<{ label: string; onPress(): void }>;
 }>;
 
+export type PluginUiHomeChannelAppPlace = Readonly<
+  | { kind: 'directMessage' }
+  | { kind: 'guildChannel'; guildId: string; channelId: string }>;
+
 /** Channel apps this Home runs itself: a person adds one to their workspace instead of creating their own. */
 export type PluginUiHomeChannelApps = Readonly<{
   pluginIds: readonly string[];
+  /** The ones of them approved for one place instead of a whole workspace: `add` needs that place. */
+  placePluginIds: readonly string[];
   progress: Readonly<
     | { kind: 'idle' }
     | { kind: 'opening' | 'approving' | 'finishing'; pluginId: string }
     /** `reason` is the app's own words for a failure that isn't the provider's or the Home's. */
     | { kind: 'failed'; pluginId: string; code: string; reason?: string }
-    /** Approved: the connected account now holding the app's token, and the approval creating a connection uses once. */
-    | { kind: 'added'; pluginId: string; account: JsonValue; installationAuthorizationRef: string }>;
+    /** Approved: all the provider's setup needs, and the approval creating a connection uses once. */
+    | { kind: 'added'; pluginId: string; setupInput: Readonly<Record<string, JsonValue>>; installationAuthorizationRef: string }>;
   /** Opens the provider's approval; the person comes back to this page. */
-  add(pluginId: string): void;
+  add(pluginId: string, place?: PluginUiHomeChannelAppPlace): void;
+  /** The channel a pasted link names, or null when it names none. */
+  readPlaceLink(link: string): PluginUiHomeChannelAppPlace | null;
   /** Forgets the last answer, once it is used or no longer wanted. */
   reset(): void;
 }>;
@@ -828,7 +836,8 @@ export function useWaitingMachine(machineId: string | null): PluginUiWaitingMach
 }
 
 const NO_HOME_CHANNEL_APPS: PluginUiHomeChannelApps = Object.freeze({
-  pluginIds: Object.freeze([]), progress: Object.freeze({ kind: 'idle' }), add: () => {}, reset: () => {},
+  pluginIds: Object.freeze([]), placePluginIds: Object.freeze([]), progress: Object.freeze({ kind: 'idle' }),
+  add: () => {}, readPlaceLink: () => null, reset: () => {},
 });
 
 /** The channel apps this Home runs itself; none where the host doesn't offer them. */

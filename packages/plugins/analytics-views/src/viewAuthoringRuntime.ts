@@ -6,6 +6,6 @@ import { createAnalyticsViewAccountActions } from './viewAccountActions.js';
 export const { activateAccount } = definePlugin({
     id: ANALYTICS_VIEWS_PLUGIN_ID,
     version: '0.0.0',
-    displayName: 'Analytics Views',
+    displayName: 'Data Views',
     actions: createAnalyticsViewAccountActions(SAVED_DATABASE_QUERY_READ_ACTION_V1),
 });

@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Создать аналитическое представление",
+  "plugins.analytics-views.actions.create": "Создать представление данных",
   "plugins.analytics-views.widget.description": "Результаты сохранённого запроса за выбранный период.",
-  "plugins.analytics-views.actions.list": "Показать аналитические представления",
-  "plugins.analytics-views.actions.read": "Прочитать аналитическое представление",
-  "plugins.analytics-views.actions.read-series": "Прочитать ряды данных аналитического представления",
-  "plugins.analytics-views.actions.update": "Обновить аналитическое представление",
-  "plugins.analytics-views.actions.hosted-consent": "Разрешить размещение аналитического представления",
-  "plugins.analytics-views.actions.board-place": "Добавить аналитическое представление на рабочую доску",
-  "plugins.analytics-views.actions.open-view": "Открыть сохранённое представление",
-  "plugin.analyticsViews.name": "Аналитические представления",
+  "plugins.analytics-views.actions.list": "Показать представления данных",
+  "plugins.analytics-views.actions.read": "Прочитать представление данных",
+  "plugins.analytics-views.actions.read-series": "Прочитать ряды представления данных",
+  "plugins.analytics-views.actions.update": "Обновить представление данных",
+  "plugins.analytics-views.actions.hosted-consent": "Разрешить размещение представления данных",
+  "plugins.analytics-views.actions.board-place": "Добавить представление данных на доску",
+  "plugins.analytics-views.actions.open-view": "Открыть представление данных",
+  "plugin.analyticsViews.name": "Представления данных",
   "plugin.analyticsViews.description": "Читает сохранённые запросы и размещает результаты на ваших досках.",
-  "plugin.analyticsViews.savedView": "Сохранённое представление",
-  "plugin.analyticsViews.widget": "Представление аналитики"
+  "plugin.analyticsViews.savedView": "Представление данных",
+  "plugin.analyticsViews.widget": "Представление данных"
 }

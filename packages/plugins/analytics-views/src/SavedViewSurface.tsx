@@ -47,9 +47,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     const [sideChatFailed, setSideChatFailed] = useState(false);
     const [chartOpenFailure, setChartOpenFailure] = useState<PluginActionExecution>({ status: 'idle' });
 
-    if (!input.success) return <ErrorState title="Choose a saved view from a Board" />;
-    if (resource.error) return <ErrorState title="Couldn’t open this saved view" resourceError={resource.error} onRetry={refresh} />;
-    if (!result) return <LoadingState title="Opening saved view" />;
+    if (!input.success) return <ErrorState title="Choose a Data View from a Board" />;
+    if (resource.error) return <ErrorState title="Couldn’t open this Data View" resourceError={resource.error} onRetry={refresh} />;
+    if (!result) return <LoadingState title="Opening Data View" />;
     return <Screen><ScrollArea><Stack gap="medium">
         {renderInertDeclarativeView(result.root, theme, labels)}
         {result.detail.sourceKind === 'database-query' && result.detail.chartSelection ? <>
@@ -75,7 +75,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
             setOpening(true);
             setSideChatFailed(false);
             try {
-                await hostApi.openSideChat({ kind: 'seed', seed: { prompt: 'Help me understand this saved view.' } });
+                await hostApi.openSideChat({ kind: 'seed', seed: { prompt: 'Help me understand this Data View.' } });
             } catch {
                 setSideChatFailed(true);
             } finally {

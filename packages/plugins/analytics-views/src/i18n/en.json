@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Create analytics view",
+  "plugins.analytics-views.actions.create": "Create Data View",
   "plugins.analytics-views.widget.description": "The results of a saved query, for the period you choose.",
-  "plugins.analytics-views.actions.list": "List analytics views",
-  "plugins.analytics-views.actions.read": "Read analytics view",
-  "plugins.analytics-views.actions.read-series": "Read analytics view series",
-  "plugins.analytics-views.actions.update": "Update analytics view",
-  "plugins.analytics-views.actions.hosted-consent": "Consent to host analytics view",
-  "plugins.analytics-views.actions.board-place": "Add analytics view to work board",
-  "plugins.analytics-views.actions.open-view": "Open saved view",
-  "plugin.analyticsViews.name": "Analytics Views",
+  "plugins.analytics-views.actions.list": "List Data Views",
+  "plugins.analytics-views.actions.read": "Read Data View",
+  "plugins.analytics-views.actions.read-series": "Read Data View series",
+  "plugins.analytics-views.actions.update": "Update Data View",
+  "plugins.analytics-views.actions.hosted-consent": "Consent to host Data View",
+  "plugins.analytics-views.actions.board-place": "Add Data View to Board",
+  "plugins.analytics-views.actions.open-view": "Open Data View",
+  "plugin.analyticsViews.name": "Data Views",
   "plugin.analyticsViews.description": "Read saved queries and place results on existing work boards.",
-  "plugin.analyticsViews.savedView": "Saved view",
-  "plugin.analyticsViews.widget": "Analytics view"
+  "plugin.analyticsViews.savedView": "Data View",
+  "plugin.analyticsViews.widget": "Data View"
 }

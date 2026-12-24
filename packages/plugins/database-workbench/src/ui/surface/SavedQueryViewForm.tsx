@@ -283,6 +283,10 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
       : edit ? t('plugins.database.savedQuery.viewUpdated', 'Data View updated')
         : t('plugins.database.savedQuery.viewCreated', 'Data View created');
     void host.notify(message).catch(() => undefined);
+    const created = settled.result;
+    if (!edit && !pending && created && typeof created === 'object' && 'artifactId' in created && typeof created.artifactId === 'string') {
+      void host.openSurface(ANALYTICS_VIEW_DETAIL_SURFACE_V1, { artifactId: created.artifactId }).catch(() => undefined);
+    }
   }
 
   const presentationLabel = t('plugins.database.savedQuery.viewPresentation', 'Presentation');
@@ -351,7 +355,7 @@ function SavedQueryViewEditor(props: Readonly<{ query: SavedQuery; onDone(): voi
           {chart ? (
             <Stack gap="small">
               <Chart testID="workbench-saved-query-view-preview" label={mapping.measureColumn}
-                style={chart.style} points={chart.rows.map(row => ({ x: row.key, y: row.value, partial: row.partial }))}
+                style={chart.style} period points={chart.rows.map(row => ({ x: row.key, y: row.value, partial: row.partial }))}
                 partialLabel={t('plugins.database.savedQuery.toDate', '(to date)')} />
               {chart.hasMore ? <Text tone="secondary" value={t('plugins.database.savedQuery.moreRows', 'More results are available from the source.')} /> : null}
             </Stack>

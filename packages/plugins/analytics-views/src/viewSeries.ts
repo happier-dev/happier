@@ -190,7 +190,7 @@ export function projectDatabaseViewChartRows({ mapping, range, observedAtMs, res
     const rows = (to <= from ? [] : projection.periods).map(({ period, value }) => {
         const partial = period.from < from || period.to > to;
         const key = new Date(period.from).toISOString();
-        return { key: partial ? `${key} (to date)` : key, value, partial };
+        return { key, value, partial };
     });
     return { rows };
 }
@@ -203,7 +203,7 @@ export function projectNativeAnalyticsBucketChart<T extends { at: number }>(
         if (value === null) return [];
         const partial = bucket.at + bucketMs > until || bucket.at < since;
         const period = new Date(bucket.at).toISOString();
-        return [{ key: partial ? `${period} (to date)` : period, value, partial }];
+        return [{ key: period, value, partial }];
     });
     return { style: 'line' as const, rows, hasMore: false };
 }

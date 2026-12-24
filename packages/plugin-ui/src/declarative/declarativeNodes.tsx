@@ -432,6 +432,7 @@ const renderDeclarativeData: DeclarativeNodeRenderer = (value, context) => {
             }
             return <HappierDataChart key={key} testID={testID} theme={theme} label={context.localize(node.label)} style={node.style}
                 fitHeight={context.widgetPresentation?.geometry?.height} renderPlotOverlay={renderPlotOverlay}
+                {...(node.x.period ? { period: true } : {})}
                 {...(node.partial ? { partialLabel: context.localize(node.partial.label) } : {})}
                 points={rows.map((row) => {
                     const x = readPluginDeclarativeDataFieldV1(row, node.x);

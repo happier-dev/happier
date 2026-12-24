@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Analyseansicht erstellen",
+  "plugins.analytics-views.actions.create": "Datenansicht erstellen",
   "plugins.analytics-views.widget.description": "Die Ergebnisse einer gespeicherten Abfrage für den gewählten Zeitraum.",
-  "plugins.analytics-views.actions.list": "Analyseansichten auflisten",
-  "plugins.analytics-views.actions.read": "Analyseansicht abrufen",
-  "plugins.analytics-views.actions.read-series": "Datenreihen der Analyseansicht abrufen",
-  "plugins.analytics-views.actions.update": "Analyseansicht aktualisieren",
-  "plugins.analytics-views.actions.hosted-consent": "Hosting der Analyseansicht erlauben",
-  "plugins.analytics-views.actions.board-place": "Analyseansicht zum Arbeitsboard hinzufügen",
-  "plugins.analytics-views.actions.open-view": "Gespeicherte Ansicht öffnen",
-  "plugin.analyticsViews.name": "Analyseansichten",
+  "plugins.analytics-views.actions.list": "Datenansichten auflisten",
+  "plugins.analytics-views.actions.read": "Datenansicht abrufen",
+  "plugins.analytics-views.actions.read-series": "Datenreihen der Datenansicht abrufen",
+  "plugins.analytics-views.actions.update": "Datenansicht aktualisieren",
+  "plugins.analytics-views.actions.hosted-consent": "Hosting der Datenansicht erlauben",
+  "plugins.analytics-views.actions.board-place": "Datenansicht zum Board hinzufügen",
+  "plugins.analytics-views.actions.open-view": "Datenansicht öffnen",
+  "plugin.analyticsViews.name": "Datenansichten",
   "plugin.analyticsViews.description": "Liest gespeicherte Abfragen und legt Ergebnisse auf vorhandene Boards.",
-  "plugin.analyticsViews.savedView": "Gespeicherte Ansicht",
-  "plugin.analyticsViews.widget": "Analyse-Ansicht"
+  "plugin.analyticsViews.savedView": "Datenansicht",
+  "plugin.analyticsViews.widget": "Datenansicht"
 }

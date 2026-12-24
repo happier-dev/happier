@@ -348,7 +348,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             } satisfies AnalyticsViewDefinitionInputV1;
             const chart = { style: 'line', rows: [
                 { key: '2026-12-09T00:00:00.000Z', value: 4, partial: false },
-                { key: '2026-12-10T00:00:00.000Z (to date)', value: 2, partial: true },
+                { key: '2026-12-10T00:00:00.000Z', value: 2, partial: true },
             ] };
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { definition, includeTrust: true }, bindRequester('chart-viewer')))
                 .resolves.toMatchObject({ chart, trustStatus: 'draft' });
@@ -480,7 +480,7 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                     partial: { field: { path: ['partial'], type: 'boolean' }, label: '(to date)' },
                     data: { kind: 'value', value: { rows: [
                         { key: new Date(0).toISOString(), value: 10, partial: false },
-                        { key: `${new Date(bucketMs).toISOString()} (to date)`, value: 5, partial: true },
+                        { key: new Date(bucketMs).toISOString(), value: 5, partial: true },
                     ] } },
                 }),
                 expect.objectContaining({ kind: 'text', text: expect.stringContaining('(to date)') }),

@@ -13,7 +13,7 @@ import { analyticsViewDetailResource, analyticsViewDocumentResource } from './vi
 const renderer = 'saved-view-document';
 const widgetInputSchema = AnalyticsViewWidgetInputV1Schema.jsonSchema;
 const artifactInput = {
-    path: 'artifactId', title: 'Saved view', widget: 'select', required: true,
+    path: 'artifactId', title: 'Data View', widget: 'select', required: true,
     optionsSourceId: ANALYTICS_VIEW_ARTIFACT_KIND_V1,
 } as const;
 
@@ -21,7 +21,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
     return definePlugin({
         id: ANALYTICS_VIEWS_PLUGIN_ID,
         version: '0.0.0',
-        displayName: { key: 'plugin.analyticsViews.name', fallback: 'Analytics Views' },
+        displayName: { key: 'plugin.analyticsViews.name', fallback: 'Data Views' },
         description: { key: 'plugin.analyticsViews.description', fallback: 'Read saved queries and place results on existing work boards.' },
         entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
         actions: { ...createAnalyticsViewActions(queryReadAction, connectionReadAction),
@@ -53,7 +53,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
             }],
             views: [{
                 id: ANALYTICS_VIEW_WIDGET_ID, container: 'widget', target: { kind: 'app' },
-                title: { key: 'plugin.analyticsViews.widget', fallback: 'Analytics view' }, renderer,
+                title: { key: 'plugin.analyticsViews.widget', fallback: 'Data View' }, renderer,
                 description: { key: 'plugins.analytics-views.widget.description', fallback: 'The results of a saved query, for the period you choose.' },
                 home: { default: 'available' },
                 sizeDeclaration: { sizes: ['wide'], defaultSize: 'wide' },
@@ -64,7 +64,7 @@ export function defineAnalyticsViewsPlugin(queryReadAction: PluginContributionRe
                 inputSchema: widgetInputSchema,
             }, {
                 id: ANALYTICS_VIEW_DETAIL_ID, container: 'appPage', target: { kind: 'app' },
-                title: { key: 'plugin.analyticsViews.savedView', fallback: 'Saved view' }, renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
+                title: { key: 'plugin.analyticsViews.savedView', fallback: 'Data View' }, renderer: ANALYTICS_VIEW_DETAIL_RENDERER_ID,
             }],
         },
         resources: {

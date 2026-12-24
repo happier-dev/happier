@@ -61,19 +61,18 @@ type AnalyticsViewChart = Readonly<{
 }>;
 
 /** `axis` is what the View maps on x: a period of time, or a breakdown by category (which can be names). */
-function renderChart(children: PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
+function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
     const rows: Array<AnalyticsViewChart['rows'][number]> = [];
     const partial = chart.rows.some(row => row.partial);
     // Reserve room for the source coverage and partial-period labels before filling rows.
     const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
-    if (partial) children.push({ kind: 'text', text: `${label} (to date)` });
-    children.push(more, {
+    const children: PluginUiDeclarativeNodeV2[] = [title, {
         kind: 'chart', label, style: chart.style,
         data: { kind: 'value', value: { rows } }, rows: ['rows'],
         x: { path: ['key'], type: 'string', ...(axis === 'period' ? { period: true as const } : {}) }, y: { path: ['value'], type: 'number' },
         ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
-    });
+    }, ...(partial ? [{ kind: 'text' as const, text: `${label} (to date)` }] : []), more, ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
@@ -114,7 +113,7 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const input = AnalyticsViewWidgetCaptureInputV1Schema.parse(context.kind === 'surface' ? context.launchInput : null);
         const { pricing, parameters, ...viewBinding } = input;
         const openView: PluginUiDeclarativeNodeV2[] = detailPage ? [] : [{
-            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open saved view', variant: 'secondary',
+            kind: 'action', action: ANALYTICS_VIEW_OPEN_ACTION_ID, label: 'Open Data View', variant: 'secondary',
             input: { ...viewBinding, ...(parameters === undefined ? {} : { parameters: [...parameters] }) },
         }];
         function resourceContent(document: ReturnType<typeof definePluginDeclarativeDocumentV1>, detail: AnalyticsViewDetail) {
@@ -152,13 +151,9 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             && 'source' in value && 'measure' in value && typeof value.title === 'string') {
             const { chart, measure, source, observedAtMs } = value as ProductChart;
             const { query } = source;
-            const children: PluginUiDeclarativeNodeV2[] = [
-                { kind: 'text', text: value.title },
-                { kind: 'text', text: 'Source: Product Analytics' },
-                ...openView,
-            ];
-            const observation = detailPage ? addSourceObservation(children, observedAtMs) : undefined;
-            const document = renderChart(children, productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
+            const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Product Analytics' }];
+            const observation = detailPage ? addSourceObservation(about, observedAtMs) : undefined;
+            const document = renderChart({ kind: 'text', text: value.title }, [...about, ...openView], productMeasureLabels[measure], chart, query.operation === 'breakdown' ? 'category' : 'period');
             if (!detailPage) return JSON.stringify(document);
             return resourceContent(document, {
                 sourceKind: source.kind, dimensions: query.operation === 'breakdown' ? [query.input.dimension.kind] : ['period'],
@@ -174,14 +169,12 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
         const result = value.result as DatabaseOperationResultV1;
         if (result.ok && result.operation !== 'statement.run') throw new PluginError({ code: 'analytics_view_invalid_source_result' });
 
-        const children: PluginUiDeclarativeNodeV2[] = [
-            { kind: 'text', text: value.title },
-            { kind: 'text', text: 'Source: Database query' },
-            ...openView,
-        ];
+        const title: PluginUiDeclarativeNodeV2 = { kind: 'text', text: value.title };
+        // Where the data comes from and how far to trust it reads under the data itself.
+        const about: PluginUiDeclarativeNodeV2[] = [{ kind: 'text', text: 'Source: Database query' }];
         if ('trustStatus' in value && typeof value.trustStatus === 'string') {
             const status = value.trustStatus;
-            children.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
+            about.push({ kind: 'status', label: 'Query trust', value: status.charAt(0).toUpperCase() + status.slice(1),
                 ...(status === 'draft' ? { tone: 'warning' as const } : {}) });
         }
         if (!result.ok) {
@@ -190,12 +183,13 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
             throw new PluginError({ code: failure.code, details: failure });
         }
         const observedAtMs = 'observedAtMs' in value && typeof value.observedAtMs === 'number' ? value.observedAtMs : undefined;
-        const observation = detailPage ? addSourceObservation(children, observedAtMs, result.provenance?.savedQuery.revision) : undefined;
-        if (result.completeness?.complete === false) children.push({ kind: 'text', text: 'Some results are unavailable.' });
+        const observation = detailPage ? addSourceObservation(about, observedAtMs, result.provenance?.savedQuery.revision) : undefined;
+        if (result.completeness?.complete === false) about.unshift({ kind: 'text', text: 'Some results are unavailable.' });
+        about.push(...openView);
         if ('chartSeries' in value && observedAtMs !== undefined) {
             const mapping = value.chartSeries as AnalyticsViewSeriesMappingV1;
             const chart = projectDatabaseViewChart({ mapping, range: input.range, observedAtMs, result });
-            const document = renderChart(children, mapping.measureColumn, chart, 'period');
+            const document = renderChart(title, about, mapping.measureColumn, chart, 'period');
             return resourceContent(document, {
                 sourceKind: 'database-query', dimensions: ['period'], period: input.range,
                 chartSelection: { style: chart.style, measure: mapping.measureColumn }, ...observation,
@@ -216,9 +210,8 @@ function renderAnalyticsViewResource(detailPage: boolean): PluginDynamicResource
                 incomplete: true,
             } satisfies Extract<PluginUiDeclarativeNodeV2, { kind: 'table' }>;
             displayed.push({ table, rows, statement });
-            children.push(table);
         }
-        const document = widgetDocument(children);
+        const document = widgetDocument([title, ...displayed.map(({ table }) => table), ...about]);
         let { bytesRemaining, valuesRemaining } = documentBudget(document);
         for (const { table, rows, statement } of displayed) {
             const keys = Array.from({ length: statement.columns.length }, (_, index) => columnKey(index));

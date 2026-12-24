@@ -6,6 +6,7 @@ import {
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import { ArtifactActionOutputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { pluginDeclarativeDocumentShowsTextV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
+import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
 import { ANALYTICS_VIEW_ACTION_IDS } from './actionIds.js';
 import { plugin } from './manifest.js';
 import { ANALYTICS_VIEW_ARTIFACT_KIND_V1 } from './viewArtifact.js';
@@ -67,6 +68,21 @@ describe('Analytics View widget documents and the text they show', () => {
         expect(result).toMatchObject({
             chart: { style: 'bar', rows: [{ key: '', value: 10, partial: false }], hasMore: false },
         });
+    });
+
+    it('shows the data directly under its name, so a short Board tile is not filled by its source and controls', async () => {
+        const { root } = await renderProductView('trend') as { root: { children: Array<{ kind: string }> } };
+        expect(root.children.map(child => child.kind).slice(0, 2)).toEqual(['text', 'chart']);
+        expect(root.children.map(child => child.kind)).toContain('action');
+    });
+
+    it('asks nobody again who pressed Save themselves, and still asks for an agent', () => {
+        for (const id of [ANALYTICS_VIEW_ACTION_IDS.create, ANALYTICS_VIEW_ACTION_IDS.update]) {
+            const action = plugin.manifest.contributes.actions?.find(candidate => candidate.id === id);
+            const asks = (invocationSurface: 'ui' | 'agent') => pluginActionRequiresPresentUserIntent(
+                action!, invocationSurface, {}, invocationSurface === 'ui' ? 'present_user' : 'account_automation');
+            expect([asks('ui'), asks('agent')]).toEqual([false, true]);
+        }
     });
 
     it('marks a trend over time as a period axis, so a digest can send it', async () => {

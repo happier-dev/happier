@@ -450,6 +450,21 @@ describe('public data nodes through React Native Web', () => {
     }
   });
 
+  it.each([
+    ['days', ['2026-12-23T00:00:00.000Z', '2026-12-24T00:00:00.000Z'], 'Orders, Dec 23 – Dec 24; As of Dec 24: Orders 23'],
+    ['days across a year', ['2025-12-31T00:00:00.000Z', '2026-01-01T00:00:00.000Z'],
+      'Orders, Dec 31, 2025 – Jan 1, 2026; As of Jan 1, 2026: Orders 23'],
+    ['names that are not times', ['Berlin', '2026'], 'Orders, Berlin – 2026; As of 2026: Orders 23'],
+  ])('reads the period starts on its time axis as a person says them (%s)', (_case, [first, second], expected) => {
+    const context = createSurfaceContext();
+    const mount = mountThroughReactNativeWeb(<HappierDataChart testID="orders" theme={context.theme} label="Orders" style="line"
+      period points={[{ x: first!, y: 17 }, { x: second!, y: 23 }]} />);
+    try {
+      expect(query(mount.container, 'orders')!.getAttribute('aria-label')).toBe(expected);
+      expect(mount.container.textContent).not.toContain('T00:00');
+    } finally { mount.unmount(); }
+  });
+
   it('draws one series in one ink: the public chart has no "latest" bucket to single out', () => {
     const context = createSurfaceContext();
     const mount = mountThroughReactNativeWeb(

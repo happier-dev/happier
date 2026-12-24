@@ -25,7 +25,7 @@ import { HappierDivider } from '../content/Foundation.js';
 import { HAPPIER_PAGE_METRICS, isHappierPageRowAccessoryStacked, isHappierPageRowNarrow } from '../layout/pageMetrics.js';
 import { resolveHappierViewportClass } from '../layout/viewportClass.js';
 import type { HappierPageRowMetrics } from '../layout/pageRowMetrics.js';
-import { HappierPageRowFieldLayoutContext } from '../layout/pageRowField.js';
+import { HAPPIER_NAMED_ROW_FIELD_LAYOUT, HappierPageRowFieldLayoutContext } from '../layout/pageRowField.js';
 import { resolveHappierPageRowDetailLayout } from '../layout/pageRowDetail.js';
 import { HAPPIER_FIELD_BOX_METRICS } from '../form/FieldBox.js';
 import { happierPageRowDividerInset, happierPageRowDividerWidth, useHappierPageSection } from '../layout/PageSection.js';
@@ -892,7 +892,9 @@ export function HappierListItem({
     ? <HappierPageRowFieldLayoutContext.Provider value={fieldLayout}>{stackedOperation
       ? <HappierTextActionEdgeContext.Provider value="start">{accessory}</HappierTextActionEdgeContext.Provider>
       : accessory}</HappierPageRowFieldLayoutContext.Provider>
-    : accessory;
+    : hasAccessory && title !== undefined && accessoryBelow !== true
+      ? <HappierPageRowFieldLayoutContext.Provider value={HAPPIER_NAMED_ROW_FIELD_LAYOUT}>{accessory}</HappierPageRowFieldLayoutContext.Provider>
+      : accessory;
   const hasSemanticContent = title !== undefined
     || subtitle !== undefined
     || detail !== undefined

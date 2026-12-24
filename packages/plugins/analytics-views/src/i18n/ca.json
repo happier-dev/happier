@@ -1,15 +1,15 @@
 {
-  "plugins.analytics-views.actions.create": "Crea una vista d'analítica",
+  "plugins.analytics-views.actions.create": "Crea una vista de dades",
   "plugins.analytics-views.widget.description": "Els resultats d’una consulta desada, per al període que triïs.",
-  "plugins.analytics-views.actions.list": "Llista les vistes d'analítica",
-  "plugins.analytics-views.actions.read": "Consulta una vista d'analítica",
-  "plugins.analytics-views.actions.read-series": "Consulta les sèries d'una vista d'analítica",
-  "plugins.analytics-views.actions.update": "Actualitza una vista d'analítica",
-  "plugins.analytics-views.actions.hosted-consent": "Autoritza l'allotjament de la vista d'analítica",
-  "plugins.analytics-views.actions.board-place": "Afegeix la vista d'analítica al tauler de feina",
-  "plugins.analytics-views.actions.open-view": "Obre una vista desada",
-  "plugin.analyticsViews.name": "Vistes d’anàlisi",
+  "plugins.analytics-views.actions.list": "Llista les vistes de dades",
+  "plugins.analytics-views.actions.read": "Consulta una vista de dades",
+  "plugins.analytics-views.actions.read-series": "Consulta les sèries d'una vista de dades",
+  "plugins.analytics-views.actions.update": "Actualitza una vista de dades",
+  "plugins.analytics-views.actions.hosted-consent": "Autoritza l'allotjament de la vista de dades",
+  "plugins.analytics-views.actions.board-place": "Afegeix la vista de dades al tauler",
+  "plugins.analytics-views.actions.open-view": "Obre la vista de dades",
+  "plugin.analyticsViews.name": "Vistes de dades",
   "plugin.analyticsViews.description": "Llegeix consultes desades i posa els resultats als teus taulers.",
-  "plugin.analyticsViews.savedView": "Vista desada",
-  "plugin.analyticsViews.widget": "Vista d’anàlisi"
+  "plugin.analyticsViews.savedView": "Vista de dades",
+  "plugin.analyticsViews.widget": "Vista de dades"
 }

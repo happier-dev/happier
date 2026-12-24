@@ -30,6 +30,7 @@ export type {
   PluginUiDetailsPanePresentation,
   PluginUiPresentationHost,
   PluginUiSessionPartPresentation,
+  PluginUiHomeChannelAppPlace,
   PluginUiHomeChannelApps,
   PluginUiWaitingMachine,
   PluginUiWidgetAreaPresentation,
