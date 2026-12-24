@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { importAcpReplayHistoryV1 } from '../importAcpReplayHistory';
-import type { AcpReplayHistorySessionClient } from '@/agent/acp/sessionClient';
+import { bindAcpReplaySessionToolSource, type AcpReplayHistorySessionClient } from '@/agent/acp/sessionClient';
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { Metadata } from '@/api/types';
 import { CHANGE_TITLE_INSTRUCTION } from '@/agent/runtime/changeTitleInstruction';
@@ -62,6 +62,36 @@ function createFakeSession(params?: {
 }
 
 describe('importAcpReplayHistoryV1', () => {
+  // A native fork's Agent replays the parent's conversation too, which the Session shows from its parent. Replay
+  // carries no times, but every message of a person has a row here before the Agent gets it.
+  it.each([
+    ['a native fork without rows of its own', 'provider_native', [], []],
+    ['a native fork with rows of its own', 'provider_native', ['question here'], ['answer here']],
+    ['an imported conversation', 'external_native_import', [], ['old answer', 'answer here']],
+    ['a replay fork', 'replay', [], ['old answer', 'answer here']],
+    ['an ordinary Session', null, [], ['old answer', 'answer here']],
+  ] as const)('imports for %s only what its parent does not show', async (_label, strategy, own, expected) => {
+    const { session, calls } = createFakeSession({ existing: own.map(text => ({ role: 'user' as const, text })) });
+    const metadata: Metadata = {
+      path: '/tmp', host: 'host', homeDir: '/home', happyHomeDir: '/happy', happyLibDir: '/lib', happyToolsDir: '/tools',
+      ...(strategy ? { forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 2, createdAtMs: 5, strategy } } : {}),
+    };
+    await importAcpReplayHistoryV1({
+      session: bindAcpReplaySessionToolSource({
+        session: { ...session, getMetadataSnapshot: () => metadata },
+        source: { protocol: 'acp', agent: { pluginId: 'acme', localId: 'agent' } },
+      }),
+      provider: 'opencode', remoteSessionId: 'forked-child',
+      replay: [
+        { type: 'message', role: 'user', text: 'old question' }, { type: 'message', role: 'agent', text: 'old answer' },
+        { type: 'message', role: 'user', text: 'question here' }, { type: 'message', role: 'agent', text: 'answer here' },
+      ].slice(0, expected.length === 0 ? 2 : 4),
+      permissionHandler: { handleToolCall: async () => ({ decision: 'denied' }) },
+    });
+    expect(calls.agentCommitted).toEqual(expected.map(message => ({ type: 'message', message })));
+    expect(calls.sendUser).toBe(expected.length === 2 ? 2 : 0);
+  });
+
   it.each([false, true])('imports tool/media tails immediately after an existing text overlap (new reply: %s)', async reply => {
     const { session, calls } = createFakeSession({ existing: [{ role: 'user', text: 'inspect' }] });
     const sendAgentSessionMediaCommitted = vi.fn(async () => {});

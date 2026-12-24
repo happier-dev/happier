@@ -20,6 +20,7 @@ export type AcpReplayHistorySessionClient = AcpReplaySidechainSessionClient & Re
     opts: { localId: string; meta?: Record<string, unknown>; provenance: SessionTranscriptObservationProvenanceV1 },
   ) => Promise<Readonly<{ persisted: boolean; delivered: boolean }>>;
   updateMetadata: (handler: (metadata: Metadata) => Metadata) => Promise<void> | void;
+  getMetadataSnapshot?: () => Metadata | null;
   fetchRecentTranscriptTextItemsForAcpImport: (
     opts?: { take?: number },
   ) => Promise<Array<{ role: 'user' | 'agent'; text: string }>>;
@@ -45,6 +46,7 @@ export function bindAcpReplaySessionToolSource(params: Readonly<{
     ),
     enqueueUserTextMessageCommitted: (text, opts) => session.enqueueUserTextMessageCommitted(text, opts),
     updateMetadata: (handler) => session.updateMetadata(handler),
+    getMetadataSnapshot: () => session.getMetadataSnapshot?.() ?? null,
     fetchRecentTranscriptTextItemsForAcpImport: (opts) => session.fetchRecentTranscriptTextItemsForAcpImport(opts),
     ...(session.sendAgentSessionMediaCommitted
       ? { sendAgentSessionMediaCommitted: session.sendAgentSessionMediaCommitted.bind(session) }

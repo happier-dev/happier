@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
 
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { AcpPermissionHandler } from '@/agent/acp/permissions/acpPermissionHandler';
@@ -178,6 +179,9 @@ export async function importAcpReplayHistoryV1(params: {
   if (replayMessages.length === 0 && !hasToolEvents) return;
 
   const existing = await params.session.fetchRecentTranscriptTextItemsForAcpImport({ take: 150 });
+  // Nothing was said in this native fork yet, so the replay is its parent's conversation, which the parent shows.
+  if (existing.length === 0
+    && readNativeForkCopiedHistoryBeforeMs(params.session.getMetadataSnapshot?.()?.forkV1) !== null) return;
   if (replayMessages.length === 0 && existing.length === 0) {
     await importFullReplay(params, params.replay);
     return;
