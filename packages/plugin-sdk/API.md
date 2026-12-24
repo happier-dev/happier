@@ -608,6 +608,7 @@
 | `./actions` | `DiscussionListResultV1Schema` | value | any |
 | `./actions` | `DiscussionMessageRefV1Schema` | value | any |
 | `./actions` | `DiscussionOpenedMessageV1` | type | any |
+| `./actions` | `DiscussionParticipantsListResponseV1Schema` | value | any |
 | `./actions` | `DiscussionPostResultV1Schema` | value | any |
 | `./actions` | `DiscussionReadInputV1` | type | any |
 | `./actions` | `DiscussionReadResultV1Schema` | value | any |
@@ -1618,6 +1619,7 @@
 | `./agents/runtime` | `resolveVerifiedAgentInputImages` | value | any |
 | `./agents/runtime` | `sanitizeOpenCodeStyleMcpName` | value | any |
 | `./agents/runtime` | `sessionRuntimeScheduledWakesEqual` | value | daemon |
+| `./agents/runtime` | `tailLiveToolOutput` | value | daemon |
 | `./async` | `CoalescedScheduler` | type | any |
 | `./async` | `MergedAbortSignals` | type | any |
 | `./async` | `RaceWithTimeoutResult` | type | any |
@@ -3027,6 +3029,7 @@
 | `./protocol` | `DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1` | value | any |
 | `./protocol` | `DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1` | value | any |
+| `./protocol` | `DISCUSSION_QUICK_REACTIONS` | value | any |
 | `./protocol` | `DeploymentAppMachineAssociationV1` | type | any |
 | `./protocol` | `DeploymentArtifactContentReferenceV1` | type | any |
 | `./protocol` | `DeploymentArtifactReadFailureV1` | type | any |

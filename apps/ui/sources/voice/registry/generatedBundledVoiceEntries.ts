@@ -900,7 +900,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
           "actions": [
             {
               "confirmation": {
-                "confirmLabel": "Create agent",
+                "confirmLabel": {
+                  "fallback": "Create agent",
+                  "key": "plugins.elevenlabs.text.createAgent"
+                },
                 "description": {
                   "fallback": "Creates a Happier Voice agent and its client tools in the selected ElevenLabs account.",
                   "key": "plugins.elevenlabs.text.createsAHappierVoiceAgentAndIts"
@@ -926,7 +929,10 @@ export const ELEVENLABS_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManif
             },
             {
               "confirmation": {
-                "confirmLabel": "Update agent",
+                "confirmLabel": {
+                  "fallback": "Update agent",
+                  "key": "plugins.elevenlabs.text.updateAgent"
+                },
                 "description": {
                   "fallback": "Reconciles the configured Happier Voice agent and its client tools in the selected ElevenLabs account.",
                   "key": "plugins.elevenlabs.text.reconcilesTheConfiguredHappierVoiceAgentAnd"
@@ -1928,7 +1934,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 ],
                 "type": "object"
               },
-              "title": "Model"
+              "title": {
+                "fallback": "Model",
+                "key": "bundledPlugins.shared.model"
+              }
             },
             {
               "default": "marin",
@@ -1941,7 +1950,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "minLength": 1,
                 "type": "string"
               },
-              "title": "Voice"
+              "title": {
+                "fallback": "Voice",
+                "key": "bundledPlugins.shared.voice"
+              }
             },
             {
               "default": "",
@@ -1953,7 +1965,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 10000,
                 "type": "string"
               },
-              "title": "Instructions"
+              "title": {
+                "fallback": "Instructions",
+                "key": "bundledPlugins.shared.instructions"
+              }
             },
             {
               "default": "server_vad",
@@ -1962,15 +1977,24 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "control": "select",
                 "options": [
                   {
-                    "title": "Server voice activity detection",
+                    "title": {
+                      "fallback": "Server voice activity detection",
+                      "key": "bundledPlugins.shared.serverVoiceActivityDetection"
+                    },
                     "value": "server_vad"
                   },
                   {
-                    "title": "Semantic voice activity detection",
+                    "title": {
+                      "fallback": "Semantic voice activity detection",
+                      "key": "bundledPlugins.shared.semanticVoiceActivityDetection"
+                    },
                     "value": "semantic_vad"
                   },
                   {
-                    "title": "Manual",
+                    "title": {
+                      "fallback": "Manual",
+                      "key": "bundledPlugins.shared.manual"
+                    },
                     "value": "manual"
                   }
                 ]
@@ -1983,7 +2007,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 ],
                 "type": "string"
               },
-              "title": "Turn detection"
+              "title": {
+                "fallback": "Turn detection",
+                "key": "bundledPlugins.shared.turnDetection"
+              }
             },
             {
               "default": "",
@@ -1995,7 +2022,10 @@ export const OPENAI_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 128,
                 "type": "string"
               },
-              "title": "Input transcription model"
+              "title": {
+                "fallback": "Input transcription model",
+                "key": "bundledPlugins.shared.inputTranscriptionModel"
+              }
             }
           ],
           "presentation": {

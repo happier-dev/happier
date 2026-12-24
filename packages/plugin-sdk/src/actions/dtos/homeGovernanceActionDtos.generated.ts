@@ -643,9 +643,11 @@ export type HomeGovernanceActionResultById = {
         status: 'deleted';
         unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics')[];
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
+        deploymentsMayRemain?: true | undefined;
     } | {
         status: 'disabled_pending_completion';
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
+        deploymentsMayRemain?: true | undefined;
     };
     readonly "home.accounts.signOutEverywhere": ActionDtoShape_91023cc5ff8df210;
     readonly "home.policy.set": ActionDtoShape_017d764a628b945f;

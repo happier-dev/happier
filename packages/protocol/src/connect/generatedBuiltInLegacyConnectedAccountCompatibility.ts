@@ -82,6 +82,7 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID = Obje
       token: "api-key",
     }),
     unsupportedAuthenticationModeByCredentialKind: Object.freeze({
+      oauth: "legacy-oauth-unsupported",
     }),
   }),
   "anthropic": Object.freeze({
@@ -99,6 +100,7 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID = Obje
       token: "api-key",
     }),
     unsupportedAuthenticationModeByCredentialKind: Object.freeze({
+      oauth: "legacy-oauth-unsupported",
     }),
   }),
   "claude-subscription": Object.freeze({
@@ -152,6 +154,7 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID = Obje
       token: "fine-grained-pat",
     }),
     unsupportedAuthenticationModeByCredentialKind: Object.freeze({
+      oauth: "legacy-oauth-unsupported",
     }),
   }),
   "bitbucket": Object.freeze({
@@ -169,6 +172,7 @@ export const BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID = Obje
       token: "manual",
     }),
     unsupportedAuthenticationModeByCredentialKind: Object.freeze({
+      oauth: "legacy-oauth-unsupported",
     }),
   }),
   "antigravity": Object.freeze({

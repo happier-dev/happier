@@ -38,15 +38,18 @@ export type AccountLifecycleActionResultById = {
         unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics')[];
         manualRevokeNotice?: string | undefined;
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
+        deploymentsMayRemain?: true | undefined;
     } | {
         status: 'deleted_cleanup_pending';
         unconfirmedExternalSteps: ('backup_vault' | 'billing' | 'cloud_machines' | 'deployment_access' | 'hosted_analytics')[];
         manualRevokeNotice?: string | undefined;
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
+        deploymentsMayRemain?: true | undefined;
     } | {
         status: 'disabled_pending_completion';
         manualRevokeNotice?: string | undefined;
         unconfirmedMachines?: ActionDtoShape_e9f658bcab849085;
+        deploymentsMayRemain?: true | undefined;
     };
     readonly "account.recoveryKey.rotate": {
         status: 'cancelled' | 'rotated';

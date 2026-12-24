@@ -995,6 +995,7 @@ export type DeploymentsActionInputById = {
         includeRetainedTargetLinkCleanup?: true | undefined;
         linkCoordinatesForPlugin?: string | undefined;
         includeTelemetryFunnel?: true | undefined;
+        includeBackupTarget?: true | undefined;
         backupPolicy?: undefined | {
             config: unknown;
             retention: ActionDtoShape_352fdb662af48132;
