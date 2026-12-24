@@ -43,9 +43,7 @@ export async function replaceSavedHomeCertificate(
                 return readHomeClientCertificateFailureCode(readiness.failure?.code) ?? { code: 'client_certificate_unavailable' };
             }
             if (snapshot?.status === 'error') {
-                return snapshot.certificateFailure ?? {
-                    code: snapshot.httpStatus === 400 ? 'http_bad_request' : 'client_certificate_unavailable',
-                };
+                return snapshot.certificateFailure ?? { code: 'client_certificate_unavailable' };
             }
             if (readiness.status !== 'ready' || snapshot?.status !== 'ready') {
                 return { code: 'client_certificate_unavailable' };

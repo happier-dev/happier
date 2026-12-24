@@ -1,4 +1,4 @@
-import { readHomeClientCertificateFailure, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { prepareHomeClientCertificateEndpoint, supportsHomeClientCertificateTransport, type PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
 import { FeaturesResponseSchema, type FeaturesResponse as ServerFeatures } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -66,9 +66,16 @@ export type ServerFeaturesSnapshot =
     | Readonly<{ status: 'unsupported'; reason: 'invalid_payload'; cause: HomeResponseIncompatibleCause }>
     | Readonly<{ status: 'error'; reason: 'network' | 'home_unreachable' | 'timeout' | 'response_status' | 'identity_conflict'; httpStatus?: number; certificateFailure?: HomeClientCertificateFailure }>;
 
+async function readRefusedFeatures(response: Response): Promise<ServerFeaturesSnapshot> {
+    return {
+        status: 'error', reason: 'response_status', httpStatus: response.status,
+        ...(response.status === 400 ? { certificateFailure: await readHomeClientCertificateRefusal(response) } : {}),
+    };
+}
+
 export function readServerFeaturesCertificateFailure(snapshot: ServerFeaturesSnapshot | undefined): HomeClientCertificateFailure | undefined {
     if (snapshot?.status !== 'error') return undefined;
-    return snapshot.certificateFailure ?? (snapshot.httpStatus === 400 ? { code: 'http_bad_request' } : undefined);
+    return snapshot.certificateFailure;
 }
 
 export type VerifiedHomeServerFeaturesObservation = Readonly<{
@@ -916,7 +923,7 @@ async function getServerFeaturesSnapshotWithRetry(
                     }
                     const value: ServerFeaturesSnapshot = isEndpointMissing(response.status)
                         ? { status: 'unsupported', reason: 'endpoint_missing' }
-                        : { status: 'error', reason: 'response_status', httpStatus: response.status };
+                        : await readRefusedFeatures(response);
                     return publishSnapshot(value);
                 }
 
@@ -1110,7 +1117,7 @@ async function observeServerFeaturesFresh(params: Readonly<{
         if (!response.ok) {
             return isEndpointMissing(response.status)
                 ? { status: 'unsupported', reason: 'endpoint_missing' }
-                : { status: 'error', reason: 'response_status', httpStatus: response.status };
+                : await readRefusedFeatures(response);
         }
         const read = await readServerFeaturesResponse(response);
         if (!read.ok) return { status: 'unsupported', reason: 'invalid_payload', cause: read.cause };
@@ -1429,7 +1436,7 @@ export async function probeServerFeaturesAtUrl(
         if (!response.ok) {
             const value: ServerFeaturesSnapshot = isEndpointMissing(response.status)
                 ? { status: 'unsupported', reason: 'endpoint_missing' }
-                : { status: 'error', reason: 'response_status', httpStatus: response.status };
+                : await readRefusedFeatures(response);
             return publishSnapshot(value);
         }
 

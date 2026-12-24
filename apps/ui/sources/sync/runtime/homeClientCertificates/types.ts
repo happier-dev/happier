@@ -47,6 +47,17 @@ export function readHomeClientCertificateFailureCode(code: string | undefined): 
     return knownCode ? { code: knownCode } : undefined;
 }
 
+/**
+ * What a gateway's 400 says about the certificate. nginx, the common one, answers a missing or refused certificate
+ * with its own page instead of ending the connection; any other 400 names no cause.
+ */
+export async function readHomeClientCertificateRefusal(response: Response): Promise<HomeClientCertificateFailure> {
+    const page = response.headers.get('content-type')?.startsWith('text/html') ? await response.text() : '';
+    if (page.includes('No required SSL certificate was sent')) return { code: 'client_certificate_required' };
+    if (page.includes('The SSL certificate error')) return { code: 'client_certificate_rejected' };
+    return { code: 'http_bad_request' };
+}
+
 export function readHomeClientCertificateFailure(
     error: unknown,
 ): HomeClientCertificateFailure | undefined {

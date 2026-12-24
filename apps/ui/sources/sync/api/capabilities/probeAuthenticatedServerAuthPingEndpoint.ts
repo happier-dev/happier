@@ -1,5 +1,5 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import { buildRetryLaterProbeResultFromResponse, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
@@ -132,7 +132,7 @@ async function probeAuthPing(
         // ready sends the socket into a connect/fail/re-probe loop against a server that will never accept it.
         // This matches the sibling readiness probe (`createEndpointReadinessProbe`), which already required 200.
         if (authResponse.status === 400 && new URL(endpoint).protocol === 'https:') {
-            return { status: 'server_unreachable', failure: { code: 'http_bad_request', retryable: false, status: 400 } };
+            return { status: 'server_unreachable', failure: { ...await readHomeClientCertificateRefusal(authResponse), retryable: false, status: 400 } };
         }
         if (authResponse.status !== 200) {
             return {

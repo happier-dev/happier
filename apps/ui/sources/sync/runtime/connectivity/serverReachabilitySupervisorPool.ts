@@ -1,5 +1,5 @@
 import type { PreparedHomeCertificateEndpoint } from '@/sync/runtime/homeClientCertificates/runtime';
-import { readHomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
+import { readHomeClientCertificateFailure, readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
 import {
     buildRetryLaterProbeResultFromResponse,
     createManagedConnectionSupervisor,
@@ -138,7 +138,7 @@ async function probeServerReadiness(params: Readonly<{
                 ? await fetchWithCredentialRedirectRefusal(url, init, fetchAtIssue)
                 : await fetchAtIssue(url, init);
             if (healthResponse.status === 400 && new URL(endpoint).protocol === 'https:') {
-                return { status: 'server_unreachable', failure: { code: 'http_bad_request', retryable: false, status: 400 } };
+                return { status: 'server_unreachable', failure: { ...await readHomeClientCertificateRefusal(healthResponse), retryable: false, status: 400 } };
             }
             if (healthResponse.status === 429) {
                 return buildRetryLaterProbeResultFromResponse(healthResponse, `Health check returned ${healthResponse.status}`);

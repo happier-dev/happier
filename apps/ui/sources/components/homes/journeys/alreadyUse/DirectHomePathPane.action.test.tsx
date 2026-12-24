@@ -168,7 +168,11 @@ it('offers explicit certificate reuse at a verified advertised origin, and Cance
     })));
 });
 
-it('uses the certificate selected for the displayed origin before signed-in Home discovery', async () => {
+it.each([
+    ['{}', 'application/json', 'http_bad_request'],
+    ['<title>400 No required SSL certificate was sent</title>', 'text/html', 'client_certificate_required'],
+    ['<title>400 The SSL certificate error</title>', 'text/html', 'client_certificate_rejected'],
+])('uses the certificate selected for the displayed origin before signed-in Home discovery and names the refusal %s', async (body, contentType, code) => {
     await account.restore({ machines: [], currentAccount: true });
     const address = 'https://another-home.test:8443';
     const discovery: string[] = [];
@@ -176,7 +180,7 @@ it('uses the certificate selected for the displayed origin before signed-in Home
         const url = new URL(String(input));
         if (url.hostname !== '127.0.0.1' && url.hostname !== 'another-home.test') return account.home.request(input, init);
         discovery.push(url.origin);
-        return new Response('{}', { status: 400 });
+        return new Response(body, { status: 400, headers: { 'content-type': contentType } });
     });
     const hook = await renderHook(() => useHomeAddressConnection({ manualCertificateAddress: address }));
     await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
@@ -188,7 +192,7 @@ it('uses the certificate selected for the displayed origin before signed-in Home
             confirmInsecureHttp: async () => false,
             confirmCanonicalUrl: async () => false,
             confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
-        })).toMatchObject({ kind: 'unreachable', certificateFailure: { code: 'http_bad_request' } });
+        })).toMatchObject({ kind: 'unreachable', certificateFailure: { code } });
     });
     expect(discovery.length).toBeGreaterThan(0);
     expect([...new Set(discovery)]).toEqual(['http://127.0.0.1:49152']);
