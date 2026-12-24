@@ -4,6 +4,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { DaemonTerminalCloseResponseSchema, DaemonTerminalEnsureResponseSchema, DaemonTerminalListResponseV1Schema, type DaemonTerminalEnsureRequest, type DaemonTerminalEnsureResponse } from '@happier-dev/protocol/daemon/terminal';
 import { isManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { createActionApprovalContinuation, awaitActionApprovalResult } from '@/components/approvals/actionApprovalContinuation';
@@ -159,7 +160,12 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     expectedAccountId: capturedAuthority.accountId, signal,
                 });
                 if (!capturedAuthority.accountLifetime.isCurrent() || signal.aborted) return fail('terminal_access_denied');
-                if (!census.ok) return fail(census.errorCode ?? census.error, census);
+                if (!census.ok) {
+                    // Reading never wakes a sleeping computer. Nothing runs there, so the person's own Open goes on and wakes it.
+                    const reason = explicitOpen ? MachineAvailabilityDiagnosticV1Schema.safeParse(census.details).data?.reason : null;
+                    if (reason === 'machine_stopped' || reason === 'machine_suspended') return null;
+                    return fail(census.errorCode ?? census.error, census);
+                }
                 // Released own-Session daemons may lack census support. They
                 // retain the approved create path; a new Project requires its
                 // admitted requester/Workspace-aware backend.

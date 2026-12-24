@@ -27,9 +27,9 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
     const machineTarget = useSessionMachineTarget(needsSessionTarget ? params.sessionId : null, params.serverId);
     const machineDisplayTarget = useSessionMachineDisplayTarget(sessionTargetSessionId, params.serverId);
     const { machineReachable, machineReachability, machineRpcTargetAvailable } = useSessionMachineReachability(sessionTargetSessionId, params.serverId);
-    const explicitMachinePresence = useMachinePresenceSummary(params.serverId, explicitMachineId);
     const kind = target?.kind ?? params.terminalMode;
     const sessionTarget = machineTarget ?? machineDisplayTarget;
+    const machinePresence = useMachinePresenceSummary(params.serverId, explicitMachineId ?? sessionTarget?.machineId ?? null);
     const launch = React.useMemo(
         () => kind === 'session_attach'
             ? { kind: 'session_attach' as const, sessionId: params.sessionId }
@@ -47,8 +47,9 @@ export function useSessionEmbeddedTerminalPty(params: Readonly<{
         workspace: target?.kind === 'terminal_view' ? target.workspace : undefined,
         sessionId: params.sessionId,
         machineReachable: explicitMachineId
-            ? explicitMachinePresence.reachability === 'unknown' ? null : explicitMachinePresence.reachability === 'reachable'
+            ? machinePresence.reachability === 'unknown' ? null : machinePresence.reachability === 'reachable'
             : machineReachability === 'unknown' ? null : machineReachable,
+        machineAsleep: machinePresence.nativeState === 'asleep',
         machineRpcTargetAvailable: explicitMachineId ? true : machineRpcTargetAvailable,
         terminalKey: params.terminalKey,
         scopeId: params.scopeId,

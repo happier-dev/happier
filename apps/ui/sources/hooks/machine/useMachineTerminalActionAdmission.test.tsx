@@ -377,6 +377,43 @@ describe('Project terminal admission through canonical Machine Actions', () => {
             expect(rpc.mock.calls.some(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE)).toBe(false);
         } finally { await leaf?.unmount(); await host.unmount(); await home.dispose(); }
     });
+    it('opens a terminal on a sleeping Machine only when the person presses Open', async () => {
+        const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://terminal-asleep.test', accountId: 'bob', currentAccount: true }],
+            route: serveBobMachine });
+        const host = await renderScreen(<AppPaneProvider>{null}</AppPaneProvider>);
+        try {
+            publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+            const serverId = home.homes.session!.id;
+            const scopeId = createSessionPaneScopeId('asleep-session', serverId);
+            const member = { id: 'asleep-member', target: { kind: 'machine_shell' as const, machineId: 'machine', cwd: '/tmp' } };
+            const workspace = SessionTerminalWorkspaceV1Schema.parse({ v: 1, tabs: [{ id: member.id, terminals: [member],
+                focusedTerminalId: member.id, root: { kind: 'leaf', terminalId: member.id } }], activeTabId: member.id, showList: false });
+            await act(async () => { expect(initializeSessionTerminalWorkspaceForScope(scopeId, workspace)).toBe(true); });
+            const terminalKey = resolveSessionTerminalIdentity({ sessionId: 'asleep-session', scopeId, terminal: member }).terminalKey;
+            // Reading what runs never wakes a computer, so its Home refuses the list; opening does wake it.
+            let reason = 'machine_stopped';
+            rpc.mockReset(); rpc.mockImplementation(async request => {
+                if (request.method === RPC_METHODS.DAEMON_TERMINAL_LIST) throw Object.assign(new Error('target_unavailable'), {
+                    rpcErrorCode: 'target_unavailable',
+                    details: { reason, requiredFact: 'machine_online', remedy: 'reconnect_machine' } });
+                return { ok: true, terminalId: 'woken', reused: false };
+            });
+            const hook = await renderHook(() => useMachineTerminalActionAdmission({ terminalKey, machineId: 'machine', serverId, scopeId, memberId: member.id }));
+            const admit = (explicitOpen: boolean) => hook.getCurrent().admit({ terminalKey, cwd: '/tmp', sessionId: 'asleep-session' }, false,
+                new AbortController().signal, undefined, undefined, explicitOpen);
+            const opened = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
+            try {
+                await act(async () => expect(await admit(false)).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
+                expect(opened()).toBe(0);
+                await act(async () => expect(await admit(true)).toMatchObject({ ok: true, terminalId: 'woken' }));
+                expect(opened()).toBe(1);
+                // A computer that is offline can't be woken: what it runs stays unknown, so no second shell is started.
+                reason = 'machine_offline';
+                await act(async () => expect(await admit(true)).toMatchObject({ ok: false, errorCode: 'target_unavailable' }));
+                expect(opened()).toBe(1);
+            } finally { await hook.unmount(); }
+        } finally { await host.unmount(); await home.dispose(); }
+    });
     it('requires the same Machine Action admission for a Session package-script process', async () => {
         const home = await serveBobActionHomes({ homes: [{ key: 'session', serverUrl: 'https://session-terminal-admission.test', accountId: 'bob', currentAccount: true,
             settings: { actionsSettingsV1: { v: 1, actions: {}, approvalWaivedSurfaces: { 'machines.terminal.open': ['ui'] } } } }],

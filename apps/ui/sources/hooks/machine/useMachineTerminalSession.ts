@@ -83,6 +83,8 @@ export function useMachineTerminalSession(params: Readonly<{
     cwd: string | null;
     launch?: DaemonTerminalLaunchIntent | null;
     machineReachable?: boolean | null;
+    /** The Machine sleeps and Open wakes it, so an unreachable Machine is not a failure here. */
+    machineAsleep?: boolean;
     machineRpcTargetAvailable?: boolean;
     terminalKey: string;
     terminalRef: React.MutableRefObject<EmbeddedTerminalRendererHandle | null>;
@@ -578,6 +580,10 @@ export function useMachineTerminalSession(params: Readonly<{
                 setError('terminal_missing_machine_target');
                 return;
             }
+            if (attemptMachineReachable === false && params.machineAsleep && params.attachedTerminalId === undefined) {
+                setStatus('not-open');
+                return;
+            }
             if (attemptMachineReachable === false) {
                 setStatus('error');
                 setError('terminal_machine_unreachable');
@@ -1024,6 +1030,7 @@ export function useMachineTerminalSession(params: Readonly<{
         handleMissingTerminal,
         connectionNonce,
         attemptMachineReachable,
+        params.machineAsleep,
         attemptRpcTargetAvailable,
         byteStreamEnabled,
         embeddedTerminalRendererId,
