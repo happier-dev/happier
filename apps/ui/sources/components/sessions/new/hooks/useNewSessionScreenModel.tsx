@@ -1471,6 +1471,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const [managedMachineAcquisition, setManagedMachineAcquisition] = React.useState<ManagedMachineAcquisitionDraft | null>(
         () => !tempSessionData?.managedMachineSelection && persistedTargetMatches ? persistedDraft?.managedMachineAcquisition ?? null : null,
     );
+    const managedMachineAcquisitionRef = React.useRef(managedMachineAcquisition);
+    managedMachineAcquisitionRef.current = managedMachineAcquisition;
+    const getManagedMachineAcquisition = React.useCallback(() => managedMachineAcquisitionRef.current, []);
     const managedDraftTouchedRef = React.useRef(Boolean(tempSessionData?.managedMachineSelection));
     const [managedMachinePrewarm, setManagedMachinePrewarm] = React.useState<Readonly<{
         draft: ManagedMachineSelectionDraft; accountId: string;
@@ -3624,7 +3627,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         executionTarget,
         managedMachineSelection,
         placementForPersistence,
-        managedMachineAcquisition,
+        getManagedMachineAcquisition,
         temporaryComputerActivationRef: temporaryComputerTargetScope !== null
             ? targetScopedDraft?.temporaryComputerActivationRef
             : hydratedTempAuthoringDraft?.temporaryComputerActivationRef !== undefined
@@ -4823,9 +4826,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const onManagedMachineAcquisitionChange = React.useCallback((next: ManagedMachineAcquisitionDraft | null) => {
         managedDraftTouchedRef.current = true;
+        managedMachineAcquisitionRef.current = next;
         setManagedMachineAcquisition(next);
         // Persist the request identity before the Action may accept a paid resource.
-        persistDraftIfEnabled({ ...buildCurrentPersistedDraft(), managedMachineAcquisition: next });
+        persistDraftIfEnabled(buildCurrentPersistedDraft());
     }, [buildCurrentPersistedDraft, persistDraftIfEnabled]);
     const managedEnrollmentWaiterRef = React.useRef<Readonly<{
         machineId: string;
@@ -4834,6 +4838,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         reject: (error: Error) => void;
         dispose: () => void;
     }> | null>(null);
+    const settleManagedEnrollmentWaiter = () => {
+        const waiter = managedEnrollmentWaiterRef.current;
+        if (!waiter || selectedMachine?.id !== waiter.machineId || !waiter.asleep && (!projectionCurrent
+            || effectiveAgentPluginSettingsReadiness?.ready === false)) return;
+        managedEnrollmentWaiterRef.current = null;
+        waiter.dispose();
+        waiter.resolve();
+    };
+    const settleManagedEnrollmentWaiterRef = React.useRef(settleManagedEnrollmentWaiter);
+    settleManagedEnrollmentWaiterRef.current = settleManagedEnrollmentWaiter;
     const onManagedMachineEnrolled = React.useCallback((machineId: string, signal: AbortSignal, options?: Readonly<{ waitForAgent?: boolean; asleep?: boolean }>) => {
         if (signal.aborted) return Promise.reject(new Error('managed_creation_retired'));
         adoptManagedMachineTarget(machineId);
@@ -4851,15 +4865,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 machineId, asleep: options?.asleep, resolve, reject,
                 dispose: () => signal.removeEventListener('abort', onAbort),
             };
+            // On a second Send the computer is chosen and read already, and then nothing changes any more.
+            settleManagedEnrollmentWaiterRef.current();
         });
     }, [adoptManagedMachineTarget]);
     React.useEffect(() => {
-        const waiter = managedEnrollmentWaiterRef.current;
-        if (!waiter || selectedMachine?.id !== waiter.machineId || !waiter.asleep && (!projectionCurrent
-            || effectiveAgentPluginSettingsReadiness?.ready === false)) return;
-        managedEnrollmentWaiterRef.current = null;
-        waiter.dispose();
-        waiter.resolve();
+        settleManagedEnrollmentWaiterRef.current();
     }, [selectedMachine, projectionCurrent, effectiveAgentPluginSettingsReadiness]);
     React.useEffect(() => () => {
         const waiter = managedEnrollmentWaiterRef.current;

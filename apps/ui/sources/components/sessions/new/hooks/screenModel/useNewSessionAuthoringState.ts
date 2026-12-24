@@ -59,7 +59,8 @@ export function useNewSessionAuthoringState(params: Readonly<{
     launchDirectoryKind: 'path' | 'managed';
     executionTarget: SessionAuthoringDraft['executionTarget'];
     managedMachineSelection?: ManagedMachineSelectionDraft | null;
-    managedMachineAcquisition?: ManagedMachineAcquisitionDraft | null;
+    /** Read as the draft is written: a start captured earlier writes it too, and must not forget the computer made since. */
+    getManagedMachineAcquisition?: () => ManagedMachineAcquisitionDraft | null;
     temporaryComputerActivationRef?: SessionAuthoringDraft['temporaryComputerActivationRef'];
     organizationPlacement: SessionOrganizationPlacementV1;
     spaceMembership?: NewSessionDraft['spaceMembership'];
@@ -350,7 +351,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
             draft,
             managedMachineSelection: params.placementForPersistence
                 ? params.placementForPersistence.managedMachineSelection : params.managedMachineSelection,
-            managedMachineAcquisition: params.managedMachineAcquisition,
+            managedMachineAcquisition: params.getManagedMachineAcquisition?.(),
             machineId: params.placementForPersistence
                 ? params.placementForPersistence.selectedMachineId : params.selectedMachineId,
             targetServerId: params.targetServerId,
@@ -401,7 +402,7 @@ export function useNewSessionAuthoringState(params: Readonly<{
         params.placementCandidates,
         params.placementProjectQuery,
         params.managedMachineSelection,
-        params.managedMachineAcquisition,
+        params.getManagedMachineAcquisition,
         params.modelSelectionForPersistence,
         params.engineOptionsInherited,
         params.permissionModeForPersistence,
