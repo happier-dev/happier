@@ -1,5 +1,6 @@
 import { createHappierSocket, type CreateHappierSocketParams } from '@happier-dev/sync-client/socket/createHappierSocket';
 
+import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { resolveHomeSocketTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { forgetSavedHttpHomeAnswer } from './savedHttpHomeAnswer';
 
@@ -7,8 +8,11 @@ import { forgetSavedHttpHomeAnswer } from './savedHttpHomeAnswer';
 export function createHomeSocket(
   params: CreateHappierSocketParams, readEnv: () => NodeJS.ProcessEnv,
 ): ReturnType<typeof createHappierSocket> {
+  const extraHeaders = readHomeCarrierAdmissionHeaders(params.endpoint);
   const connection = createHappierSocket({
-    ...params, resolveSocketTransport: signal => resolveHomeSocketTransport(params.endpoint, readEnv(), signal, params.token),
+    ...params,
+    ...(extraHeaders ? { engineOptions: { ...params.engineOptions, extraHeaders } } : {}),
+    resolveSocketTransport: signal => resolveHomeSocketTransport(params.endpoint, readEnv(), signal, params.token),
   });
   // A Home that names itself can still refuse the socket, for example while it restarts.
   const forgetAnswer = () => forgetSavedHttpHomeAnswer(params.endpoint);

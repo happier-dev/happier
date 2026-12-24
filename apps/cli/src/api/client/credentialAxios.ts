@@ -10,6 +10,7 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
+import { HOME_CARRIER_ADMISSION_HEADER, readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { prepareConfiguredManagedCertificateForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
@@ -17,7 +18,7 @@ import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
 import { cliRequestOrigin } from './requestOrigin';
 import { sessionSignInToken } from './sessionSignInToken';
 
-const privateActionProofHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER]);
+const privateRequestHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER, HOME_CARRIER_ADMISSION_HEADER]);
 
 function carriesExecutionAuthorization(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0;
@@ -70,6 +71,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   const homeTransport = purpose === 'accountService'
     ? await prepareConfiguredManagedCertificateForUrl(url, purpose, { signal })
     : await resolveConfiguredHomeTransportForUrl(url, signal);
+  const carrierAdmission = readHomeCarrierAdmissionHeaders(url);
   const managedHome = homeTransport && 'managed' in homeTransport ? homeTransport : undefined;
   const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
     ? undefined : encodeRequestOrigin(cliRequestOrigin());
@@ -81,6 +83,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
   const transforms = config?.transformRequest ?? client.defaults.transformRequest;
   const frameAuthorization: AxiosRequestTransformer = function (data, headers) {
     if (homeTransport) Object.assign(this, homeTransport.axios);
+    if (carrierAdmission) headers.set(carrierAdmission);
     if (attribution && !headers.has(REQUEST_ORIGIN_HEADER)) headers.set(REQUEST_ORIGIN_HEADER, attribution);
     const logicalMethod = (this.method ?? 'get').toLowerCase();
     executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
@@ -125,7 +128,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
         ? Object.fromEntries(Object.entries(rawHeaders).map(([name, value]) => [name, String(value)])) : {};
       const next = resolveCredentialRequestRedirect({ requestUrl: requestUrl ?? client.getUri(config), status: response.statusCode,
         location: response.headers.location ?? null, method, headers, hasSecretBody,
-        privateCredentialHeaderNames: privateActionProofHeaders });
+        privateCredentialHeaderNames: privateRequestHeaders });
       if (!next) return;
       if (next.crossOrigin && homeTransport) throw new HomeClientCertificateUnavailableError('invalid_configuration');
       options.headers = next.headers;

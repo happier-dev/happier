@@ -4,6 +4,7 @@ import { machineSecretGrantSubjectKey, MachineConnectorSecretGrantSubjectV1Schem
 import { MachineConnectorSecretGrantInputV1Schema, type MachineConnectorSecretGrantInputV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
 import type { MachineRecipeStepV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { configuration } from '@/configuration';
+import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { assertMachineConnectorSecretInvocationCurrent, materializeMachineConnectorSecretGrantForHost, machineConnectorSecretGrantPathForHost,
     type MachineConnectorSecretGrantHostRequest } from '@/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 
@@ -76,7 +77,9 @@ export function createMachineConnectorSecretGrantSession(input: Readonly<{
                     : { Authorization: `Bearer ${admitted.credentials.token}` };
                 if (!headers) return refuse();
                 admitted.signal.throwIfAborted();
-                return { type: 'connector.secretGrant.reply', operation: 'headers', ok: true, headers };
+                return { type: 'connector.secretGrant.reply', operation: 'headers', ok: true,
+                    // The child sends this one read to the address this process reaches its Home on.
+                    headers: { ...headers, ...readHomeCarrierAdmissionHeaders(frame.serverHttpBaseUrl) } };
             } catch { return { type: 'connector.secretGrant.reply', operation: control.operation, ok: false }; }
         },
     };

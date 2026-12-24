@@ -7,6 +7,7 @@ import {
   createOriginBoundHttpsAgent, getDirectHttpAgents, getHttpRequestProxyAgent, getHttpsProxyAgent, resolveConnectProxyCredentials,
 } from './agents';
 import { InvalidHomeProxyConfigurationError, resolveProxyForUrl, type ProxyResolution } from './resolveProxyForUrl';
+import { readHomeCarrierAdmissionHeaders } from './homeCarrierAdmission';
 import { resolveManagedHomeHttpsTransport, retainManagedHomeHttpsRoute, type CertificateScope } from './resolveManagedHomeHttpsTransport';
 import {
   resolveDaemonServiceLabelFromEnv, resolveDaemonStartupSourceFromEnv, resolveDaemonStartupSourceServiceManagedState,
@@ -264,7 +265,14 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckFiles);
-  return transport ? transport.fetch(input, init) : fetch(input, init);
+  if (transport) return transport.fetch(input, init);
+  const admission = readHomeCarrierAdmissionHeaders(url);
+  if (!admission) return fetch(input, init);
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  for (const [name, value] of Object.entries(admission)) headers.set(name, value);
+  // Fetch would repeat a private header at a redirect's destination. As on a protected route, the caller decides on it.
+  const redirect = (init?.redirect ?? (input instanceof Request ? input.redirect : undefined)) === 'error' ? 'error' : 'manual';
+  return fetch(input, { ...init, headers, redirect });
 }
 
 export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, false);

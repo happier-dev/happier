@@ -9,13 +9,17 @@ import { getCACertificates, setDefaultCACertificates, TLSSocket } from 'node:tls
 import { HOME_HTTPS_LOCAL_ADMISSION_HEADER } from '@happier-dev/iroh-native/node';
 import { resolveInstalledOrganizationPolicy } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { describe, expect, it, vi } from 'vitest';
+import { Server as SocketIoServer } from 'socket.io';
 import WebSocket, { WebSocketServer } from 'ws';
 
+import { createHomeSocket } from '@/api/client/createHomeSocket';
+import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { fetchWithConfiguredHomeTransport, fetchWithRecheckedHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
+import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
 import { createHomeCarrierOrigin } from './homeCarrierOrigin';
 
 const native = vi.hoisted(() => ({
@@ -75,14 +79,16 @@ describe('Home carrier client lifetime', () => {
       }) } }) });
       const verified = await fetchWithRecheckedHomeTransport(`${protectedHome}/verify`);
       expect(await verified.text()).toBe('/home/verify');
-      expect(await (await fetch(carrier.origin)).text()).toBe('iroh');
+      expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('iroh');
 
       carrier.setVerifiedUpstream(protectedHome);
-      const client = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+      const client = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`, {
+          headers: readHomeCarrierAdmissionHeaders(carrier.origin),
+        });
       const message = once(client, 'message').then(([data]) => String(data));
       try {
         const [response, frame] = await Promise.allSettled([
-          fetch(`${carrier.origin}/features`).then(result => result.text()),
+          fetchWithConfiguredHomeTransport(`${carrier.origin}/features`).then(result => result.text()),
           message,
         ]);
         expect(response).toEqual({ status: 'fulfilled', value: '/home/features' });
@@ -173,14 +179,21 @@ describe('Home carrier client lifetime', () => {
         const control = await fetchWithRecheckedHomeTransport(`${protectedHome}/control`);
         expect(await control.text()).toBe('protected');
         expect(observed).toEqual([{ transport: 'http', path: '/home/control', peer: expectedPeer }]);
-        expect(await (await fetch(carrier.origin)).text()).toBe('initial');
+        expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('initial');
 
         carrier.setVerifiedUpstream(protectedHome);
-        const socket = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+        const settled = observed.length;
+        expect((await fetch(`${carrier.origin}/features`, { method: 'POST', body: '{}' })).status).toBe(403);
+        const stranger = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`);
+        await expect(once(stranger, 'open')).rejects.toThrow();
+        expect(observed).toHaveLength(settled);
+        const socket = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/socket`, {
+          headers: readHomeCarrierAdmissionHeaders(carrier.origin),
+        });
         const readMessage = once(socket, 'message').then(([data]) => String(data));
         try {
           const results = await Promise.allSettled([
-            fetch(`${carrier.origin}/features`).then(response => response.text()),
+            fetchWithConfiguredHomeTransport(`${carrier.origin}/features`).then(response => response.text()),
             readMessage,
           ]);
           expect(results).toEqual([
@@ -195,11 +208,11 @@ describe('Home carrier client lifetime', () => {
           socket.terminate();
         }
         let abandonedStall = false;
-        void fetch(`${carrier.origin}/stall`).catch(() => { abandonedStall = true; });
+        void fetchWithConfiguredHomeTransport(`${carrier.origin}/stall`).catch(() => { abandonedStall = true; });
         await vi.waitFor(() => expect(receivedStall).toBe(true));
         carrier.setVerifiedUpstream(otherOrigin);
         await vi.waitFor(() => expect(abandonedStall).toBe(true));
-        expect(await (await fetch(carrier.origin)).text()).toBe('other');
+        expect(await (await fetchWithConfiguredHomeTransport(carrier.origin)).text()).toBe('other');
         expect(observed.some(({ transport }) => transport === 'other-origin')).toBe(false);
       } finally {
         setDefaultCACertificates(originalCAs);
@@ -218,6 +231,51 @@ describe('Home carrier client lifetime', () => {
       }
     });
   }, 30_000);
+
+  it('serves only the requests of this process and keeps their admission from every server', async () => {
+    const received: Array<{ server: string; url: string; upgrade: boolean; headers: string }> = [];
+    const record = (server: string) => (request: IncomingMessage) => {
+      received.push({ server, url: request.url ?? '', upgrade: Boolean(request.headers.upgrade), headers: JSON.stringify(request.headers) });
+    };
+    const elsewhere = createServer((_request, response) => response.end('elsewhere'));
+    const home = createServer((request, response) => {
+      if (request.url?.startsWith('/home/v1/updates')) return;
+      if (request.url === '/home/moved') response.writeHead(302, { location: `${elsewhereOrigin}/target` }).end();
+      else response.end('home');
+    });
+    elsewhere.on('request', record('elsewhere'));
+    home.on('request', record('home'));
+    home.on('upgrade', record('home'));
+    const io = new SocketIoServer(home, { path: '/home/v1/updates/' });
+    const [homeOrigin, elsewhereOrigin] = await Promise.all([listen(home), listen(elsewhere)]);
+    const carrier = await createHomeCarrierOrigin(`${homeOrigin}/home`);
+    const admission = Object.values(readHomeCarrierAdmissionHeaders(carrier.origin) ?? {})[0] ?? '';
+    const homeSocket = createHomeSocket({ endpoint: carrier.origin, token: 'fixture', clientType: 'user-scoped' }, () => process.env);
+    try {
+      expect((await fetch(`${carrier.origin}/v1/features`)).status).toBe(403);
+      const stranger = new WebSocket(`${carrier.origin.replace(/^http:/u, 'ws:')}/v1/updates/?EIO=4&transport=websocket`);
+      await expect(once(stranger, 'open')).rejects.toThrow();
+      expect(received).toEqual([]);
+
+      expect(await (await fetchWithConfiguredHomeTransport(`${carrier.origin}/v1/features`)).text()).toBe('home');
+      expect((await axios.get(`${carrier.origin}/v1/account`)).data).toBe('home');
+      expect((await axios.get(`${carrier.origin}/moved`)).data).toBe('elsewhere');
+      await homeSocket.transport.connect();
+      await vi.waitFor(() => expect(received.some(({ upgrade }) => upgrade)).toBe(true));
+      expect(received.map(({ server, url }) => `${server} ${url.split('?')[0]}`)).toEqual(expect.arrayContaining([
+        'home /home/v1/features', 'home /home/v1/account', 'elsewhere /target', 'home /home/v1/updates/',
+      ]));
+      expect(admission.length).toBeGreaterThanOrEqual(32);
+      expect(received.filter(({ headers }) => headers.includes(admission))).toEqual([]);
+      expect(carrier.origin).not.toContain(admission);
+    } finally {
+      await homeSocket.transport.destroy();
+      await carrier.release();
+      await io.close();
+      await new Promise<void>(resolve => { elsewhere.close(() => resolve()); elsewhere.closeAllConnections(); });
+    }
+    expect(readHomeCarrierAdmissionHeaders(carrier.origin)).toBeUndefined();
+  });
 
   it.each(['upload', 'waiting-response', 'partial-response'] as const)(
     'closes the upstream TCP socket when the client aborts during %s',
@@ -252,13 +310,14 @@ describe('Home carrier client lifetime', () => {
       const client = httpRequest(`${carrier.origin}/stall`, {
         method: phase === 'upload' ? 'POST' : 'GET',
         agent: false,
+        headers: readHomeCarrierAdmissionHeaders(carrier.origin),
       });
       client.on('error', () => { /* An intentional abort resets this boundary. */ });
       try {
         // A complete inbound GET closes IncomingMessage normally; it must
         // still receive its response rather than be mistaken for an abort.
         const control = await new Promise<string>((resolve, reject) => {
-          const request = httpRequest(`${carrier.origin}/control`, { agent: false }, response => {
+          const request = httpRequest(`${carrier.origin}/control`, { agent: false, headers: readHomeCarrierAdmissionHeaders(carrier.origin) }, response => {
             let body = '';
             response.setEncoding('utf8');
             response.on('data', chunk => { body += chunk; });

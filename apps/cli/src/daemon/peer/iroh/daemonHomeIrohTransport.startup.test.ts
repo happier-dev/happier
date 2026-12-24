@@ -12,6 +12,8 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
 import { captureServerHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { logger } from '@/ui/logger';
+import { readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 const axiosGet = vi.hoisted(() => vi.fn());
 // Axios is the HTTP boundary; its public defaults also back the credential wrapper.
@@ -305,7 +307,7 @@ describe('daemon Home startup verification', () => {
       // In-process requester Account consumers retain this origin for later
       // settings requests across verified carrier replacement.
       if (!retainedOrigin) throw new Error('Expected published process route');
-      expect(await (await fetch(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 1 });
+      expect(await (await fetchWithConfiguredHomeTransport(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 1 });
       await expect(home.reacquire()).resolves.toEqual({ status: 'ready' });
       expect(dials).toBe(1);
       expect(readHome()).toBe(initialOrigin);
@@ -317,11 +319,11 @@ describe('daemon Home startup verification', () => {
       expect(home.carrier).toBe(replacement === 'iroh' ? 'iroh' : 'standard');
       expect(readHome()).toBe(initialOrigin);
       expect(resolveServerHttpBaseUrl()).toBe(retainedOrigin);
-      expect(await (await fetch(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 2 });
-      expect((await fetch(`${initialOrigin}/v2/account/settings`)).status).toBe(200);
+      expect(await (await fetchWithConfiguredHomeTransport(`${retainedOrigin}/v1/features`)).json()).toMatchObject({ upstreamAttempt: 2 });
+      expect((await fetchWithConfiguredHomeTransport(`${initialOrigin}/v2/account/settings`)).status).toBe(200);
       await expect(home.verifyAuthenticated('fixture-token')).resolves.toEqual({ status: 'ready' });
       expect(dials).toBe(replacement === 'https' ? 1 : 2);
-      const socket = new WebSocket(retainedOrigin);
+      const socket = new WebSocket(retainedOrigin, { headers: readHomeCarrierAdmissionHeaders(retainedOrigin) });
       try {
         const [message] = await once(socket, 'message');
         expect(String(message)).toBe('2');

@@ -1,8 +1,10 @@
-import { createServer, type ClientRequest } from 'node:http';
+import { createServer, type ClientRequest, type IncomingMessage } from 'node:http';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
 import type { ServerOptions } from 'http-proxy';
+
+import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -72,11 +74,26 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       send({ target: destination.href, agent });
     }).catch(() => socket.destroy());
   };
+  let admission: ReturnType<typeof openHomeCarrierAdmission> | undefined;
+  // Everyone on the computer can reach a loopback port; only this process may use its Home connection.
+  const admits = (request: IncomingMessage) => {
+    const admitted = admission?.admits(request.headers[HOME_CARRIER_ADMISSION_HEADER]) ?? false;
+    delete request.headers[HOME_CARRIER_ADMISSION_HEADER];
+    return admitted;
+  };
   const server = createServer((request, response) => {
+    if (!admits(request)) {
+      response.writeHead(403, { connection: 'close' }).end();
+      return;
+    }
     forward(request.socket, options => proxy.web(request, response, options));
   });
   server.on('connection', trackSocket);
   server.on('upgrade', (request, socket, head) => {
+    if (!admits(request)) {
+      socket.destroy();
+      return;
+    }
     forward(socket, options => proxy.ws(request, socket, head, options));
   });
   const disconnect = () => {
@@ -95,6 +112,7 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       resolve(`http://127.0.0.1:${address.port}`);
     });
   });
+  admission = openHomeCarrierAdmission(origin);
   return {
     origin,
     setVerifiedUpstream(upstream: string) {
@@ -106,6 +124,7 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       disconnect();
     },
     async release() {
+      admission?.close();
       const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
       disconnect();
       await closed;

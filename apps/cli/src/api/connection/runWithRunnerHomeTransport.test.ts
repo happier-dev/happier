@@ -17,6 +17,7 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
 
+import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 
 import { runWithRunnerHomeTransport } from './runWithRunnerHomeTransport';
@@ -182,7 +183,7 @@ describe('runWithRunnerHomeTransport', () => {
         expect(runnerOrigin).not.toBe(daemonLease.runtimeOrigin);
         expect(resolveServerSocketIoTransports()).toEqual(['websocket']);
         expect(configuration.serverUrl).toBe(DESCRIPTOR.canonicalServerUrl);
-        const readHome = async () => await (await fetch(`${resolveServerHttpBaseUrl()}/v1/features`)).json();
+        const readHome = async () => await (await fetchWithConfiguredHomeTransport(`${resolveServerHttpBaseUrl()}/v1/features`)).json();
         expect(await readHome()).toHaveProperty('capabilities.serverIdentity.serverIdentityId', DESCRIPTOR.homeServerIdentityId);
         await daemon.shutdown();
         expect(await readHome()).toHaveProperty('capabilities.serverIdentity.serverIdentityId', DESCRIPTOR.homeServerIdentityId);
@@ -239,7 +240,7 @@ describe('runWithRunnerHomeTransport', () => {
           await runWithRunnerHomeTransport(async () => {
             const nextSession = createAccountSessionClientTransport('fixture-session-token');
             expect(nextSession.serverUrl).toBe(runningSession.serverUrl);
-            expect((await fetch(`${nextSession.serverUrl}/v1/features`)).status).toBe(200);
+            expect((await fetchWithConfiguredHomeTransport(`${nextSession.serverUrl}/v1/features`)).status).toBe(200);
           });
         });
         expect(await readiness()).toEqual({ status: 'ready' });
@@ -265,6 +266,7 @@ describe('runWithRunnerHomeTransport', () => {
       await runWithRunnerHomeTransport(async () => {
         const custody = await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId,
           attribution: { serverId: SERVER_ID, accountId: 'runner-requester', machineId, installationId: 'runner-installation' },
+          machineAdmission: { custodianAccountId: 'runner-requester' },
           credentials: { token, encryption: mode === 'e2ee' ? { type: 'legacy', secret: new Uint8Array(32).fill(23) } : null },
           homeServerIdentityId: DESCRIPTOR.homeServerIdentityId,
         });

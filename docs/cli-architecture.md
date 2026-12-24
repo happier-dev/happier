@@ -10899,10 +10899,13 @@ An invocation-scoped finite destination stays fixed, and a publication for a
 different Home cannot retarget the captured reader. Once Iroh is selected,
 `daemon/peer/iroh/homeCarrierOrigin.ts` owns one loopback listener until daemon
 Home transport release. Verified carrier replacements, including HTTPS fallback,
-change only its upstream. Children retain that published URL in
-`HAPPIER_LOCAL_SERVER_URL`; daemon consumers that captured the URL as a string
-also continue to use it after reconnect. HTTP and WebSocket traffic share this
-listener. Existing streams close with their retired carrier and reconnect through
+change only its upstream. Daemon consumers that captured the URL as a string
+continue to use it after reconnect; Session runners open their own carrier.
+HTTP and WebSocket traffic share this listener. It serves only requests of the
+process that opened it (`utils/proxy/homeCarrierAdmission.ts`): the shared owners
+of Home requests (`credentialAxios`, the Home fetch, `createHomeSocket`) attach a
+private header for this origin, and the listener removes it before forwarding.
+A request without it is refused and reaches no server. Existing streams close with their retired carrier and reconnect through
 the same origin; the existing Home identity and authenticated readiness probes
 still verify each replacement before it becomes the listener's upstream.
 
