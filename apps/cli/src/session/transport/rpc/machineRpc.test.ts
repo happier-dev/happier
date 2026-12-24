@@ -605,13 +605,14 @@ describe('callMachineRpc', () => {
   });
 
   it.each(['unavailable', 'denied', 'unsupported'] as const)('preserves V3 handoff preflight failure meaning through real machine RPC (%s)', async failure => {
-    const credentials = { token: 'owner-token', encryption: null };
+    const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
     axiosGet.mockImplementation(async (url: unknown) => {
       if (String(url).includes('includeRevoked=true')) return { data: [{ id: 'machine-source' }] };
       const machineId = String(url).slice(String(url).lastIndexOf('/') + 1);
       return { data: { machine: { id: machineId, storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
         // The sign-in for the target check is sealed for the installation Home names.
         installationId: `${machineId}-installation`, accessClass: 'full',
+        access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
         installationPublicKey: encodeBase64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3)).publicKey) } } };
     });
     const receiver = new RpcHandlerManager({ scopePrefix: 'machine-source', localMachineId: 'machine-source',
@@ -677,22 +678,26 @@ describe('callMachineRpc', () => {
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
     const peerKeys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
-    const actionArgs = { action: 'setEnabled', connectionId: 'pc_consent',
-      scope: 'machine', machineId, enabled: true };
+    // The deciding terminal runs an unsigned switch itself, so the unsigned case asks for a change the daemon makes.
+    const { actionId, actionArgs } = mode === 'unsigned'
+      ? { actionId: 'providers.connections.endpoint.set' as const, actionArgs: { action: 'setEndpointOverride', connectionId: 'pc_consent',
+        expectedRevision: 0, endpointTemplateId: 'primary', scope: 'machine', machineId, publicHeaders: { 'x-policy': 'reviewed' } } }
+      : { actionId: 'providers.connections.enabled.set' as const, actionArgs: { action: 'setEnabled', connectionId: 'pc_consent',
+        scope: 'machine', machineId, enabled: true } };
     const target = { kind: 'machine' as const, machineId };
     const authorization = { v: 1 as const, token: 'peer-signed-authorization', binding: {
       // A foreign custodian's Machine needs that Account's reviewer admission,
       // which this terminal credential can never mint (Protocol reviewer owner).
       accountId: 'account-consent', custodianAccountId: mode === 'foreign-custody' ? 'account-custodian' : 'account-consent',
       authentication: { kind: 'terminal' as const, tokenEpoch: 4 }, serverIdentityId: 'srv_consent',
-      machineId, installationId: 'consent-installation', actionId: 'providers.connections.enabled.set' as const,
+      machineId, installationId: 'consent-installation', actionId,
       requestId: 'original-consent', requestEnvelopeDigest: 'a'.repeat(43), target, accountEncryptionMode: 'plain' as const } };
     const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
       createdBy: { surface: 'cli' }, requestedSurface: 'cli',
       executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
         serverId: 'creator-profile', serverIdentityId: 'srv_consent', accountId: 'account-consent', machineId,
-        target: { kind: 'machine', machineId }, actionId: 'providers.connections.enabled.set', requestId: 'original-consent' },
-      actionId: 'providers.connections.enabled.set', actionArgs, summary: 'Enable owned fixture' });
+        target: { kind: 'machine', machineId }, actionId, requestId: 'original-consent' },
+      actionId, actionArgs, summary: 'Change owned fixture' });
     if (mode !== 'unsigned') {
       request.executionOriginV1.externalActionExecutionAuthorization = authorization;
       request.executionOriginV1.externalActionInputSignature = signExternalActionApprovalInputV1({
