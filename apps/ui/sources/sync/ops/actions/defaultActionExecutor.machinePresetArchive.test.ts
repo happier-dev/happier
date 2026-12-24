@@ -51,7 +51,7 @@ it('reads the Cursor Cloud transcript through the signed Home Action for the vie
         await import('@happier-dev/protocol/actions/actionIds');
     for (const actionId of [pageId, afterId]) {
         await answerExternalActionAccountForHome(homes, serverId, { actionId, machineId, sessionId, tokenEpoch: 0,
-            custodian: { accountId: 'installed-account', displayName: 'Installed Account' }, sharedMachineRole: 'use',
+            custodian: { accountId: 'installed-account', displayName: 'Installed Account' }, sharedMachineRole: 'use', accessClass: 'full',
             requesterInvocation: 'required', execute: async (input, call) => {
                 expect(call.authorization.binding).toMatchObject({ accountId: 'reading-account', custodianAccountId: 'installed-account',
                     target: actionId === pageId ? { kind: 'machine', machineId } : { kind: 'session', sessionId } });

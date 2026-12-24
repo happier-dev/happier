@@ -64,7 +64,8 @@ describe('recap export through the real captured UI Account Action', () => {
     const caller = await context(false, request => request.path === '/v2/usage/query-batch'
       ? Response.json({ error: 'unsupported query' }, { status }) : undefined);
     const result = await createDefaultActionExecutor().execute('usage.recap.private.compose', { ...input, sourceSelection: 'happier_only' }, caller);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'unavailable', reason: 'accounting_unavailable' } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: false,
+      errorCode: status === 404 ? 'unsupported' : 'usage_query_failed' });
     expect(home!.requests.some(request => request.path === '/v1/usage/query')).toBe(false);
     const requests = home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
     expect(requests.length).toBeGreaterThan(0);
@@ -778,7 +779,7 @@ describe('recap export through the real captured UI Account Action', () => {
     const { renderScreen } = await import('@/dev/testkit');
     const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { UsageCoachWidget } = await import('@/components/settings/usage/widgets/UsageCoachWidget');
-    const { SurfaceFreshnessLine } = await import('@/components/ui/surfaces/SurfaceFreshnessLine');
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
     const wrapper = await createMountedCurrentUiContextWrapper();
     const widget = () => {
       const slice = pageSlice();
@@ -832,10 +833,11 @@ describe('recap export through the real captured UI Account Action', () => {
         const failure = expect.objectContaining({ source: 'how_you_work:coach', status: 'error', errorCode: 'account_kv_unavailable' });
         expect(pageSlice().sources).toContainEqual(failure);
         await screen!.update(widget());
-        const coverage = screen!.findAllByType(SurfaceFreshnessLine)
-          .filter(line => line.props.testID === 'mounted-coach.coverage')
-          .map(line => ({ tone: line.props.tone, retry: typeof line.props.action?.onPress === 'function' }));
-        expect.soft(coverage, 'widget shows the Coach failure with Retry').toEqual([{ tone: 'warning', retry: true }]);
+        // A failed read says so in place of the body, once, with its Retry.
+        const failed = screen!.findAllByType(SurfaceStateCard)
+          .filter(card => card.props.testID === 'mounted-coach.unavailable')
+          .map(card => ({ kind: card.props.kind, retry: typeof card.props.action?.onPress === 'function' }));
+        expect.soft(failed, 'widget shows the Coach failure with Retry').toEqual([{ kind: 'error', retry: true }]);
         expect(result).toMatchObject({ ok: true, result: { results: [{
           howYouWork: { permissions: { pairedDecisionCount: 2 } }, sources: expect.arrayContaining([failure]),
         }] } });
@@ -908,9 +910,8 @@ describe('recap export through the real captured UI Account Action', () => {
         expect(evidenceResult).toBeUndefined();
         const progress = entry.getSnapshot().value;
         detail.resolve(Response.json({ requests: [], results: [] }));
-        await vi.waitFor(() => expect(entry.getSnapshot()).toMatchObject({
-          pending: 'idle', error: { code: 'usage_query_failed' },
-        }));
+        // The read settled: Accounting is current, and the evidence that failed names its own cause below.
+        await vi.waitFor(() => expect(entry.getSnapshot().pending).toBe('idle'));
         const failed = entry.getSnapshot();
         expect(failed.value).toBeDefined();
         expect(failed.value).not.toBe(progress);
@@ -921,7 +922,7 @@ describe('recap export through the real captured UI Account Action', () => {
           })]),
         });
         await flushHookEffects({ cycles: 15 });
-        expect(evidenceResult).toMatchObject({ ok: false, errorCode: failed.error?.code });
+        expect(evidenceResult).toMatchObject({ ok: false, errorCode: 'usage_query_failed' });
       } finally {
         abort.abort();
         detail.resolve(Response.json({ error: 'unavailable' }, { status: 503 }));

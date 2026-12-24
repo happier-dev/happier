@@ -4,6 +4,7 @@ import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { USAGE_SESSION_EVIDENCE_PATH, UsageSessionEvidenceRequestSchema } from '@happier-dev/protocol/usage/usageSessionEvidence';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { captureUiUsageQueryAccountContext } from '@/sync/api/account/usageQueryResource';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createDefaultActionExecutor } from './defaultActionExecutor';
@@ -49,6 +50,7 @@ describe('Usage history through the shared Account Action', () => {
     const focused = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
     const credentials = (await TokenStorage.getCredentialsForServerUrl(focused.serverUrl))!;
+    const accountContext = captureUiUsageQueryAccountContext(credentials)!;
     const pinned = normalizeUsageQuery({ period: { relative: '90days' } });
     const following = normalizeUsageQuery({ period: { relative: 'all' } });
     const clauses = readUsageWidgetQueryOverrides(pinned);
@@ -69,7 +71,7 @@ describe('Usage history through the shared Account Action', () => {
     const dispose: (() => void)[] = [];
     try {
       await expect.poll(() => model?.state).not.toBeNull();
-      const { captureUiUsageQueryAccountContext, getUiUsageHistoryState, subscribeUiUsageHistory } = await import('@/sync/api/account/usageQueryResource');
+      const { getUiUsageHistoryState, subscribeUiUsageHistory } = await import('@/sync/api/account/usageQueryResource');
       const context = captureUiUsageQueryAccountContext(credentials)!;
       const reading: string[] = [];
       for (const [period, query] of displayed) dispose.push(subscribeUiUsageHistory(context, query, () => {
@@ -106,13 +108,14 @@ describe('Usage history through the shared Account Action', () => {
     const focused = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
     const credentials = (await TokenStorage.getCredentialsForServerUrl(focused.serverUrl))!;
+    const accountContext = captureUiUsageQueryAccountContext(credentials)!;
     const query = normalizeUsageQuery({ period: { relative: '90days' }, includeTranscriptEvidence: true });
     let model: ReturnType<typeof useUsageHistory> | undefined;
     const mounted: { reader: ReturnType<typeof useOptionalCurrentUiContextReader> } = { reader: null };
     function Page() {
       const authority = React.useMemo(() => captureActiveServerAccountScopeLifetime(), []);
       const page = useUsageWidgetPageContext({ authority });
-      model = useUsageHistory({ credentials, query: { query, authority: { serverId: focused.id, accountId: 'account-a' } } });
+      model = useUsageHistory({ accountContext, query: { query, authority: { serverId: focused.id, accountId: 'account-a' } } });
       const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: [], history: model });
       mounted.reader = useOptionalCurrentUiContextReader();
       return published.publication;
@@ -178,12 +181,13 @@ describe('Usage history through the shared Account Action', () => {
     const focused = home.homes.a!;
     publishAppliedActiveServerSnapshot({ serverId: focused.id, serverUrl: focused.serverUrl, generation: 0 });
     const credentials = (await TokenStorage.getCredentialsForServerUrl(focused.serverUrl))!;
+    const accountContext = captureUiUsageQueryAccountContext(credentials)!;
     const authority = { serverId: focused.id, accountId: 'account-a' };
     const coach = normalizeUsageQuery({ period: { relative: '90days' }, includeTranscriptEvidence: true });
     const work = normalizeUsageQuery({ period: { relative: '90days' }, includeTranscriptEvidence: false });
     let model: ReturnType<typeof useUsageHistory> | undefined;
     function PageRead(props: { query: typeof coach | null }) {
-      model = useUsageHistory({ credentials, query: props.query ? { authority, query: props.query } : null });
+      model = useUsageHistory({ accountContext, query: props.query ? { authority, query: props.query } : null });
       return null;
     }
     const page = (query: typeof coach | null, presented = true) => React.createElement(PluginSurfaceFocusEligibilityProvider,
@@ -318,11 +322,12 @@ describe('Usage history through the shared Account Action', () => {
     const executor = createDefaultActionExecutor();
     const progress = { selected: 0, notRead: 0, completed: 0, failed: 0 };
     const credentials = (await TokenStorage.getCredentialsForServerUrl(focused.serverUrl))!;
+    const accountContext = captureUiUsageQueryAccountContext(credentials)!;
     const identity = { query, authority: { serverId: focused.id, accountId: 'account-a' } };
     let renders = 0;
     const hook = await renderHook(({ active }: { active: boolean }) => {
       renders++;
-      return useUsageHistory({ credentials, query: identity, active });
+      return useUsageHistory({ accountContext, query: identity, active });
     }, { initialProps: { active: true } });
     try {
       expect(hook.getCurrent().state).toEqual({ status: 'idle', progress });

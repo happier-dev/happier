@@ -38,7 +38,7 @@ describe('UI connected Machine Home restart Action', () => {
     [undefined, 'unknown'],
   ] as const)('reads search readiness from the addressed Home feature owner (%s)', async (homeSearch, searchReadiness) => {
     const serverId = await harness.addHome({ name: 'Search Home', serverUrl: 'https://readiness.test', accountId: 'alice' });
-    harness.answer(serverId, '/v1/features', { body: createRootLayoutFeaturesResponse({ capabilities: {
+    harness.answer(serverId, '/v1/features/authenticated', { body: createRootLayoutFeaturesResponse({ capabilities: {
       ...(homeSearch ? { homeSearch } : {}),
     } }) });
     expect(await createDefaultActionExecutor().execute('home.runtime.get', { force: true }, {

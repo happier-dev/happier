@@ -1,3 +1,5 @@
+import { createServedMachineActionRelay, servedMachineActionRelayInstallationPublicKey } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionDraftAccountStorageFixture } from '@/dev/testkit/fixtures/sessionDraftFixtures';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosAdapter } from 'axios';
@@ -73,7 +75,8 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     const { serverId, accountId } = owner.scope;
     const credentials = { token, encryption: mode === 'e2ee'
         ? { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } : null, credentialProvenance: 'stored_session' as const };
-    const machine = createPlainMachineRowFixture({ id: 'fix73-machine', accountId });
+    const machine = createPlainMachineRowFixture({ id: 'fix73-machine', accountId,
+        machine: createMachineFixture({ id: 'fix73-machine', installationPublicKey: await servedMachineActionRelayInstallationPublicKey() }) });
     // A genuine legacy E2EE Machine has no per-Machine key envelope. Its owning
     // Account's recovery-secret codec reads both stored content and RPC frames.
     const machineKey = mode === 'plain' ? machine.dataEncryptionKey : null;
@@ -99,6 +102,10 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
     record = { address, revision: 1, createdAt: 1, updatedAt: 1,
         content: await cipher.seal(address, author.getSessionDraftSnapshot(owner.scope, address)!.document) };
     const originalRequest = owner.request.getMockImplementation()!;
+    // Home mints the decision's admission; the recorded daemon then receives it over its replay RPC, never this relay.
+    const admission = await createServedMachineActionRelay({ homes: [{ serverId, serverUrl: owner.request.mock.calls[0]
+        ? new URL(String(owner.request.mock.calls[0][0])).origin : '', serverIdentityId: 'srv_draft_delete', accountId }],
+        machineIds: [machine.id], actionIds: ['approval.request.decide'], execute: () => { throw new Error('Unexpected relayed decision'); } });
     owner.request.mockImplementation(async (input, init) => {
         const path = new URL(String(input)).pathname;
         if (path === ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1) return Response.json({ tokens: [] });
@@ -120,6 +127,10 @@ async function setup(mode: 'plain' | 'e2ee', connected = true, synchronized = tr
             if (loseDeleteResponse) throw new TypeError('Delete response lost after commit');
             return Response.json(SessionDraftMutateResponseV2Schema.parse({ status: 'updated', record }));
         }
+        if (path === `/v2/sessions/${viewedSessionId}`) return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: viewedSessionId })));
+        const minted = await admission.handle({ url: new URL(String(input)), method: init?.method?.toUpperCase() ?? 'GET',
+            headers: new Headers(init?.headers), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+        if (minted) return minted;
         return originalRequest(input, init);
     });
     // Axios is the CLI's network boundary; share the same stateful Home HTTP boundary as the app.
@@ -349,7 +360,7 @@ describe('CLI approved draft delete through the executing app', () => {
         conflictOnDelete = failure === 'conflict';
         loseDeleteResponse = failure === 'response_lost';
         const result = await cli.execute('approval.request.decide', { artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user' });
-        expect(result).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
+        expect(result).toMatchObject({ ok: true, result: { status: failure === 'conflict' ? 'failed' : 'outcome_unknown', execution: { ok: false,
             errorCode: failure === 'conflict' ? 'session_draft_conflict' : 'outcome_uncertain' } } });
         expect(record.content === null).toBe(failure === 'response_lost');
     });

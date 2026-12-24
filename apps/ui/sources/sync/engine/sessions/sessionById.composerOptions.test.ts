@@ -6,6 +6,8 @@ import { sealSessionOwnerMetadataEnvelopeV1} from '@happier-dev/protocol/session
 import { createEmbedEncryption } from '@/embed/encryption/createEmbedEncryption';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { hasAuthoritativeSessionRouteData } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+// The store loads before its readers, as it does in the App.
+import '@/sync/domains/state/storageStore';
 import { fetchAndApplySessionById } from './sessionById';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 

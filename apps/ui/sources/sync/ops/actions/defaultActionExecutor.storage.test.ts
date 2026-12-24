@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createMachineStorageStore } from '@/sync/domains/machines/storage/machineStorageStore';
 import { fetchMachineStorageSummaryViaAction, moveMachineStorageToTrashViaAction } from '@/sync/domains/machines/storage/machineRpc';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
@@ -50,18 +50,18 @@ describe('Storage receipt through the captured UI Action Home', () => {
             expect(describeStorageFailure(client).reason).toMatch(/permission.*try again/i);
         });
 
-    it('keeps a qualified UI terminal read on its terminal RPC rather than original daemon admission', async () => {
-        const serverId = await homes.addHome({ name: 'Terminal Home', serverUrl: 'https://terminal-home-wire.test', accountId: 'owner', currentAccount: true });
-        homes.answer(serverId, 'POST /v1/machines/read-batch', { body: { results: [{ machineId: 'terminal-machine', status: 'found',
-            machine: createPlainMachineRowFixture({ id: 'terminal-machine', accountId: 'owner' }) }] } });
+    it('reads the terminals of an addressed own Machine through its admitted Action', async () => {
+        const serverId = await homes.addHome({ name: 'Terminal Home', serverUrl: 'https://terminal-home-wire.test',
+            serverIdentityId: 'srv_terminal_home', accountId: 'owner', currentAccount: true });
         const receipt = { ok: true, terminals: [] };
-        rpc.machine.mockResolvedValue(receipt);
+        const received: unknown[] = [];
+        await answerExternalActionAccountForHome(homes, serverId, { actionId: 'machines.terminal.list', machineId: 'terminal-machine',
+            tokenEpoch: 0, execute: (input, call) => { received.push({ input, target: call.target }); return receipt; } });
         const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
         expect(await createDefaultActionExecutor().execute('machines.terminal.list', { serverId, machineId: 'terminal-machine' },
             { surface: 'ui', authority: 'present_user', actionRequestId: 'terminal-read', expectedAccountId: 'owner' })).toEqual({ ok: true, result: receipt });
-        expect(rpc.machine).toHaveBeenCalledTimes(1);
-        expect(rpc.machine.mock.calls[0]?.[0]).toMatchObject({ serverId, machineId: 'terminal-machine', method: RPC_METHODS.DAEMON_TERMINAL_LIST });
-        expect(homes.requestsFor('/v1/actions/machines.terminal.list')).toHaveLength(0);
+        expect(received).toEqual([{ input: expect.objectContaining({ machineId: 'terminal-machine' }), target: { kind: 'machine', machineId: 'terminal-machine' } }]);
+        expect(rpc.machine).not.toHaveBeenCalled();
     });
 
     it('dispatches a fresh isolation CHECK through the captured exact Machine Action port', async () => {
@@ -82,8 +82,8 @@ describe('Storage receipt through the captured UI Action Home', () => {
     it.each([
         { reply: { error: 'Policy unavailable', errorCode: 'policy_unavailable' }, expected: { ok: false, errorCode: 'policy_unavailable',
             failureCause: { phase: 'dispatch', errorClass: 'RpcError', errorCode: 'policy_unavailable', httpStatus: null } } },
-        { reply: { error: 'Daemon disconnected', errorCode: 'target_unavailable' }, expected: { ok: true, result: { ok: false, reason: 'machine_unreachable' } } },
-        { reply: { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND', unexpected: true }, expected: { ok: true, result: { ok: false, reason: 'invalid_input' } } },
+        { reply: { error: 'Daemon disconnected', errorCode: 'target_unavailable' }, expected: { ok: false, errorCode: 'machine_unreachable' } },
+        { reply: { error: 'Method not found', errorCode: 'RPC_METHOD_NOT_FOUND', unexpected: true }, expected: { ok: false, errorCode: 'invalid_input' } },
     ])('admits capability preview Machine refusals through the shared boundary: $reply', async ({ reply, expected }) => {
         const serverId = await homes.addHome({ name: 'Machine Home', serverUrl: 'https://capability-refusal.test', accountId: 'owner', currentAccount: true });
         rpc.machine.mockResolvedValue(reply);

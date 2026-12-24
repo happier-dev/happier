@@ -87,15 +87,17 @@ async function installOwner() {
         online: true, lastSeenAt: null, items }];
     unregister = registerUpdatesActionOwner(() => ({ scope, groups: groups(), check: async () => {},
         executeItem: async item => { await runMachineItemUpdate(item, { scope }); } }));
-    rpc.mockImplementation(async ({ method, payload }) => {
+    rpc.mockImplementation(async ({ method }) => {
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+        // The Machine admits its own CLI update; its row then says how it ended.
+        if (method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE) return { status: 'accepted' };
         if (method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected Updates RPC: ${method}`);
-        return { ok: true, result: payload.method === 'start' ? { taskId: 'update-task' }
-            : payload.method === 'poll' ? { result: { ok: true } } : {} };
+        return { ok: true, result: {} };
     });
     return { scope, replaceItems: (next: readonly UpdateItem[]) => { items = next; } };
 }
-const starts = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE);
+const starts = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE
+    || request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
 
 describe('Updates Actions through current UI update owners', () => {
     it('reads the mounted model, admits a selected batch, and stops after the in-flight machine task', async () => {
@@ -112,14 +114,14 @@ describe('Updates Actions through current UI update owners', () => {
         homes.answer(scope.serverId, '/v1/machines', { body: [row] });
         homes.answer(scope.serverId, `GET /v1/machines/${machine.id}`, { body: { machine: row } });
         await publishMachineInventoryForTest(scope, [machine]);
-        let releasePoll!: () => void;
-        const pendingPoll = new Promise<void>(resolve => { releasePoll = resolve; });
-        let enterPoll!: () => void;
-        const pollEntered = new Promise<void>(resolve => { enterPoll = resolve; });
+        let releaseUpdate!: () => void;
+        const pendingUpdate = new Promise<void>(resolve => { releaseUpdate = resolve; });
+        let enterUpdate!: () => void;
+        const updateEntered = new Promise<void>(resolve => { enterUpdate = resolve; });
         const normalRpc = rpc.getMockImplementation()!;
         rpc.mockImplementation(async request => {
-            if (request.method === RPC_METHODS.CAPABILITIES_INVOKE && request.payload?.method === 'poll') {
-                enterPoll(); await pendingPoll;
+            if (request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE) {
+                enterUpdate(); await pendingUpdate;
             }
             return normalRpc(request);
         });
@@ -141,17 +143,17 @@ describe('Updates Actions through current UI update owners', () => {
             expect(starts()).toEqual([]);
             const replay = executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
             expect(await Promise.race([
-                pollEntered.then(() => ({ kind: 'dispatched' as const })),
+                updateEntered.then(() => ({ kind: 'dispatched' as const })),
                 replay.then(result => ({ kind: 'settled' as const, result })),
             ])).toEqual({ kind: 'dispatched' });
             expect((await readSnapshot()).batch).toMatchObject({ done: 0, total: 1, stopping: false });
             expect(await executor.execute('updates.batch.stop', {}, context)).toEqual({ ok: true, result: { status: 'requested' } });
             expect((await readSnapshot()).batch?.stopping).toBe(true);
-            releasePoll();
+            releaseUpdate();
             expect(await replay).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'requested' } } } });
-            expect(starts().map(([request]) => [request.serverId, request.accountId, request.machineId, request.payload.method]))
-                .toEqual([[scope.serverId, scope.accountId, machine.id, 'start'], [scope.serverId, scope.accountId, machine.id, 'poll']]);
-        } finally { releasePoll(); await act(() => hook.unmount()); }
+            expect(starts().map(([request]) => [request.serverId, request.accountId, request.machineId, request.method]))
+                .toEqual([[scope.serverId, scope.accountId, machine.id, RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]]);
+        } finally { releaseUpdate(); await act(() => hook.unmount()); }
     });
     it('keeps a helper update and its batch busy through the fresh daemon facts', async () => {
         const { scope } = await installOwner();
@@ -260,8 +262,8 @@ describe('Updates Actions through current UI update owners', () => {
         expect(starts()).toEqual([]);
         expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context))
             .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'requested' } } } });
-        expect(starts().map(([request]) => [request.serverId, request.accountId, request.machineId, request.payload.method]))
-            .toEqual([[scope.serverId, 'alice', 'studio', 'start'], [scope.serverId, 'alice', 'studio', 'poll']]);
+        expect(starts().map(([request]) => [request.serverId, request.accountId, request.machineId, request.method]))
+            .toEqual([[scope.serverId, 'alice', 'studio', RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]]);
     });
 
     it('refuses withdrawn or foreign targets after approval without starting an updater', async () => {
@@ -295,6 +297,6 @@ describe('Updates Actions through current UI update owners', () => {
         expect(starts()).toEqual([]);
         expect(await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context))
             .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { status: 'requested' } } } });
-        expect(starts().map(([request]) => request.payload.method)).toEqual(['upgrade', 'start', 'poll']);
+        expect(starts().map(([request]) => request.payload.method ?? request.method)).toEqual(['upgrade', RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE]);
     });
 });

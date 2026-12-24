@@ -1,3 +1,4 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createUsageAnalyticsBatchAdmission, UsageAccountingBatchAdmissionError, type UsageAccountingBatchValue, type UsageContributionProjection } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -23,6 +24,12 @@ export class UsageAccountingSliceRefusal extends Error {
 export function getUsageAccountingReadKey(request: UsageAnalyticsQueryRequest, includeContributions: boolean, includeSessionIds = false,
     projection?: UsageContributionProjection): string {
     return JSON.stringify([getUsageAnalyticsQueryRequestKey(request), includeContributions, includeSessionIds, ...(projection ? [projection] : [])]);
+}
+
+/** A batch that breaks its own contract fails like an unreadable frame, so its issues reach the page and the Action. */
+function toUsageReadFailure(error: unknown): unknown {
+    return error instanceof UsageAccountingBatchAdmissionError
+        ? new PluginError({ code: error.code, message: error.message, details: error.details }) : error;
 }
 
 /** The Account-owned reader shares pending responses and retains the public tariff for conditional delivery. */
@@ -115,9 +122,10 @@ export function createUsageAccountingReader(context: Readonly<{
             // owner. Only captured neutral bindings may borrow pending work.
             const values = await (captured ? pending.run(captured.binding, [key], read, {
                 scope: captured.transport.scope ?? captured.binding, signal: cancellation.signal, onIssued,
-            }) : read([key], cancellation.signal, () => {}, () => onIssued?.())).finally(cancellation.dispose);
+            }) : read([key], cancellation.signal, () => {}, () => onIssued?.()))
+                .catch(error => { throw toUsageReadFailure(error); }).finally(cancellation.dispose);
             const result = values.get(key)!;
-            if (result instanceof UsageAccountingBatchAdmissionError) throw result;
+            if (result instanceof UsageAccountingBatchAdmissionError) throw toUsageReadFailure(result);
             if ('error' in result) {
                 if (result.error === 'not_found') throw new UsageAccountingSliceRefusal();
                 throw new HappyError('Usage slice unavailable', false, { code: 'usage_query_failed' });

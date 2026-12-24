@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import retained from '../../../../../../packages/protocol/fixtures/0.2-retained-session-layout0.json';
 import { encodeBase64 } from '@/encryption/base64';
 import { Encryption } from '@/sync/encryption/encryption';
+// The store loads before its readers, as it does in the App.
+import '@/sync/domains/state/storageStore';
 import { fetchAndApplySessionById } from './sessionById';
 
 // Only the HTTP-delivered row is supplied here. Ciphertexts/serializer bytes come from

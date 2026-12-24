@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
+// The store loads before its readers, as it does in the App.
+import '@/sync/domains/state/storageStore';
 import { fetchAndApplySessionById, type SessionByIdEncryption } from './sessionById';
 
 const PLAIN_ACCOUNT_CURRENTNESS = {

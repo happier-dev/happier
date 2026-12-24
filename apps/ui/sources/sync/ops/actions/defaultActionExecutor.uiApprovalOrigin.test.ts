@@ -324,7 +324,8 @@ describe('present-user UI approval origin at the Action host', () => {
                 text: 'DELETE', placeholder: 'DELETE', instruction: t('settingsAccount.deleteAccountTypeToContinue'),
             } });
         // R19-D6: what goes is the card's lead sentence, above the reviewed facts and their Technical details.
-        expect(shownReviews[0]?.chrome).toMatchObject({ subtitle: t('settingsAccount.deleteAccountConsequence') });
+        expect(shownReviews[0]?.chrome).toMatchObject({ subtitle:
+            [t('settingsAccount.deleteAccountConsequence'), t('homeGovernance.erasureTeamOwnershipConsequence')].join('\n\n') });
         expect(harness.requestsFor(ACCOUNT_ERASURE_HTTP_PATH_V1)).toEqual([]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
     });
@@ -627,7 +628,7 @@ describe('present-user UI approval origin at the Action host', () => {
         // The Machine-discovered consequence (the command it will start) is what the person confirms: its review,
         // not a sentence restating the input. The review presenter renders `serve web` (ActionConfirmationReview.test).
         expect(Modal.confirm).not.toHaveBeenCalled();
-        expect(shown).toEqual([{ title: expect.any(String), preview: restartPreview, actionArgs: input }]);
+        expect(shown).toEqual([{ title: expect.any(String), preview: expect.objectContaining(restartPreview), actionArgs: input }]);
         expect(harness.artifacts(serverId).list()).toEqual([]);
     });
 
@@ -667,7 +668,8 @@ describe('present-user UI approval origin at the Action host', () => {
             expect(dispatched).toEqual([{ input, confirmed: false }]);
         }
         expect(Modal.confirm).not.toHaveBeenCalled();
-        expect(shown).toEqual([{ summary: 'Install 53 updates as the administrator you name' }]);
+        expect(shown).toEqual([{ summary: 'Install 53 updates as the administrator you name',
+            actionId, actionArgs: input }]);
         vi.mocked(Modal.show).mockReset();
         expect(harness.artifacts(serverId).list()).toEqual([]);
     });
@@ -698,7 +700,8 @@ describe('present-user UI approval origin at the Action host', () => {
         } }).execute(actionId, input, { surface: 'ui', serverId });
         expect(result).toMatchObject({ ok: true, result: { operationId: 'updates-operation' } });
         expect(dispatched).toEqual([false, true]);
-        expect(shownInStep).toEqual([{ summary: 'Install 53 updates as the administrator you name' }]);
+        expect(shownInStep).toEqual([{ summary: 'Install 53 updates as the administrator you name',
+            actionId, actionArgs: input }]);
         expect(Modal.confirm).not.toHaveBeenCalled();
         expect(Modal.show).not.toHaveBeenCalled();
     });
