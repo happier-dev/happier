@@ -64,7 +64,6 @@ import type { MachinePresetEditContinuation, MachinePresetEditDraft } from './ma
 import { type PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { defineProtocolObject, defineProtocolNumber, defineProtocolString, defineProtocolUnion, defineProtocolLiteral } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 
 function ApprovalCommandPublication() {
@@ -1091,6 +1090,12 @@ describe('mounted managed configurator', () => {
     const saved = { id: 'home-makes', homeId, revision: 3, name: 'Cloud box', owner: { kind: 'account' as const, accountId: 'owner' },
       launch: { provider, schemaVersion: 1, name: 'Cloud box', choices: { kind: 'default', size: '2-4', region: 'us' },
         credentials: [{ purpose: { consumer: provider, purpose: 'cloud-api' }, account }] } };
+    const { QualifiedConnectedAccountListResponseV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: QualifiedConnectedAccountListResponseV4Schema.parse({ service: account.service, accounts: [{
+      ref: account, status: 'connected', authenticationModeId: 'token', configurationReady: true,
+      configurationRevision: 'selected-config', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', scopes: [],
+    }] }) });
     const pin = { resourceId: 'allowed', resourceRevision: 1 };
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({
       ...saved, ...(allowed ? { hostedProviderSecretRef: pin } : {}) }) } });

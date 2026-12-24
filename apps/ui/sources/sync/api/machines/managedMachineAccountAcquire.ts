@@ -6,6 +6,8 @@ import { executeManagedMachineAcquire, reconcileManagedMachine, createManagedNat
 import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
+import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { isHomeManagedPreset } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
@@ -291,12 +293,33 @@ function readUiManagedAccountRequestEnvelopeDigest(params: Omit<UiManagedAccount
         }));
 }
 
+/** An Action that names only the Preset has no opened one beside it. */
+function homeCreatesFromPreset(preset: ManagedMachinePresetV1 | undefined): boolean {
+    if (!preset || !isHomeManagedPreset(preset)) return false;
+    const content = ManagedMachinePresetStoredContentV1Schema.safeParse(preset.content);
+    return content.success && content.data.t === 'plain' && canHomeCreateFromPresetContentV1(content.data.v);
+}
+
+/** The person's own press on a Preset their Home can create from: the Home makes the computer, so this device needs neither a provider key nor to stay on. */
+async function admitUiHomeCreation(params: Parameters<typeof executeUiManagedAccountAcquire>[0]): Promise<Readonly<{ managedId: string }> | null> {
+    const { input, context } = params;
+    if (!isManagedPresetAcquireInputV1(input) || context.externalActionExecutionAuthorization) return null;
+    if (context.managedPresetOrigin ? !context.managedPresetOrigin.homeCreates : !homeCreatesFromPreset(params.presetSnapshot)) return null;
+    const originalActionEnvelope = context.originalActionEnvelope ?? ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: params.requestId, input });
+    const { machine } = await admitUiManagedAccountHome(params, input, computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), { originalActionEnvelope });
+    // A Home that did not take it over made no computer either: this device would have to, with a key it does not hold.
+    if (!machine.homeCreation) throw new ManagedMachineControllerError('managed_response_invalid');
+    return { managedId: machine.id };
+}
+
 /** Foreground Account work owns no fictitious Machine Action operation. */
 export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccountRecipeParams, 'input'> & Readonly<{
     input: ManagedAcquireInputV1;
     presetSnapshot?: ManagedMachinePresetV1;
     acquireResponseRecovery?: ManagedAcquireResponseRecovery;
 }>) {
+    const homeCreation = await admitUiHomeCreation(params);
+    if (homeCreation) return homeCreation;
     const host = await readRuntimeFetchHost(params.account.endpointUrl);
     const features = await getServerFeaturesSnapshot({ serverId: params.account.serverId, signal: params.signal });
     const delivery = readMachineProvisionerHostAvailability({ host,

@@ -13,7 +13,7 @@ import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surf
 import type { OpenedMachinePresetActionOutputV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 type PresetMutationResultV1 = OpenedMachinePresetActionOutputV1<'machines.presets.update'>;
 import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
-import { machinePresetEditContinuationDraft, type MachinePresetEditContinuation, type MachinePresetEditDraft } from './machinePresetEditDraft';
+import { machinePresetCopyDraft, machinePresetEditContinuationDraft, type MachinePresetEditContinuation, type MachinePresetEditDraft } from './machinePresetEditDraft';
 import { createManagedCredentialSelectionV1, readManagedCredentialSelectionValueV1, type ManagedControllerV1, type ManagedCredentialSelectionV1, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveManagedConfigurationCost, type ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ExternalActionManagedAdmissionReceiptV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -85,7 +85,7 @@ import { readCurrentAppShellPluginUiProjection } from '@/components/appShell/plu
 import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsModel';
 import { isAuthoritativeScopedSnapshotRefusal } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { ManagedScopeRow } from './ManagedScopeRow';
-import { MachinePresetCloudRunsSection } from './MachinePresetCloudRunsSection';
+import { MachinePresetCloudRunsSection, MachinePresetCloudRunsStart } from './MachinePresetCloudRunsSection';
 import { canHomeManageProvider, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ManagedPresetControllerSection } from './ManagedPresetControllerSection';
@@ -111,7 +111,7 @@ import { ManagedImagePreview, useManagedImagePreviews } from './useManagedImageP
 import { refreshManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { ManagedSizeTable, ManagedImageTiles, ManagedLocationGroup, ManagedNetworkGroup } from './ManagedChoiceSections';
 import { managedConfiguratorChoiceOwnsField, managedConfiguratorDimensionChoices, managedConfiguratorDimensionSelection, managedConfiguratorEnrollmentDefault, selectManagedConfiguratorDimension, managedConfiguratorSoleUsableCredential } from './managedConfiguratorModel';
-import { createManagedMachineSelectionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { createManagedMachineSelectionDraft, isHomeManagedPreset, managedMachinePresetOrigin, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ManagedMachineUse } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import type { ManagedPrerequisiteV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -365,6 +365,12 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const accountHostUnreadable = needsAccountHost && accountHost === 'unavailable';
     const requiresControllerSelection = hostAvailability?.requiresController === true;
     const needsApp = hostAvailability?.available === false && !hostAvailability.requiresController;
+    // The Home creates from the person's own preset, so a device that can't reach the provider sends what the preset
+    // saved. The Home may still miss its permission to use that account: the start asks for it here.
+    const homeCreates = !!creationPreset && managedMachinePresetOrigin(creationPreset).homeCreates === true;
+    const cloudRunsStartAccount = needsApp && !props.presetOnly && creationPreset && !homeCreates && isHomeManagedPreset(creationPreset)
+        ? readHomeRunnableProviderAccount(creationPreset.launch.provider, creationPreset.launch.credentials, creationPreset.contentEncryptionMode) : null;
+    const reviewsSavedPreset = delegatedPreset || needsApp && !props.presetOnly && (homeCreates || cloudRunsStartAccount !== null);
     const pageChip = accountAcquire || pooledDraft || props.presetOnly ? null : scope.chip;
     // A retained catalog remains readable while the selected controller answers, but cannot admit credential-bearing work.
     const catalogCurrent = catalog.current;
@@ -1076,9 +1082,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             enrollmentIdentity: effectiveDraft?.enrollmentIdentity, archiveEffect: reviewedArchiveEffect,
             ...(input.selection.kind === 'preset' && creationPreset ? {
                 ...('presetContentOverride' in input && input.presetContentOverride ? { presetContentOverride: input.presetContentOverride } : {}),
-                presetOrigin: { id: creationPreset.id, homeId: creationPreset.homeId, revision: creationPreset.revision,
-                    controller: creationPreset.controller, controllerPoolId: creationPreset.controllerPoolId,
-                    retention: creationPreset.retention, wakeOnAcceptedMessage: creationPreset.wakeOnAcceptedMessage } } : {}) });
+                presetOrigin: managedMachinePresetOrigin(creationPreset) } : {}) });
     };
     const canPrewarm = props.allowPrewarm === true && !props.presetOnly && !props.createOnUse;
     const commitUse = async () => {
@@ -1103,7 +1107,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             controller: resolveManagedAcquireReviewV1(input).controller } : undefined;
         try {
         const result = await catalog.client.execute('machines.managed.acquire', input, { signal: abort.signal,
-            ...(input.selection.kind === 'preset' && creationPreset ? { managedPresetOrigin: creationPreset } : {}),
+            ...(input.selection.kind === 'preset' && creationPreset ? { managedPresetOrigin: managedMachinePresetOrigin(creationPreset) } : {}),
             onApprovalPending, onApprovalSucceeded: created, onApprovalAdmitted: admitted,
             onApprovalFailed: (code, failure) => failed(code, 'create', describeManagedActionFailureDiagnostic(code, failure?.details, failure?.requestId, failure?.failureCause), projectManagedProvisionerFailure(code, failure?.details, failure?.requestId, failure?.failureCause), facts?.launch.credentials, failureTarget) });
         if (!abort.signal.aborted) { if (result.kind === 'succeeded') await created(result.value); else if (result.kind === 'admitted') admitted(result.receipt); else if (result.kind === 'failed')
@@ -1315,23 +1319,21 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             rightElement={<Switch testID="managed-config.prewarm" accessibilityLabel={t('managedMachines.prewarm.title')}
                 value={prewarm} onValueChange={setPrewarm} disabled={!ready} />} />
     </ItemGroup> : null;
-    if (delegatedPreset && creationPreset && presetQuery.sameScope) {
+    if (reviewsSavedPreset && creationPreset && presetQuery.sameScope) {
         const name = delegatedName ?? creationPreset.launch.name;
         const maySubmit = !busy && !!activeBinding?.isCurrent() && creationPreset.archivedAt === undefined && !presetQuery.state.error && !poolUnavailableAtReview;
-        const submit = async () => {
+        const submit = async (cloudRunsPin?: HostedWorkerSecretPinV1) => {
             if (!maySubmit || !activeBinding || !presetClient || !catalog.homeId) return;
             setBusy(true); setError(null);
             const abort = new AbortController(); mutationAbort.current = abort;
-            try {
-                const prepared = await presetClient.prepareAcquireOverride(creationPreset, { launchName: name }, abort.signal);
+            const send = async (origin: typeof creationPreset) => {
+                const prepared = await presetClient.prepareAcquireOverride(origin, { launchName: name }, abort.signal);
                 if (!activeBinding.isCurrent() || abort.signal.aborted) return;
                 if (prepared.kind !== 'ready') { failed(prepared.code, 'create'); return; }
                 const selected = createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
-                    selection: { kind: 'preset', homeId: catalog.homeId, id: creationPreset.id, revision: creationPreset.revision },
+                    selection: { kind: 'preset', homeId: origin.homeId, id: origin.id, revision: origin.revision },
                     presetContentOverride: prepared.override,
-                    presetOrigin: { id: creationPreset.id, homeId: catalog.homeId, revision: creationPreset.revision, name,
-                        controller: creationPreset.controller, controllerPoolId: creationPreset.controllerPoolId,
-                        retention: creationPreset.retention, wakeOnAcceptedMessage: creationPreset.wakeOnAcceptedMessage } });
+                    presetOrigin: { ...managedMachinePresetOrigin(origin), name } });
                 if (props.onUse) {
                     if (props.createOnUse) props.onUse(selected, { create: true });
                     else if (canPrewarm && prewarm) props.onUse(selected, { prewarmAccountId: activeBinding.accountId });
@@ -1348,9 +1350,23 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     else if (result?.kind === 'admitted') admitted(result.receipt);
                     else if (result?.kind === 'failed') failed(result.code, 'create', describeManagedActionFailureDiagnostic(result.code, result.details, result.requestId, result.failureCause), result);
                 }
+            };
+            try {
+                if (cloudRunsPin) {
+                    const saved = async (value: PresetMutationResultV1) => {
+                        if (value.kind === 'saved' && hasOpenedManagedMachinePresetCreationV1(value.preset)) await send(value.preset);
+                        else failed(value.kind === 'refused' ? value.code : value.kind === 'conflict' ? 'conflict' : 'managed_response_invalid', 'save');
+                    };
+                    const result = await presetClient.saveDraft({ preset: creationPreset,
+                        draft: { ...machinePresetCopyDraft(creationPreset, creationPreset.name), hostedProviderSecretRef: cloudRunsPin } },
+                        { signal: abort.signal, onApprovalPending, onApprovalSucceeded: saved, onApprovalFailed: code => failed(code, 'save') });
+                    if (result.kind === 'succeeded') await saved(result.value);
+                    else if (result.kind === 'failed') failed(result.code, 'save', result.diagnosticDetail);
+                } else await send(creationPreset);
             } catch { if (!abort.signal.aborted) failed('unavailable', 'create'); }
             finally { if (!abort.signal.aborted && activeBinding.isCurrent()) setBusy(false); }
         };
+        const savedReview = (start: Readonly<{ label: string; footnote: string; onPress: () => void; disabled?: boolean; loading?: boolean; failure?: React.ReactNode }>) => {
         const delegatedReceipt: ManagedReceiptModel = {
             ...buildManagedConfigurationReceipt({ launch: { ...creationPreset.launch, name }, providerTitle: title,
                 controllerName: creationPreset.controllerDisplayName ?? controllerName, homeName, mark: receiptMark, localized,
@@ -1361,25 +1377,32 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(creationPreset.setup ? { setup: creationPreset.setup } : {}),
             onRename: () => { void Modal.prompt(t('managedMachines.receipt.rename'), undefined, { defaultValue: name })
                 .then(value => { if (value?.trim() && activeBinding?.isCurrent()) setDelegatedName(value.trim()); }); },
-            primary: { label: props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'),
+            primary: { label: start.label,
                 onPress: () => {
                     if (creationPreset.setup && describeMachineSetup(creationPreset.setup).length > 0) {
                         showManagedCreationReview({ name, setup: creationPreset.setup, scope: activeBinding?.scope ?? null,
                             projection: setupProjection, onEditSetup: () => router.push(`/settings/machines/presets/${encodeURIComponent(creationPreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true` as never),
                             preset: { name: creationPreset.name, revision: creationPreset.revision },
                             server: { title, spec: creationPreset.name, mark: receiptMark }, accountSignIn: t('machineSignIn.consequence'),
-                            confirmLabel: t('managedMachines.creationReview.confirm'), onConfirm: () => { void submit(); } });
-                    } else void submit();
-                }, disabled: !maySubmit,
-                // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
-                footnote: poolUnavailableAtReview ? t('machinePresets.poolNoMachine') : t('machineSignIn.consequence'),
-                loading: busy, testID: props.onUse && !props.createOnUse ? 'managed-config.use' : 'managed-config.create' },
+                            confirmLabel: t('managedMachines.creationReview.confirm'), onConfirm: start.onPress });
+                    } else start.onPress();
+                }, disabled: !maySubmit || start.disabled === true, footnote: start.footnote,
+                loading: busy || start.loading === true, testID: props.onUse && !props.createOnUse ? 'managed-config.use' : 'managed-config.create' },
         };
         return <ManagedMachineConfigurator title={title} mark={receiptMark} compact={compact} testID="managed-config" receiptIsBody
             receipt={delegatedReceipt} summary={{ value: '', unit: '', spec: creationPreset.name }}>
             {prewarmControl(maySubmit)}
+            {start.failure}
             {errorNotice}
         </ManagedMachineConfigurator>;
+        };
+        if (cloudRunsStartAccount && activeBinding) return <MachinePresetCloudRunsStart lifetime={activeBinding} account={cloudRunsStartAccount}
+            accountName={title} onAllowed={pin => { void submit(pin); }}>
+            {step => savedReview({ label: step.label, footnote: step.help, onPress: step.allow, disabled: step.disabled, loading: step.saving, failure: step.failure })}
+        </MachinePresetCloudRunsStart>;
+        return savedReview({ label: props.onUse && !props.createOnUse ? t('common.use') : t('managedMachines.add.create'), onPress: () => { void submit(); },
+            // A preset Create always signs the new machine into the person's account (readManagedAcquireAccountSignInReviewV1).
+            footnote: poolUnavailableAtReview ? t('machinePresets.poolNoMachine') : t('machineSignIn.consequence') });
     }
     if (setupOnlyEdit) {
         // What it sets up and its name; it never reads a provider catalog, and Save keeps it setup-only.

@@ -752,7 +752,7 @@ export class ApiClient {
       credentials: this.credential, mode: desiredSessionEncryptionMode, currentness: accountEncryptionCurrentness,
       homeId: readServerIdentityIdFromFeaturesSnapshot(serverFeaturesSnapshot),
       // The controller runs the Agent for managed files and for its own sandbox. It holds the Account's secret, as for any Session.
-      custody: managedCreation && !(managedCreation.controller.machineId === this.localMachineId && usesLocalMachineAccountRoot && holdsAccountContentRoot) ? 'public-recipient' : 'local-root',
+      custody: managedCreation && !(managedCreation.controller?.machineId === this.localMachineId && usesLocalMachineAccountRoot && holdsAccountContentRoot) ? 'public-recipient' : 'local-root',
       predecessorRejoinCandidate: !usesLocalMachineAccountRoot && !usesRequesterAccountRoot, signal: opts.signal,
     });
     const launchInstallationId = format === 'self' ? readInstallationIdentityIfExistsSync()?.installationId : undefined;

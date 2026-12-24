@@ -231,6 +231,26 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
 }
 
+/** Computers a person's own press waits for, until their Happier has reported once. */
+function pendingHomeCreationWhere(homeId: string) {
+    return {
+        homeId, controllerMachineId: null, controllerInstallationId: null, presetId: { not: null },
+        creationState: 'active', desired: 'start', archivedAt: null,
+        admittedInput: jsonPathEquals(['homeCreation', 'pending'], true),
+        OR: [{ enrolledMachineId: null }, { enrolledMachine: { is: { daemonStateVersion: 0, active: false, signInId: { not: null } } } }],
+    } satisfies Prisma.ManagedMachineWhereInput;
+}
+
+export async function readPendingHomeCreationsInTx(tx: Tx, input: Readonly<{ homeId: string; requestIds?: readonly string[] }>): Promise<StoredManagedMachine[]> {
+    return await tx.managedMachine.findMany({ where: { ...pendingHomeCreationWhere(input.homeId),
+        ...(input.requestIds ? { admittedActionRequestId: { in: [...input.requestIds] } } : {}) }, orderBy: { id: 'asc' } });
+}
+
+/** A cancelled or deleted creation is refused before its next lasting step. */
+export async function assertHomeCreationPendingInTx(tx: Tx, homeId: string, managedId: string): Promise<void> {
+    if (await tx.managedMachine.count({ where: { ...pendingHomeCreationWhere(homeId), id: managedId } }) !== 1) throw new ManagedMachineError('intent_changed');
+}
+
 export function computeHostedPresetAcquireRequestEnvelopeDigest(input: Readonly<{
     homeId: string;
     requesterAccountId: string;
@@ -1105,7 +1125,8 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
     }
     const eligible = candidates.filter(candidate => {
         const admitted = readManagedAdmissionState(candidate.admittedInput);
-        if (admitted.privateProvisionBroker !== undefined) return false;
+        // One a person made by hand is theirs, also while it has nothing to do.
+        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && (admitted.submittedEffect?.intent === 'stop'

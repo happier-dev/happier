@@ -486,7 +486,7 @@ export async function admitManagedControl(params: Readonly<{
         if (row.controllerMachineId !== current.controllerMachineId) await invalidateManagedMachineInTx(tx, current);
         if (!params.admittedCreationRecovery
             && (homePower && request.action === MANAGED_POWER_SET_ACTION_ID_V1 && request.input.when === 'now' && current.desired !== 'delete'
-                || (homeLifecycle || homePower) && current.desired === 'delete')) {
+                || (homeLifecycle || homePower || admitted.homeCreation) && current.desired === 'delete')) {
             // Home's hosted worker performs this row's Start, Stop or cleanup; its own cleanup needs no wake.
             const machineId = current.enrolledMachineId;
             afterTx(tx, () => emitHostedPresetWake(machineId ? { kind: 'machine', machineId } : { kind: 'lifecycle' }));

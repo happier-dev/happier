@@ -59,7 +59,7 @@ export async function admitUiManagedAccountHome(params: Readonly<{
     signal?: AbortSignal;
     acquireResponseRecovery?: ManagedAcquireResponseRecovery;
 }>, input: ManagedAcquireInputV1, requestEnvelopeDigest: string,
-qualification?: Required<Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEnvelope'>>): Promise<ManagedAdmissionOutputV1> {
+qualification?: Pick<ManagedAdmissionInputV1, 'presetPolicy' | 'originalActionEnvelope'>): Promise<ManagedAdmissionOutputV1> {
     const { agentStart, ...computeInput } = input;
     const body = ManagedAdmissionInputV1Schema.parse({ input: computeInput, requestId: params.requestId,
         continuationPresent: agentStart !== undefined, requestEnvelopeDigest, ...qualification });

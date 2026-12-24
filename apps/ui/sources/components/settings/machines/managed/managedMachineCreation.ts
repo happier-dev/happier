@@ -1,6 +1,7 @@
 import {
     ManagedAcquireInputV1Schema,
     ManagedMachineActionOutputSchemasV1,
+    ManagedMachineBirthResultV1Schema,
     type ManagedAcceptedV1,
     type ManagedAcquireInputV1,
     type ManagedMachineActionIdV1,
@@ -24,6 +25,7 @@ import {
     type ManagedMachineCreationIntent,
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { openManagedMachineReadSnapshots } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
@@ -184,6 +186,8 @@ export async function settleEarlierManagedCreation(
     if (!machine) return { kind: 'none' };
     const managedId = machine.id;
     if (isManagedMachineCreationEnded(machine)) return { kind: 'ended', managedId };
+    // The Home is making this one now.
+    if (machine.homeCreation?.pending) return { kind: 'continues', managedId };
     const unsubmitted = machine.allocation === 'unsubmitted';
     if (!unsubmitted && !canRetryManagedInstallation(machine)) return { kind: 'continues', managedId };
     if (machine.controller && acquisition.operation) {
@@ -239,8 +243,9 @@ export async function runManagedMachineCreation(input: ManagedMachineCreationRun
     const { draft } = input;
     const controller = isDeferredManagedMachineAuthorPresetDraft(draft) ? draft.presetOrigin.controller : draft.receipt.controller;
     let acquisition = input.acquisition;
-    // A controller goes on without this app, so its acceptance is awaited: only that names the work to stop.
-    let awaitsAcceptance = Boolean(controller && (!acquisition.managedId || input.retryInstallation || input.agentStart));
+    // A controller or the Home goes on without this app, so its acceptance is awaited: only that names the work to stop.
+    let awaitsAcceptance = Boolean(controller && (!acquisition.managedId || input.retryInstallation || input.agentStart)
+        || draft.presetOrigin?.homeCreates && !acquisition.managedId);
     const wait = new AbortController();
     const cancelled = new Promise<null>(resolve => wait.signal.addEventListener('abort', () => resolve(null), { once: true }));
     const stopping = () => input.onProgress({ kind: 'acquiring', stopping: true, ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
@@ -528,6 +533,33 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     if (machine.creationState !== 'active' || machine.allocation === 'confirmed-absent') {
         return fail(operationError?.errorCode ?? 'enrollment_retired');
     }
+    // The Home makes this one itself and the computer starts the Session, so this app only follows the row.
+    if (machine.homeCreation?.pending && !deletes) {
+        const { id } = machine;
+        let changed = () => {};
+        const unsubscribe = subscribeHomeAccountChange(event => {
+            if (event.managedMachineChangedIds ? event.managedMachineChangedIds.includes(id) : event.managedMachineInventoryAffect !== false) changed();
+        }, { serverIds: [input.scope.serverId] });
+        const retired = () => changed();
+        input.signal.addEventListener('abort', retired, { once: true });
+        try {
+            while (machine.homeCreation?.pending && !isManagedMachineCreationEnded(machine)) {
+                // Listening starts before the read, so a change between the two is not missed.
+                const next = new Promise<void>(resolve => { changed = resolve; });
+                input.onProgress({ kind: 'enrollment_pending', managedId: id });
+                machine = await read();
+                if (!current()) return fail('continuation_retired');
+                if (!machine) return unread(readFailureCode, readFailure);
+                if (machine.homeCreation?.pending && !isManagedMachineCreationEnded(machine)) await next;
+                if (!current()) return fail('continuation_retired');
+            }
+        } finally {
+            input.signal.removeEventListener('abort', retired);
+            unsubscribe();
+        }
+        if (isManagedMachineCreationEnded(machine)) return fail(machine.homeCreation?.errorCode ?? 'enrollment_retired');
+    }
+    if (machine.homeCreation?.errorCode && !machine.enrolledMachineId && !deletes) return fail(machine.homeCreation.errorCode);
     setupMachine = machine;
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
@@ -662,6 +694,14 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         input.onProgress({ kind: 'setup_pending', managedId: machine.id, machineId: enrolledMachineId,
             state: setup.state, machineSetup: machine.machineSetup!, ...(observedOperation ? { operation: observedOperation } : {}) });
         return { kind: 'pending', managedId: machine.id };
+    }
+    // The computer started the Session itself, unless it handed the Start back: then this app sends it.
+    if (machine.homeCreation && !machine.homeCreation.errorCode) {
+        const outcome = classifyHomeActionOutcome(await execute('machines.managed.birth.get', { homeId: machine.homeId, managedId: machine.id }, context));
+        if (!current()) return fail('continuation_retired');
+        if (outcome.kind !== 'completed') return unread(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');
+        const { source } = ManagedMachineBirthResultV1Schema.parse(outcome.result);
+        if (source?.kind === 'session') childSessionId = source.sessionId;
     }
     input.onProgress({ kind: 'ready', managedId: machine.id, machineId: enrolledMachineId });
     return { kind: 'enrolled', machine: { ...machine, enrolledMachineId },

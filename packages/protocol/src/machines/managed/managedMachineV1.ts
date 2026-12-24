@@ -162,6 +162,8 @@ function managedHomeControlFieldsV1() {
     homePower: z.optional(z.literal(true)),
     /** What the Home makes this computer for, such as the Run waiting for it. Only the person it is made for receives it. */
     creationRequestId: z.optional(id()),
+    /** Home makes this computer itself for the person's own press; `pending` until its setup and the Start it was given are done. */
+    homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), errorCode: z.optional(id()) })),
   };
 }
 
@@ -328,7 +330,7 @@ export type ManagedOpaquePresetMachineV1 = z.infer<typeof ManagedOpaquePresetMac
 
 /** A structural Home fact: Home performs this control itself, so the Account prepares no native effect. */
 export function isManagedHomeOwnedControlV1(machine: ManagedMachineV1, actionId: string, input: object): boolean {
-  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true || machine.homePower === true;
+  if (actionId === MANAGED_DELETE_ACTION_ID_V1 || actionId === MANAGED_CANCEL_ACTION_ID_V1) return machine.homeStop === true || machine.homePower === true || machine.homeCreation !== undefined;
   return (machine.homeStop === true || machine.homePower === true) && actionId === MANAGED_POWER_SET_ACTION_ID_V1 && 'intent' in input && (input.intent === 'stop' || input.intent === 'start' || input.intent === 'suspend' || input.intent === 'resume')
     && 'when' in input && input.when === 'now';
 }

@@ -1438,7 +1438,8 @@ it('does not page the Home-wide lifecycle inventory for a changed Machine or unr
     const errors: unknown[] = [];
     const worker = startHostedPresetWorker({ redisEnabled: false, onError: error => { errors.push(error); } });
     const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
-        if (model === 'ManagedMachine' && action === 'findMany') scans.push(JSON.stringify(args));
+        // An unhinted wake also asks once which pressed creations are still pending; that is work, not the inventory.
+        if (model === 'ManagedMachine' && action === 'findMany' && !JSON.stringify(args).includes('homeCreation')) scans.push(JSON.stringify(args));
     } });
     try {
         await worker.settled();

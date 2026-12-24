@@ -18,8 +18,11 @@ import {
 import { MachinePoolIdV1Schema } from '@happier-dev/protocol/machines/pools';
 import {
     ManagedMachinePresetLaunchNameOverrideV1Schema,
+    type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import type { ManagedMachinePresetAcquireOriginV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 /**
  * Public provenance from the exact opened Preset selected by the person. It is
@@ -35,8 +38,25 @@ export const ManagedMachinePresetAcquireOriginDraftSchema = z.strictObject({
     controllerPoolId: z.optional(MachinePoolIdV1Schema),
     retention: z.optional(ReusableRetentionV1Schema),
     wakeOnAcceptedMessage: z.optional(z.boolean()),
+    homeCreates: z.optional(z.literal(true)),
 });
 export type ManagedMachinePresetAcquireOriginDraft = z.infer<typeof ManagedMachinePresetAcquireOriginDraftSchema>;
+
+type OriginPreset = ManagedMachinePresetAcquireOriginV1 & Pick<ManagedMachinePresetV1, 'owner' | 'contentEncryptionMode'>
+    & Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>;
+
+/** A personal Preset that names no computer is created by the Home; the Home reads only plain content. */
+export function isHomeManagedPreset(preset: Pick<OriginPreset, 'owner' | 'contentEncryptionMode' | 'controller' | 'controllerPoolId'>): boolean {
+    return preset.owner.kind === 'account' && preset.contentEncryptionMode === 'plain' && !preset.controller && !preset.controllerPoolId;
+}
+
+/** What the start of a computer keeps from the Preset it was opened from. */
+export function managedMachinePresetOrigin(preset: OriginPreset): ManagedMachinePresetAcquireOriginDraft {
+    return { id: preset.id, homeId: preset.homeId, revision: preset.revision,
+        controller: preset.controller, controllerPoolId: preset.controllerPoolId,
+        retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage,
+        ...(isHomeManagedPreset(preset) && canHomeCreateFromPresetContentV1(preset) ? { homeCreates: true as const } : {}) };
+}
 
 /** Local reviewed intent; admission and acquired resource identity stay with their real owners. */
 const ManagedMachineReviewedSelectionDraftSchema = z.strictObject({

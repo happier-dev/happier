@@ -203,6 +203,13 @@ preset. To launch an end-to-end encrypted preset, choose your own Machine under
 **Managed from**. A Plain preset for a provider your Home can start by itself can
 name the Home there instead, so it doesn't need one of your computers to be on.
 
+With such a preset you can also press Send on a phone or in a browser that can't
+reach the provider itself, and close the app right away. Your Home makes the
+computer, and the computer starts your Session with your message. If the preset
+doesn't allow cloud runs yet, the button says **Allow cloud runs**: it turns them
+on and continues with the same start. **Cancel** also works while your Home is
+still making the computer.
+
 For a cloud Machine or managed pool preset, open **Code** to choose a saved Project, a repository from a connected GitHub account or an accessible Home or Team GitHub App installation, or paste a repository address. Choose the branch in the same picker; it starts on the repository's default branch. You can also choose **No folder**. Until you choose a folder or a repository, a new cloud Machine starts without one, for Sessions and for Workflows: your home folder and the last folder you used are never copied on their own. A local folder that is not a repository uses **Copy once** from the Machine holding it; its measured size appears during transfer.
 
 Happier prepares the selected repository on the cloud target when you send. Sessions on shared and cloud Machines use separate worktrees by default, so simultaneous agents have separate folders. When the retained Machine and repository are verified for reuse, Happier fetches the existing clone for the new worktree. On your own Machine, the current folder remains the default; when another session is working there, **Use its own worktree** offers a one-tap separate checkout. **Same folder** remains available.

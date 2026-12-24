@@ -94,7 +94,7 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
         machineId: string;
         installationId: string;
         custodianAccountId: string;
-        preset: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId'> | null;
+        preset: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId' | 'admittedInput'> | null;
     }> | null> {
     const machine = await tx.machine.findUnique({
         where: { id: input.machineId },
@@ -114,9 +114,20 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     return { machineId: input.machineId, installationId: machine.installationId, custodianAccountId: machine.accountId, preset };
 }
 
+/** A Home-made computer owes its press nothing more: it is set up and its Session exists, or `errorCode` says why not. */
+export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string): Promise<void> {
+    await lockManagedCreationResourceInTx(tx, managedId);
+    const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+    const { homeCreation: _settled, ...admitted } = readManagedAdmissionState(row.admittedInput);
+    const settled = await tx.managedMachine.update({ where: { id: row.id }, data: {
+        admittedInput: { ...admitted, homeCreation: errorCode ? { errorCode } : {} },
+    } });
+    await invalidateManagedMachineInTx(tx, settled);
+}
+
 /** Usage belongs to the retained allocation and advances only with a committed fresh Session. */
 export async function recordManagedPresetSessionBirthInTx(tx: Tx,
-    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId'>, createdAt: Date): Promise<void> {
+    row: Pick<StoredManagedMachine, 'id' | 'homeId' | 'presetId' | 'admittedInput'>, createdAt: Date): Promise<void> {
     const { presetId, homeId } = row;
     if (!presetId) return;
     const advanced = await tx.managedMachine.updateMany({
@@ -130,11 +141,14 @@ export async function recordManagedPresetSessionBirthInTx(tx: Tx,
 export async function bindManagedCreationScopeRetentionInTx(tx: Tx, row: StoredManagedMachine, source: ManagedMachineBirthSourceV1): Promise<void> {
     const admission = readManagedAdmissionState(row.admittedInput);
     const scope = admission.creationScopeRetention;
-    if (!scope || scope.source) return;
-    await tx.managedMachine.update({ where: { id: row.id }, data: {
-        admittedInput: { ...admission, creationScopeRetention: { ...scope, source } },
-    }, select: { id: true } });
-    await invalidateManagedMachineInTx(tx, row);
+    if (scope && !scope.source) {
+        await tx.managedMachine.update({ where: { id: row.id }, data: {
+            admittedInput: { ...admission, creationScopeRetention: { ...scope, source } },
+        }, select: { id: true } });
+        await invalidateManagedMachineInTx(tx, row);
+    }
+    // This birth names the creation, so it is the one the press asked for.
+    if (admission.homeCreation?.pending) await settleManagedHomeCreationInTx(tx, row.id);
 }
 
 /** Session/Run owners emit or withdraw their end; submitted native effects retain their settlement owner. */

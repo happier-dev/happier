@@ -73,6 +73,13 @@ out with every own device off. Deleting it stays with the owner's provider accou
 the waiting Workflow Run. Only the person who asked receives it. Earlier strict
 development clients require an update to read Machines that carry this field.
 
+`homeCreation` marks a Machine the Home makes for a person's own Create or New
+Session, from a preset that needs none of their computers. `pending` says that the
+Home or the new Machine still works on it. The Machine starts the kept Session
+itself, with the request id of the press. `errorCode` says why it could not, and
+the app may then send that start. Earlier strict development clients require an
+update to read Machines that carry this field.
+
 
 ## Browser extension automation capability (unreleased 0.3)
 

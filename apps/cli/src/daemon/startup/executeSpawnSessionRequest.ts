@@ -2116,7 +2116,8 @@ export async function executeSpawnSessionRequest(
                         signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;
                     if (sessionTargetGitCheckoutPath && projectFiles?.kind === 'git_clone'
-                        && committedRecipe?.managedCreation && launchExistingSessionId && launchSessionAttachPayload) {
+                        // Without a controller, the computer itself is the checkout's address.
+                        && committedRecipe?.managedCreation?.controller && launchExistingSessionId && launchSessionAttachPayload) {
                         const repository = readScmHostingRepositoryIdentity({ ...projectFiles.source.provider,
                             nameWithOwner: projectFiles.source.repository.nameWithOwner });
                         if (repository) {

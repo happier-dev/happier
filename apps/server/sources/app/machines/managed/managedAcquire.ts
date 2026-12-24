@@ -7,7 +7,7 @@ import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/prot
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { ManagedMachinePresetStoredContentV1Schema, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { ManagedMachinePresetStoredContentV1Schema, resolveManagedMachinePresetAcquireOverrideV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { assertHostedPoolFundingAdmitted } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedControllerV1, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -40,7 +40,10 @@ import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Prisma } from '@prisma/client';
 import type { TeamOperationAuthenticationContext } from "@/app/teams/actorContext";
-import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
@@ -151,6 +154,8 @@ export async function admitManagedAcquire(params: Readonly<{
     requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
+    /** The person's own App asked: Home makes the computer itself where it can read and pay for the Preset, and keeps the Start. */
+    homeCreation?: Readonly<{ agentStart?: ManagedAcquireAgentStartV1 }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
     | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
@@ -296,8 +301,14 @@ Promise<ManagedAcquireAdmissionResult> {
                         copyDataKey.fill(0);
                     }
                 }
-                const hostedContent = params.hostedPreset && presetContent.content.t === 'plain'
+                const requester = params.hostedPreset || params.homeCreation ? await tx.account.findUnique({
+                    where: { id: params.requesterAccountId }, select: { status: true, encryptionMode: true } }) : null;
+                const plainContent = (params.hostedPreset || params.homeCreation) && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
+                const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
+                    && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
+                    ? { pending: true as const, ...params.homeCreation } : undefined;
+                const hostedContent = params.hostedPreset || homeCreation ? plainContent : undefined;
                 const hostedPresetFacts = escrowCopy?.content ?? (hostedContent?.t === 'plain' ? hostedContent.v : undefined);
                 if (!privateAllocationId) {
                     assertHostedPoolFundingAdmitted(hostedPresetFacts?.funding, params.authentication?.env ?? process.env);
@@ -306,21 +317,33 @@ Promise<ManagedAcquireAdmissionResult> {
                 if (hostedProviderSecretRef) await acceptHostedTermsOptInInTx(tx, {
                     accountId: params.requesterAccountId, context: 'provider_key_attachment', env: params.authentication?.env ?? process.env,
                 });
-                const presetContentOverride = escrowCopy ? { content: presetContent.content } : request.input.presetContentOverride;
-                if (presetContentOverride && presetContentOverride.content.t !== presetContent.content.t) {
+                const requestedOverride = request.input.presetContentOverride;
+                if (requestedOverride && !escrowCopy && requestedOverride.content.t !== presetContent.content.t) {
                     throw new ManagedMachineError('account_mode_mismatch');
                 }
+                if (homeCreation && requestedOverride) {
+                    // No device opens this computer's Preset later, so its own name is taken over here.
+                    const named = ManagedMachinePresetStoredContentV1Schema.parse(requestedOverride.content);
+                    if (named.t !== 'plain' || hostedContent?.t !== 'plain'
+                        || !resolveManagedMachinePresetAcquireOverrideV1({ baseContent: hostedContent.v, overrideContent: named.v })) {
+                        throw new ManagedMachineError('invalid_request');
+                    }
+                    presetContent = { ...presetContent, content: named };
+                }
+                const presetContentOverride = escrowCopy ? { content: presetContent.content } : homeCreation ? undefined : requestedOverride;
                 // The reviewed Machine policy owns the lifetime of its shared-kept Session guest.
                 const sharedKeptRetention = params.machinePolicySandbox && request.reuseIdle
                     && review.retention?.kind === 'until-delete' ? review.retention : undefined;
                 const configuredRetention = sharedKeptRetention ?? selected.preset.retention
                     ?? (selected.delegated ? request.presetPolicy?.retention : review.retention ?? request.presetPolicy?.retention);
                 // The hosted sweep consumes the retention admitted on the Machine.
-                const retention = params.hostedPreset
-                    ? resolveHomeMadeMachineRetentionV1(configuredRetention, selected.preset.stopWhenQuiet) : configuredRetention;
+                // What a person chose for this computer comes before the Preset's own quiet stop.
+                const retention = params.hostedPreset || homeCreation
+                    ? resolveHomeMadeMachineRetentionV1(configuredRetention, params.hostedPreset || !configuredRetention ? selected.preset.stopWhenQuiet : undefined)
+                    : configuredRetention;
                 const wakeOnAcceptedMessage = selected.preset.wakeOnAcceptedMessage
                     ?? (selected.delegated ? request.presetPolicy?.wakeOnAcceptedMessage : review.wakeOnAcceptedMessage ?? request.presetPolicy?.wakeOnAcceptedMessage)
-                    ?? (params.hostedPreset && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);
+                    ?? ((params.hostedPreset || homeCreation) && retention !== undefined ? isMachineRetainedWakeEligibleV1(retention) : undefined);
                 if (retention === undefined || wakeOnAcceptedMessage === undefined) {
                     throw new ManagedMachineError(selected.delegated ? 'permission_denied' : 'invalid_request');
                 }
@@ -358,9 +381,8 @@ Promise<ManagedAcquireAdmissionResult> {
                 const machinePoolId = params.hostedPreset ? undefined : (request.input.selection as PresetAcquireInput['selection']).poolId;
                 if (machinePoolId) await requireMachinePoolPresetPlaceInTx(tx, { accountId: params.requesterAccountId,
                     poolId: machinePoolId, presetId: preset.id });
-                if (params.hostedPreset) {
-                    const account = await tx.account.findUnique({ where: { id: params.requesterAccountId }, select: { status: true } });
-                    if (account?.status !== 'active') throw new ManagedMachineError('permission_denied');
+                if (params.hostedPreset || homeCreation) {
+                    if (requester?.status !== 'active') throw new ManagedMachineError('permission_denied');
                     await acceptHostedTermsOptInInTx(tx, { accountId: params.requesterAccountId, context: 'cloud_machine', env: process.env });
                 }
                 const scopeChoice = request.input.creationScopeRetention;
@@ -371,6 +393,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     ...(creationScopeRetention ? { creationScopeRetention } : {}),
                     requestEnvelopeDigest: params.requestEnvelopeDigest,
                     ...(presetContentOverride ? { presetContentOverride } : {}),
+                    ...(homeCreation ? { homeCreation } : {}),
                 };
                 let row = await tx.managedMachine.create({ data: {
                     ...(privateAllocationId ? { id: privateAllocationId } : {}),
@@ -401,6 +424,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     }
                 }
                 await invalidateManagedMachineInTx(tx, row);
+                if (homeCreation) afterTx(tx, () => emitHostedPresetWake({ kind: 'run', runId: request.requestId }));
                 const machine = projectManagedMachineOpaque(row);
                 return { machine, presetContent,
                     ...(presetContentOverride ? { presetContentOverride } : {}),

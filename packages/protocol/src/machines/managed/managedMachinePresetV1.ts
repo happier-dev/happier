@@ -263,7 +263,10 @@ export type ManagedMachinePresetAcquireRoutingResultV1 = z.infer<typeof ManagedM
 
 /** Structural selection retained by the initiating host until controller/Pool binding. */
 export type ManagedMachinePresetAcquireOriginV1 = Pick<ManagedMachinePresetV1,
-  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage'>;
+  'id' | 'homeId' | 'revision' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage'> & Readonly<{
+    /** The Home creates from this Preset itself; the device that asks makes nothing. */
+    homeCreates?: true;
+  }>;
 
 export const ManagedMachinePresetCreateInputV1Schema = lazyZodSchema(() => z.omit(
   createManagedMachinePresetV1BaseSchema(PluginJsonValueV2Schema), { revision: true, archivedAt: true, sharedWithTeamScope: true },

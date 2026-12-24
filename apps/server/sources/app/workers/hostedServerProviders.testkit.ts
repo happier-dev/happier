@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
@@ -13,6 +14,7 @@ import { hostedServerProviders, type HostedServerProviderName } from './hostedSe
 /** A plain Account with its own provider key, a preset with "Allow cloud runs" on, and an Automation on that preset. */
 export async function createCloudRunPreset(homeId: string, name: HostedServerProviderName, options: Readonly<{
     token: string; retention: Readonly<{ kind: 'until-delete' }> | Readonly<{ kind: 'unused'; afterMs: number; effect: 'stop' | 'delete' }>;
+    setup?: MachineSetupV1;
 }>) {
     const account = await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID();
@@ -35,6 +37,7 @@ export async function createCloudRunPreset(homeId: string, name: HostedServerPro
                 homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                 contentEncryptionMode: 'plain', retention: options.retention, wakeOnAcceptedMessage: true,
                 content: { t: 'plain', v: { v: 1, name: 'Cloud server', hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+                    ...(options.setup ? { setup: options.setup } : {}),
                     launch: { provider: hostedServerProviders[name].provider, schemaVersion: 1, name: 'Cloud server',
                         choices: hostedServerProviders[name].choices } } }, recipients: [],
             } });

@@ -1,7 +1,11 @@
 import type { Prisma } from '@prisma/client';
 import { decodeBase64, encodeHex } from 'privacy-kit';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
-import { readManagedCreationBirthInTx } from './managedCreationBirth';
+import { readManagedCreationBirthInTx, settleManagedHomeCreationInTx } from './managedCreationBirth';
+import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SESSION_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -357,6 +361,28 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 admittedMachineRole: request.externalActionExecutionAuthorizationBinding?.admittedMachineRole,
                 creationManagedId: request.externalActionExecutionAuthorizationBinding?.managedContinuation?.managedId });
         }));
+    // A computer asks about itself with its own sign-in, which may already start a Session on it for its own Account.
+    app.post(MANAGED_HOME_CREATION_PATH_V1, { preHandler: app.authenticate,
+        schema: { body: ManagedHomeCreationInputV1Schema, response: { 200: ManagedHomeCreationOutputV1Schema } } },
+        async (request, reply) => respond(reply, async () => {
+            const { homeId, machineId, settled } = request.body;
+            if (!isMachineCliSignIn(request) || request.authMachineId !== machineId) throw new ManagedMachineError('permission_denied');
+            return await inTx(async tx => {
+                const row = await tx.managedMachine.findFirst({ where: { homeId, enrolledMachineId: machineId, custodianAccountId: request.userId,
+                    controllerMachineId: null, creationState: 'active', desired: 'start', archivedAt: null } });
+                const { homeCreation } = row ? readManagedAdmissionState(row.admittedInput) : {};
+                if (!row || !homeCreation?.pending) return { creation: null };
+                if (settled) {
+                    if (settled.requestId !== row.admittedActionRequestId) throw new ManagedMachineError('request_conflict');
+                    await settleManagedHomeCreationInTx(tx, row.id, settled.errorCode);
+                    return { creation: null };
+                }
+                const preset = ManagedMachinePresetStoredContentV1Schema.parse(readManagedOpaquePresetContent(row).content);
+                return ManagedHomeCreationOutputV1Schema.parse({ creation: { managedId: row.id, requestId: row.admittedActionRequestId,
+                    ...(homeCreation.agentStart === undefined ? {} : { agentStart: homeCreation.agentStart }),
+                    ...(preset.t === 'plain' && preset.v.projectFiles ? { projectFiles: preset.v.projectFiles } : {}) } });
+            });
+        }));
     app.post(managedMachineActionEndpointPathV1('machines.managed.setup.skip'), { preHandler: app.authenticate,
         schema: { body: ManagedMachineActionInputSchemasV1['machines.managed.setup.skip'],
             response: { 200: ManagedMachineActionOutputSchemasV1['machines.managed.setup.skip'] } } },
@@ -611,6 +637,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
     app.post("/v1/machines/managed/controller/admit", { preHandler: app.authenticate, schema: { body: ManagedAdmissionInputV1Schema } }, async (request, reply) => respond(reply, async () => {
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
+        let ownPress = false;
         if (controller) authority = requireManagedControllerProof(request, controller.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         else if (request.externalActionExecutionAuthorized === true) {
             const machine = await inReadSnapshot(async tx => {
@@ -623,7 +650,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                 return executor;
             });
             authority = requireManagedControllerProof(request, machine.id, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
-        } else { requireManagedPresentUser(request); authority = { requestId: request.body.requestId, custodianAccountId: request.userId }; }
+        } else { requireManagedPresentUser(request); ownPress = true; authority = { requestId: request.body.requestId, custodianAccountId: request.userId }; }
         const rootBinding = request.externalActionExecutionAuthorizationBinding;
         const reviewedAcquire = request.externalActionReviewedChildAdmission;
         const reviewedSessionAcquire = isSessionSpawnNewActionIdV1(rootBinding?.actionId ?? '')
@@ -657,7 +684,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
             const bound = root && (binding ? isExternalActionAuthorizationBoundToEnvelope(binding, {
                 actionId: 'machines.managed.acquire', machineId: binding.machineId, envelope: root,
             }) : root.requestId === requestId && computeExternalActionRequestEnvelopeDigestV1(root) === requestEnvelopeDigest);
-            if (request.body.input.selection.kind !== 'preset' || !request.body.presetPolicy || !root || !projected
+            if (request.body.input.selection.kind !== 'preset' || (!request.body.presetPolicy && !ownPress) || !root || !projected
                 || !bound
                 || !sameManagedInput(projected.input, request.body.input)
                 || projected.continuationPresent !== request.body.continuationPresent) throw new ManagedMachineError('permission_denied');
@@ -665,7 +692,11 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const workflowRoot = reviewedWorkflowAcquire && rootBinding
             ? ExternalActionRetainedWorkflowRootV1Schema.parse({ binding: projectExternalActionEncryptionBindingV2(rootBinding),
                 envelope: request.body.originalActionEnvelope }) : undefined;
+        // A device that makes the computer itself sends the policy it chose along.
+        const pressed = ownPress && !request.body.presetPolicy && request.body.originalActionEnvelope?.v === 1
+            ? ManagedAcquireInputV1Schema.parse(request.body.originalActionEnvelope.input) : undefined;
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
+            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : {}),
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),

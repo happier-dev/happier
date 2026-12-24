@@ -6,6 +6,9 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -22,6 +25,10 @@ import { createHostedSshServers } from './hostedServerSsh.testkit';
 import { createCloudRunPreset } from './hostedServerProviders.testkit';
 import { createHostedServerProviderWeb, hostedServerProviders, type HostedServerProviderName } from './hostedServerProviderWeb.testkit';
 import { startHostedPresetWorker, type HostedPresetSandboxProvisioner } from './hostedPresetWorker';
+import { auth } from '@/app/auth/auth';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
+import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 
 const homeId = `srv_${'c'.repeat(32)}`;
 const token = 'server_provider_token';
@@ -31,7 +38,8 @@ let harness: LightSqliteHarness | undefined;
 beforeEach(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-servers-', initAuth: true, initEncrypt: true,
         env: { HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_CANONICAL_SERVER_URL: 'https://home.example.test',
-            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test' } });
+            HAPPIER_PUBLIC_SERVER_URL: 'https://home.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
     delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
 }, 120_000);
 afterEach(async () => { try { await harness?.close(); } finally { restoreEnv(initialEnv); } });
@@ -546,6 +554,161 @@ it.each([
         vi.useRealTimers();
         await vi.waitFor(async () => { expect(await runState(run.id)).toMatchObject({ state: 'failed', errorCode: 'native_ssh_host_key_unavailable' }); }, { timeout: 20_000 });
         await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+/** A person presses for a computer in their App. Only the provider and the SSH programs are stand-ins. */
+async function openPress() {
+    const journey = await openServerJourney('hetzner');
+    const { account, presetId } = journey.preset;
+    const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId }, select: { revision: true } });
+    const signIn = async (accountId: string) => await auth.createToken(accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+    const person = await signIn(account.id);
+    const post = async (token: string, url: string, payload: object) => {
+        let answer: { status: number; body: any } | undefined;
+        await withAuthenticatedTestApp(app => { machinesRoutes(app); registerSessionCreateOrLoadRoute(app); }, async app => {
+            const response = await app.inject({ method: 'POST', url, payload,
+                headers: { authorization: `Bearer ${token}`, 'x-happier-account-stored-content-protocol': '4' } });
+            answer = { status: response.statusCode, body: response.json() };
+        }, { authentication: 'real' });
+        return answer!;
+    };
+    const agentStart = { directory: { kind: 'path', path: '/root/work' }, initialInput: { text: 'Tidy the README' } };
+    const press = async (options: Readonly<{ requestId?: string; start?: boolean; token?: string }> = {}) => {
+        const requestId = options.requestId ?? randomUUID();
+        const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+        const continuationPresent = options.start !== false;
+        const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart } : {}) } };
+        return { requestId, ...await post(options.token ?? person, '/v1/machines/managed/controller/admit', { input, requestId, continuationPresent,
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), originalActionEnvelope }) };
+    };
+    /** The computer's own daemon, with the sign-in the Home gave it. */
+    const joined = async () => {
+        await vi.waitFor(async () => { expect((await journey.computers())[0]?.enrolledMachineId, JSON.stringify([journey.ssh.steps,
+            journey.onError.mock.calls.map(([error]) => `${error?.code} ${error}`)])).toBeTruthy(); }, { timeout: 20_000 });
+        const [computer] = await journey.computers();
+        const guest = () => [...journey.ssh.guests.values()].find(item => item.registration()?.machineId === computer!.enrolledMachineId);
+        await vi.waitFor(() => { expect(guest()?.service).toBe(true); }, { timeout: 20_000 });
+        const { machineId, token: own } = guest()!.registration()!;
+        return { managedId: computer!.id, machineId, own,
+            ask: (settled?: Readonly<{ requestId: string; errorCode?: string }>, token = own) => post(token, MANAGED_HOME_CREATION_PATH_V1,
+                { homeId, machineId, ...(settled ? { settled } : {}) }) };
+    };
+    return { ...journey, account, person, signIn, post, press, joined, agentStart,
+        shown: async (managedId: string) => (await post(person, managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId })).body };
+}
+
+it('makes the computer a person pressed for and hands it their Start once, with every other device off', async () => {
+    const { web, ssh, startWorker, account, person, signIn, post, press, joined, agentStart, computers, shown, onError } = await openPress();
+    const worker = startWorker();
+    try {
+        const pressed = await press();
+        expect(pressed.status, JSON.stringify(pressed.body)).toBe(200);
+        expect(pressed.body.machine).toMatchObject({ homeCreation: { pending: true } });
+        expect(JSON.stringify(pressed.body.machine)).not.toContain(agentStart.initialInput.text);
+        const { managedId, machineId, own, ask } = await joined();
+
+        // Only the computer itself may ask, never another sign-in of the same person or somebody else's.
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        for (const token of [person, await signIn(stranger.id)]) expect((await ask(undefined, token)).status).toBe(403);
+        const waiting = { creation: { managedId, requestId: pressed.requestId, agentStart } };
+        expect(await ask()).toEqual({ status: 200, body: waiting });
+        // The computer lost its connection before it could start: it gets the same request again.
+        expect(await ask()).toEqual({ status: 200, body: waiting });
+        expect(await press({ requestId: pressed.requestId })).toMatchObject({ status: 200, body: { machine: { id: managedId } } });
+
+        const born = await post(own, '/v1/sessions', { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: 'plain',
+            sharedMetadata: { ciphertext: JSON.stringify({ v: 1 }) }, ownerMetadata: { t: 'plain', v: { v: 1 } }, dataEncryptionKey: null,
+            managedCreation: { homeId, managedId } });
+        expect(born.status, JSON.stringify(born.body)).toBe(200);
+        expect(await ask()).toEqual({ status: 200, body: { creation: null } });
+        expect(await post(person, managedMachineActionEndpointPathV1('machines.managed.birth.get'), { homeId, managedId }))
+            .toEqual({ status: 200, body: { source: { kind: 'session', sessionId: born.body.session.id } } });
+        expect(await db.session.findUniqueOrThrow({ where: { id: born.body.session.id } })).toMatchObject({ accountId: account.id });
+        // Nothing of the request stays behind.
+        expect(JSON.stringify(await computers())).not.toContain(agentStart.initialInput.text);
+        expect((await shown(managedId)).machine).toMatchObject({ enrolledMachineId: machineId });
+        expect((await shown(managedId)).machine.homeCreation).toEqual({});
+        worker.wake();
+        await worker.settled();
+        expect(web.creates()).toBe(1);
+        expect(onError).not.toHaveBeenCalled();
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('refuses another person, a full Preset and a press on it before anything is made', async () => {
+    const { web, ssh, preset, startWorker, press, signIn, computers } = await openPress();
+    const worker = startWorker();
+    try {
+        const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+        expect((await press({ token: await signIn(stranger.id) })).status).toBeGreaterThanOrEqual(400);
+        expect(await computers()).toHaveLength(0);
+        await db.managedMachinePreset.updateMany({ where: { id: preset.presetId }, data: { simultaneousMaximum: 1 } });
+        expect((await press()).status).toBe(200);
+        expect(await press()).toMatchObject({ status: 409, body: { code: 'preset_limit_reached' } });
+        await worker.settled();
+        expect(await computers()).toHaveLength(1);
+        expect(web.creates()).toBe(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('goes on with the same computer when the Home restarts in between, and a computer alone needs no Start', async () => {
+    const { web, ssh, startWorker, press, joined, computers, shown } = await openPress();
+    let there = false;
+    ssh.state.onCommand = async step => { if (step === 'enroll-remote' && !there) { there = true; await new Promise(() => {}); } };
+    let worker = startWorker();
+    try {
+        const { requestId } = await press({ start: false });
+        await vi.waitFor(() => { expect(there).toBe(true); }, { timeout: 20_000 });
+        await worker.stop();
+        worker = startWorker();
+        const { managedId, ask } = await joined();
+        expect(await ask()).toEqual({ status: 200, body: { creation: { managedId, requestId } } });
+        expect((await ask({ requestId: randomUUID() })).status).toBe(409);
+        expect(await ask({ requestId })).toEqual({ status: 200, body: { creation: null } });
+        expect((await shown(managedId)).machine.homeCreation).toEqual({});
+        expect(web.creates()).toBe(1);
+        expect(await computers()).toHaveLength(1);
+    } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it.each(['cancel', 'delete'] as const)('removes the server and never hands out the Start after the person asked for %s', async action => {
+    const { web, ssh, startWorker, account, person, post, press, computers } = await openPress();
+    let reached = () => {};
+    let go = () => {};
+    const there = new Promise<void>(resolve => { reached = resolve; });
+    const open = new Promise<void>(resolve => { go = resolve; });
+    ssh.state.onCommand = async step => { if (step === 'installation-public-key') { reached(); await open; } };
+    const worker = startWorker();
+    try {
+        await press();
+        await there;
+        const { id: managedId, intentRevision } = (await computers())[0]!;
+        const ended = action === 'cancel'
+            ? await post(person, managedMachineActionEndpointPathV1('machines.managed.cancel'), { homeId, managedId, expectedIntentRevision: intentRevision })
+            : { status: 200, body: await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+                action: 'machines.managed.delete', requestId: randomUUID(),
+                input: { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: intentRevision, reviewedDependencies: true } } }) };
+        expect(ended.status, JSON.stringify(ended.body)).toBe(200);
+        go();
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+        await worker.settled();
+        expect((await computers())[0]).toMatchObject({ enrolledMachineId: null });
+        expect(web.creates()).toBe(1);
+    } finally { go(); await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('says why a computer cannot be made, removes the server and forgets the Start', async () => {
+    const { web, ssh, startWorker, press, computers, shown, agentStart } = await openPress();
+    ssh.state.unsupported = true;
+    const worker = startWorker();
+    try {
+        await press();
+        await vi.waitFor(async () => { expect((await computers())[0] && (await shown((await computers())[0]!.id)).machine.homeCreation)
+            .toEqual({ errorCode: 'dedicated_identity_unsupported' }); }, { timeout: 20_000 });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+        expect(JSON.stringify(await computers())).not.toContain(agentStart.initialInput.text);
         expect(web.creates()).toBe(1);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);

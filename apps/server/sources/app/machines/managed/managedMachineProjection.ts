@@ -203,6 +203,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     // Home, not sealed content, holds a funded row's native identity: the Broker receipt it verified at enrollment.
     const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
+        homeCreation: admission.homeCreation,
         ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
 }
 
@@ -287,10 +288,14 @@ const managedOpaquePresetReadSchema = lazyDefinition(() =>
 /** Project an already selected opaque row without opening its private content. */
 export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
     const storedOpaquePreset = admittedLaunch ?? readStoredOpaquePresetLaunch(row.launch);
-    const { structural, homeStop, fundedResource } = projectManagedMachineStructural(row);
+    const { structural, homeStop, fundedResource, homeCreation } = projectManagedMachineStructural(row);
     const projection = {
         ...structural,
         ...(homeStop ? { homeStop: true as const } : canHomeStartManagedMachine(row) ? { homePower: true as const } : {}),
+        ...(homeCreation ? { homeCreation: {
+            ...(homeCreation.pending && row.desired === 'start' ? { pending: true as const } : {}),
+            ...(homeCreation.errorCode ? { errorCode: homeCreation.errorCode } : {}),
+        } } : {}),
         ...(fundedResource ? { resource: fundedResource } : {}),
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: storedOpaquePreset.contentEncryptionMode } } : {}),
     };

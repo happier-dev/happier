@@ -1629,10 +1629,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
     it.each([
         ['one no provider got yet', 'the work still runs'], ['one no provider got yet', 'its Cancel is refused'],
         ['one no provider got yet', 'its work cannot be read'], ['an unfinished installation', 'its work cannot be read'],
+        ['one no provider got yet', 'the Home is making it'],
     ] as const)('sends no second request beside %s when %s', async (left, why) => {
         const selection = await createManagedDraft();
         managedMachine = { id: 'not-yet', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
-            launch: selection.receipt.launch, controller: selection.receipt.controller, ...(left === 'an unfinished installation'
+            launch: selection.receipt.launch, controller: selection.receipt.controller,
+            ...(why === 'the Home is making it' ? { homeCreation: { pending: true as const } } : {}), ...(left === 'an unfinished installation'
                 ? { allocation: 'bound' as const, bootstrapInstalled: true,
                     resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'half-native' } } }
                 : { allocation: 'unsubmitted' as const }),
@@ -1646,14 +1648,20 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             execute: input => { managedAcquireRequests.push(input); return null; } });
         const hook = await mount(null, false, { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'not-yet',
-                ...(why === 'its Cancel is refused' ? {} : { operation: { operationId: 'bot-install' } }) },
+                ...(why === 'its Cancel is refused' || why === 'the Home is making it' ? {} : { operation: { operationId: 'bot-install' } }) },
             selectedMachineId: null, selectedMachine: null, promptStore: createNewSessionPromptStore('Changed work'),
             onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {} });
         try {
-            await act(async () => { await hook.getCurrent().handleCreateSession(); });
+            await act(async () => {
+                const sent = hook.getCurrent().handleCreateSession();
+                // The Home settles its own creation later; this press only follows it.
+                if (why !== 'the Home is making it') await sent;
+            });
+            if (why === 'the Home is making it') await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress?.kind).toBe('enrollment_pending'));
             expect(managedAcquireRequests).toEqual([]);
             expect(managedCancelRequests).toHaveLength(why === 'its Cancel is refused' ? 1 : 0);
-            expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject(why === 'the work still runs'
+            expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject(why === 'the Home is making it'
+                ? { kind: 'enrollment_pending', managedId: 'not-yet' } : why === 'the work still runs'
                 ? { kind: 'acquiring', managedId: 'not-yet' } : why === 'its work cannot be read'
                     ? { kind: 'failed', managedId: 'not-yet', stateUnread: true } : { kind: 'failed', code: 'earlier_creation_not_ended' });
         } finally { await hook.unmount(); }

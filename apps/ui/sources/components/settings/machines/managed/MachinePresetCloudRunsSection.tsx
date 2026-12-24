@@ -44,9 +44,35 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
                     if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
                     else props.onChange(null);
                 }} />} />
-        {read.status === 'failed' ? <SurfaceStateCard testID={`${props.testID}.unavailable`} size="line" kind="unavailable"
-            title={t('machinePresets.cloudRunsUnavailable')} diagnosticCode={read.code} action={{ label: t('common.retry'), onPress: retry }} />
-            : saveFailed ? <SurfaceStateCard testID={`${props.testID}.failed`} size="line" kind="error"
-                title={t('machinePresets.cloudRunsFailed')} diagnosticCode={saveFailed} /> : null}
+        <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} />
     </ItemGroup>;
+}
+
+function CloudRunsFailure(props: Readonly<{ testID: string; unavailable: string | null; failed: string | null; retry: () => void }>) {
+    return props.unavailable ? <SurfaceStateCard testID={`${props.testID}.unavailable`} size="line" kind="unavailable"
+        title={t('machinePresets.cloudRunsUnavailable')} diagnosticCode={props.unavailable} action={{ label: t('common.retry'), onPress: props.retry }} />
+        : props.failed ? <SurfaceStateCard testID={`${props.testID}.failed`} size="line" kind="error"
+            title={t('machinePresets.cloudRunsFailed')} diagnosticCode={props.failed} /> : null;
+}
+
+/** The same permission as the one step before a start that waits for it: `children` draw the button, its reason and what failed. */
+export function MachinePresetCloudRunsStart(props: Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    account: QualifiedConnectedAccountRef;
+    accountName: string;
+    /** The start goes on with the permission the person just gave. */
+    onAllowed: (pin: HostedWorkerSecretPinV1) => void;
+    children: (step: Readonly<{ label: string; help: string; disabled: boolean; saving: boolean; allow: () => void; failure: React.ReactNode }>) => React.ReactNode;
+}>) {
+    const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
+        lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value: null, onChange: props.onAllowed,
+    });
+    return props.children({
+        label: t('machinePresets.cloudRuns'),
+        help: t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName }),
+        disabled: read.status !== 'ready', saving,
+        allow: () => { void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName })); },
+        failure: read.status === 'failed' || saveFailed ? <ItemGroup><CloudRunsFailure testID="managed-config.cloudRuns"
+            unavailable={read.status === 'failed' ? read.code : null} failed={saveFailed} retry={retry} /></ItemGroup> : null,
+    });
 }

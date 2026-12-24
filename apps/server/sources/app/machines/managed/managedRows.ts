@@ -197,6 +197,9 @@ const StoredManagedAdmissionSchema = z.strictObject({
     replacementEnrollment: z.optional(z.strictObject({ machineId: z.string().check(z.minLength(1)) })),
     /** Server-sealed delete-only per-copy DEK for tearing down a Home-hosted encrypted allocation. */
     hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
+    /** A person pressed for this computer and Home makes it. While `pending`, the Start it was given waits here. */
+    homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
+        errorCode: z.optional(z.string().check(z.minLength(1))) })),
 });
 const StoredManagedAdmissionReadSchema = createStoredReadSchema(StoredManagedAdmissionSchema);
 export type StoredManagedAdmission = z.infer<typeof StoredManagedAdmissionSchema>;

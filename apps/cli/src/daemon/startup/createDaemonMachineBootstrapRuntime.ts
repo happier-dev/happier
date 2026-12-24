@@ -11,6 +11,7 @@ import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/work
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 import { logger } from '@/ui/logger';
+import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { AutomationRunCredentials, AutomationWorkerHandle, startAutomationWorker } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
 import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenceWorker';
@@ -423,6 +424,31 @@ export function createDaemonMachineBootstrapRuntime(
   };
   let workflowRecovery: WorkflowRecovery | null = null;
   const workflowRecoveryCancellation = new AbortController();
+  const finishCreationSetup = async (machine: ApiMachineClient, homeId: string, machineId: string, requestId: string, signal: AbortSignal) => {
+    const { finishOwnCreationSetup } = await import('@/machines/setup/managedCreationSetup');
+    return await finishOwnCreationSetup({ homeId, machineId, requestId, signal,
+      credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+      isCurrent: async () => !signal.aborted && connectedApiMachine === machine
+        && !params.isShuttingDown() && configuration.activeServerId === automationHomeId,
+      observeOperation: request => machine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
+  };
+  let homeCreation: Promise<void> | undefined;
+  /** Asked once the Home can reach this computer; only an attempt that failed is made again on the next connection. */
+  const finishHomeCreationOnce = (machine: ApiMachineClient, machineId: string): void => {
+    if (restrictedMachineScope !== undefined || homeCreation) return;
+    const { signal } = workflowRecoveryCancellation;
+    homeCreation = (async () => {
+      const homeId = await params.resolveCurrentServerIdentityId?.();
+      if (!homeId) return;
+      const { finishHomeCreation } = await import('@/machines/setup/finishHomeCreation');
+      await finishHomeCreation({ homeId, machineId, signal, credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
+        isCurrent: async () => !signal.aborted && connectedApiMachine === machine && !params.isShuttingDown(),
+        finishSetup: requestId => finishCreationSetup(machine, homeId, machineId, requestId, signal) });
+    })().catch(error => {
+      homeCreation = undefined;
+      if (!signal.aborted) logger.warn('[DAEMON RUN] Could not finish what this computer was made for', serializeAxiosErrorForLog(error));
+    });
+  };
   let workspaceSyncReadiness: WorkspaceSyncRuntimeReadinessV1 | null = null;
   let workspaceSyncPublicationTail = Promise.resolve();
   const publishWorkspaceSyncEvent = (): void => {
@@ -594,7 +620,10 @@ export function createDaemonMachineBootstrapRuntime(
             controlPort: params.controlPort,
             predecessorDaemonPid: params.predecessorDaemonPid,
             acquireServiceExportForward: params.acquireServiceExportForward,
-            onMachineControlReadinessChange: params.onMachineControlReadinessChange,
+            onMachineControlReadinessChange: ready => {
+              params.onMachineControlReadinessChange?.(ready);
+              if (ready) finishHomeCreationOnce(apiMachine, registeredMachine.id);
+            },
             ...(params.resolveCurrentServerIdentityId ? { resolveCurrentServerIdentityId: params.resolveCurrentServerIdentityId } : {}),
             homeApplicationUrl: params.homeApplicationUrl,
             isDaemonQuiescing: params.isPublicationQuiescing ?? params.isShuttingDown,
@@ -1028,14 +1057,8 @@ export function createDaemonMachineBootstrapRuntime(
         requesterHomeServerIdentityId: homeIdentity ?? undefined,
         ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
         ...(coordinateWorkflowRun ? { coordinateWorkflowRun } : {}),
-        ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: async (requestId, signal) => {
-          const { finishOwnCreationSetup } = await import('@/machines/setup/managedCreationSetup');
-          return await finishOwnCreationSetup({ homeId: homeIdentity, machineId: runtimeMachineId, requestId, signal,
-            credentials: params.credentials, serverHttpBaseUrl: readMachineSkillHomeUrl(),
-            isCurrent: async () => !signal.aborted && connectedApiMachine === automationApiMachine
-              && !params.isShuttingDown() && configuration.activeServerId === automationHomeId,
-            observeOperation: request => automationApiMachine.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
-        } } : {}),
+        ...(automationApiMachine && homeIdentity ? { finishOwnCreationSetup: (requestId, signal) =>
+          finishCreationSetup(automationApiMachine, homeIdentity, runtimeMachineId, requestId, signal) } : {}),
         recoverWorkflowRuns: async (runId, requester, signal) => {
           if (!requester) { await workflowRecovery?.('control', signal, runId); return; }
           if (!automationApiMachine || !params.createWorkflowRecoveryForMachine || !runId) return;

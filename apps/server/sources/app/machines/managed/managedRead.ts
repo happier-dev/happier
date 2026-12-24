@@ -490,7 +490,7 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
         if (changed.count === 1) await revokePendingManagedPairingInTx(tx, row);
         // Home's hosted worker owns cleanup of a funded row's possible allocation.
         // Its own cleanup (admittedCreationRecovery) is already that work: waking it would race a second cleanup.
-        if (changed.count === 1 && possibleResource && !options.admittedCreationRecovery && (hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row))) {
+        if (changed.count === 1 && possibleResource && !options.admittedCreationRecovery && (hasManagedHomeLifecycle(row, admitted) || canHomeStartManagedMachine(row) || admitted.homeCreation)) {
             afterTx(tx, () => emitHostedPresetWake({ kind: 'lifecycle' }));
         }
         const current = await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } });

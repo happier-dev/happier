@@ -1,38 +1,48 @@
 import '../../../../../cli/src/daemon/agentIsolation/agentIsolationTailscaleOs.testkit';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import type { Server } from 'socket.io';
+import type { Server, Socket } from 'socket.io';
 import tweetnacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { encodePlainMachineStoredContent, MachineOperationProtocolCapabilitiesV1Schema } from '@happier-dev/protocol';
+import { encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1 } from '@happier-dev/protocol';
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
+import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { auth } from '@/app/auth/auth';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
-import { registerAccountEncryptionRoutes } from '@/app/api/routes/account/registerAccountEncryptionRoutes';
-import { registerAccountProfileRoute } from '@/app/api/routes/account/registerAccountProfileRoute';
-import { registerAccountSettingsRoutes } from '@/app/api/routes/account/registerAccountSettingsRoutes';
+import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
+import { sessionRoutes } from '@/app/api/routes/session/sessionRoutes';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { accessKeysRoutes } from '@/app/api/routes/accessKeys/accessKeysRoutes';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { startSocket } from '@/app/api/socket';
+import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
+import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
+import { createFakeSocket, createSocketRoomDiscoveryHarness, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { freezeAutomationRunInput } from '@/app/automations/automationRunAdmissionService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { ApiMachineClient } from '../../../../../cli/src/api/apiMachine';
+import { ApiMachineClient, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from '../../../../../cli/src/api/apiMachine';
+import { registerMachineSessionRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.sessions';
+import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createAgentIsolationEffectsBoundary } from '../../../../../cli/src/daemon/agentIsolation/agentIsolationEffects.testkit';
@@ -45,13 +55,21 @@ import * as installationStore from '../../../../../cli/src/daemon/identity/store
 import { prepareInstalledRequesterAccountActionContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createMachineSetupAction, createMachineSetupPlanAction } from '../../../../../cli/src/machines/setup/machineSetupAction';
+import { finishHomeCreation } from '../../../../../cli/src/machines/setup/finishHomeCreation';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '../../../../../cli/src/session/shared/spawnSessionContract';
 import { applyLocalManagedCreationSetup, finishOwnCreationSetup } from '../../../../../cli/src/machines/setup/managedCreationSetup';
 import { openManagedMachineRead, readManagedMachineReads } from '../../../../../cli/src/machines/managed/readManagedMachine';
 import { writeStoredCredentialsForServerId } from '../../../../../cli/src/persistence';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createCliActionExecutorHarness } from '../../../../../cli/src/session/actions/createCliActionExecutorHarness';
+import { postSessionCreationRequest } from '../../../../../cli/src/session/transport/http/sessionCreation';
+import { ensureSessionMachineAccessKeyBinding } from '../../../../../cli/src/api/session/ensureSessionMachineAccessKeyBinding';
+import { buildSessionMetadataEnvelopeFields } from '../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createApiSessionSocketStub, resolveApiSessionSocketDefaultAck } from '../../../../../cli/src/testkit/backends/apiSessionSocketHarness';
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx, issueHostedPresetControllerJobCapabilityInTx } from './hostedPresetController';
+import { projectManagedMachine } from './managedMachineProjection';
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
+import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
 
 /**
  * A computer its Home created sets itself up against its real Home record: admission, enrollment, sign-in, signed Actions,
@@ -90,14 +108,33 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         /** Whether this computer kept its credentials from the Agent when the Run started it. */
         isolationAtWork(): unknown;
         rootEffects: readonly string[];
-    }>) => Promise<void>, options: Readonly<{ server?: true }> = {}) {
+        /** What a daemon does with a computer a person pressed for, each time it connects. */
+        finishPress(signal?: AbortSignal): Promise<void>;
+        /** The Start as the Home shows it to nobody but this computer. */
+        homeCreation(): Promise<unknown>;
+        /** Another Session on this computer, that names no creation. */
+        startAnother(): Promise<string>;
+        /** The same press from a device that makes the computer itself, as it sends its own policy along. */
+        pressFromDevice(): Promise<unknown>;
+        started: readonly SpawnSessionOptions[];
+        requestId: string;
+    }>) => Promise<void>, options: Readonly<{ server?: true;
+        /** The person pressed in their App, with this Start; without, a Run needs the computer. */
+        press?: object;
+        /** Stands in for the Agent process, with what setup left behind. */
+        spawn?: (birth: () => Promise<string>, setUp: string) => Promise<SpawnSessionResult>;
+    }> = {}) {
         await withConfiguredDaemonTestHome({ prefix: 'happier-own-creation-setup-guest-' }, async ({ homeDir }) => {
-            const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const marker = join(homeDir, 'setup-marker');
+            const pressed = options.press && await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' },
+                setup: { scripts: [{ body: script(marker), affects: 'none' }] } });
+            const account = pressed?.account ?? await db.account.create({ data: { encryptionMode: 'plain' } });
             const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
             enableSchemaValidation(app);
             enableErrorHandlers(app);
             enableAuthentication(app);
             const dispatched: string[] = [];
+            const started: SpawnSessionOptions[] = [];
             const asked: string[] = [];
             let receive: (request: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>) => ReturnType<typeof executeExternalAction>
                 = async () => { throw new Error('The guest is not enrolled yet'); };
@@ -109,28 +146,41 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 return { ok: true, result: createExternalActionDaemonDispatchResponse(result.prepared) };
             } }) });
             machinesRoutes(app);
-            registerAccountEncryptionRoutes(app);
-            registerAccountSettingsRoutes(app);
-            registerAccountProfileRoute(app);
+            sessionRoutes(app);
+            accessKeysRoutes(app);
+            sessionPendingRoutes(app);
+            accountRoutes(app);
             automationRoutes(app);
             artifactsRoutes(app);
             featuresRoutes(app);
             // The computer watches its Account's encryption over its Home's live connection.
             startSocket(app);
             const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
-            const marker = join(homeDir, 'setup-marker');
             try {
-                const presetId = randomUUID();
-                const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+                const presetId = pressed?.presetId ?? randomUUID();
+                const saved = pressed ? undefined : await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
                     headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })}` },
                     payload: { homeId, id: presetId, owner: { kind: 'account', accountId: account.id }, contentEncryptionMode: 'plain',
                         retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' }, wakeOnAcceptedMessage: true, recipients: [],
                         content: { t: 'plain', v: { v: 1, name: 'Cloud', setup: { scripts: [{ body: script(marker), affects: 'none' }] },
                             launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' }, schemaVersion: 1, name: 'Cloud', choices: {} } } } } });
-                expect(saved.statusCode, saved.body).toBe(200);
+                if (saved) expect(saved.statusCode, saved.body).toBe(200);
+                const requestId = randomUUID();
+                const press = async (requestId: string, presetPolicy?: object) => {
+                    const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId }, select: { revision: true } });
+                    const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
+                    const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, agentStart: options.press } };
+                    const response = await app.inject({ method: 'POST', url: '/v1/machines/managed/controller/admit',
+                        headers: { authorization: `Bearer ${await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' })}` },
+                        payload: { input, requestId, continuationPresent: true, originalActionEnvelope, ...(presetPolicy ? { presetPolicy } : {}),
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope) } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return ManagedAdmissionOutputV1Schema.parse(response.json());
+                };
+                const pressedAdmission = pressed && await press(requestId);
                 const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, presetId,
-                    requesterAccountId: account.id, requestId: randomUUID() }));
-                const admitted = await admitHostedPresetSandbox({ job });
+                    requesterAccountId: account.id, requestId }));
+                const admitted = pressedAdmission ?? await admitHostedPresetSandbox({ job });
                 if (!('presetContent' in admitted) || 'launch' in admitted.machine || admitted.presetContent.content.t !== 'plain')
                     throw new Error('Expected the plain hosted admission');
                 // The hosted worker's own report of what the provider created, sealed beside the Preset.
@@ -158,7 +208,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 // The guest daemon's first connection publishes these.
                 const stored = await db.machine.update({ where: { id: enrolled.enrolledMachineId }, data: { active: true, lastActiveAt: new Date(),
                     metadata: encodePlainMachineStoredContent(metadata), operationProtocolCapabilitiesRevision: 1,
-                    operationProtocolCapabilities: MachineOperationProtocolCapabilitiesV1Schema.parse({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) } });
+                    operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;
                 const installation = { installationId: stored.installationId!, privateKey: keys.secretKey };
                 vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
@@ -166,23 +216,65 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                     privateKey: Buffer.from(keys.secretKey).toString('base64url') });
                 await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
                 await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                    // The Home's own end of this computer's connection, for the prompt it hands to its Session.
+                    const homeSocket = createFakeSocket({ connected: true, nsp: { server: createSocketRoomDiscoveryHarness(async () => []) }, data: {
+                        clientType: 'machine-scoped', machineId, authAuthority: 'account_automation',
+                        [VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY]: installation.installationId } });
+                    machineUpdateHandler(account.id, homeSocket as unknown as Socket, { operationSocketBatchLimits: { ok: true,
+                        limits: { maxItems: 200, maxSerializedBytes: 524_288 } } });
+                    // Which Agent programs are installed is the computer's own fact; this one has Claude, ready to run.
+                    const installedAgent: Partial<Record<string, unknown>> = {
+                        [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
+                            familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
+                        [RPC_METHODS.CAPABILITIES_DETECT]: { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: { installed: true, version: '9.9.9',
+                            latestVersion: '9.9.9', update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
+                            install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } } };
+                    /** The Session's row as this computer's daemon gives birth to it; one that names no creation is any other Session there. */
+                    const bear = async (spawn: Pick<SpawnSessionOptions, 'sessionCreationTag' | 'sessionCreationCorrespondence'>) => {
+                        const { ownerMetadataValue: _value, ...metadataFields } = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
+                            writePolicy: admitAccountWritePolicy({ mode: 'plain' }), storedContentMode: 'plain', agentState: null, metadata: { path: tmpdir(), host: 'guest', machineId,
+                                homeDir, happyHomeDir: homeDir, happyLibDir: homeDir, happyToolsDir: homeDir, sessionCreationCorrespondenceV1: spawn.sessionCreationCorrespondence } });
+                        const born = await postSessionCreationRequest<{ session: { id: string } }>({ serverUrl: serverHttpBaseUrl, token,
+                            localBirthMachineId: machineId, launchMachineId: machineId, launchInstallationId: installation.installationId,
+                            body: { tag: spawn.sessionCreationTag, ...metadataFields, encryptionMode: 'plain', dataEncryptionKey: null,
+                                managedCreation: spawn.sessionCreationCorrespondence?.recipe.managedCreation } });
+                        await ensureSessionMachineAccessKeyBinding({ serverUrl: serverHttpBaseUrl, token, machineId, sessionId: born.data.session.id, sessionCreatedByCaller: true });
+                        return born.data.session.id;
+                    };
                     const startDaemon = () => {
                         const client = new ApiMachineClient(token, { id: machineId, encryptionMode: 'plain', metadata, metadataVersion: 0,
                             daemonState: { status: 'running' }, daemonStateVersion: 0 }, undefined, { resolveCurrentServerIdentityId: () => homeId });
                         Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true, emitWithAck: (event, payload) => {
+                            if (event === SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1)
+                                return new Promise(resolve => { void getSocketHandler(homeSocket, event)(payload, resolve); });
                             const field = event === 'machine-update-metadata' ? 'metadata' : event === 'machine-update-state' ? 'daemonState' : null;
                             if (!field) return resolveApiSessionSocketDefaultAck(event, payload);
                             if (!payload || typeof payload !== 'object') throw new Error('Invalid Machine write');
                             return { result: 'success', version: Number(Reflect.get(payload, 'expectedVersion')) + 1, [field]: Reflect.get(payload, field) };
                         } }));
-                        client.setRPCHandlers({ spawnSession: async () => { throw new Error('Setup starts no Session'); },
+                        const { sessionsRoleFamily } = client.setRPCHandlers({ spawnSession: async spawn => {
+                            started.push(spawn);
+                            if (!options.spawn) throw new Error('Setup starts no Session');
+                            // The Agent process is the boundary; the Session it runs in is a real row at the Home.
+                            const setUp = await readFile(marker, 'utf8').catch(() => 'nothing set up');
+                            return await options.spawn(() => bear(spawn), setUp);
+                        },
                             stopSession: async () => true, requestShutdown() {} });
+                        // The installed daemon provides its Sessions role family (spawn and resume) the same way.
+                        const rpcHandlerManager: unknown = Reflect.get(client, 'rpcHandlerManager');
+                        if (!(rpcHandlerManager instanceof RpcHandlerManager)) throw new Error('Missing Machine RPC manager');
+                        const { sessionSpawnDirectTargetTransport } = registerMachineSessionRpcHandlers({ rpcHandlerManager, ...sessionsRoleFamily,
+                            deps: { ...sessionsRoleFamily.deps, awaitAgentSessionOpen: async ({ sessionId }) => ({ status: 'opened', request: { kind: 'create', sessionId, cwd: tmpdir() } }), sessionServerStart: { machineId, token, readCredentials: async () => credentials,
+                                resolveAccountId: async () => account.id, resolveInstallationId: async () => installation.installationId,
+                                resolveAccountEncryptionCurrentness: async () => witness } } });
                         const setup = { apiMachine: client, machineId, homeId, installation };
                         const executor = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
                             serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl,
                             externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installation.installationId,
+                            ...(sessionSpawnDirectTargetTransport ? { sessionSpawnDirectTargetTransport } : {}),
+                            machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options),
                             machineActionDirectTargetTransport: { machineId,
-                                invoke: (method, request, options) => client.invokeLocalMachineAction(method, request, options),
+                                invoke: async (method, request, options) => installedAgent[method] ?? await client.invokeLocalMachineAction(method, request, options),
                                 machineSetupApply: request => createMachineSetupAction(setup)({ ...request, input: request.input.targets[0]! }) },
                             receivingMachineSetupPlan: { machineId, plan: createMachineSetupPlanAction(setup) },
                         }, { runActionOperation: request => client.runActionOperation(request) }).executor;
@@ -210,6 +302,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         publishStatus: status => client.publishAgentIsolationStatus(status) });
                     if (options.server) client.registerMachineAgentIsolationRoutes(native.effects);
                     const host = { credentials, serverHttpBaseUrl, isCurrent: async () => true };
+                    const finishSetup = (creationRequestId: string, signal: AbortSignal) => finishOwnCreationSetup({ ...host, homeId, machineId, requestId: creationRequestId, signal,
+                        observeOperation: request => client.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) });
                     // What Home hands the computer for a Run on this Preset.
                     const input = freezeAutomationRunInput({ cause: { kind: 'manual', invokedAt: 100 }, assignmentMachineIds: [machineId],
                         triggerEvidenceEnvelope: null, recipeFeaturePolicy: { workflowsEnabled: true },
@@ -236,14 +330,23 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 ended.worked = await readFile(marker, 'utf8').catch(() => 'nothing set up');
                                 return { state: 'succeeded' };
                             },
-                            finishOwnCreationSetup: (requestId, signal) => finishOwnCreationSetup({ ...host, homeId, machineId, requestId, signal,
-                                observeOperation: request => client.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V2.get, request, { signal }) }) });
+                            finishOwnCreationSetup: finishSetup });
                         return ended;
                     };
                     const continuation = { managedId: admitted.machine.id, creationRequestId: job.requestId,
                         expectedIntentRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).intentRevision };
                     try {
-                        await exercise({ dispatched, asked, run, isolationAtWork: () => isolationAtWork, rootEffects: native.mutations, accountId: account.id, managedId: admitted.machine.id, machineId,
+                        await exercise({ dispatched, asked, run, started, requestId,
+                            finishPress: async (signal = new AbortController().signal) => {
+                                await finishHomeCreation({ ...host, homeId, machineId, signal, finishSetup: id => finishSetup(id, signal) });
+                            },
+                            pressFromDevice: async () => {
+                                const { machine } = await press(randomUUID(), { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
+                                return projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } })).homeCreation;
+                            },
+                            startAnother: () => bear({ sessionCreationTag: randomUUID() }),
+                            homeCreation: async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).homeCreation,
+                             isolationAtWork: () => isolationAtWork, rootEffects: native.mutations, accountId: account.id, managedId: admitted.machine.id, machineId,
                             restart: async () => {
                                 await client.shutdown();
                                 // This process-wide state ends with the old process; the new daemon starts without it.
@@ -276,7 +379,8 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                                 return response.statusCode;
                             },
                             readMarker: () => readFile(marker, 'utf8'),
-                            requests: () => db.artifact.findMany({ where: { accountId: account.id }, select: { id: true } }),
+                            // The person's Inbox also gets the ordinary notice of the computer's sign-in.
+                            requests: () => db.artifact.findMany({ where: { accountId: account.id, kind: { not: { endsWith: ':account_notice.v1' } } }, select: { id: true } }),
                             setupRecord: async () => (await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).machineSetup });
                     } finally { await client.shutdown(); }
                 });
@@ -350,6 +454,63 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             expect(await guest.authorize(isolation, sibling)).toBe(409);
             expect(await guest.authorize(isolation, { token: stranger.token })).toBe(409);
         }, { server: true });
+    }, 120_000);
+
+    const press = { directory: { kind: 'path', path: tmpdir() }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        initialInput: { text: 'Tidy the README' } };
+    const birthOf = async (managedId: string) => await db.session.findMany({ where: { managedCreationId: managedId }, select: { accountId: true, id: true } });
+
+    it('sets itself up and starts the Session a person pressed for, once, with every other device off', async () => {
+        const order: string[] = [];
+        await onEnrolledGuest(marker => `printf 'setup\\n' >> ${JSON.stringify(marker)}`, async guest => {
+            expect(await guest.homeCreation()).toEqual({ pending: true });
+            // Any other Session on this computer leaves the press as it is.
+            await guest.startAnother();
+            expect(await guest.homeCreation()).toEqual({ pending: true });
+            await guest.finishPress();
+            expect(guest.started).toHaveLength(1);
+            expect(guest.started[0]?.sessionCreationCorrespondence?.recipe.managedCreation).toEqual({ homeId, managedId: guest.managedId });
+            expect(order).toEqual(['setup\n']);
+            expect((await birthOf(guest.managedId)).map(session => session.accountId)).toEqual([guest.accountId]);
+            expect(await db.sessionPendingMessage.findMany({ select: { content: true }, where: { session: { managedCreationId: guest.managedId } } }))
+                .toEqual([{ content: expect.objectContaining({ v: expect.objectContaining({ content: expect.objectContaining({ text: press.initialInput.text }) }) }) }]);
+            expect(await guest.homeCreation()).toEqual({});
+            expect(await guest.requests()).toEqual([]);
+            // The daemon starts again: nothing is owed any more.
+            await guest.restart();
+            await guest.finishPress();
+            expect(guest.started).toHaveLength(1);
+            expect(await birthOf(guest.managedId)).toHaveLength(1);
+        }, { press, spawn: async (birth, setUp) => {
+            order.push(setUp);
+            return { type: 'success', sessionId: await birth(), sessionCreationOutcome: { disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] } } };
+        } });
+    }, 120_000);
+
+    it('sends the same Start again when the computer stops before the Home heard of the Session, and hands a refusal back', async () => {
+        const daemon = new AbortController();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await expect(guest.finishPress(daemon.signal)).rejects.toThrow();
+            expect(await guest.homeCreation()).toEqual({ pending: true });
+            expect(await birthOf(guest.managedId)).toHaveLength(0);
+            await guest.restart();
+            await guest.finishPress();
+            expect(await birthOf(guest.managedId)).toHaveLength(0);
+            expect(await guest.homeCreation()).toEqual({ errorCode: expect.any(String) });
+            await guest.finishPress();
+            expect(guest.started).toHaveLength(2);
+        }, { press, spawn: async () => {
+            if (daemon.signal.aborted) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED, errorMessage: 'refused' };
+            daemon.abort();
+            // Nobody hears this one: the computer is off before it can say it.
+            return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'stopped' };
+        } });
+    }, 120_000);
+
+    it('leaves a computer to the device that makes it itself', async () => {
+        await onEnrolledGuest(() => 'true', async guest => {
+            expect(await guest.pressFromDevice()).toBeUndefined();
+        }, { press });
     }, 120_000);
 
     it('still asks when the same sign-in applies setup without its creation', async () => {
