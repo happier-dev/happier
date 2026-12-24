@@ -620,7 +620,7 @@ const RESULT_REQUIRED_BLOCKING_ACTION_IDS = [
   'scm.diffSummary.generate',
   ...HOME_GOVERNANCE_ACTION_IDS_V1.filter((id) => !(HOME_PUBLIC_PROFILE_DEFERRED_ACTION_IDS as readonly string[]).includes(id)),
   ...TEAM_ACTION_IDS_V1.filter(
-    (id) => !TEAM_DEFERRED_APPROVAL_REPLAY_SAFE_ACTION_ID_SET.has(id) && id !== 'teams.update',
+    (id) => !TEAM_DEFERRED_APPROVAL_REPLAY_SAFE_ACTION_ID_SET.has(id) && id !== 'teams.update' && id !== 'teams.usage.sharing.set',
   ),
   ...MANAGED_GITHUB_APP_ACTION_IDS_V1,
   ...MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1,
@@ -632,6 +632,7 @@ const RESULT_REQUIRED_DEFERRED_ACTION_IDS = [
   ...HOME_PUBLIC_PROFILE_DEFERRED_ACTION_IDS,
   ...TEAM_DEFERRED_APPROVAL_REPLAY_SAFE_ACTION_ID_SET,
   'teams.update',
+  'teams.usage.sharing.set',
   'workspace.sync.conflict.resolve',
   'session.rollback',
   'session.checkpoint_code_rollback',
