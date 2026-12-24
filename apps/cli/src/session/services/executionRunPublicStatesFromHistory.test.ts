@@ -34,7 +34,7 @@ describe('listExecutionRunPublicStatesFromHistoryRows', () => {
         }])).toEqual([]);
     });
 
-    it('keeps the name a Run was started with', () => {
+    it('keeps the name and the Crew row a Run was started with', () => {
         const row = (id: string, createdAt: number, data: Record<string, unknown>) => ({
             id, createdAt, role: 'agent' as const,
             raw: { role: 'agent', content: { type: 'acp', agentId: 'claude', data: { callId: 'named-call', ...data } } },
@@ -42,6 +42,7 @@ describe('listExecutionRunPublicStatesFromHistoryRows', () => {
         const [run] = listExecutionRunPublicStatesFromHistoryRows([
             row('call', 10, { type: 'tool-call', name: 'SubAgentRun', input: {
                 runId: 'named-run', intent: 'delegate', display: { title: 'Finder' },
+                launchOrigin: { kind: 'session', sessionId: 'worker', crewRowId: 'finder-row' },
                 backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
             } }),
             row('result', 20, { type: 'tool-result', output: {
@@ -49,6 +50,8 @@ describe('listExecutionRunPublicStatesFromHistoryRows', () => {
             } }),
         ]);
         expect(run?.display).toEqual({ title: 'Finder' });
+        // Without its row, a finished Run of a stopped Session reads as a Crew member nobody started.
+        expect(run?.launchOrigin).toEqual({ kind: 'session', sessionId: 'worker', crewRowId: 'finder-row' });
     });
 
     it('reconstructs canonical timestamps when a tool result row arrives before an older tool call row', () => {

@@ -1,6 +1,8 @@
 import { getBackendCatalogDefinition } from '@happier-dev/agents/definitions';
 import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunRequestedConfigurationSchema } from '@happier-dev/protocol/execution/runs/requestedConfiguration';
+import { ExecutionRunLaunchOriginSchema, type ExecutionRunLaunchOrigin } from '@happier-dev/protocol/execution/runs/startRequest';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ExecutionRunRequestedConfiguration, ExecutionRunPublicState } from '@happier-dev/protocol';
 import { normalizeExecutionRunPublicStateBackendTarget } from './executionRunPublicStateBackendTarget';
 import {
@@ -17,6 +19,7 @@ type TranscriptExecutionRunState = Readonly<{
     intent: string | null;
     backendTarget: Record<string, unknown> | null;
     displayTitle: string | null;
+    launchOrigin: ExecutionRunLaunchOrigin | null;
     requestedConfiguration: ExecutionRunRequestedConfiguration | null;
     permissionMode: string | null;
     retentionPolicy: string | null;
@@ -45,6 +48,11 @@ function readNumber(record: Record<string, unknown> | null, key: string): number
 
 function readRequestedConfiguration(record: Record<string, unknown> | null): ExecutionRunRequestedConfiguration | null {
     const parsed = ExecutionRunRequestedConfigurationSchema.safeParse(record?.requestedConfiguration);
+    return parsed.success ? parsed.data : null;
+}
+
+function readLaunchOrigin(record: Record<string, unknown> | null): ExecutionRunLaunchOrigin | null {
+    const parsed = createStoredReadSchema(ExecutionRunLaunchOriginSchema).safeParse(record?.launchOrigin);
     return parsed.success ? parsed.data : null;
 }
 
@@ -138,6 +146,7 @@ function toExecutionRunPublicState(state: TranscriptExecutionRunState): Executio
         intent: state.intent,
         backendTarget: state.backendTarget,
         ...(state.displayTitle ? { display: { title: state.displayTitle } } : {}),
+        ...(state.launchOrigin ? { launchOrigin: state.launchOrigin } : {}),
         ...(state.requestedConfiguration ? { requestedConfiguration: state.requestedConfiguration } : {}),
         permissionMode: state.permissionMode ?? 'unknown',
         retentionPolicy,
@@ -182,6 +191,7 @@ export function listExecutionRunPublicStatesFromHistoryRows(rows: readonly RawHi
             intent: readString(input, 'intent') ?? readString(output, 'intent') ?? current?.intent ?? null,
             backendTarget: readBackendTarget(input, output) ?? current?.backendTarget ?? null,
             displayTitle: readString(asRecord(input?.display), 'title') ?? readString(asRecord(output?.display), 'title') ?? current?.displayTitle ?? null,
+            launchOrigin: readLaunchOrigin(input) ?? readLaunchOrigin(output) ?? current?.launchOrigin ?? null,
             requestedConfiguration:
                 readRequestedConfiguration(input)
                 ?? readRequestedConfiguration(output)
