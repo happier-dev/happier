@@ -6481,6 +6481,22 @@ describe('createOpenCodeServerRuntime', () => {
     expect(runtimeEvents.some((event) => event.kind === 'turn-complete')).toBe(false);
   });
 
+  it('names when a used-up allowance returns, not when OpenCode would ask again', async () => {
+    const { ctx, harness } = createContextFixture();
+    const runtime = await createStartedRuntime({ ctx, client: createClientFixture(), harness });
+    const events: AgentSessionRuntimeEvent[] = [];
+    createNativeSessionRuntimeForTest(runtime).watch(event => events.push(event));
+    runtime.beginTurnLifecycle('used-up-turn');
+    const day = 24 * 60 * 60_000;
+    await expect(runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID: 'ses-1',
+      status: { type: 'retry', attempt: 1, next: Date.now() + 2_000,
+        message: 'Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day' } } }))
+      .rejects.toMatchObject({ type: 'opencode_session_retry' });
+    const failed = events.find(event => event.kind === 'turn-failed');
+    expect(failed).toMatchObject({ diagnostic: { details: { usageLimit: { limitCategory: 'usage_limit',
+      resetAtMs: (Math.floor(Date.now() / day) + 1) * day } } } });
+  });
+
   it.each(['session', 'run'] as const)('projects correlated retry progress and one recovery for the %s scope', async (scope) => {
     const { ctx, harness } = createContextFixture();
     const client = createClientFixture();

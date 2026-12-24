@@ -1,3 +1,4 @@
+import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildOpenCodeRuntimeIssue, projectOpenCodeLimitEvidence, publishOpenCodeTurnFailed } from './openCodeRuntimeEvents.js';
 import { buildOpenCodeRetryStatusError } from './openCodeRetryStatus.js';
 import {
@@ -19,10 +20,10 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
   if (!retryError || !params.state.activeTurnId) return false;
 
   const endpointUnreachable = retryError.code === 'provider_endpoint_unreachable';
-  const limit = projectOpenCodeLimitEvidence({ code: retryError.allowanceCode, message: retryError.message }, {
-    resetAtMs: null,
-    retryAfterMs: retryError.retryAfterMs ?? null,
-  });
+  // The refusal can name when the allowance returns; OpenCode's own next attempt says nothing about it.
+  const named = parseProviderResetAt({ body: { message: retryError.message }, nowMs: Date.now() });
+  const limit = projectOpenCodeLimitEvidence({ code: retryError.allowanceCode, message: retryError.message },
+    named.resetAtMs === null ? { resetAtMs: null, retryAfterMs: retryError.retryAfterMs ?? null } : named);
   const isUsageLimitRetry = limit.usageLimit?.limitCategory === 'usage_limit';
   const genericRetryWaitMs = retryError.retryAfterMs ?? 0;
   if (!endpointUnreachable && !isUsageLimitRetry && genericRetryWaitMs < 120_000) {
