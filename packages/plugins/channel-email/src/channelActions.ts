@@ -446,7 +446,8 @@ export async function setupEmailNotificationDestination(input: unknown, context:
     return { kind: 'resolved', destinations: [] };
   }
   return { kind: 'resolved', destinations: [{ connectionId: connection.connectionId,
-    endpoint: { kind: 'direct', audience: 'direct', id: config.mailbox },
+    // The person sees whom the mail goes to; the mailbox that sends it is only the address of the connection.
+    endpoint: { kind: 'direct', audience: 'direct', id: config.mailbox, label: recipient },
     newThread: { recipients: [recipient], subject: 'Happier health alert' } }] };
 }
 

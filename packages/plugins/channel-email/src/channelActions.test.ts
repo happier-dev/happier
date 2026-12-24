@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { deliverEmailMessage, pollEmailObservations, reconcileEmailDelivery,
-  resolveEmailEndpoint, resolveEmailPrincipal, setupEmailChannels, testEmailConnection,
+  resolveEmailEndpoint, resolveEmailPrincipal, setupEmailChannels, setupEmailNotificationDestination, testEmailConnection,
   fetchEmailAttachment } from './channelActions.js';
 
 const config = {
@@ -63,5 +63,17 @@ describe('email mailbox resolution', () => {
       .resolves.toEqual({ kind: 'resolved', candidates: [] });
     await expect(resolveEmailEndpoint({ ...connection, query: config.mailbox, kinds: ['thread'] }, context))
       .resolves.toEqual({ kind: 'resolved', candidates: [] });
+  });
+});
+
+describe('email notification destination', () => {
+  it('names the person the mail goes to, not the mailbox that sends it', async () => {
+    const settings = { enabled: true, deletionState: 'none', authorityEpoch: 1, requiresFullSharedMessageContent: false };
+    const execute = async () => ({ [connection.connectionId]: { ...connection, ...settings } });
+    const result = await setupEmailNotificationDestination({ connectionId: connection.connectionId, query: 'Alice@example.com' },
+      { ...context, services: { actions: { execute } } } as unknown as PluginInvocationContext);
+    expect(result).toMatchObject({ kind: 'resolved', destinations: [{
+      endpoint: { kind: 'direct', id: config.mailbox, label: 'alice@example.com' }, newThread: { recipients: ['alice@example.com'] },
+    }] });
   });
 });
