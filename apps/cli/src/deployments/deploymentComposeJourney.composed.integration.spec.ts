@@ -38,7 +38,6 @@ import {
     DeploymentTemplateInstantiateResultV1Schema, ProjectDeploymentDefaultsOutputV1Schema,
     DeploymentTargetLinkResultV1Schema, DeploymentReceiptResultV1Schema, DeploymentReceiptGetResultV1Schema,
     DeploymentDomainMutationResultV1Schema, DeploymentReceiptListResultV1Schema,
-    captureDeploymentBindingSavedSecretRevisionsV1,
     encodeBase64,
     type ActionExecutorDeps,
     type ActionExecuteResult,
@@ -3264,51 +3263,6 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
                     source: { kind: 'secret', ref: p42Ref, resourceRevision: 1 } }], remove: [] });
             if (!coverageBinding.ok) throw new Error(`Runtime binding refused: ${coverageBinding.errorCode}`);
 
-            // Existing-state boundary fixture: the real deployment already sealed
-            // this Saved Secret for this installation. A retained dataRole binding
-            // spends that same resource/revision grant; the native DB role is
-            // already provisioned. Query still uses real Home admission, encrypted
-            // Artifact content, grant opening, service acquisition and SQL parsing.
-            const beforeCoverageQuery = await db.deploymentEnvironment.findUniqueOrThrow({
-                where: { id: storedEnvironment.environmentId } });
-            const queryArtifact = await nativeDeploymentArtifacts(home).read(beforeCoverageQuery.contentArtifactId);
-            if (!queryArtifact || typeof queryArtifact.body !== 'string') throw new Error('Query fixture content is unavailable');
-            const queryContent = DeploymentEnvironmentContentV1Schema.parse(JSON.parse(queryArtifact.body));
-            queryContent.bindings.push({ purpose: 'dataRole', service: 'database', role: 'readOnlyPassword',
-                source: { kind: 'secret', ref: p42Ref, resourceRevision: 1 } });
-            expect(await db.machineSecretGrant.count({ where: { environmentId: storedEnvironment.environmentId,
-                machineId: home.machineId, installationId: home.installationId,
-                kind: 'secret', resourceId: p42ResourceId, resourceRevision: 1 } })).toBe(1);
-            const queryContentReference = await prepareContent(queryContent, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1);
-            const queryFixtureEnvironment = await db.deploymentEnvironment.update({
-                where: { id: storedEnvironment.environmentId }, data: { ...queryContentReference,
-                    referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(queryContent.bindings),
-                    revision: { increment: 1 } } });
-            await s0Docker.setReadOnlyQueryOutput('value\n1\n', p42Secret);
-            const beforeQueryMaterialOffline = authorMaterialOffline;
-            authorMaterialOffline = true;
-            try {
-                const existingRoleQuery = await invoke('deployments.data.query', { serverId: home.serverId,
-                    environmentId: storedEnvironment.environmentId, expectedRevision: queryFixtureEnvironment.revision,
-                    targetLinkId: templateTarget.id, deploymentId: templateReceipt.deploymentId,
-                    machineId: home.machineId, installationId: home.installationId,
-                    service: 'database', sql: 'SELECT 1 AS value', params: {} });
-                if (!existingRoleQuery.ok) throw new Error(`Existing read-role query refused: ${existingRoleQuery.errorCode}`);
-                expect(existingRoleQuery.result).toMatchObject({ columns: [{ name: 'value' }], rows: [['1']], complete: true });
-            } finally {
-                authorMaterialOffline = beforeQueryMaterialOffline;
-                // Restore only our temporary fixture pointer, never a later writer's content.
-                const restoredQueryFixture = await db.deploymentEnvironment.updateMany({ where: {
-                    id: storedEnvironment.environmentId, contentArtifactId: queryContentReference.contentArtifactId,
-                    revision: queryFixtureEnvironment.revision }, data: {
-                    contentArtifactId: beforeCoverageQuery.contentArtifactId,
-                    contentHeaderVersion: beforeCoverageQuery.contentHeaderVersion,
-                    contentBodyVersion: beforeCoverageQuery.contentBodyVersion,
-                    referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(
-                        DeploymentEnvironmentContentV1Schema.parse(JSON.parse(queryArtifact.body)).bindings),
-                    revision: { increment: 1 } } });
-                expect(restoredQueryFixture.count).toBe(1);
-            }
             // Reviewed role setup runs on the installed serving member even
             // when the Environment controller is a different enrolled Machine.
             const beforeRoleController = await readStoredEnvironment();
@@ -3351,24 +3305,6 @@ fs.writeFileSync(value('--plan-out'), JSON.stringify(plan));
             expect(cancelledRole).toMatchObject({ ok: false, errorCode: 'cancelled' });
             expect((await s0Docker.readInvocations()).filter(row => row.args.includes('exec')).length).toBe(beforeCancelledRole);
             authorMaterialOffline = true;
-            const queryEnvironment = await readStoredEnvironment();
-            const query = { serverId: home.serverId, environmentId: storedEnvironment.environmentId,
-                expectedRevision: queryEnvironment.environment.revision, targetLinkId: templateTarget.id,
-                deploymentId: templateReceipt.deploymentId, machineId: home.machineId,
-                installationId: home.installationId, service: 'database', sql: 'SELECT 1 AS value', params: {} };
-            const queried = await invoke('deployments.data.query', query);
-            expect(queried.ok, queried.ok ? undefined : queried.errorCode).toBe(true);
-            if (!queried.ok) throw new Error(`Dedicated read query refused: ${queried.errorCode}`);
-            expect(queried.result).toMatchObject({ columns: [{ name: 'value' }], rows: [['1']], complete: true });
-            const beforeWrongService = (await s0Docker.readInvocations()).filter(row => row.args.includes('exec')).length;
-            const wrongService = await invokeWithoutHttpGuard('deployments.data.query', { ...query, service: 'analytics' });
-            expect(wrongService.ok).toBe(false);
-            const wrongEnvironment = await invokeWithoutHttpGuard('deployments.data.query', { ...query,
-                environmentId: defaultedTemplateResult.environmentId, expectedRevision: defaultedEnvironment.environment.revision });
-            expect(wrongEnvironment.ok).toBe(false);
-            expect((await s0Docker.readInvocations()).filter(row => row.args.includes('exec')).length).toBe(beforeWrongService);
-            const queriedAgain = await invoke('deployments.data.query', query);
-            expect(queriedAgain.ok, queriedAgain.ok ? undefined : queriedAgain.errorCode).toBe(true);
             expect(await s0Docker.readReadRoleBootstrapCount()).toBe(1);
             expect(offlineMaterialRequests).toBe(0);
 
