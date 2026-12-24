@@ -59,7 +59,7 @@ import { resolveExecutionRunAgentMarkId } from '@/components/sessions/runs/resol
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { projectReviewRoundReviewers, reviewCommentEngineName, reviewRoundReviewerIdentity, reviewRoundReviewerOutcomeLabel, reviewRoundReviewerStateLabel, reviewRoundReviewerWaitingLabel,
-  reviewRosterOf, projectEndedRoundReviewers, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead } from '../reviewRoundReviewers';
+  reviewRosterOf, projectRoundReviewerSteps, reviewRoundReviewerRowCount, reviewRoundUnfinishedReviewers, type ReviewRoundReviewer, type ReviewRoundReviewerRead, type ReviewRoundReviewerStep } from '../reviewRoundReviewers';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 import { joinList } from '@/utils/text/joinList';
 import { resolveExecutionRunSelectionLabel, resolveRunNativeModelLabel } from '@/components/sessions/runs/resolveExecutionRunSelectionLabel';
@@ -668,14 +668,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   const overviewMembers = questionRuns.members.filter(member => member.overviewMarkdown.trim() !== '');
   // An embedded Review leaves the reviewers' prose to the Review page; its findings lead.
   const reviewOverview = !embedded && overviewMembers.length > 0;
-  // Which of a running round's reviewers already ended, from the same Workflow run Stop acts on.
-  const [endedReviewers, setEndedReviewers] = React.useState<EndedReviewers>();
+  // Which of a running round's reviewers ended or wait for approval, from the same Workflow run Stop acts on.
+  const [reviewerSteps, setReviewerSteps] = React.useState<ReviewerSteps>();
   const selectedRoundProjection = React.useMemo(() => {
     if (!round) return undefined;
-    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, endedReviewers);
+    const reviewers = projectReviewRoundReviewers(round, questionRuns.runs, roster, reviewerSteps);
     const unfinished = reviewRoundUnfinishedReviewers(round, reviewers);
     return { reviewers, unfinished };
-  }, [endedReviewers, questionRuns.runs, roster, round]);
+  }, [questionRuns.runs, reviewerSteps, roster, round]);
   const askPeople = React.useMemo(() => canEdit && humanActions.setReviewers ? <TextLinkButton size="meta"
     testID="review-detail:people:ask" label={t('reviewWalkthrough.detail.askPeople')} disabled={!humanActions.ready}
     onPress={() => setPeopleOpen(true)} /> : null, [canEdit, humanActions.ready, humanActions.setReviewers]);
@@ -1172,7 +1172,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       glanceAction={round?.state === 'failed' ? <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
         scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
         : waitingReviewer ? <ReviewRunLink testID="review-detail:waiting-run" run={round?.runs.find(item => item.runId === waitingReviewer.runId)}
-          scope={scope} workflowRunId={null} /> : null}
+          scope={scope} workflowRunId={waitingReviewer.runId ? null : runningWorkflowRunId} /> : null}
       quality={roundQuality.quality}
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
@@ -1225,9 +1225,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       : stopTargetKey && stoppableDirectRun && binding
         ? <ReviewExecutionRunStop key={stopTargetKey} run={stoppableDirectRun} lifetime={binding} onAction={setStopAction} />
         : null}
-    {presented && binding && record && round && runningWorkflowRunId && round.reviewerIds.length > 1
-      ? <ReviewRunEndedReviewers key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
-        lifetime={binding} onEnded={setEndedReviewers} /> : null}
+    {presented && binding && record && round && runningWorkflowRunId
+      ? <ReviewRunReviewerSteps key={runningWorkflowRunId} runId={runningWorkflowRunId} reviewId={record.reviewId} round={round}
+        lifetime={binding} onSteps={setReviewerSteps} /> : null}
     </View>
     ); }}</ReviewArtifactPageContent>
   );
@@ -1424,7 +1424,7 @@ export function ReviewRoundRuns(props: Readonly<{
             title={reviewer.name}
             icon={<ReviewerMark reviewer={reviewer} size={20} />}
             // One that already ended says how; Retry waits until the round settles.
-            subtitle={reviewer.outcome !== 'running' ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
+            subtitle={reviewer.outcome !== 'running' || reviewer.waitsForApproval ? reviewRoundReviewerStateLabel(reviewer) ?? undefined
               : t('reviewWalkthrough.detail.runningSince', {
                 time: formatMoment(reviewer.startedAt ?? props.round.startedAt, Date.now()) })}
             {...(unfinished.has(reviewer.reviewerId) ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
@@ -1500,23 +1500,24 @@ function ReviewExecutionRunStop(props: Readonly<{
 
 function noStart(): void {}
 
-type EndedReviewers = ReturnType<typeof projectEndedRoundReviewers> | undefined;
+type ReviewerSteps = ReturnType<typeof projectRoundReviewerSteps> | undefined;
 
 /**
- * A running round's reviewers that already ended, read from its Workflow run (pushed, never polled) and lifted to the
- * page. The page hears only when another reviewer ends, not every step the run writes.
+ * A running round's reviewers that ended or wait for approval, read from its Workflow run (pushed, never polled) and
+ * lifted to the page. The page hears only when a reviewer ends, starts or stops waiting, not every step the run writes.
  */
-function ReviewRunEndedReviewers(props: Readonly<{ runId: string; reviewId: string; round: ReviewRecordRound;
-  lifetime: ServerAccountScopeLifetime; onEnded: React.Dispatch<React.SetStateAction<EndedReviewers>> }>) {
-  const { onEnded, reviewId, round, runId } = props;
+function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: string; round: ReviewRecordRound;
+  lifetime: ServerAccountScopeLifetime; onSteps: React.Dispatch<React.SetStateAction<ReviewerSteps>> }>) {
+  const { onSteps, reviewId, round, runId } = props;
   const { byRunId } = useWorkflowInlineRunInvocations({ runIds: [runId], accountLifetime: props.lifetime, enabled: true });
   const invocations = byRunId.get(runId);
   React.useEffect(() => {
-    const ended = invocations && projectEndedRoundReviewers(reviewId, round, invocations);
-    onEnded(previous => previous?.size === ended?.size && [...ended ?? []].every(([id, reviewer]) =>
-      previous?.get(id)?.outcome === reviewer.outcome) ? previous : ended);
-  }, [invocations, onEnded, reviewId, round]);
-  React.useEffect(() => () => onEnded(undefined), [onEnded]);
+    const steps = invocations && projectRoundReviewerSteps(reviewId, round, invocations);
+    const stands = (step: ReviewRoundReviewerStep | undefined) => typeof step === 'object' ? step.outcome : step;
+    onSteps(previous => previous?.size === steps?.size && [...steps ?? []].every(([id, step]) =>
+      stands(previous?.get(id)) === stands(step)) ? previous : steps);
+  }, [invocations, onSteps, reviewId, round]);
+  React.useEffect(() => () => onSteps(undefined), [onSteps]);
   return null;
 }
 

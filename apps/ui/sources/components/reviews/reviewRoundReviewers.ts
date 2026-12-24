@@ -54,6 +54,8 @@ export type ReviewRoundReviewer = Readonly<{
   findingsCount: number | null;
   /** Its run as its Machine last answered (Agent and model), when read. */
   run: ExecutionRunPublicState | null;
+  /** Its step in the running round's Workflow run waits for a person's approval. */
+  waitsForApproval?: true;
 }>;
 
 /** One reviewer run's last read, keyed by run id (`useReviewQuestionRuns`). */
@@ -66,16 +68,19 @@ export function reviewRoundReviewerOutcomeLabel(outcome: ReviewRoundReviewerOutc
   return reviewStateLabel(outcome);
 }
 
-/** What a running reviewer waits for a person to do ("Needs approval"), from its own Run; null while it works. */
-export function reviewRoundReviewerWaitingLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome'> & Partial<Pick<ReviewRoundReviewer, 'run'>>): string | null {
+/** What a running reviewer waits for a person to do ("Needs approval"), from its own Run or Workflow step; null while it works. */
+export function reviewRoundReviewerWaitingLabel(
+  reviewer: Pick<ReviewRoundReviewer, 'outcome'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval'>>,
+): string | null {
   const attention = reviewer.outcome === 'running' ? reviewer.run?.attention : undefined;
-  if (!attention) return null;
+  if (!attention) return reviewer.outcome === 'running' && reviewer.waitsForApproval
+    ? resolveSessionAgentActivityAttention(['permission'])?.label ?? null : null;
   return resolveSessionAgentActivityAttention(attention.kind === 'user_action_required' ? ['user_action']
     : attention.questionRequestIds ? ['permission', 'user_action'] : ['permission'])?.label ?? null;
 }
 
 /** A failed reviewer's typed cause is its status; a waiting one says what it needs; a partial result keeps its coverage label. */
-export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run'>>): string | null {
+export function reviewRoundReviewerStateLabel(reviewer: Pick<ReviewRoundReviewer, 'outcome' | 'reason'> & Partial<Pick<ReviewRoundReviewer, 'run' | 'waitsForApproval'>>): string | null {
   return reviewRoundReviewerWaitingLabel(reviewer) ?? (reviewer.outcome === 'failed' && reviewer.reason ? reviewer.reason
     : reviewer.outcome ? reviewRoundReviewerOutcomeLabel(reviewer.outcome) : null);
 }
@@ -326,27 +331,31 @@ export function reviewCommentEngineName(engineId: string, index: number): string
   return agentId ? resolveAgentCatalogTitle(agentId) : t('reviewWalkthrough.detail.reviewerRun', { count: index + 1 });
 }
 
+/** How a running round's reviewer stands in its Workflow run: its result once it ended, or that it waits for approval. */
+export type ReviewRoundReviewerStep = ReviewRoundReviewerOutcomeV1 | 'waiting_for_approval';
+
 /**
- * The reviewers of a running round that already ended. A running round stores only its Workflow run, so this reads that
+ * The reviewers of a running round that already ended or wait for approval. A running round stores only its Workflow run, so this reads that
  * run's own steps: the composed Review names each reviewer's step by its reviewer id (`buildReviewStepsWorkflowV1`), and
- * the step's receipts say how it ended through the owners the round settles with. A reviewer without an ended step is absent.
+ * the step's receipts say how it ended through the owners the round settles with. A reviewer that works is absent.
  */
-export function projectEndedRoundReviewers(
+export function projectRoundReviewerSteps(
   reviewId: string, round: ReviewRound, invocations: readonly WorkflowInvocationDetailV1[],
-): ReadonlyMap<string, ReviewRoundReviewerOutcomeV1> {
-  const ended = new Map<string, ReviewRoundReviewerOutcomeV1>();
+): ReadonlyMap<string, ReviewRoundReviewerStep> {
+  const steps = new Map<string, ReviewRoundReviewerStep>();
   for (const reviewerId of round.reviewerIds) {
     // A retried step leaves its earlier attempts superseded; the remaining one speaks for the reviewer.
     const step = invocations.find(invocation => invocation.progress.invocationPath.blockId === reviewerId
       && invocation.index.lifecycle !== 'superseded');
+    if (step?.index.lifecycle === 'waiting_for_approval') steps.set(reviewerId, 'waiting_for_approval');
     if (!step || step.index.lifecycle === 'skipped' || !isTerminalWorkflowInvocationLifecycleV1(step.index.lifecycle)) continue;
     const { result, execution } = step.progress;
-    ended.set(reviewerId, projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
+    steps.set(reviewerId, projectReviewRoundReviewerOutcomeV1(reviewerId, round, {
       outcome: step.index.lifecycle === 'cancelled' ? 'cancelled' : 'completed',
       reviewerOutcomes: collectReviewRoundOutcomes({ reviewRound: { reviewId, roundOrdinal: round.ordinal },
         reviewerResults: [result ?? (execution?.kind === 'action' ? execution.output : undefined)] }) }));
   }
-  return ended;
+  return steps;
 }
 
 /** One reviewer's recorded result as the page reads it. */
@@ -374,8 +383,8 @@ export function projectReviewRoundReviewers(
   reads: ReadonlyMap<string, ReviewRoundReviewerRead> | undefined,
   /** The whole Review's roster (`reviewRosterOf`), so names stay the same across rounds; this round alone otherwise. */
   roster?: NamedRound,
-  /** The running round's reviewers that already ended, from its Workflow run (`projectEndedRoundReviewers`). */
-  ended?: ReadonlyMap<string, ReviewRoundReviewerOutcomeV1>,
+  /** The running round's reviewers that ended or wait, from its Workflow run (`projectRoundReviewerSteps`). */
+  steps?: ReadonlyMap<string, ReviewRoundReviewerStep>,
 ): readonly ReviewRoundReviewer[] {
   if (round.state !== 'running') {
     if (round.reviewerOutcomes === undefined) return round.reviewerIds.map(reviewerId => ({
@@ -391,8 +400,8 @@ export function projectReviewRoundReviewers(
   // Reviewer runs only: a running round may also carry its Workflow run, which is no reviewer's.
   const executions = round.runs.filter(run => run.kind === 'execution');
   return round.reviewerIds.map((reviewerId, index) => {
-    const own = ended?.get(reviewerId);
-    if (own) return endedReviewer(own, reviewRoundReviewerIdentity(round, reviewerId, roster));
+    const own = steps?.get(reviewerId);
+    if (own && own !== 'waiting_for_approval') return endedReviewer(own, reviewRoundReviewerIdentity(round, reviewerId, roster));
     const reference = executions[index];
     const read = reference?.kind === 'execution' ? reads?.get(reference.runId) ?? null : null;
     const status = read?.run?.status ?? null;
@@ -400,7 +409,7 @@ export function projectReviewRoundReviewers(
       : status === 'succeeded' ? 'completed' : status === 'cancelled' ? 'cancelled' : 'failed';
     return { reviewerId, ...reviewRoundReviewerIdentity(round, reviewerId, roster), outcome: settled ?? 'running', reason: null,
       runId: reference?.runId, startedAt: read?.run?.startedAtMs, finishedAt: read?.run?.finishedAtMs,
-      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null };
+      findingsCount: read?.findingsCount ?? null, run: read?.run ?? null, ...(own ? { waitsForApproval: true as const } : {}) };
   });
 }
 

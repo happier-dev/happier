@@ -154,6 +154,22 @@ it.each<readonly [string, ReviewerStep, 'stateFailed' | 'stateCancelled' | 'stat
   } finally { await screen.unmount(); }
 });
 
+it('says a reviewer waits for approval and leads to the Workflow run that asks', async () => {
+  const waiting = { lifecycle: 'waiting_for_approval' } as const satisfies ReviewerStep;
+  const { screen, t, textOf, rowText, openRuns, write } = await openRunningReview([await reviewerStep(0, running, '1'), await reviewerStep(1, waiting, '1')]);
+  const label = t('sessionAgentActivity.attention.permission');
+  try {
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toContain(label));
+    expect(screen.findHostByTestId('review-detail:waiting-run')).not.toBeNull();
+    await openRuns();
+    expect(rowText(1)).toContain(label);
+    expect(rowText(0)).not.toContain(label);
+    // Answered: it reviews again.
+    await write([await reviewerStep(0, running, '1'), await reviewerStep(1, running, '2')]);
+    await vi.waitFor(() => expect(textOf('review-detail:glance')).toBe(t(...progress(0))));
+  } finally { await screen.unmount(); }
+});
+
 it('counts a retried reviewer by its newest attempt', async () => {
   const { screen, t, textOf } = await openRunningReview([
     await reviewerStep(0, published, '1'), await reviewerStep(1, providerFailed, '1', { superseded: true }),
