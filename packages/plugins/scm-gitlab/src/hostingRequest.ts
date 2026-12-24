@@ -15,7 +15,10 @@ export function createGitlabAccountRequiredError() {
 }
 
 /** `publicRead`: someone without an account here asks without a sign-in, and GitLab decides whether to answer. */
-export async function authorizeGitlabHosting(input: Pick<HostingProviderRepositoryGetInput, 'provider' | 'runtimeServices' | 'signal'>, publicRead = false) {
+export async function authorizeGitlabHosting(input: Pick<HostingProviderRepositoryGetInput, 'provider' | 'runtimeServices' | 'signal'>, publicRead = false):
+  Promise<Pick<GitlabRequestInput, 'invocation'> & Readonly<{
+    origin: GitlabRequestInput['invocation']['origin']; signal: AbortSignal; withoutSignIn: boolean;
+  }>> {
   const origin = normalizeGitlabConfiguredBaseUrl(input.provider.baseUrl);
   if (!origin) {
     throw new GitlabHostingError('GitLab deployment or repository identity is unavailable.', SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, true);

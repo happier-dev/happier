@@ -35,7 +35,7 @@ async function runGithubCiOperation(operation: ForgeCiOperationIdV1, input: unkn
         const readOperation: 'listRuns' | 'readRun' | 'listJobs' | 'readJob' = operation;
         return await withGithubReadCadence(client, Date.now(), readOperation, async (admitted, readRefreshAfterMs) => {
           const result = ForgeCiActionResultSchemasV1[readOperation].parse(
-            await readGithubCiOperation(operation, input as Parameters<typeof readGithubCiOperation>[1], admitted));
+            await readGithubCiOperation(readOperation, input as ForgeCiActionInputByOperationV1[typeof readOperation], admitted));
           if (result.kind === 'unavailable') return result;
           const refreshAfterMs = readRefreshAfterMs(result);
           return { ...result, ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }) };

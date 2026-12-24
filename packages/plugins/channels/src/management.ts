@@ -3,6 +3,7 @@ import {
   readPluginErrorRequestIdV1,
   PluginError,
   getPluginMachineExecutionOriginRef,
+  projectPluginFailureText,
   type JsonValue,
   type PluginMachineMaterializationRefV1,
   type PluginInvocationContext,
@@ -3089,7 +3090,7 @@ async function finishConversationConnectionDelete(
       assertNotAborted(context.signal);
     }
   } catch (error) {
-    context.services.logger.debug('Connection deletion continues in the background', { connectionId, error });
+    context.services.logger.debug('Connection deletion continues in the background', { connectionId, error: projectPluginFailureText(error) });
   }
 }
 

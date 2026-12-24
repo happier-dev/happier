@@ -379,7 +379,7 @@ function ActionsBody({
         ),
         icon: 'watch',
       },
-      ...(ci.about.accountChoice ? [{ id: 'account', label: ci.about.accountChoice.label, icon: 'key' as const }] : []),
+      ...(ci.about.accountChoice ? [{ id: 'account', label: ci.about.accountChoice.label, icon: 'settings' as const }] : []),
       {
         id: 'github',
         label: translate(

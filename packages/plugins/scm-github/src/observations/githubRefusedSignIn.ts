@@ -12,7 +12,7 @@ const accountName = (name: string | undefined): Readonly<{ login?: string }> => 
 
 /** Say which login was refused: the source this invocation selected, and the name GitHub or the person gives it. */
 export async function nameRefusedGithubSignIn<T>(result: T, bound: GithubBoundApiClientV1 | undefined,
-  context: Pick<GithubHttpInvocationContextV1, 'githubSelectedAccount' | 'githubSelectedAccountName'>): Promise<T> {
+  context: GithubHttpInvocationContextV1): Promise<T> {
   if (typeof result !== 'object' || result === null || !('failure' in result)) return result;
   const failure = result.failure as TriageSourceFailureV1 | undefined;
   if (failure?.class !== 'permission' && failure?.class !== 'authentication') return result;

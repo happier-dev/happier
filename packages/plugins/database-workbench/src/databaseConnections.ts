@@ -234,7 +234,7 @@ async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: 
     }
     const bytes = new TextEncoder().encode(await login.read());
     try {
-        const saving = secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants } }, { signal });
+        const saving = secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [...teamGrants] } }, { signal });
         const shared = await (login.onSaveFailure ? saving.catch(login.onSaveFailure) : saving);
         const updated = await collection.put({ ...row.value, [login.field]: shared.ref }, { expectedRevision: row.revision, signal });
         for (const teamId of teamGrants.filter(id => !teamIds.includes(id))) {

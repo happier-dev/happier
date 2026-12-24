@@ -587,7 +587,7 @@ function ReleasesBody(
             { id: 'view', label: t('plugins.github.releases.toolbar.viewOnGithub', 'View release on GitHub'), icon: 'external' as const },
             { id: 'copy', label: t('plugins.github.releases.toolbar.copyLink', 'Copy link'), icon: 'copy' as const },
           ] : []),
-          { id: 'account', label: accountChoice.label, icon: 'key' as const },
+          { id: 'account', label: accountChoice.label, icon: 'settings' as const },
           { id: 'open', label: t('plugins.github.releases.toolbar.openOnGithub', 'Open releases on GitHub'), icon: 'external' as const },
         ]}
         onSelect={(id) => {
