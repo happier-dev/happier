@@ -4368,6 +4368,7 @@ export class AcpBackend implements AgentBackend {
 
     const connection = this.connection;
     const turnGeneration = this.turnGeneration;
+    const cancellationAtAdmission = this.sessionCancellation;
     // Native extensions may queue input between turns; projection must not outlive a turn that was open.
     const turnWasClosed = this.isTurnGenerationClosed(turnGeneration);
     const { metadata, ...deliveryIdentity } = options ?? {};
@@ -4378,6 +4379,8 @@ export class AcpBackend implements AgentBackend {
     });
     if (
       this.disposed
+      || cancellationAtAdmission
+      || this.sessionCancellation
       || this.connection !== connection
       || this.acpSessionId !== normalizedSessionId
       || this.turnGeneration !== turnGeneration
