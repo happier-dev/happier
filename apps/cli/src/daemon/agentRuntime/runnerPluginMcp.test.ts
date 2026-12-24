@@ -63,7 +63,7 @@ it.each([
   }, ['Acme Tools', 'Codex']],
   // Every plugin this computer ships, in the state one unanswered list request leaves them in.
   ['the whole list', resolveBundledPluginEnablement({ pluginIds: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId),
-    accountFailure: { failureCause: { phase: 'plugins.account_census', errorClass: 'AxiosError' } } }), 'all'],
+    accountFailure: { failureCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: 'ECONNRESET', httpStatus: null } } }), 'all'],
 ] as const)('still prepares the tools when Home could not answer for %s, and names what is missing', async (_case, pluginEnablementById, expected) => {
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
   // The admitted registry is the input boundary; its facts are the ones the Account list read produces.
@@ -101,7 +101,7 @@ it.each(['claude', 'opencode'] as const)('never discovers daemon-home %s servers
   const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: 'session-1' };
   let allowNativeAccountState = false;
   const controller = new AbortController();
-  const owner = createDaemonRunnerPluginMcp({ acquireRegistry: async () => ({ registry, release: async () => {} }),
+  const owner = createDaemonRunnerPluginMcp({ acquireRegistry: async () => ({ registry, source: 'active', durableRevision: 1, release: async () => {} }),
     trackedSessions: new Map([[tracked.trackingKey, tracked]]), spawnResourceCleanupByKey: new Map(), signal: controller.signal,
     readAllowNativeAccountState: async () => allowNativeAccountState });
   const context = { sessionId: 'session-1', agentId, trackedSession: tracked, isCurrent: async () => true };
