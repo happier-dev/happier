@@ -308,7 +308,7 @@ describe('Actions that change what belongs to the executing Account', () => {
     expect(isRefusal(await recordingExecutor().executor.execute('approval.request.create', input, turnOf('owner')))).toBe(false);
   });
 
-  it('deploys nothing when setting values on the way would be refused afterwards', async () => {
+  it('deploys nothing for another person', async () => {
     const input = { serverId: 'home', environmentId: 'environment', requestKey: 'deploy', targetLinkId: 'runtime' };
     const run = async (requester: 'owner' | 'guest', withValues: boolean, overrides: Partial<ActionExecutorContext> = {}) => {
       const reached: string[] = [];
@@ -321,13 +321,15 @@ describe('Actions that change what belongs to the executing Account', () => {
         approvalsCreate: async () => { reached.push('ask'); return { artifactId: 'ask' }; } } as unknown as ActionExecutorDeps);
       return { result: await executor.execute('deployments.deploy', input, turnOf(requester, { machineId: 'machine', ...overrides })), reached };
     };
-    const refused = await run('guest', true);
-    expect(refused.result).toMatchObject(refusal);
-    expect(refused.reached).toEqual([]);
-    for (const other of [await run('guest', false), await run('owner', true)]) {
-      expect(isRefusal(other.result)).toBe(false);
-      expect(other.reached, JSON.stringify(other.result)).not.toEqual([]);
+    // Which computer runs the owner's deployment, only the Home knows, so another person's turn doesn't reach it with values or without.
+    for (const withValues of [true, false]) {
+      const refused = await run('guest', withValues);
+      expect(refused.result).toMatchObject({ ok: false, errorCode: 'machine_reach_denied', error: expect.stringContaining('Session owner') });
+      expect(refused.reached).toEqual([]);
     }
+    const owners = await run('owner', true);
+    expect(isRefusal(owners.result)).toBe(false);
+    expect(owners.reached, JSON.stringify(owners.result)).not.toEqual([]);
   });
 
   const artifactId = '11111111-1111-4111-8111-111111111111';

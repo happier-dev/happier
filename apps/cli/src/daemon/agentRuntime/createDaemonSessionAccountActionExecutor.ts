@@ -27,7 +27,7 @@ import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/act
 import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isPinnedCurrentUiContributedChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1, SideChatCurrentUiRouteV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isManagedUpdatesParentActionIdV1 } from '@happier-dev/protocol/actions/updatesActionIdsV1';
 import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/workflowAuthoringActionIds';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
@@ -51,7 +51,7 @@ import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema
 import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
-import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { hasAgentMachineDriveActionV1, readAgentDriveNamedMachinesV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, isHeadlessSessionResumeInputV1, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -581,7 +581,10 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
       const decidedAtSource = requiresMachineAuthorization && (agentStart
         ? operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
           || routedMachineId !== undefined
-        : routedMachineId !== undefined && hasAgentMachineDriveActionV1(operation.actionId));
+        : routedMachineId !== undefined && hasAgentMachineDriveActionV1(operation.actionId)
+          // Which computer runs a managed Machine or an Environment is resolved only while signing.
+          || isUnapprovedWorkForAnotherPersonV1(context)
+            && readAgentDriveNamedMachinesV1(operation.actionId, startInput, context).length > 0);
       if (decidedAtSource) {
         const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
         const admissionContext = routedMachineId === undefined ? context

@@ -542,7 +542,8 @@ export async function assertControllerDominates(
       const role = leaf.roleId === undefined ? undefined
         : owner?.role?.roleId === leaf.roleId ? owner.role : owner?.inputRoles?.[leaf.roleId];
       const authority = resolved && !('ok' in resolved) && role ? { ...resolved, roles: { ...resolved.roles, [role.roleId]: role } } : resolved;
-      const admitted = admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), authority);
+      const admitted = admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), authority,
+        readWorkflowStepPlacement(args.context, accepted.source, accepted.frozenChildrenSavedBy));
       if (!admitted.ok) throw workflowError(admitted.error.errorCode ?? 'run_access_denied', admitted.error.details);
     }
   }
@@ -558,6 +559,14 @@ function assertRunTextFromItsPerson(context: ActionExecutorContext, accepted: Wo
   const person = (origin?.actionRequestAttributionV1 ?? origin?.authenticatedStarterV1)?.requester;
   if (person && person.accountId === context.actionRequestAttributionV1?.requester?.accountId) return;
   throw createActionExecuteFailureError({ ...refusal, effectAttempted: false });
+}
+
+/** Whoever starts it, the steps of a Workflow its owner saved, and of those inside it, go to the computers the owner wrote there. */
+function readWorkflowStepPlacement(context: ActionExecutorContext, source: WorkflowAcceptedSnapshotV1['source'],
+  frozenChildrenSavedBy: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'] = {}) {
+  const owner = readActionPrincipalAccountIdV1(context);
+  return { placedByOwner: source.kind === 'saved' && Boolean(owner)
+    && [source.savedBy, ...Object.values(frozenChildrenSavedBy)].every(savedBy => savedBy?.accountId === owner) };
 }
 
 async function assertAcceptedAuthorizationCurrent(
@@ -2132,15 +2141,17 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         ...(replaySnapshot && replayRequest ? { replay: { snapshot: replaySnapshot, reviewScope: replayRequest.scope,
           ...(replayRequest.agentOverride ? { agentOverride: replayRequest.agentOverride } : {}) } } : {}),
         admission: args.context.surface === 'agent' ? { kind: 'agent',
-        admitRun: async ({ permissionCeiling }) => admitActionAgentStartV1(args.context, {
+        admitRun: async ({ permissionCeiling, frozenChildrenSavedBy }) => admitActionAgentStartV1(args.context, {
           kind: 'workflow_run', facts: { machineId: projectTarget.machineId, directory: projectTarget.directory,
             permissionMode: permissionCeiling }, ...(originSessionId ? { targetSessionId: originSessionId } : {}),
-        }, await resolveActionAgentStartContextV1(deps, args.context, undefined, { purpose: 'workflow_scope', readBotPause: true })),
+        }, await resolveActionAgentStartContextV1(deps, args.context, undefined, { purpose: 'workflow_scope', readBotPause: true }),
+        readWorkflowStepPlacement(args.context, source, frozenChildrenSavedBy)),
         admitLeaf: async (leaf, facts) => {
           const resolvedAgentContext = await readAgentStartContext();
           const resolved = resolvedAgentContext && !('ok' in resolvedAgentContext) && facts.role ? { ...resolvedAgentContext,
             roles: { ...resolvedAgentContext.roles, [facts.role.roleId]: facts.role } } : resolvedAgentContext;
-          return admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), resolved);
+          return admitActionAgentStartV1(args.context, readWorkflowRunLeafStartRequestV1(leaf), resolved,
+            readWorkflowStepPlacement(args.context, source, facts.frozenChildrenSavedBy));
         } } : { kind: 'user' },
         context: {
         actionCaller: args.context.actionCaller ?? { kind: 'host' },

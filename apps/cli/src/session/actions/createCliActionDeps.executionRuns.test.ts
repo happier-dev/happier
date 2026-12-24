@@ -727,7 +727,7 @@ describe('createCliActionDeps execution-run plugin bindings', () => {
 
   it.each([
     { who: 'a guest', requester: 'guest', approvedBy: undefined, sent: false },
-    { who: 'a guest, with the owner’s approval', requester: 'guest', approvedBy: 'owner', sent: false },
+    { who: 'a guest, with the owner’s approval', requester: 'guest', approvedBy: 'owner', sent: true },
     { who: 'the owner', requester: 'owner', approvedBy: undefined, sent: true },
   ])('continues a Run on another computer only when its host can know who asked: $who', async ({ requester, approvedBy, sent }) => {
     fetchSessionById.mockResolvedValue(createSessionRecordFixture({ id: 'led', encryptionMode: 'plain', active: true,

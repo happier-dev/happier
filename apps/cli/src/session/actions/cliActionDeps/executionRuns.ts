@@ -250,8 +250,7 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
       && resolveLocalSessionRpcRoute({ sessionId, method, token: params.token, ...executionRunAuthorityCeiling(opts), localActionContext })) {
       return { ok: true as const, localActionContext };
     }
-    // The owner's approval allows the turn; it doesn't make it the owner's.
-    return isUnapprovedWorkForAnotherPersonV1({ ...context, presentUserApproval: undefined }) ? executionRunActionFailure('execution_run_target_unavailable',
+    return isUnapprovedWorkForAnotherPersonV1(context) ? executionRunActionFailure('execution_run_target_unavailable',
       'Only the computer this Session runs on can continue this Run for the person who asked.') : { ok: true as const, localActionContext: undefined };
   };
 

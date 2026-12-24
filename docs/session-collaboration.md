@@ -162,7 +162,11 @@ started) never changes what belongs to the owner's Account. Each Action declares
 the person to ask the Session owner to send the request. Only the owner's approval of that Action admits
 it. The same work reaches no other Session of the owner, only this one and those it leads
 ([Session scope](actions.md)), and reads none of the owner's private Account content from outside it
-([Reads for another person](actions.md)). The one predicate, shared with Actions that reach the owner's open App, is
+([Reads for another person](actions.md)). It drives only the computer this Session runs on, whatever reach the owner
+gives their own Agents (`withRequesterMachineReach` in `agentStartAdmission.ts`). That holds
+for every computer its input names; one that only the Home can locate, such as a managed Machine or whatever runs an
+Environment, counts as another (`readAgentDriveNamedMachinesV1`). The steps of a Workflow the owner saved
+still go to the computers the owner wrote there, whoever starts it, as long as the Workflows inside it are the owner's too. The one predicate, shared with Actions that reach the owner's open App, is
 `isUnapprovedWorkForAnotherPersonV1` in `packages/protocol/src/actions/actionRequestAttributionV1.ts`.
 One case depends on the input and stays with its saver in `cliControlActionDeps.ts`: an Agent's own
 `mode` option. Effort, model and other options stay open.

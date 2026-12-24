@@ -6,8 +6,8 @@ import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './act
 export { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { AgentStartContextRefusalV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
-import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
+import { admitAgentStartV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartRefusalV1, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { readMachineReachDenialDetailsV1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
@@ -41,10 +41,11 @@ import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1, parseProfileActionRequestV1 } from '.
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 import { projectAccountRoleActionRefusalV1 } from '../../prompts/roles/accountRoleActions.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { isUnapprovedWorkForAnotherPersonV1, OTHER_PERSON_MACHINE_REACH_ERROR_V1 } from '../actionRequestAttributionV1.js';
 import { actionInputIssueFailure } from './actionInputValidation.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1 } from '../executionRunActionPermissionMode.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
-import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1 } from '../agentStartActions.js';
+import { isAgentStartActionV1, readAgentStartActionV1, readAgentMachineDriveActionV1, hasAgentMachineDriveActionV1, type NamedMachineV1 } from '../agentStartActions.js';
 export { isAgentStartActionV1 } from '../agentStartActions.js';
 import { ReviewEngineReviewerSelectionV1Schema, ReviewReviewerSelectionV1Schema, type ReviewReviewerSelectionInputV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
@@ -58,12 +59,28 @@ import { prepareSessionStartV1, type SessionStartRowV1 } from '../../sessions/cr
 import { readNonEmptyString } from '../../inputs/inputRecords.js';
 import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
 
+/**
+ * Another person's turn drives only the computer its Session runs on, whatever the owner lets their own Agents reach.
+ * A Workflow step keeps the reach its Run was admitted with.
+ */
+function withRequesterMachineReach(context: ActionExecutorContext): ActionExecutorContext {
+    if (context.actionCaller?.kind === 'workflowRun' || !isUnapprovedWorkForAnotherPersonV1(context)) return context;
+    return { ...context, machineDriveReach: { kind: 'own_machine' },
+        ...(context.defaultSessionMachineId ? { machineDriveReachCallerMachineId: context.defaultSessionMachineId } : {}) };
+}
+
+function readReachRefusalErrorV1(context: ActionExecutorContext, refusal: AgentStartRefusalV1): string {
+    return refusal.code === 'machine_reach_denied' && context.actionCaller?.kind !== 'workflowRun' && isUnapprovedWorkForAnotherPersonV1(context)
+        ? OTHER_PERSON_MACHINE_REACH_ERROR_V1 : refusal.code;
+}
+
 /** Resolve only the placement facts the effective policy needs, through the Session owner. */
 export async function resolveActionAgentMachineReachTargetV1(
     deps: ActionExecutorDeps, context: ActionExecutorContext, caller: AgentStartContextV1,
     target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
     requirePlacement = false,
 ) {
+    context = withRequesterMachineReach(context);
     if ('machineId' in target) return { ok: true as const, machineId: target.machineId };
     const rule = context.machineDriveReach ?? caller.machineDriveReach;
     if (!requirePlacement && (!rule || rule.kind === 'any')) {
@@ -82,15 +99,25 @@ export async function resolveActionAgentMachineReachTargetV1(
 /** Send and handoff drive existing work without passing through new-Agent start admission. */
 export async function admitActionAgentMachineReachV1(
     deps: ActionExecutorDeps, context: ActionExecutorContext,
-    target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
+    target: NamedMachineV1 | Readonly<{ sessionId: string }>,
 ) {
     // Driving the caller's own Session is not new reach.
     if ('sessionId' in target && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === target.sessionId) {
         return { ok: true as const, machineId: context.expectedSessionMachineId };
     }
+    context = withRequesterMachineReach(context);
     const rule = context.machineDriveReach ?? context.agentStartContext?.machineDriveReach;
     if (!rule || rule.kind === 'any') {
         return { ok: true as const, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
+    }
+    const refuse = (refusal: AgentStartRefusalV1) =>
+        ({ ok: false as const, errorCode: refusal.code, error: readReachRefusalErrorV1(context, refusal), details: refusal });
+    if ('unlocated' in target) return refuse({ code: 'machine_reach_denied', rule });
+    if ('machineId' in target && context.machineDriveReachCallerMachineId) {
+        // Both computers are known, so nothing about the Session needs to be read.
+        return readMachineReachDenialDetailsV1(rule, context.machineDriveReachCallerMachineId, target.machineId)
+            ? refuse({ code: 'machine_reach_denied', machineId: target.machineId, rule })
+            : { ok: true as const, machineId: target.machineId };
     }
     const caller = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
     if (caller && 'ok' in caller) return caller;
@@ -100,8 +127,7 @@ export async function admitActionAgentMachineReachV1(
     const callerMachineId = context.machineDriveReachCallerMachineId ?? caller.machineDriveReachCallerMachineId;
     const refusal = readAgentMachineReachRefusalV1(resolved.machineId, { ...caller, machineDriveReach: rule,
         ...(callerMachineId ? { machineDriveReachCallerMachineId: callerMachineId } : {}) });
-    return refusal ? { ok: false as const, errorCode: refusal.code, error: refusal.code, details: refusal }
-        : { ok: true as const, machineId: resolved.machineId };
+    return refusal ? refuse(refusal) : { ok: true as const, machineId: resolved.machineId };
 }
 
 /**
@@ -1087,7 +1113,9 @@ export async function resolveActionAgentStartContextV1(deps: Pick<ActionExecutor
     return { ...resolved, ledSubtreeSessionIds: !context.signal?.aborted && ids ? [...ids] : [] };
 }
 export function admitActionAgentStartV1(context: ActionExecutorContext, request: AgentStartRequestV1,
-    resolved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>) {
+    resolved: Awaited<ReturnType<NonNullable<ActionExecutorDeps['resolveAgentStartContext']>>>,
+    options?: Readonly<{ placedByOwner?: boolean }>) {
+    if (!options?.placedByOwner) context = withRequesterMachineReach(context);
     if (resolved && 'ok' in resolved) return { ok: false as const, refusal: resolved.details, error: resolved };
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
     if (!resolved || !policy.success) {
@@ -1104,7 +1132,8 @@ export function admitActionAgentStartV1(context: ActionExecutorContext, request:
     if (!admission.ok && admission.refusal.code === 'target_unavailable' && admission.refusal.reason)
         context.recordActionStartDiagnostic?.({ phase: 'agent_start_context', refusalReason: admission.refusal.reason });
     return admission.ok ? admission : { ok: false as const, refusal: admission.refusal, error: {
-            ok: false as const, errorCode: admission.refusal.code, error: admission.refusal.code, details: admission.refusal,
+            ok: false as const, errorCode: admission.refusal.code, error: options?.placedByOwner ? admission.refusal.code
+                : readReachRefusalErrorV1(context, admission.refusal), details: admission.refusal,
         } satisfies ActionExecuteFailure };
 }
 export function readAgentStartTargetV1(value: unknown) {

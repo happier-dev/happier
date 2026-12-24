@@ -109,10 +109,12 @@ export type WorkflowMaterializationEffectsV1 = Readonly<{
 type WorkflowStartAdmissionV1 = AgentStartAdmissionV1
   | Readonly<{ ok: false; refusal: WorkflowTargetUnavailableDetailsV1 }>;
 
+type WorkflowChildrenSavedByV1 = NonNullable<WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy']>;
+
 export type WorkflowMaterializationAdmissionV1 =
   | Readonly<{ kind: 'user' }>
-  | Readonly<{ kind: 'agent'; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
-    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>
+  | Readonly<{ kind: 'agent'; admitRun?: (facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1>; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
+    facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1; frozenChildrenSavedBy: WorkflowChildrenSavedByV1 }>) => Promise<WorkflowStartAdmissionV1> }>
   | Readonly<{ kind: 'trigger'; eventOccurrence?: WorkflowTriggerEventOccurrenceV1; workDepth: number; admitLeaf: (leaf: MaterializedWorkflowLeafV1,
     facts: Readonly<{ permissionCeiling: AgentPermissionIntentV1; role?: ResolvedRoleV1 }>) => Promise<WorkflowStartAdmissionV1> }>;
 export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
@@ -1624,12 +1626,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const intent = typeof leaf.facts.permissionMode === 'string' ? parseAgentPermissionIntentV1Alias(leaf.facts.permissionMode) : null;
       return intent === null ? [] : [intent];
     }));
+  const frozenChildrenSavedBy = Object.fromEntries(forest.childSavedBy);
   let workDepth = input.admission.kind === 'trigger' ? input.admission.workDepth : 0;
   let machineDriveReach = input.context.authorization.machineDriveReach;
   let machineDriveReachCallerMachineId = input.context.authorization.machineDriveReachCallerMachineId;
   let callerLimits = input.context.authorization.callerLimits;
   if (input.admission.kind === 'agent' && agentStartLeaves.length === 0) {
-    const admitted = await input.admission.admitRun?.({ permissionCeiling });
+    const admitted = await input.admission.admitRun?.({ permissionCeiling, frozenChildrenSavedBy });
     if (!admitted) return { ok: false, error: { code: 'target_unavailable', reason: 'run_admission_unavailable' } };
     if (!admitted.ok) return { ok: false, error: admitted.refusal };
     workDepth = admitted.stamped.workDepth;
@@ -1644,7 +1647,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       const owner = materializedLeafByKey.get(`${leaf.sourceKey}\u0000${leaf.blockId}`);
       const role = (owner ? listWorkflowAcceptedLeafSelectionsV1(owner) : []).find(selected => selected.role?.roleId === leaf.roleId)?.role
         ?? (leaf.roleId === undefined ? undefined : owner?.inputRoles?.[leaf.roleId]);
-      const admitted = await input.admission.admitLeaf(leaf, { permissionCeiling, ...(role ? { role } : {}) });
+      const admitted = await input.admission.admitLeaf(leaf, { permissionCeiling, frozenChildrenSavedBy, ...(role ? { role } : {}) });
       // Known forbidden selections reject the definition too, including when
       // another leaf defers its engine choice. Keep the policy's cause intact.
       if (!admitted.ok) return { ok: false, error: admitted.refusal.code !== 'target_unavailable'
@@ -1731,7 +1734,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     ...(resultDelivery ? { resultDelivery } : {}),
     triggerEventValues: sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.kind === 'trigger' ? input.admission.eventOccurrence : undefined),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
-    ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy: Object.fromEntries(forest.childSavedBy) } : {}),
+    ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy } : {}),
     requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves, input.context, cause),
     targetSessionIds: deriveWorkflowDestinationsV1({ definition: concrete.get('$root')!, materializedLeaves,
       originSessionId: input.context.origin?.originSessionId }).targetSessionIds,

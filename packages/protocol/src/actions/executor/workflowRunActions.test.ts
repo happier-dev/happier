@@ -5455,6 +5455,53 @@ definition:
       roleOverrides, materializedLeaves: accepted.materializedLeaves,
     } });
   });
+  it.each([
+    { saved: 'the owner', savedBy: 'account-1', steps: undefined },
+    { saved: 'another person', savedBy: 'guest', steps: { kind: 'own_machine' } },
+    { saved: 'nobody we know', savedBy: null, steps: { kind: 'own_machine' } },
+    { saved: 'the owner, as was the one inside it', savedBy: 'account-1', inside: 'account-1', steps: undefined },
+    { saved: 'the owner, with one inside it by another person', savedBy: 'account-1', inside: 'guest', steps: { kind: 'own_machine' } },
+    { saved: 'the owner, with a Project file inside it', savedBy: 'account-1', inside: null, steps: { kind: 'own_machine' } },
+  ])('lets a guest start a Workflow whose steps go where its owner sent them, when it was saved by $saved', async ({ savedBy, inside, steps }) => {
+    const author = (accountId: string | null) => accountId === null ? null : { kind: 'person' as const, accountId };
+    let committed: ReturnType<typeof runSnapshot> | undefined;
+    const base = ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        if (!committed) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+        return committed;
+      }
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation !== 'admit') throw new Error('unexpected_storage_operation');
+      committed = { ...runSnapshot(), acceptedEnvelope: String(operation.acceptedEnvelope) };
+      return { kind: 'created', run: committed.run };
+    } });
+    const owner = createWorkflowAccountRunActionOwner({ ...base,
+      definitions: { get: async input => ({ ...await base.definitions.get(input), savedBy: author(savedBy),
+        ...(inside === undefined ? {} : { definition: { version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'workflow' as const, id: 'child', workflowRef: '22222222-2222-4222-8222-222222222222', input: {} }] } }) }) },
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: {
+        machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async () => ({ definition, savedBy: author(inside ?? null) }) } }),
+      resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {}, callerPermissionCeiling: 'default',
+        ledSubtreeSessionIds: [], workDepthLimit: 4 }),
+    });
+    await owner.execute({ actionId: 'workflow.run.start', input: WorkflowRunStartRequestV1Schema.parse({ runId,
+      source: { kind: 'saved', definitionId: 'def-1', revision: { headerVersion: 1, bodyVersion: 1 } } }),
+      context: { surface: 'agent', authority: 'account_automation', callerPermissionMode: 'default', serverId: 'home',
+        runtimeAccountId: 'account-1', defaultSessionId: 'origin-1', defaultSessionMachineId: 'machine-a',
+        actionCaller: { kind: 'session', sessionId: 'origin-1', starterDepth: 0, turnDepth: 0 },
+        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId: 'guest' },
+          persona: { serverId: 'home', sessionId: 'origin-1' }, origin: null },
+        sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1StrictSchema.parse({}),
+        externalActionTarget: { kind: 'machine', machineId: 'machine-a', project: { machineId: 'machine-a', directory: '/repo' } } } });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      envelope: parseWorkflowStoredContentEnvelopeV1(committed!.acceptedEnvelope)!,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId } });
+    if (opened.kind !== 'available') throw new Error('accepted_snapshot_unavailable');
+    expect(opened.content.authorization.machineDriveReach).toEqual(steps);
+  });
   it('retains an accepted Session principal without tying the Run to origin liveness', async () => {
     let committed: ReturnType<typeof runSnapshot> | undefined;
     let originExists = true;

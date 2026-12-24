@@ -123,6 +123,9 @@ export function readHostingAccountRefusalV1(context: RequesterContext | undefine
   } : null;
 }
 
+/** Why another person's turn reaches no computer beside the Session's own; the owner's approval of that Action does. */
+export const OTHER_PERSON_MACHINE_REACH_ERROR_V1 = 'Happier uses only the computer this Session runs on for you. Another computer, cloud computer or deployment here belongs to the Session owner. Ask them to send this request, or to approve it.';
+
 /** A commit for another person would carry the executing Account's name, unless theirs comes with the Action (`nameRequesterCommitV1`). */
 export function readCommitNameRefusalV1(context: RequesterContext | undefined) {
   return isUnapprovedWorkForAnotherPersonV1(context) ? {

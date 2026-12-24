@@ -16,7 +16,7 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
-import { deriveActionActorV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, isUnapprovedWorkForAnotherPersonV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -691,7 +691,7 @@ import {
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
-import { readCrewRunRowSelectorV1, readAgentMachineDriveActionV1 } from './agentStartActions.js';
+import { readCrewRunRowSelectorV1, readAgentDriveNamedMachinesV1, readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import {
   SessionCreationDirectoryApprovalV1Schema,
   type SessionCreationDirectoryApprovalV1,
@@ -4636,7 +4636,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Selector groups spend reach at each exact leaf; the declaration owns
     // whether this invocation drives Machine work and how its target resolves.
     // Only an Agent's reach is limited, and only at admission; other callers skip the lookup, which reads the input again.
-    const machineDrive = !existingAdmission && isAgentCaller(ctx) ? readAgentMachineDriveActionV1(actionId, admittedInput, ctx) : null;
+    const decidesReach = !existingAdmission && isAgentCaller(ctx);
+    const machineDrive = decidesReach ? readAgentMachineDriveActionV1(actionId, admittedInput, ctx) : null;
     const sessionTargetGroup = ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf;
     // A root forwarded from its source Machine carries that source's single decision.
     if (machineDrive && !sessionTargetGroup && !agentStartAction
@@ -4647,6 +4648,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ? { sessionId: target.sessionId } : { machineId: target.machineId });
         if (!reach.ok) return reach;
         if (target.kind === 'session' && reach.machineId) ctx = { ...ctx, expectedSessionMachineId: reach.machineId };
+      }
+    }
+    // The owner's Agents may name other computers in an input as far as its Action allows; another person's turn may not.
+    if (decidesReach && !sessionTargetGroup && !agentStartAction && isUnapprovedWorkForAnotherPersonV1(ctx)
+      && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
+      for (const named of readAgentDriveNamedMachinesV1(actionId, admittedInput, ctx)) {
+        const reach = await admitActionAgentMachineReachV1(deps, ctx, named);
+        if (!reach.ok) return reach;
       }
     }
     if (personCrewRun && !ctx.startedCrewRunRow) {

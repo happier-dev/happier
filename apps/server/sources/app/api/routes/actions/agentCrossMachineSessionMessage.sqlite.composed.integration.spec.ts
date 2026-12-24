@@ -67,6 +67,7 @@ import { projectSessionActionIssuerRefusal } from '../../../../../../cli/src/api
 import { createActionToolExecutorBridge } from '../../../../../../cli/src/agent/tools/happierTools/createActionToolExecutorBridge';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '../../../../../../cli/src/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/src/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
+import { readMachineSelectorIds } from '../../../../../../cli/src/daemon/externalActions/reconcileExternalActionTarget';
 import * as installationStore from '../../../../../../cli/src/daemon/identity/store';
 import { buildSessionMetadataEnvelopeCreateFields } from '../../../../../../cli/src/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createCliActionExecutorFromCredentials } from '../../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -139,6 +140,7 @@ describe('Agent Session message to a Session on another Machine', () => {
           installationPublicKey: new Uint8Array(keys.publicKey),
           operationProtocolCapabilities: {
             sessionInputAdmission: { protocolVersions: [1, 2] },
+            requesterExecutionIsolation: { protocolVersions: [1] },
           },
           operationProtocolCapabilitiesRevision: 1,
         },
@@ -319,10 +321,12 @@ describe('Agent Session message to a Session on another Machine', () => {
       credentials,
       machineId: m1.id,
       // As the daemon preparer does: a root is minted for the Machine the executor
-      // routed it to, else for the caller's own Machine, always with m1 as its source.
+      // routed it to, else for the one its input names, else for the caller's own
+      // Machine, always with m1 as its source.
       prepareExternalActionAuthorization: async (admission) => {
         mints.push(admission.operation.actionId);
-        const machineId = admission.targetMachineId ?? m1.id;
+        const machineId = admission.targetMachineId
+          ?? readMachineSelectorIds(admission.operation.actionId, admission.operation.input)[0] ?? m1.id;
         mintedMachines.push(machineId);
         const target = { kind: 'machine' as const, machineId };
         const prepared =
@@ -365,7 +369,7 @@ describe('Agent Session message to a Session on another Machine', () => {
               actionsSettingsV1: { v: 1, actions: { 'session.stop': {
                 enabledPlacements: [], disabledSurfaces: [], disabledPlacements: [],
                 approvalRequiredSurfaces: [], toolExposureModes: {},
-              } } },
+              } }, approvalWaivedSurfaces: { 'machines.terminal.write': ['agent'] } },
             }),
           }),
           pluginActionExecutionOwner: 'current_process',
@@ -403,7 +407,7 @@ describe('Agent Session message to a Session on another Machine', () => {
         turnDepth: 0,
       },
     };
-    const bridge = createActionToolExecutorBridge({
+    const bridgeFor = (turn: Operation['witness']) => createActionToolExecutorBridge({
       surface: 'agent',
       executor: {
         execute: (actionId, input) =>
@@ -413,20 +417,25 @@ describe('Agent Session message to a Session on another Machine', () => {
               requestId: crypto.randomUUID(),
               actionId,
               input,
-              witness,
+              witness: turn,
             },
             { sessionId: s1.id, isCurrent: async () => true },
           ),
       },
     });
-    const call = (actionId: string, input: Record<string, unknown>) =>
+    const callIn = (turn: Operation['witness'], actionId: string, input: Record<string, unknown>) =>
       runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-        bridge.executeActionByToolName(
+        bridgeFor(turn).executeActionByToolName(
           'action_execute',
           { actionId, input },
           s1.id,
         ),
       );
+    const call = (actionId: string, input: Record<string, unknown>) => callIn(witness, actionId, input);
+    /** The same Session's turn, for the message of the Account named here. */
+    const callForPerson = (accountId: string, actionId: string, input: Record<string, unknown>) => callIn({ ...witness,
+      actionRequestAttributionV1: { requestRef: 'input-1', requester: { serverId: homeId, accountId },
+        persona: { serverId: homeId, sessionId: s1.id }, origin: null } }, actionId, input);
     const pending = (sessionId: string) =>
       db.sessionPendingMessage.findMany({
         where: { sessionId },
@@ -450,6 +459,7 @@ describe('Agent Session message to a Session on another Machine', () => {
       },
       foreignMachine,
       call,
+      callForPerson,
       pending,
       requests,
       admissions,
@@ -870,6 +880,37 @@ describe('Agent Session message to a Session on another Machine', () => {
         expect(f.mintedMachines.slice(mintedBeforeOpen)).toEqual([f.m2.id, f.m2.id]);
         expect(f.requests.filter((request) => request.path === '/v1/actions/session.open/execution-authorization')
           .map((request) => request.status)).toEqual([403, 200]);
+      } finally {
+        await rpc.close();
+        await f.close();
+      }
+    });
+  }, 300_000);
+  it('keeps a guest\u2019s turn on the Session\u2019s own Machine while the owner\u2019s turn drives another one', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'agent-cross-machine-guest-' }, async () => {
+      const f = await journey();
+      const rpc = await f.connectHomeMachineRpc();
+      try {
+        await f.setMachineReach({ kind: 'any' });
+        const write = (accountId: string) => f.callForPerson(accountId, 'machines.terminal.write', {
+          machineId: f.m2.id, serverId: 'cross-machine-profile', terminalId: 'terminal-1', event: { t: 'text', text: 'pwd' } });
+        const refused = await write(f.foreign.accountId);
+        expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        // Nor a managed Machine, whose computer only the Home knows.
+        const exec = (accountId: string) => f.callForPerson(accountId, 'machines.managed.exec', {
+          homeId: 'cross-machine-profile', managedId: 'managed-1', argv: ['id'] });
+        const managed = await exec(f.foreign.accountId);
+        expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+        expect(f.mintedMachines).toEqual([]);
+        expect(rpc.received).toEqual([]);
+        expect(await exec(f.account.id)).not.toMatchObject({ errorCode: 'machine_reach_denied' });
+
+        const mintedBefore = f.mintedMachines.length;
+        const owners = await write(f.account.id);
+        // Home signs the owner's request for the other Machine.
+        expect(f.mintedMachines.slice(mintedBefore), JSON.stringify(owners)).toEqual([f.m2.id]);
+        expect(rpc.received.map(request => request.method.startsWith(`${f.m2.id}:`)), JSON.stringify({ owners,
+          refused: f.requests.filter(request => request.status >= 400) })).toEqual([true]);
       } finally {
         await rpc.close();
         await f.close();

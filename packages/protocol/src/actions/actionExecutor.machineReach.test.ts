@@ -7,6 +7,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import { AiLaunchProfileV1Schema } from '../profiles/read.js';
+import type { MachineReachV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
@@ -19,6 +20,8 @@ import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
 const targetKey = 'agent:happier.agent.codex/codex';
+const workflowStart = { runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'saved' as const, definitionId: 'definition',
+  revision: { headerVersion: 1, bodyVersion: 1 } } };
 const caller = { kind: 'session' as const, sessionId: source, starterDepth: 0, turnDepth: 0 };
 const agent: ActionExecutorContext = {
   surface: 'agent', authority: 'account_automation', actionCaller: caller, defaultSessionId: source,
@@ -128,6 +131,70 @@ describe('Machine reach through existing Session Action targets', () => {
     });
     expect(remote).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
     expect(effects).toEqual(['tool']);
+  });
+
+  it('keeps another person\u2019s turn on the Session\u2019s computer while the owner\u2019s own turn may use every computer', async () => {
+    const reached: string[] = [];
+    const executor = createActionExecutor({
+      // The terminal on the computer is outside the executor. Record which computer receives the text.
+      machineTerminalAction: async ({ input }) => {
+        if ('machineId' in input && input.machineId) reached.push(input.machineId);
+        return { ok: false, errorCode: 'reached', error: 'reached' };
+      },
+    });
+    const write = (accountId: string, machineId: string) => executor.execute('machines.terminal.write',
+      { machineId, serverId: 'home', terminalId: 'terminal', event: { t: 'text', text: 'pwd' } }, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner', actionCaller: caller,
+        defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: { kind: 'any' },
+        actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
+          persona: { serverId: 'home', sessionId: source }, origin: null },
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.terminal.write': ['agent'] } }),
+      });
+
+    expect(await write('guest', 'other')).toMatchObject({ ok: false, errorCode: 'machine_reach_denied' });
+    // On the Session's own computer the usual question comes next, without any further fact about the Session.
+    expect(await write('guest', 'own')).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    expect(reached).toEqual([]);
+    await write('owner', 'other');
+    expect(reached).toEqual(['other']);
+  });
+
+  it.each([
+    { names: 'a managed Machine', actionId: 'machines.managed.exec', input: { homeId: 'home', managedId: 'managed', argv: ['id'] } },
+    { names: 'an Environment', actionId: 'deployments.deploy', input: { serverId: 'home', environmentId: 'environment',
+      targetLinkId: 'target', sha: 'a'.repeat(40), requestKey: 'deploy' } },
+    { names: 'the Run\u2019s own computer', actionId: 'workflow.run.start', input: workflowStart, project: { machineId: 'other', directory: '/repo' } },
+    { names: 'a preset that makes one', actionId: 'workflow.run.start', input: workflowStart,
+      project: { machineId: 'own', directory: '/repo', sessionPlacement: { kind: 'preset' as const, homeId: 'home', presetId: 'preset' } } },
+    { names: 'a folder there', actionId: 'projects.worktree.ports.reassign', input: {
+      workspace: { serverId: 'home', machineId: 'other', workspaceId: 'workspace', rootPath: '/repo' } } },
+    { names: 'a folder on a managed Machine', actionId: 'workspace.files.exec', input: { command: 'ls', rootPath: '/repo', machineId: 'own', workspace: {
+      v: 2, kind: 'managed', serverId: 'home', workspaceId: 'workspace', managedId: 'managed', rootPath: '/repo',
+      controller: { machineId: 'own', installationId: 'installation' } } } },
+  ] as const)('keeps another person\u2019s turn off another computer named by $names', async ({ actionId, input, ...named }) => {
+    const executor = createActionExecutor({});
+    const run = async (accountId: string, decidingAccountId?: string, stepReach?: MachineReachV1) => await executor.execute(actionId, input, {
+      surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'owner',
+      actionCaller: stepReach ? { kind: 'workflowRun', runId: workflowStart.runId } : caller,
+      callerPermissionMode: 'default', defaultSessionId: source, defaultSessionMachineId: 'own', machineDriveReach: stepReach ?? { kind: 'any' },
+      ...(stepReach ? { machineDriveReachCallerMachineId: 'own' } : {}),
+      agentStartContext: agent.agentStartContext,
+      actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: 'home', accountId },
+        persona: { serverId: 'home', sessionId: source }, origin: null },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1 }),
+      ...('project' in named ? { externalActionTarget: { kind: 'machine', machineId: named.project.machineId, project: named.project } } : {}),
+      ...(decidingAccountId ? { presentUserApproval: { actionId, requestId: 'approval', inputDigest: 'verified', decidingAccountId } } : {}),
+    }).then(result => result.ok ? 'ok' : result.errorCode, error => String(error));
+
+    expect(await run('guest')).toBe('machine_reach_denied');
+    // Only the owner's own yes opens it.
+    expect(await run('guest', 'guest')).toBe('machine_reach_denied');
+    expect(await run('guest', 'owner')).not.toBe('machine_reach_denied');
+    expect(await run('owner')).not.toBe('machine_reach_denied');
+    // A step goes as far as its Run was admitted for: the owner's saved Workflow further than another person's.
+    if ('project' in named) return;
+    expect(await run('guest', undefined, { kind: 'any' })).not.toBe('machine_reach_denied');
+    expect(await run('guest', undefined, { kind: 'own_machine' })).toBe('machine_reach_denied');
   });
 
   it('refuses from the Home rule even if the encrypted setting says Any', async () => {
