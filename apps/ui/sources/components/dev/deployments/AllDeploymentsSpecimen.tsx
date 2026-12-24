@@ -9,6 +9,8 @@ import {
   createDeploymentReceiptHeaderV1,
 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 
+import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
+
 import { AllDeploymentsView } from '@/components/projects/deployments/AllDeploymentsScreen';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { DeploymentEnvironmentHighlightedIdContext } from '@/components/projects/deployments/DeploymentEnvironmentRows';
@@ -62,6 +64,9 @@ function row(
     state?: ReceiptState;
     steps?: typeof STEPS_RUNNING;
     live?: string;
+    /** What the latest attempt did, and whether an earlier version still serves after it. */
+    operation?: DeploymentReceiptHeaderV1['operation'];
+    earlierServes?: boolean;
   }>,
 ) {
   return {
@@ -75,12 +80,14 @@ function row(
     title: input.title,
     projectSourceName: SOURCE_NAMES[input.sourceId] ?? null,
     liveVersionTitle: input.live ?? null,
+    ...(input.earlierServes ? { runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: input.id, activeDeploymentId: `${input.id}-earlier` }) } : {}),
     currentDeployment: input.state
       ? {
           ...createDeploymentReceiptHeaderV1({
             id: `${input.id}-receipt`,
             environmentId: input.id,
             state: input.state,
+            ...(input.operation ? { operation: input.operation } : {}),
             requestedAtMs: NOW - input.ageHours * HOUR,
           startedAtMs: NOW - input.ageHours * HOUR + 1_000,
           settledAtMs: input.state === 'running' || input.state === 'queued' ? undefined : NOW - input.ageHours * HOUR + 60_000,
@@ -139,6 +146,16 @@ function transportFor(state: string, machineId: string): DeploymentReadTransport
       ageHours: 52,
       state: 'succeeded',
       live: 'docs: deploy guide for own servers',
+    }),
+    row({
+      id: 'env-docs-production',
+      sourceId: c,
+      title: 'Production',
+      machineId,
+      ageHours: 0.3,
+      state: 'failed',
+      operation: 'rollback',
+      earlierServes: true,
     }),
   ];
   const later = [

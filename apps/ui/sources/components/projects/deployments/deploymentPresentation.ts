@@ -462,10 +462,11 @@ export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentatio
   const latest = item.currentDeployment ?? null;
   const state = latest?.state ?? null;
   const servingId = item.runtimeTargetLink?.activeDeploymentId;
-  // While an earlier version keeps serving, the attempt failed and not the Environment; that version being down comes first.
+  // While an earlier version keeps serving, the attempt failed and not the Environment: the row's end keeps its short word
+  // in amber and its second line says what couldn't be done. That version being down comes first.
   if (state === 'failed' && servingId && servingId !== latest?.id) {
     if (deploymentHealthFact(item.healthAggregate).tone !== 'danger') {
-      return { tone: 'warning', text: deploymentFailedAttemptTitle(latest?.operation) };
+      return { tone: 'warning', text: deploymentStateLabel(state), causeTitle: deploymentFailedAttemptTitle(latest?.operation) };
     }
   } else if (state === 'failed' || state === 'outcome_unknown' || state === 'queued' || state === 'running') return deploymentRailState(state);
   const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);

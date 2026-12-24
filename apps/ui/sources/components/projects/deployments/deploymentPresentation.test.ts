@@ -121,11 +121,11 @@ describe('a failed attempt while an earlier version keeps serving', () => {
     const attempt = (operation: 'deploy' | 'rollback') => ({ id: 'attempt', state: 'failed' as const, operation });
     const serving = { activeDeploymentId: 'serving' };
 
-    it('says what could not be done instead of calling the Environment failed', () => {
+    it('says in amber what could not be done instead of calling the Environment failed', () => {
         expect(deploymentEnvironmentRowState({ currentDeployment: attempt('rollback'), runtimeTargetLink: serving }))
-            .toEqual({ tone: 'warning', text: t('projects.deployments.rollbackFailedTitle') });
+            .toEqual({ tone: 'warning', text: deploymentStateLabel('failed'), causeTitle: t('projects.deployments.rollbackFailedTitle') });
         expect(deploymentEnvironmentRowState({ currentDeployment: attempt('deploy'), runtimeTargetLink: serving }))
-            .toEqual({ tone: 'warning', text: t('projects.deployments.deployFailedTitle') });
+            .toEqual({ tone: 'warning', text: deploymentStateLabel('failed'), causeTitle: t('projects.deployments.deployFailedTitle') });
     });
 
     it('still says Failed when nothing serves', () => {
