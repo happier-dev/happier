@@ -1596,11 +1596,13 @@ export function createDaemonControlApp({
     };
     try {
       const attribution = tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1;
-      if (tracked?.requesterSessionRuntimeContext || !attribution) return await execute(tracked?.requesterSessionRuntimeContext);
+      if (tracked?.requesterSessionRuntimeContext || (!attribution && !tracked?.scopedSessionRequester)) {
+        return await execute(tracked?.requesterSessionRuntimeContext);
+      }
       // "No requester context yet" never means the Machine owner: an attributed Session
       // (after a restart, or a withdrawn guest) resolves its own custody before admission.
-      const notCurrent = { result: { ok: false, errorCode: 'requester_session_not_current', error: 'requester_session_not_current' } };
-      if (!withSessionAccountContext) return notCurrent;
+      const refuse = (code: string) => ({ result: { ok: false, errorCode: code, error: code } });
+      if (!withSessionAccountContext) return refuse('requester_session_not_current');
       let admitted = false;
       try {
         return await withSessionAccountContext(request.body.sessionId, requester => {
@@ -1609,7 +1611,7 @@ export function createDaemonControlApp({
         }, attribution, lifetime.signal);
       } catch (error) {
         if (admitted) throw error;
-        return notCurrent;
+        return refuse(isPluginError(error) ? error.code : 'requester_session_not_current');
       }
     } finally {
       lifetime.dispose();

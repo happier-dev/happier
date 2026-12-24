@@ -30,6 +30,9 @@ import tweetnacl from 'tweetnacl';
 import { getSharedBlockingApprovalCoordinator } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { CODEX_KEY_ENVIRONMENT_USES } from '../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
+import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
+import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -1868,6 +1871,164 @@ describe('startDaemonSessionControlRuntime', () => {
             expect(await ask(none, none, { requesterWorkAttributionV1: another })).toMatchObject({ status: 'unavailable' });
             expect(await ask(none, none, { scopedSessionRequester: { attribution: another, homeServerIdentityId: 'server' } }))
                 .toMatchObject({ status: 'unavailable' });
+        } finally { await runtime.stopControlServer(); }
+    });
+    it("reads a guest Session's accounts only from what the guest lent", async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-guest-accounts-'));
+        const originalConfiguration = { happyHomeDir: configuration.happyHomeDir,
+            deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile, settingsFile: configuration.settingsFile };
+        Object.assign(configuration, { happyHomeDir: directory, deviceLocalSecretKeyFile: join(directory, 'device.key'),
+            settingsFile: join(directory, 'settings.json') });
+        onTestFinished(async () => { Object.assign(configuration, originalConfiguration);
+            await rm(directory, { recursive: true, force: true }); });
+        const identity = await readProcessIdentityByPid(process.pid);
+        if (!identity?.processStartTimeMs || !identity.command) throw new Error('Expected the live fixture runner identity');
+        const runner = { pid: process.pid, processStartTimeMs: identity.processStartTimeMs, processCommandHash: hashProcessCommand(identity.command) };
+        // Both people have an account with this name, each with their own key.
+        const account = { service: { pluginId: 'happier.voice.openai', localId: 'openai' }, accountId: 'work' };
+        const named = { v: 2 as const, bindingsByServiceId: {
+            'happier.voice.openai/openai': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+        } };
+        const keys = { 'Bearer daemon-fixture': 'owner-key', 'Bearer guest-sign-in': 'guest-key' } as const;
+        const homeUrl = 'https://home.example.test';
+        const signIns: string[] = [];
+        // The Home is the only outside boundary: it answers each sign-in with that person's own account.
+        const home = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
+            const signIn = String((options?.headers as Record<string, unknown> | undefined)?.Authorization);
+            signIns.push(signIn);
+            const key = keys[signIn as keyof typeof keys];
+            const revision = { revisionSemantics: 'revisioned' as const, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationRevision: null };
+            const { pathname } = new URL(String(url));
+            if (key && pathname === '/v4/connect/qualified/accounts') return { status: 200, data: { service: account.service,
+                accounts: [{ ref: account, authenticationModeId: 'api-key', status: 'connected', ...revision, configurationReady: true, scopes: [] }] } };
+            if (key && pathname === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
+                ref: account, authenticationModeId: 'api-key', ...revision, metadata: { scopes: [] },
+                content: { t: 'plain', v: buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai', profileId: 'work', kind: 'token', expiresAt: null,
+                    token: { token: key, providerAccountId: null, providerEmail: null } }) } }) };
+            throw new Error(`Unexpected Home read ${pathname}`);
+        });
+        onTestFinished(() => home.mockRestore());
+        const unexpected = async (): Promise<never> => { throw new Error('Unexpected account selection'); };
+        const accountsOf = (accountId: string, signIn: keyof typeof keys) => createConnectedAccountPurposeBindingOwner({
+            credentialOwnerAccountId: accountId,
+            store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected, subscribe: () => ({ dispose() {} }) },
+            selectTarget: unexpected, projectTargetAccounts: unexpected, assertTargetAccountMaterializable: unexpected,
+            resolveTarget: async target => target.kind === 'account' ? { account: target.account, displayName: 'Work' } : null,
+            materializeAccount: async ({ request }) => {
+                const { data } = await axios.get(`${homeUrl}/v4/connect/qualified/credential`, { headers: { Authorization: signIn } });
+                const key: string = data.content.v.token.token;
+                if (request.kind !== 'environment') throw new Error('Unexpected account material');
+                return { kind: 'environment', env: Object.fromEntries(request.keys.map(name => [name, key])) };
+            },
+        });
+        const ownerAccounts = accountsOf('owner', 'Bearer daemon-fixture');
+        const guestAccounts = accountsOf('guest', 'Bearer guest-sign-in');
+        const contributes = createResolvedContributionRegistry(resolveSelectedBuiltInContributions({
+            agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } }));
+        acquireAuthoritativePluginRuntimeRegistryLeaseMock.mockImplementation(async () => ({
+            registry: { contributes, resolveConnectedAccountPurposeBindingOwner: () => ownerAccounts,
+                acquireAgentCatalogEntry: async () => ({ connectedAccountEnvironmentUses: CODEX_KEY_ENVIRONMENT_USES }) },
+            source: 'active', release: async () => {} }));
+        const attribution = { serverId: 'server', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
+        const spawnOptions = { directory: '/repo', backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },
+            connectedServices: named };
+        // The owner's daemon restarted: this Session comes back from its saved marker.
+        const guest: TrackedSession = buildTrackedSessionFromMarker({ startedByFallback: 'daemon', spawnOptions, reattachedFromDiskMarker: true,
+            marker: { ...runner, trackingKey: legacyPidSessionTrackingKey(process.pid), happySessionId: 'parent', startedBy: 'daemon',
+                happyHomeDir: directory, createdAt: 1, updatedAt: 1,
+                scopedSessionRequester: { attribution: { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId: 'installation' },
+                    homeServerIdentityId: 'home' } } as Parameters<typeof buildTrackedSessionFromMarker>[0]['marker'] });
+        const { scopedSessionRequester: _guest, ...own } = guest;
+        const api = { getAccountEncryptionMode: async () => 'plain' } as never;
+        // A guest whose sign-in is here runs on their own Account's context.
+        const guestSignIn = { bootstrap: { attribution, credentials: { token: 'guest-sign-in', encryption: null }, serverHttpBaseUrl: homeUrl,
+            getBoundSessionId: () => 'parent' }, api, isCurrent: async () => true, dispose: async () => {},
+            activatePurposeBindings: guestAccounts.activatePurposeBindings, connectedAccountsOwner: guestAccounts,
+            activeServerDir: join(directory, 'guest-server'), connectedServicesMaterializationBaseDir: join(directory, 'guest-services'),
+            connectedServiceRuntimeRegistry: new ConnectedServiceRuntimeRegistry(), connectedServiceRefreshCoordinator: null,
+            readAccountSettingsSnapshot: () => ({ settings: {} }) } as unknown as RequesterSessionRuntimeContext;
+        const ownerServices: string[] = [];
+        const trackedSessionsByKey = new Map([[guest.trackingKey, guest]]);
+        const registry = new ConnectedServiceRuntimeRegistry();
+        const runtime = await startDaemonSessionControlRuntime({ machineId: 'machine', serverId: 'server', externalActionAccountId: 'owner',
+            credentials: { token: 'daemon-fixture', encryption: null }, api,
+            resolveRequesterSessionRuntimeContext: async (_sessionId, requester) => requester?.accountId === 'guest' ? guestSignIn : null,
+            releaseRequesterSessionRuntimeContext: async () => {},
+            connectedServicesMaterializationBaseDir: join(directory, 'owner-services'),
+            getConnectedServiceRefreshCoordinator: () => { ownerServices.push('renewal'); return null; },
+            getConnectedServiceQuotasCoordinator: () => { ownerServices.push('usage'); return null; },
+            connectedServiceRuntimeRegistry: registry, trackedSessionsByKey,
+            spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
+            getApiMachineForSessions: () => null, spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(),
+            connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {},
+            onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {}, activatePurposeBindings: ownerAccounts.activatePurposeBindings,
+        });
+        try {
+            await runtime.initializeReattachedSessions();
+            const routes = vi.mocked(startDaemonControlServer).mock.calls.at(-1)?.[0];
+            if (!routes?.readAppliedSessionConnectedServices || !routes.materializeConnectedServicesForExecutionRun
+                || !routes.handleSessionConnectedServiceAuthSwitch) throw new Error('Production account routes were not registered');
+            const { readAppliedSessionConnectedServices: readApplied, materializeConnectedServicesForExecutionRun: materialize,
+                handleSessionConnectedServiceAuthSwitch: switchAccount } = routes;
+            const startRun = async (runId: string, connectedServices: unknown) => {
+                signIns.length = 0;
+                await retainExecutionRunState({ runId, callId: 'call', sidechainId: 'side', sessionId: 'parent', depth: 0,
+                    intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex', instructions: 'Run',
+                    permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+                    status: 'running', startedAtMs: 1 });
+                const result = await materialize({ activationId: randomUUID(), runId, runnerPid: process.pid, agentId: 'codex', cwd: directory,
+                    connectedServices } as Parameters<typeof materialize>[0]);
+                const written = await Promise.all((await filesystem.readdir(directory, { recursive: true, withFileTypes: true }))
+                    .filter(entry => entry.isFile()).map(entry => readFile(join(entry.parentPath, entry.name), 'utf8')));
+                return { result, signIns: [...new Set(signIns)], text: JSON.stringify([result, written]) };
+            };
+            const refused = { ok: false, errorMessage: expect.stringContaining('requester_account_material_unavailable') };
+
+            const byName = await startRun('guest-named', named);
+            expect.soft(byName).toMatchObject({ result: refused, signIns: [] });
+            expect.soft(byName.text).not.toContain('owner-key');
+
+            registry.registerTarget({ pid: process.pid, sessionId: 'parent', agentId: 'codex', spawnTrackingKey: guest.trackingKey,
+                connectedServicesBindingsRaw: named, connectedServiceSelectionsEnv: {} });
+            const applied = await readApplied({ runnerPid: process.pid, sessionId: 'parent', agentId: 'codex' });
+            expect.soft(applied).toEqual({ status: 'applied', connectedServices: named });
+            const inherited = await startRun('guest-inherited', named);
+            expect.soft(inherited).toMatchObject({ result: refused, signIns: [] });
+            expect.soft(inherited.text).not.toContain('owner-key');
+
+            signIns.length = 0;
+            await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }))
+                .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
+            expect.soft(signIns).toEqual([]);
+
+            // An account the guest lent to this Session keeps answering from what was lent, and nobody here renews or pauses it.
+            const requestAuth = connectedAccountRequestAuthServiceDependenciesCapture.current;
+            if (!requestAuth) throw new Error('Expected the daemon request-auth owner');
+            const purpose = { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'openai-api-key' };
+            const lent = { account, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' };
+            const use = { subject: { subjectId: 'agent-session:parent', parentSessionId: 'parent', isCurrent: () => true, registerRedaction: () => undefined,
+                resolvePurposeUse: () => null, listPurposeUses: () => [], bindingAuthority: { resolveCurrentBinding: async () => lent,
+                    materializeHeaders: async () => ({ headers: { authorization: 'lent-key' }, facts: {} }) } } satisfies ConnectedAccountRequestAuthSubject,
+                binding: { purpose, target: { kind: 'account' as const, account } }, resolved: lent, signal: new AbortController().signal };
+            const materialization = { kind: 'httpHeaders' as const, origin: 'https://api.openai.com', headerNames: ['authorization'] };
+            const evidence = { limitCategory: 'auth_invalid' as const, quotaScope: 'unknown' as const, evidenceSource: { kind: 'structured' as const } };
+            expect(await requestAuth.resolveCurrentBinding(use)).toMatchObject(lent);
+            expect(await requestAuth.materializeHeaders({ ...use, materialization })).toMatchObject({ headers: { authorization: 'lent-key' } });
+            ownerServices.length = 0;
+            await requestAuth.refreshAfterAuthFailure({ ...use, failure: { class: 'authentication', evidence: { ...evidence, httpStatus: 401 } } });
+            await requestAuth.reportQuotaFailure({ ...use, failure: { class: 'quota', evidence: { ...evidence, httpStatus: 429,
+                limitCategory: 'rate_limit', retryAfterMs: 60_000 } } });
+            expect.soft([ownerServices, signIns]).toEqual([[], []]);
+
+            // A guest whose sign-in is here uses their own account; the owner's own Session uses the owner's.
+            trackedSessionsByKey.set(own.trackingKey, { ...own, requesterWorkAttributionV1: attribution });
+            const plainGuest = await startRun('plain-guest', named);
+            expect.soft(plainGuest).toMatchObject({ result: { ok: true }, signIns: ['Bearer guest-sign-in'] });
+            expect.soft(plainGuest.text).toContain('guest-key');
+            trackedSessionsByKey.set(own.trackingKey, own);
+            const ownRun = await startRun('own', named);
+            expect.soft(ownRun).toMatchObject({ result: { ok: true }, signIns: ['Bearer daemon-fixture'] });
+            expect.soft(ownRun.text).toContain('owner-key');
         } finally { await runtime.stopControlServer(); }
     });
     async function runPrivateManagedRequesterFixture(finiteWake = false, refreshRequesterPolicy = false,

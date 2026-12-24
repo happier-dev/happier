@@ -85,7 +85,7 @@ afterEach(async () => {
  * process/CDP, ffmpeg, and the sealed on-disk Session-birth store (`recoverBootstrap`)
  * plus the requester runtime factory that would open Home clients.
  */
-async function createFixture(guest: 'withdrawn' | 'has_access') {
+async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_in' | 'own_scoped_start') {
   const root = await mkdtemp(join(tmpdir(), 'control-requester-ingress-'));
   environment.home = root;
   cleanups.push(async () => {
@@ -171,7 +171,18 @@ async function createFixture(guest: 'withdrawn' | 'has_access') {
     startedBy: 'daemon',
     pid: 4243,
     happySessionId: GUEST_SESSION,
-    requesterWorkAttributionV1: guestAttribution,
+    // A start signed for one Session names its person, whose sign-in may not be here.
+    ...(guest === 'without_sign_in' || guest === 'own_scoped_start'
+      ? {
+          scopedSessionRequester: {
+            attribution: {
+              ...guestAttribution,
+              accountId: guest === 'own_scoped_start' ? 'owner' : 'guest',
+            },
+            homeServerIdentityId: 'home',
+          },
+        }
+      : { requesterWorkAttributionV1: guestAttribution }),
   } as unknown as TrackedSession;
   const ownerTracked = {
     trackingKey: legacyPidSessionTrackingKey(4242),
@@ -505,6 +516,27 @@ describe('Session-local control ingress: a guest Session without a resolved requ
       ok: false,
       errorCode: 'requester_session_not_current',
       error: 'requester_session_not_current',
+    });
+  });
+
+  it("refuses a guest whose sign-in isn't here, while the owner's own Sessions go on", async () => {
+    const fixture = await createFixture('without_sign_in');
+    const refused = {
+      ok: false,
+      errorCode: 'requester_account_material_unavailable',
+      error: 'requester_account_material_unavailable',
+    };
+    const { opened } = await fixture.openView(GUEST_SESSION);
+    expect.soft(opened, JSON.stringify(opened)).toEqual(refused);
+    const manageOnly = await fixture.navigatePrivileged(GUEST_SESSION);
+    expect.soft(manageOnly, JSON.stringify(manageOnly)).toEqual(refused);
+    expect(ownerBearerReadsOf(fixture.reads)).toEqual([]);
+    expect((await fixture.openView(OWNER_SESSION)).opened).toMatchObject({
+      status: 'dispatched',
+    });
+    const own = await createFixture('own_scoped_start');
+    expect((await own.openView(GUEST_SESSION)).opened).toMatchObject({
+      status: 'dispatched',
     });
   });
 

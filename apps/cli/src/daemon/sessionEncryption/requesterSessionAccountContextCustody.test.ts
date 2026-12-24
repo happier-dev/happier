@@ -82,4 +82,24 @@ describe('scoped Session requester custody', () => {
     withRuntime.tracked.requesterSessionRuntimeContext = {} as RequesterSessionRuntimeContext;
     expect(read(withRuntime.trackedSessions)).toBeNull();
   });
+
+  it("refuses the person's Account work without their sign-in, and still serves its process", async () => {
+    const forMachineOwner = (externalActionAccountId: string, context: RequesterSessionRuntimeContext | null = null) => {
+      const { trackedSessions } = track();
+      return createRequesterSessionAccountContextCustody({ trackedSessions, externalActionAccountId, serverId: 'home-a',
+        machineId: 'machine-a', isRetired: () => false, resolveRequesterSessionRuntimeContext: async () => context });
+    };
+    const refusal = { code: 'requester_account_material_unavailable', retryable: false };
+    const shared = forMachineOwner('owner');
+    await expect(shared.resolveSessionAccountContext('session-a')).rejects.toMatchObject(refusal);
+    await expect(shared.withSessionAccountContext('session-a', async () => 'ran')).rejects.toMatchObject(refusal);
+    await expect(shared.assertSessionAccountCurrent('session-a', null)).rejects.toMatchObject(refusal);
+    expect(await shared.withSessionProcessContext('session-a', async context => context)).toBeNull();
+    await expect(shared.assertSessionProcessCurrent('session-a', null)).resolves.toBeUndefined();
+    // On their own computer the same start runs as this Machine's Account.
+    expect(await forMachineOwner('guest').resolveSessionAccountContext('session-a')).toBeNull();
+    const signedIn = { bootstrap: { attribution: expected }, isCurrent: async () => false } as RequesterSessionRuntimeContext;
+    expect(await forMachineOwner('owner', signedIn).resolveSessionAccountContext('session-a')).toBe(signedIn);
+    await expect(shared.assertSessionProcessCurrent('session-a', signedIn)).rejects.toThrow('requester_session_not_current');
+  });
 });

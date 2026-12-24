@@ -190,6 +190,26 @@ it('logs the requester admission refusal before issuance without disclosing Home
   expect(diagnostics.mock.calls.some(([message]) => message === '[mcp] Request-auth issuance phase')).toBe(false);
 });
 
+it("issues nothing to a guest whose sign-in isn't here", async () => {
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, false, undefined, undefined,
+    { ordinaryAccountSession: true });
+  const diagnostics = vi.spyOn(logger, 'infoFile');
+  const open = async (requestId: string) => {
+    diagnostics.mockClear();
+    const { ok } = await h.dispatch({ kind: 'mcp.request_auth.open', requestId, serverId: 'work-server',
+      resource: 'https://oauth.example.test/mcp', materializationId: requestId });
+    return { ok, admission: diagnostics.mock.calls.flatMap(([message, fields]) =>
+      message === '[mcp] Request-auth dispatch phase' ? [fields] : []) };
+  };
+  h.tracked.scopedSessionRequester = { attribution: { ...h.f.bootstrap.attribution, accountId: 'guest' },
+    homeServerIdentityId: h.f.bootstrap.homeServerIdentityId };
+  expect(await open('guest-open')).toEqual({ ok: false,
+    admission: [expect.objectContaining({ phase: 'requester_admission', status: 'failed' })] });
+  // The computer owner's own Session is admitted.
+  delete h.tracked.scopedSessionRequester;
+  expect((await open('own-open')).admission).toEqual([expect.objectContaining({ phase: 'requester_admission', status: 'completed' })]);
+});
+
 it('correlates parallel MCP opens through requester and signed Machine Home verification without leaking credentials', async () => {
   vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control);

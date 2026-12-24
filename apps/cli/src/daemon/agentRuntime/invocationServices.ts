@@ -61,7 +61,7 @@ import { readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBin
 import { readProviderOwnedEnvironmentKeys } from '@/plugins/runtime/providerBindings/invocationAccess';
 import { createExecutionRunNativeOperationOwner, type ExecutionRunLaunchInput, type ExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
 import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
-import { readTrackedRequester } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
+import { readTrackedRequester, runsWithoutRequesterSignIn } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
@@ -1535,7 +1535,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
               // Resume and Account refresh may leave no current context on the
               // tracked runner. The existing Session resolver owns recovery;
               // demand it only when an actual native launch is authorized.
-              const requester = params.resolveRequesterSessionRuntimeContext
+              const requester = params.resolveRequesterSessionRuntimeContext && !runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)
                 ? await resolveSessionAccountContext(sessionId, requesterAttribution, args[0])
                 : tracked.requesterSessionRuntimeContext;
               try {

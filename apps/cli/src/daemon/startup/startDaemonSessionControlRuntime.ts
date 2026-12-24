@@ -1761,7 +1761,7 @@ export async function startDaemonSessionControlRuntime(
     : null;
   // Machine core owns requester custody (devices and the broker consume the same owner).
   const {
-    resolveSessionAccountContext, withSessionAccountContext, assertSessionAccountCurrent,
+    resolveSessionAccountContext, withSessionAccountContext, withSessionProcessContext, assertSessionAccountCurrent, assertSessionProcessCurrent,
     withSessionAccountHome, releaseSessionAccountContext,
   } = createRequesterSessionAccountContextCustody({
     trackedSessions: params.trackedSessionsByKey,
@@ -1840,6 +1840,7 @@ export async function startDaemonSessionControlRuntime(
     const unavailable = { status: 'not_current', reason: 'runtime_unavailable' } as const;
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
     if (!tracked) return unavailable;
+    if (runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)) return { status: 'not_current', reason: 'identity_mismatch' };
     const signal = shutdownCancellationDomains.daemonWorkSignal;
     return await withSessionAccountContext(input.sessionId, async requester => {
       const custodianAccountId = params.externalActionAccountId ?? readPreviewAccountIdFromToken(params.credentials.token);
@@ -1952,7 +1953,7 @@ export async function startDaemonSessionControlRuntime(
     input: Parameters<typeof probeSessionServiceabilityWithCredentials>[0],
   ): ReturnType<typeof probeSessionServiceabilityWithCredentials> => {
     try {
-      return await withSessionAccountContext(input.sessionId, async (context) =>
+      return await withSessionProcessContext(input.sessionId, async (context) =>
         await withSessionAccountHome(context, () =>
           probeSessionServiceabilityWithCredentials({
             ...input,
@@ -1970,8 +1971,8 @@ export async function startDaemonSessionControlRuntime(
       typeof publishTerminalControlServiceabilityWithCredentials
     >[0],
   ): Promise<boolean> => {
-    return await withSessionAccountContext(input.sessionId, async (context) => {
-      await assertSessionAccountCurrent(input.sessionId, context);
+    return await withSessionProcessContext(input.sessionId, async (context) => {
+      await assertSessionProcessCurrent(input.sessionId, context);
       return await withSessionAccountHome(context, () =>
         publishTerminalControlServiceabilityWithCredentials({
           ...input,
@@ -1991,7 +1992,7 @@ export async function startDaemonSessionControlRuntime(
     input: Parameters<typeof nudgeSessionPendingQueueWithCredentials>[0],
   ): ReturnType<typeof nudgeSessionPendingQueueWithCredentials> => {
     try {
-      return await withSessionAccountContext(input.sessionId, async (context) =>
+      return await withSessionProcessContext(input.sessionId, async (context) =>
         await withSessionAccountHome(context, () =>
           nudgeSessionPendingQueueWithCredentials({
             ...input,
@@ -2912,10 +2913,10 @@ export async function startDaemonSessionControlRuntime(
   ): Promise<RequestAuthFailureOutcomeV1> => {
     input.signal.throwIfAborted();
     const parentSessionId = input.subject.parentSessionId;
-    return await withSessionAccountContext(parentSessionId ?? null, async (accountContext) => {
+    return await withSessionProcessContext(parentSessionId ?? null, async (accountContext) => {
       if (!input.subject.isCurrent()) return { status: 'stale_context' };
       if (parentSessionId)
-        await assertSessionAccountCurrent(parentSessionId, accountContext);
+        await assertSessionProcessCurrent(parentSessionId, accountContext);
       const bindingAccount = resolveBindingAccountRuntime({ bindingAuthority: input.subject.bindingAuthority,
         installedAccountId: params.externalActionAccountId, sessionContext: accountContext });
       return await withSessionAccountHome(bindingAccount?.context ?? null, async () => {
@@ -2946,7 +2947,7 @@ export async function startDaemonSessionControlRuntime(
             if (!input.allowCredentialRefresh) return false;
             if (!input.subject.isCurrent()) return false;
             if (parentSessionId)
-              await assertSessionAccountCurrent(parentSessionId, accountContext);
+              await assertSessionProcessCurrent(parentSessionId, accountContext);
             const refreshCoordinator = bindingAccount && (bindingAccount.context
               ? bindingAccount.context.connectedServiceRefreshCoordinator
               : params.getConnectedServiceRefreshCoordinator());
@@ -2970,14 +2971,14 @@ export async function startDaemonSessionControlRuntime(
                   .catch(() => false);
             input.signal.throwIfAborted();
             if (parentSessionId)
-              await assertSessionAccountCurrent(parentSessionId, accountContext);
+              await assertSessionProcessCurrent(parentSessionId, accountContext);
             return Boolean(refreshed);
           },
           switchAfterClassifiedFailure: async (failure) => {
             input.signal.throwIfAborted();
             if (!input.subject.isCurrent()) return null;
             if (parentSessionId)
-              await assertSessionAccountCurrent(parentSessionId, accountContext);
+              await assertSessionProcessCurrent(parentSessionId, accountContext);
             if (!bindingAccount) return null;
             const result = await switchAfterConnectedAccountRequestAuthFailure({
               accountContext: bindingAccount.context,
@@ -2994,14 +2995,14 @@ export async function startDaemonSessionControlRuntime(
               retry,
               bindingAccount,
               async () => {
-                if (parentSessionId) await assertSessionAccountCurrent(parentSessionId, accountContext);
+                if (parentSessionId) await assertSessionProcessCurrent(parentSessionId, accountContext);
               },
             ),
         });
         input.signal.throwIfAborted();
         if (!input.subject.isCurrent()) return { status: 'stale_context' };
         if (parentSessionId)
-          await assertSessionAccountCurrent(parentSessionId, accountContext);
+          await assertSessionProcessCurrent(parentSessionId, accountContext);
         if (recovery.effect === 'stale_context') {
           return { status: 'stale_context' };
         }
@@ -3034,8 +3035,9 @@ export async function startDaemonSessionControlRuntime(
   const qualifiedRequestAuthCallbacks =
     createDaemonQualifiedRequestAuthCallbacks({
       recordScopeChallenge: params.establishedConnectedAccountRuntimeOwner?.recordScopeChallenge,
-      withSessionAccountContext,
-      assertSessionAccountCurrent,
+      // A binding reads the accounts it was made with; the Session only says who may still use it.
+      withSessionAccountContext: withSessionProcessContext,
+      assertSessionAccountCurrent: assertSessionProcessCurrent,
       resolveBindingAccount: (bindingAuthority, sessionContext) => resolveBindingAccountRuntime({
         bindingAuthority, installedAccountId: params.externalActionAccountId, sessionContext }),
     });
@@ -3165,7 +3167,7 @@ export async function startDaemonSessionControlRuntime(
       refreshExpiredReplacement: async ({ subject, resolved, signal }) => {
         if (resolved.legacyServiceKeyedCompatibility === true) return;
         const parentSessionId = subject.parentSessionId;
-        await withSessionAccountContext(parentSessionId ?? null, async (accountContext) => {
+        await withSessionProcessContext(parentSessionId ?? null, async (accountContext) => {
           const bindingAccount = resolveBindingAccountRuntime({ bindingAuthority: subject.bindingAuthority,
             installedAccountId: params.externalActionAccountId, sessionContext: accountContext });
           const refreshCoordinator = bindingAccount && (bindingAccount.context
@@ -3175,7 +3177,7 @@ export async function startDaemonSessionControlRuntime(
           const assertCurrent = async () => {
             signal.throwIfAborted();
             if (!subject.isCurrent()) throw new Error('request_auth_not_active');
-            if (parentSessionId) await assertSessionAccountCurrent(parentSessionId, accountContext);
+            if (parentSessionId) await assertSessionProcessCurrent(parentSessionId, accountContext);
           };
           await withSessionAccountHome(bindingAccount.context, () => refreshExpiredConnectedAccountRequestAuthReplacement({
             resolved, signal, refreshCoordinator, assertCurrent,
@@ -3441,7 +3443,7 @@ export async function startDaemonSessionControlRuntime(
           const request = authority(tracked, `reattach-${tracked.happySessionId}`);
           const sessionId = tracked.happySessionId;
           if (!request || !sessionId) return null;
-          return await withSessionAccountContext(sessionId, async accountContext =>
+          return await withSessionProcessContext(sessionId, async accountContext =>
             await withSessionAccountHome(accountContext, async () => {
               const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
               const attached = await resolveExistingSessionAttachContext({ sessionId, token: credentials.token, credentials });
@@ -3492,6 +3494,8 @@ export async function startDaemonSessionControlRuntime(
   const runnerExecutionRunSnapshots = createRunnerExecutionRunSnapshots({
     controller: pluginRuntimeController,
     withNativeModelAccount: async (context, read) => {
+      // Without their sign-in the native model is read with no Account's settings or credentials.
+      if (runsWithoutRequesterSignIn(context.trackedSession, params.externalActionAccountId)) return await read({ accountSettings: {} });
       return await withSessionAccountContext(context.sessionId, async (requester) => {
         await assertSessionAccountCurrent(context.sessionId, requester);
         const credentials = requester ? requester.bootstrap.credentials : params.credentials;
@@ -4223,8 +4227,8 @@ export async function startDaemonSessionControlRuntime(
         } },
       }));
     }
-    return await withSessionAccountContext(sessionId, async context => {
-      await assertSessionAccountCurrent(sessionId, context);
+    return await withSessionProcessContext(sessionId, async (context) => {
+      await assertSessionProcessCurrent(sessionId, context);
       return await withSessionAccountHome(context, () => operation({
         credentials: context?.bootstrap.credentials ?? params.credentials,
         currentness: { ...(signal ? { signal } : {}), ...(context ? { verifyCurrent: () => context.isCurrent(signal) } : {}) },
@@ -5806,12 +5810,12 @@ export async function startDaemonSessionControlRuntime(
       if (typeof tracked.processStartTimeMs !== 'number'
         || !Number.isFinite(tracked.processStartTimeMs)) return null;
       const attribution = tracked.requesterWorkAttributionV1 ?? tracked.spawnOptions?.requesterWorkAttributionV1;
-      return await withSessionAccountContext(sessionId, async (context) => {
+      return await withSessionProcessContext(sessionId, async (context) => {
         const rawSession = await withSessionAccountHome(context, () => fetchSessionByIdCompat({ reason: 'session-control',
           token: context?.bootstrap.credentials.token ?? params.credentials.token,
           sessionId,
         }));
-        await assertSessionAccountCurrent(sessionId, context, attribution);
+        await assertSessionProcessCurrent(sessionId, context, attribution);
         const issue = rawSession?.id === sessionId && rawSession.latestTurnStatus === 'failed'
           ? rawSession.lastRuntimeIssue ?? null : null;
         if (issue?.failureCause?.phase === 'client_start') {
@@ -5834,7 +5838,7 @@ export async function startDaemonSessionControlRuntime(
           && target.installationId === readInstallationIdentityIfExistsSync()?.installationId) {
           const origin = await params.resolveCurrentMachineExecutionOriginContext?.();
           if (origin?.serverIdentityId === target.homeId && origin.machineId === target.machineId) {
-            await assertSessionAccountCurrent(sessionId, context, attribution);
+            await assertSessionProcessCurrent(sessionId, context, attribution);
             // The webhook admitted process custody before Agent construction. Its
             // later definite refusal still owns this exact retained activation.
             // Home keeps the managed-compute running guard and request CAS.
@@ -6002,7 +6006,7 @@ export async function startDaemonSessionControlRuntime(
   const pendingTurnBegins = new Set<Readonly<{ sessionId: string }>>();
   const readSessionRunnerLiveWork = async (tracked: TrackedSession, signal: AbortSignal) => {
     const sessionId = resolveCanonicalTrackedSessionId(tracked.trackingKey);
-    return await withSessionAccountContext(sessionId || null, async requester =>
+    return await withSessionProcessContext(sessionId || null, async requester =>
       await readTrackedSessionInputLiveWorkRequired({
         tracked, credentials: params.credentials, custodianAccountId: params.externalActionAccountId ?? null,
         serverId: params.serverId, machineId: params.machineId, serverHttpBaseUrl: params.serverBaseUrl,
@@ -6053,7 +6057,7 @@ export async function startDaemonSessionControlRuntime(
     try {
       // The live Run manager, not visibility markers or retained status,
       // decides whether a child turn is active.
-      return await withSessionAccountContext(sessionId, async accountContext =>
+      return await withSessionProcessContext(sessionId, async (accountContext) =>
         await withSessionAccountHome(accountContext, async () => {
           const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
           const encryption = deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal,
@@ -6073,7 +6077,7 @@ export async function startDaemonSessionControlRuntime(
                 method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`, request: {}, timeoutMs: null, signal };
               const raw = await callSessionRpc({ ...request, ...encryption });
               const { runs } = ExecutionRunListResponseSchema.parse(raw);
-              await assertSessionAccountCurrent(sessionId, accountContext);
+              await assertSessionProcessCurrent(sessionId, accountContext);
               const reason = resolveSessionRunnerActivityDisabledReason(sessionId, runs, observingActionId);
               if (!reason) return true;
               // Foreground activity retains its existing busy/retry semantics.
@@ -6092,12 +6096,12 @@ export async function startDaemonSessionControlRuntime(
   };
   const prepareSessionRunnerSignal = async (sessionId: string, expectedPid: number, signal: AbortSignal) => {
     try {
-      return await withSessionAccountContext(sessionId, async accountContext =>
+      return await withSessionProcessContext(sessionId, async (accountContext) =>
         await withSessionAccountHome(accountContext, async () => {
           const credentials = accountContext?.bootstrap.credentials ?? params.credentials;
           const encryption = deferSessionRpcEncryption({ reason: 'session-control', credentials, idOrPrefix: sessionId, signal,
             unavailable: () => new Error('session_runner_restart_transport_unavailable') });
-          await assertSessionAccountCurrent(sessionId, accountContext);
+          await assertSessionProcessCurrent(sessionId, accountContext);
           const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
           if (!tracked || (tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid) return null;
           return await prepareSessionRunnerRestartAdmission({ expectedPid, signal,
@@ -6424,7 +6428,7 @@ export async function startDaemonSessionControlRuntime(
         shutdownCancellationDomains.daemonWorkSignal.aborted ||
         isRuntimePublicationQuiescing(),
       requestAdmission: async () => {
-        return await withSessionAccountContext(sessionId, async (accountContext) =>
+        return await withSessionProcessContext(sessionId, async (accountContext) =>
           await withSessionAccountHome(accountContext, () =>
             callSessionProviderInputAdmission({
               credentials:
@@ -11767,6 +11771,9 @@ export async function startDaemonSessionControlRuntime(
     if (connectedServiceRuntimeRegistry.isRunTarget(target)) return;
     const sessionId = target.sessionId;
     if (!sessionId || !resolveCurrentRuntimeGenerationTarget(target)) return;
+    // Its accounts were lent at its start; no Account here holds a newer generation of them.
+    if (runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId),
+      params.externalActionAccountId)) return;
     return await withSessionAccountContext(sessionId, async (accountContext) =>
       await withSessionAccountHome(accountContext, async () => {
         // A fresh/manual generation application already owns this exact runtime transition.
@@ -12279,11 +12286,11 @@ export async function startDaemonSessionControlRuntime(
         readReattachedTurnSnapshot: async sessionId => {
           if (!isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked)) return null;
           const attribution = input.tracked.requesterWorkAttributionV1 ?? input.tracked.spawnOptions?.requesterWorkAttributionV1;
-          return await withSessionAccountContext(sessionId, async (accountContext) => {
+          return await withSessionProcessContext(sessionId, async (accountContext) => {
             const snapshot = await withSessionAccountHome(accountContext, () => fetchSessionByIdCompat({ reason: 'session-control',
               token: accountContext?.bootstrap.credentials.token ?? params.credentials.token, sessionId,
             }));
-            await assertSessionAccountCurrent(sessionId, accountContext, attribution);
+            await assertSessionProcessCurrent(sessionId, accountContext, attribution);
             return isCurrentTrackedSession(params.trackedSessionsByKey, input.tracked) ? snapshot : null;
           }, attribution);
         },
@@ -13667,7 +13674,7 @@ export async function startDaemonSessionControlRuntime(
         ? request.occurrence.original.source.kind === 'execution_run' && 'sessionId' in request.occurrence.original.source
           ? request.occurrence.original.source.sessionId : request.contextSessionId ?? null
         : request.occurrence.sourceSessionId);
-    return await withSessionAccountContext(sessionId, async requester => {
+    return await withSessionProcessContext(sessionId, async requester => {
       if (diagnostic) logger.debug('[Session Follow] Daemon dispatch', { ...diagnostic, phase: 'requester_context',
         status: 'completed', requester: requester !== null });
       const machine = params.getApiMachineForSessions();
@@ -13792,6 +13799,7 @@ export async function startDaemonSessionControlRuntime(
   };
   const runnerPluginMcp = createDaemonRunnerPluginMcp({ acquireRegistry: acquireDaemonPluginRuntimeRegistryLease,
     readAllowNativeAccountState: async context => {
+      if (runsWithoutRequesterSignIn(context.trackedSession, params.externalActionAccountId)) return false;
       const attribution = context.trackedSession?.requesterWorkAttributionV1 ?? context.trackedSession?.spawnOptions?.requesterWorkAttributionV1;
       return await withSessionAccountContext(context.sessionId, async requester =>
         requester ? requester.bootstrap.allowNativeAccountCredentials === true : true,
@@ -15363,7 +15371,7 @@ export async function startDaemonSessionControlRuntime(
               const withRunnerSessionRequester = async <T>(
                 operate: (requester: TargetHookSessionRequester | null) => Promise<T>,
                 settings: 'eager' | 'onDemand' = 'eager',
-              ) =>
+              ) => runsWithoutRequesterSignIn(trackedSession, params.externalActionAccountId) ? await operate(null) :
                 await withSessionAccountContext(sessionId, async requester => {
                   if (requester) return await operate({
                     sessionId, account: requester.bootstrap.savedSecretOperationContext,
@@ -17218,10 +17226,10 @@ export async function startDaemonSessionControlRuntime(
           || resolveTrackedSessionRuntimeAgentId(tracked) !== input.agentId) return { status: 'unavailable' };
         try {
           phase = 'account_context';
-          return await withSessionAccountContext(input.sessionId, async (accountContext) => {
+          return await withSessionProcessContext(input.sessionId, async (accountContext) => {
             recordPhase(phase);
             phase = 'account_currentness_before_presence';
-            await assertSessionAccountCurrent(input.sessionId, accountContext);
+            await assertSessionProcessCurrent(input.sessionId, accountContext);
             recordPhase(phase);
             phase = 'runner_presence';
             if (!await isSessionRunnerActiveInDaemon({ sessionId: input.sessionId, trackedSessions: [tracked] })) {
@@ -17230,7 +17238,7 @@ export async function startDaemonSessionControlRuntime(
             }
             recordPhase(phase);
             phase = 'account_currentness_after_presence';
-            await assertSessionAccountCurrent(input.sessionId, accountContext);
+            await assertSessionProcessCurrent(input.sessionId, accountContext);
             recordPhase(phase);
             if (resolveTracked() !== tracked) return { status: 'unavailable' as const };
             return await withSessionAccountHome(accountContext, async () => {
@@ -17644,12 +17652,12 @@ export async function startDaemonSessionControlRuntime(
         }
         // A Machine Action admits the native effect, while a Session hold requires Session mutation authority.
         const lifecycleControl = stopIntent === 'lifecycle_control' || requesterAction !== null;
-        await withSessionAccountContext(sessionId, async requester => {
+        await withSessionProcessContext(sessionId, async (requester) => {
           const credentials = requesterAction?.credentials ?? requester?.bootstrap.credentials ?? params.credentials;
           const serverHttpBaseUrl = requesterAction?.serverHttpBaseUrl ?? requester?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
           const verifyCurrent = async () => {
             if (execution.signal?.aborted || requesterAction && !await requesterAction.isCurrent()) return false;
-            await assertSessionAccountCurrent(sessionId, requester);
+            await assertSessionProcessCurrent(sessionId, requester);
             return true;
           };
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {

@@ -1,6 +1,9 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
+import {
+  refuseActionOnSessionWithoutRequesterSignInV1, SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1,
+} from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
@@ -28,12 +31,27 @@ type SessionReadContext = Pick<RpcHandlerContext, 'authorization' | 'machineAdmi
  * callers' later effects stay outside.
  */
 export type RequesterSessionAccountContextCustody = Readonly<{
+  /**
+   * The Account a Session's work runs as: its requester's context, or null for this Machine's own Account.
+   * Another person's Session whose sign-in isn't here has neither, and is refused.
+   */
   resolveSessionAccountContext: (sessionId: string | null, retainedAttribution?: RetainedAttribution,
     signal?: AbortSignal, admittedRead?: SessionReadContext,
     observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot) => Promise<RequesterSessionRuntimeContext | null>;
   withSessionAccountContext: <T>(sessionId: string | null,
     operation: (context: RequesterSessionRuntimeContext | null) => Promise<T>,
     retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext) => Promise<T>;
+  /**
+   * For work that needs no Account of the Session's person from here: this Machine stops its process, asks its
+   * runner or reads what was applied to it, and a binding uses the accounts it was made with. A Session whose
+   * person's sign-in isn't here gets null, and Home still decides each request.
+   * Never choose Account settings, connected accounts or keys through it.
+   */
+  withSessionProcessContext: <T>(sessionId: string | null,
+    operation: (context: RequesterSessionRuntimeContext | null) => Promise<T>,
+    retainedAttribution?: RetainedAttribution, signal?: AbortSignal) => Promise<T>;
+  assertSessionProcessCurrent: (sessionId: string | null, expected: RequesterSessionRuntimeContext | null,
+    retainedAttribution?: RetainedAttribution, signal?: AbortSignal) => Promise<void>;
   assertSessionAccountCurrent: (sessionId: string | null, expected: RequesterSessionRuntimeContext | null,
     retainedAttribution?: RetainedAttribution, signal?: AbortSignal) => Promise<void>;
   withSessionAccountHome: <T>(context: RequesterSessionRuntimeContext | null, operation: () => Promise<T>) => Promise<T>;
@@ -150,38 +168,56 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
         throw error;
       }
     }
+    if (runsWithoutRequesterSignIn(tracked, params.externalActionAccountId)) {
+      throw new PluginError({ code: refuseActionOnSessionWithoutRequesterSignInV1().errorCode, retryable: false,
+        message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 });
+    }
     if (attribution && (attribution.accountId !== params.externalActionAccountId
       || attribution.serverId !== params.serverId || attribution.machineId !== params.machineId)) {
       throw new PluginError({ code: 'requester_session_not_current' });
     }
     return null;
   };
+  const withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'] = async (
+    sessionId, operation, retainedAttribution, signal, admittedRead,
+  ) => {
+    const context = await resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
+    const releaseOperation = context ? retainRequesterSessionRuntimeContext(context) : null;
+    try {
+      return await operation(context);
+    } finally {
+      releaseOperation?.();
+      await releaseSessionAccountContext(context);
+    }
+  };
+  const assertSessionAccountCurrent: RequesterSessionAccountContextCustody['assertSessionAccountCurrent'] = async (
+    sessionId, expected, retainedAttribution, signal,
+  ) => {
+    if (sessionId === null) {
+      if (expected || params.isRetired()) throw new Error('requester_session_not_current');
+      return;
+    }
+    await assertRequesterSessionAccountContextCurrent({
+      expected,
+      signal,
+      resolveCurrent: () => resolveSessionAccountContext(sessionId, retainedAttribution, signal),
+      readTrackedContext: () => findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId)
+        ?.requesterSessionRuntimeContext ?? null,
+    });
+  };
+  const isWithoutRequesterSignIn = (sessionId: string | null) => sessionId !== null
+    && runsWithoutRequesterSignIn(findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId), params.externalActionAccountId);
   return {
     resolveSessionAccountContext,
     releaseSessionAccountContext,
-    withSessionAccountContext: async (sessionId, operation, retainedAttribution, signal, admittedRead) => {
-      const context = await resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
-      const releaseOperation = context ? retainRequesterSessionRuntimeContext(context) : null;
-      try {
-        return await operation(context);
-      } finally {
-        releaseOperation?.();
-        await releaseSessionAccountContext(context);
-      }
+    withSessionAccountContext,
+    withSessionProcessContext: async (sessionId, operation, retainedAttribution, signal) => isWithoutRequesterSignIn(sessionId)
+      ? await operation(null) : await withSessionAccountContext(sessionId, operation, retainedAttribution, signal),
+    assertSessionProcessCurrent: async (sessionId, expected, retainedAttribution, signal) => {
+      if (expected === null && isWithoutRequesterSignIn(sessionId)) return;
+      await assertSessionAccountCurrent(sessionId, expected, retainedAttribution, signal);
     },
-    assertSessionAccountCurrent: async (sessionId, expected, retainedAttribution, signal) => {
-      if (sessionId === null) {
-        if (expected || params.isRetired()) throw new Error('requester_session_not_current');
-        return;
-      }
-      await assertRequesterSessionAccountContextCurrent({
-        expected,
-        signal,
-        resolveCurrent: () => resolveSessionAccountContext(sessionId, retainedAttribution, signal),
-        readTrackedContext: () => findTrackedSessionByHappySessionId(params.trackedSessions.values(), sessionId)
-          ?.requesterSessionRuntimeContext ?? null,
-      });
-    },
+    assertSessionAccountCurrent,
     withSessionAccountHome: (context, operation) => context
       ? runWithServerHttpBaseUrl(context.bootstrap.serverHttpBaseUrl, operation)
       : operation(),
