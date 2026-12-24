@@ -1,27 +1,87 @@
 import { basename } from 'node:path';
 import { processInstanceFingerprintMatches, readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
+import { captureProcessBirthWitness, compareProcessBirth, inspectProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
 import { readProcessRunState } from '@/daemon/processRunState';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import type { HerdrProcessInfo } from '@/integrations/herdr/client';
 import { logger } from '@/ui/logger';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { ancestorsOf, indexCensus } from '@/processes/tree/processTree';
+import { withBorrowedTerminalClientCustody, type BorrowedTerminalClientDescendant, type TerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
 import type { BorrowedTerminalProcessIdentity } from './borrowedTerminalProcess';
 
 /** Native process custody is independent of the borrowed shell's lifetime. */
-export async function readTerminalClientProcessState(identity: BorrowedTerminalProcessIdentity): Promise<'alive' | 'dead' | 'unknown'> {
+export async function readTerminalClientProcessState(identity: BorrowedTerminalClientDescendant): Promise<'alive' | 'dead' | 'unknown'> {
+    if ('start' in identity) {
+        const { status } = await inspectProcessBirthWitness(identity);
+        if (status === 'same') return 'alive';
+        return status === 'unknown' ? 'unknown' : 'dead';
+    }
     const state = await readProcessRunState(identity.pid);
     if (state === 'dead' || state === 'zombie') return 'dead';
-    const fingerprint = readProcessInstanceFingerprintSync(identity.pid);
+    if (identity.processInstanceFingerprint === null) return 'unknown';
+    const fingerprint = readProcessInstanceFingerprintSync(identity.pid, { expectedFingerprint: identity.processInstanceFingerprint });
     if (!fingerprint) return 'unknown';
     return processInstanceFingerprintMatches(identity.processInstanceFingerprint, fingerprint) ? 'alive' : 'dead';
 }
 
-export async function retireTerminalClientProcess(identity: BorrowedTerminalProcessIdentity): Promise<void> {
-    const state = await readTerminalClientProcessState(identity);
-    if (state === 'dead') return;
-    if (state !== 'alive') throw new Error('terminal_native_client_custody_unknown');
-    await terminateProcessTree({ pid: identity.pid });
+async function admitTerminalClient(target: BorrowedTerminalClientDescendant): Promise<ProcessBirthWitness | null> {
+    // Capture a native birth before checking a predecessor's portable identity.
+    // A later census must never adopt that PID afresh.
+    const witness = 'start' in target ? target : await captureProcessBirthWitness(target.pid);
+    const state = await readTerminalClientProcessState(target);
+    if (state === 'dead') return null;
+    if (state !== 'alive' || !witness) throw new Error('terminal_native_client_custody_unknown');
+    return witness;
+}
+
+export async function retireTerminalClientProcess(identity: BorrowedTerminalProcessIdentity, custody?: Readonly<{
+    retainedDescendants: readonly BorrowedTerminalClientDescendant[];
+    retainDescendants: (descendants: readonly BorrowedTerminalClientDescendant[]) => Promise<void>;
+}>): Promise<void> {
+    const retained = new Map<number, BorrowedTerminalClientDescendant>((custody?.retainedDescendants ?? []).map(member => [member.pid, member]));
+    const liveTargets: ProcessBirthWitness[] = [];
+    const primary = await admitTerminalClient(identity);
+    if (primary) liveTargets.push(primary);
+    for (const target of retained.values()) {
+        if ('processInstanceFingerprint' in target && (target.ancestryUnverified || target.processInstanceFingerprint === null)) continue;
+        const witness = await admitTerminalClient(target);
+        if (witness) liveTargets.push(witness);
+    }
+    if (liveTargets.length === 0) {
+        await verifyTerminalClientExit([...retained.values()]);
+        return;
+    }
+    const result = await terminateProcessTree({
+        targets: liveTargets,
+        verifyDescendantsBeforeSignal: true,
+        ...(custody ? { retainBeforeSignal: async (witnesses: readonly ProcessBirthWitness[]) => {
+            for (const witness of witnesses) {
+                if (primary && compareProcessBirth(primary, { status: 'same', witness }).status === 'same') continue;
+                retained.set(witness.pid, witness);
+            }
+            await custody.retainDescendants([...retained.values()]);
+        } } : {}),
+    });
+    if (result.status !== 'complete') throw Object.assign(new Error('terminal_native_client_exit_unverified'), { result });
+    await verifyTerminalClientExit([...retained.values()]);
+}
+
+async function verifyTerminalClientExit(targets: readonly BorrowedTerminalClientDescendant[]): Promise<void> {
+    for (const target of targets) {
+        if (await readTerminalClientProcessState(target) !== 'dead') throw new Error('terminal_native_client_exit_unverified');
+    }
+}
+
+export async function retireBorrowedTerminalClient(input: Readonly<{
+    happyHomeDir: string;
+    sessionId: string;
+    attachmentId: TerminalAttachmentId;
+    identity: BorrowedTerminalProcessIdentity;
+    capturedDescendants?: readonly BorrowedTerminalClientDescendant[];
+}>): Promise<void> {
+    const status = await withBorrowedTerminalClientCustody(input, custody => retireTerminalClientProcess(input.identity, custody));
+    if (status === 'absent') await verifyTerminalClientExit([input.identity, ...(input.capturedDescendants ?? [])]);
 }
 
 /** Compare the complete, already platform-normalized native invocation. */

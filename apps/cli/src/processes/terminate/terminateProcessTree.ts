@@ -42,6 +42,10 @@ export type ProcessTreeTerminationInput = Readonly<{
   waitForExit?: boolean;
   /** Preserve a pre-exit tree for an existing root-first graceful lifecycle. */
   captureDescendants?: boolean;
+  /** Preserve a retained tree for retry when descendants change during admission. */
+  verifyDescendantsBeforeSignal?: boolean;
+  /** Checkpoint admitted native identities before a signal can sever their ancestry. */
+  retainBeforeSignal?: (targets: readonly Readonly<{ pid: number; start: ProcessStartIdentity }>[]) => Promise<void>;
 }>;
 export type ProcessTreeTerminationOutcome = Readonly<{
   pid: number;

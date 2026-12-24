@@ -72,6 +72,20 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
     async function terminateTargets(input, options = {}) {
         let signalAuthorityRefused = false;
         const captured = new Map();
+        const newWitnesses = input.retainBeforeSignal ? new Map() : null;
+        const savedWitnesses = newWitnesses ? new Map() : null;
+        function rememberWitnesses(rows) {
+            if (!newWitnesses) return;
+            for (const { pid, start, state } of rows) {
+                if (!start || state === 'zombie') continue;
+                if (!sameStart(savedWitnesses.get(pid), start)) newWitnesses.set(pid, { pid, start });
+            }
+        }
+        async function checkpointWitnesses() {
+            await input.retainBeforeSignal([...newWitnesses.values()]);
+            for (const { pid, start } of newWitnesses.values()) savedWitnesses.set(pid, start);
+            newWitnesses.clear();
+        }
         const read = async () => {
             // Ordinary teardown consumes identity/ancestry plus memory accounting,
             // not every process's command or environment. Policy callbacks still
@@ -114,6 +128,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             if (reason) { outcomes.set(target.pid, { pid: target.pid, outcome: 'refused', reason }); continue; }
             if (!present(root)) { outcomes.set(target.pid, { pid: target.pid, outcome: 'gone_before' }); continue; }
             captured.set(root.pid, root);
+            rememberWitnesses([root]);
             if (input.captureDescendants) {
                 continuation.set(root.pid, { pid: root.pid, start: root.start });
                 for (const row of descendantsOf(first.index, [root.pid])) {
@@ -123,7 +138,9 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 }
             }
             if (input.tree !== false) {
-                for (const row of descendantsOf(first.index, [root.pid])) {
+                const descendants = descendantsOf(first.index, [root.pid]);
+                rememberWitnesses(descendants);
+                for (const row of descendants) {
                     const childReason = refusal(first, row);
                     if (childReason) outcomes.set(row.pid, { pid: row.pid, outcome: 'refused', reason: childReason });
                     else if (present(row)) captured.set(row.pid, row);
@@ -144,6 +161,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             // unlike a numeric PID whose vanished generation grants no discovery authority.
             if (input.containment?.kind === 'linux_unit') discovered.push(...membersOfCgroup(table.index, input.containment.prefix));
             if (input.containment?.kind === 'windows_job') discovered.push(...membersOfJob(table.index, input.containment.name));
+            rememberWitnesses(discovered);
             for (const row of discovered) {
                 if (captured.has(row.pid) || outcomes.has(row.pid) || !present(row)) continue;
                 const reason = refusal(table, row);
@@ -192,14 +210,16 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
             // A short exit grace starts after signal delivery. Give the Windows
             // tool the ordinary tree budget to start and deliver the signal.
             const taskkillTimeoutMs = Math.max(timeoutMs, DEFAULT_PROCESS_TREE_GRACE_MS);
+            const verifyDescendants = input.tree !== false && input.verifyDescendantsBeforeSignal === true;
             const covered = new Set();
+            if (newWitnesses?.size) await checkpointWitnesses();
             // Trees stop a waiting shell before releasing its child; explicit
             // remainder targets retain their descendants-first order.
             // Each effect still needs the target's current native identity:
             // an admitted table cannot authorize a subsequently reused PID.
             for (const expected of ordered) {
                 if (covered.has(expected.pid)) continue;
-                const fresh = await census(undefined, expected.pid, [], windows && input.tree !== false);
+                const fresh = await census(undefined, expected.pid, [], verifyDescendants || (windows && input.tree !== false));
                 if (!fresh) {
                     verificationUnavailable = true;
                     outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'census_unavailable' });
@@ -208,15 +228,26 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
                 const reason = refusal(fresh, expected);
                 if (reason) { outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason }); continue; }
                 if (!present(fresh.index.byPid.get(expected.pid))) continue;
+                const descendants = input.tree !== false && (verifyDescendants || windows) ? descendantsOf(fresh.index, [expected.pid]) : [];
+                const isEligible = row => eligible.has(row.pid) && !refusal(fresh, eligible.get(row.pid));
+                // Keep the ancestry for retry if the retained tree changed after admission. A child that
+                // can't be signalled but is already recorded doesn't hold its parent.
+                if (verifyDescendants && descendants.some(row => present(row) && !isEligible(row)
+                    && !sameStart(savedWitnesses?.get(row.pid), row.start))) {
+                    // This native census proves exact ancestry even for a child
+                    // that the current signal round cannot admit.
+                    rememberWitnesses(descendants);
+                    if (newWitnesses?.size) await checkpointWitnesses();
+                    outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'descendant_identity_unverified' });
+                    continue;
+                }
                 if (!await authorizeSignal()) {
                     outcomes.set(expected.pid, { pid: expected.pid, outcome: 'refused', reason: 'containment_authority_changed' });
                     continue;
                 }
                 try {
                     if (windows) {
-                        const descendants = input.tree === false ? [] : descendantsOf(fresh.index, [expected.pid]);
-                        const tree = input.tree !== false && descendants.every(row => eligible.has(row.pid)
-                            && !refusal(fresh, eligible.get(row.pid)));
+                        const tree = input.tree !== false && descendants.every(isEligible);
                         // taskkill owns Windows tree ordering. Do not separately
                         // kill children after a headless root's gentle failure.
                         if (tree) for (const row of descendants) covered.add(row.pid);
@@ -311,6 +342,7 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         const final = await read();
         if (!final) verificationUnavailable = true;
         else await authorizeTable(final);
+        if (newWitnesses?.size) await checkpointWitnesses();
         for (const expected of captured.values()) {
             const previous = outcomes.get(expected.pid);
             if (previous) {

@@ -133,6 +133,14 @@ export function buildTerminalHostHandleFromMetadata(
   return null;
 }
 
+/**
+ * Only Herdr dispatch establishes an inherited current-pane context.
+ * An explicit CLI-created tmux/zellij host is owned regardless of launch source.
+ */
+export function isInheritedTerminalPane(hostKind: string | undefined, startedBy: unknown): boolean {
+  return hostKind === 'herdr' && startedBy !== 'daemon';
+}
+
 export function resolveExistingTerminalHostLifecycle(
   metadata: Readonly<Pick<Metadata, 'terminal' | 'startedBy'>> | null | undefined,
   attachmentInfo?: TerminalHostAttachmentInfo | null,
@@ -148,9 +156,7 @@ export function resolveExistingTerminalHostLifecycle(
   ) {
     return attachmentInfo.version === 3 ? 'borrowed' : 'owned';
   }
-  // Only Herdr dispatch establishes an inherited current-pane context.
-  // An explicit CLI-created tmux/zellij host is owned regardless of launch source.
-  return handle.kind === 'herdr' && metadata?.startedBy !== 'daemon' ? 'borrowed' : 'owned';
+  return isInheritedTerminalPane(handle.kind, metadata?.startedBy) ? 'borrowed' : 'owned';
 }
 
 export function buildTerminalMetadataFromHostHandle(

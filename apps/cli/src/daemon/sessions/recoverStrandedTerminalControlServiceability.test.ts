@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acquireSessionRunnerLock } from '../sessionRunnerLock';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TerminalAttachmentId, TerminalHostAdapter } from '@happier-dev/agents';
 import axios from 'axios';
@@ -10,7 +11,7 @@ import { retireObservedSessionRunnerMetadata } from './plainRunnerRetirement';
 
 import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
 import { managedHerdrCoreTerminal, withHerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
-import { readTerminalHostAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
+import { readTerminalHostAttachmentInfo, writeTerminalAttachmentInfo, writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -365,21 +366,27 @@ describe('recoverStrandedTerminalControlServiceability', () => {
     });
   });
 
-  it.each(['matching', 'replacement'] as const)(
+  it.each(['matching', 'replacement', 'already released', 'already released, runner locked'] as const)(
     'handles the %s borrowed descriptor after an observed runner exit', async (descriptor) => {
     await withConfiguredDaemonTestHome({ prefix: 'stop-borrowed-runner-exited-' }, async ({ homeDir }) => {
       const sessionId = 'session-1';
       const attachmentId = 'attachment-1' as TerminalAttachmentId;
       const identity = { sessionName: 'user-terminal', socketPath: '/private/herdr.test', terminalId: 't1', paneId: 'w1:p2' };
       const localAttachmentId = descriptor === 'matching' ? attachmentId : 'attachment-replacement' as TerminalAttachmentId;
-      await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, lifecycle: 'borrowed',
+      // The client ended first: its release already removed the descriptor, then the runner died.
+      const alreadyReleased = descriptor.startsWith('already released');
+      await writeTerminalAttachmentInfo({ happyHomeDir: homeDir, sessionId, terminal: { mode: 'herdr', herdr: identity } });
+      if (!alreadyReleased) await writeTerminalHostAttachmentInfo({ happyHomeDir: homeDir, sessionId, lifecycle: 'borrowed',
         handle: { ...identity, attachmentId: localAttachmentId, kind: 'herdr',
           attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine' } },
       });
+      const lock = descriptor === 'already released, runner locked'
+        ? await acquireSessionRunnerLock({ happyHomeDir: homeDir, sessionId }) : null;
       const input = params({
         evaluateLiveness: async () => ({ paneAlive: true, observedAt: 200 }),
         metadata: {
-          ...createTestMetadata({ machineId: 'machine-current' }), lifecycleState: 'stopped', lifecycleStateSince: 100,
+          ...createTestMetadata({ machineId: 'machine-current' }), startedBy: 'terminal',
+          ...(alreadyReleased ? { lifecycleState: 'running' } : { lifecycleState: 'stopped', lifecycleStateSince: 100 }),
           terminal: { mode: 'herdr', herdr: identity, controlServiceabilityV1: {
             v: 1, attachmentId, state: 'unknown', reason: 'attachment_retired', observedAt: 100, retired: true,
           } },
@@ -427,9 +434,16 @@ describe('recoverStrandedTerminalControlServiceability', () => {
         await expect(stop(sessionId)).resolves.toEqual({ status: 'incomplete', reason: 'attachment_mismatch' });
         await expect(readLocalAttachment()).resolves.toMatchObject({ attachmentId: localAttachmentId });
         expect(patch).not.toHaveBeenCalled();
+      } else if (lock) {
+        if (!lock.ok) throw new Error('Expected to hold the runner lock');
+        await expect(stop(sessionId)).resolves.toEqual({ status: 'incomplete', reason: 'tracked_runner_absent' });
+        expect(patch).not.toHaveBeenCalled();
+        await lock.release();
       } else {
         await expect(stop(sessionId)).resolves.toEqual({ status: 'stopped' });
         await expect(readLocalAttachment()).resolves.toBeNull();
+        expect(tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, accountEncryptionMode: 'plain',
+          rawSession: raw })).toMatchObject({ lifecycleState: 'stopped' });
       }
       expect(borrowedPane.dispose).not.toHaveBeenCalled();
     });

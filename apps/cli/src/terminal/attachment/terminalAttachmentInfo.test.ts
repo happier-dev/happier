@@ -3,6 +3,7 @@ import * as tmp from 'tmp';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { TerminalHostHandle } from '@happier-dev/agents';
+import { captureProcessBirthWitness } from '@/daemon/processIdentity';
 
 const filesystemBoundary = vi.hoisted(() => ({
   beforeUnlink: undefined as undefined | ((path: string) => Promise<void>),
@@ -39,6 +40,7 @@ import {
   disposeTerminalAttachmentInfoForSession,
   removeTerminalAttachmentInfo,
   removeTerminalHostAttachmentInfo,
+  withBorrowedTerminalClientCustody,
   writeTerminalAttachmentInfo,
   writeTerminalHostAttachmentInfo,
 } from './terminalAttachmentInfo';
@@ -300,6 +302,7 @@ describe('terminalAttachmentInfo', () => {
       version: 3,
       lifecycle: 'borrowed',
       attachmentId: handle.attachmentId,
+      nativeClientProcess: { pid: 4100, processInstanceFingerprint: 'linux-proc:12345' },
       sessionId,
       handle,
       terminal: {
@@ -315,7 +318,8 @@ describe('terminalAttachmentInfo', () => {
       await disposeTerminalAttachmentInfoForSession({ happyHomeDir: dir.name, sessionId });
       await expect(readTerminalHostAttachmentState({ happyHomeDir: dir.name, sessionId })).resolves.toEqual({
         status: 'present',
-        info: { version: 3, lifecycle: 'borrowed', attachmentId: handle.attachmentId, sessionId, handle, updatedAt: 1 },
+        info: { version: 3, lifecycle: 'borrowed', attachmentId: handle.attachmentId, sessionId, handle, updatedAt: 1,
+          nativeClientProcess: predecessor.nativeClientProcess },
       });
       await expect(readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId })).resolves.toMatchObject({
         version: 1,
@@ -324,6 +328,29 @@ describe('terminalAttachmentInfo', () => {
       await expect(removeTerminalHostAttachmentInfo({
         happyHomeDir: dir.name, sessionId, expectedAttachmentId: 'different-attachment',
       })).resolves.toBe(false);
+      // A child that outlives a failed Stop stays recorded in the same file. Neither a display
+      // write, a new attachment nor the Session's cleanup may drop it.
+      const location = { happyHomeDir: dir.name, sessionId };
+      const ended = { pid: 999_123_456, start: { startTimeMs: 42 } };
+      const descendant = await captureProcessBirthWitness(process.pid);
+      if (!descendant) throw new Error('Expected to read this process');
+      const custody = { ...location, attachmentId: handle.attachmentId, identity: predecessor.nativeClientProcess };
+      await withBorrowedTerminalClientCustody(custody, async owner => {
+        expect(owner.retainedDescendants).toHaveLength(0);
+        await owner.retainDescendants([descendant]);
+      });
+      await writeTerminalAttachmentInfo({ ...location, terminal: { mode: 'plain' } });
+      await expect(writeTerminalHostAttachmentInfo({ ...location, handle })).rejects.toThrow('terminal_native_client_retirement_in_progress');
+      await disposeTerminalAttachmentInfoForSession(location);
+      await withBorrowedTerminalClientCustody(custody, async owner => {
+        expect(owner.retainedDescendants).toEqual([descendant]);
+        await owner.retainDescendants([ended]);
+      });
+      // Once every recorded child has ended, the Session may start in a terminal again.
+      const reopened = join(dir.name, 'reopened');
+      await mkdir(join(reopened, 'terminal', 'sessions'), { recursive: true });
+      await writeFile(join(reopened, 'terminal', 'sessions', `${sessionId}.json`), await readFile(join(sessionsDir, `${sessionId}.json`)));
+      await expect(writeTerminalHostAttachmentInfo({ happyHomeDir: reopened, sessionId, handle })).resolves.toMatchObject({ version: 2 });
       await expect(removeTerminalHostAttachmentInfo({
         happyHomeDir: dir.name, sessionId, expectedAttachmentId: handle.attachmentId,
       })).resolves.toBe(true);

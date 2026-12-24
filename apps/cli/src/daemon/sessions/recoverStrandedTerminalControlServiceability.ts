@@ -7,7 +7,7 @@ import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recov
 import type { StoredCredentials } from '@/persistence';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
-import { buildTerminalHostProbeHandleFromMetadata } from '@/terminal/runtime/terminalMetadata';
+import { buildTerminalHostProbeHandleFromMetadata, isInheritedTerminalPane } from '@/terminal/runtime/terminalMetadata';
 import { incompleteStopSession, type StopSessionResult } from './stopSessionContract';
 import { verifySessionMetadataMutationCurrentness, type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import type { TerminalControlServiceabilityRetirementTarget } from './retireTerminalControlServiceability';
@@ -136,9 +136,13 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   }
 
   const borrowed = params.borrowedAttachment;
-  if (borrowed) {
+  // The client can end while the runner lives on: its release retires the attachment and removes
+  // the descriptor. The person's pane stays alive, so only the runner decides a later Stop.
+  const releasedBorrowedPane = !expectedAttachmentId && params.stoppedAt !== undefined
+    && serviceability.retired === true && isInheritedTerminalPane(terminal.mode, metadata.startedBy);
+  if (borrowed || releasedBorrowedPane) {
     const readLockPresence = () => classifySessionRunnerLockPresence({ sessionId: params.sessionId });
-    if (!terminalMetadataMatchesHostHandle(terminal, borrowed.info.handle, attachmentId)) {
+    if (borrowed && !terminalMetadataMatchesHostHandle(terminal, borrowed.info.handle, attachmentId)) {
       return incompleteStopSession('attachment_mismatch');
     }
     const pid = metadata.hostPid;
@@ -179,10 +183,10 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
           happyHomeDir: configuration.happyHomeDir, sessionId: params.sessionId,
         });
         if (local.status === 'absent') return true;
-        return local.status === 'present' && local.info.version === 3 && local.info.attachmentId === attachmentId;
+        return Boolean(borrowed) && local.status === 'present' && local.info.version === 3 && local.info.attachmentId === attachmentId;
       },
     });
-    return await borrowed.release(retireAttachment);
+    return borrowed ? await borrowed.release(retireAttachment) : await finishRetirement(retireAttachment);
   }
 
   let handle: TerminalHostHandle | null;
@@ -211,16 +215,18 @@ export async function recoverStrandedTerminalControlServiceability(params: Reado
   if (probe.status === 'inconclusive') return incompleteStopSession('missing_topology_proof');
   if (serviceability.retired === true && params.stoppedAt === undefined) return { status: 'stopped' };
 
+  const terminalMode = terminal.mode;
+  return await finishRetirement(() => params.retireExactTerminalControlServiceability({
+    sessionId: params.sessionId,
+    attachmentId,
+    terminalMode,
+    ...(params.stoppedAt === undefined ? {} : { stoppedAt: params.stoppedAt, lifecycleStateReason: params.lifecycleStateReason }),
+  }));
+}
+
+async function finishRetirement(retire: () => Promise<'retired' | 'superseded'>): Promise<StopSessionResult> {
   try {
-    const retirement = await params.retireExactTerminalControlServiceability({
-      sessionId: params.sessionId,
-      attachmentId,
-      terminalMode: terminal.mode,
-      ...(params.stoppedAt === undefined ? {} : { stoppedAt: params.stoppedAt, lifecycleStateReason: params.lifecycleStateReason }),
-    });
-    return retirement === 'retired'
-      ? { status: 'stopped' }
-      : incompleteStopSession('attachment_mismatch');
+    return await retire() === 'retired' ? { status: 'stopped' } : incompleteStopSession('attachment_mismatch');
   } catch {
     return incompleteStopSession('terminal_control_serviceability_retirement_failed');
   }

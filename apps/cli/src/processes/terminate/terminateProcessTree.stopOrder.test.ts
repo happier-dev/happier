@@ -94,6 +94,75 @@ describe('owned shell Stop', () => {
         expect(result.outcomes).toContainEqual({ pid: 4101, outcome: 'refused', reason: 'permission_denied' });
     });
 
+    it.each([false, true])('checkpoints a new child generation at the final identity check (reused PID: %s)', async reusedPid => {
+        const principal = { kind: 'uid', value: '1000' };
+        const row = (pid: number, ppid: number) => ({ pid, ppid, start: { startTimeMs: pid }, state: 'running', principal });
+        const rows = new Map([process.pid, 4100].map(pid => [pid, row(pid, 1)]));
+        if (reusedPid) rows.set(4101, row(4101, 4100));
+        const newChild = { ...row(4101, 4100), start: { startTimeMs: 4201 } };
+        const signals: number[] = [];
+        const retained = new Map<number, ProcessTreeTerminationInput['targets'][number]>();
+        const owner = createProcessTreeOwner({ platform: 'linux', indexCensus, descendantsOf, protectedSet, membersOfCgroup, membersOfJob, membersOfPgid,
+            readProcessCensus: async (input: { pids?: readonly number[]; fields?: readonly string[] }) => {
+                if (input.pids?.[0] === 4100 && input.fields?.length === 0) rows.set(4101, newChild);
+                return { status: 'ok', rows: [...rows.values()], capturedAtMs: Date.now() };
+            },
+            kill(pid: number) { signals.push(pid); rows.delete(pid); },
+        });
+        const result = await owner.terminateTargets({ targets: [{ pid: 4100, start: { startTimeMs: 4100 } }], graceMs: 1,
+            verifyDescendantsBeforeSignal: true,
+            retainBeforeSignal: async witnesses => {
+                for (const witness of witnesses) retained.set(witness.pid, witness);
+            } });
+        expect(result.status).toBe('incomplete');
+        expect(signals).toEqual([]);
+        expect(rows.has(4100)).toBe(true);
+        expect(rows.has(4101)).toBe(true);
+        expect(retained.get(4101)).toEqual({ pid: 4101, start: newChild.start });
+    });
+
+    it('ends the Agent although one of its children runs as another user', async () => {
+        const row = (pid: number, ppid: number, value = '1000') => ({ pid, ppid, start: { startTimeMs: pid }, state: 'running', principal: { kind: 'uid', value } });
+        const rows = new Map([row(process.pid, 1), row(4100, 1), row(4101, 4100, '0')].map(entry => [entry.pid, entry]));
+        const retained: number[] = [];
+        const owner = createProcessTreeOwner({ platform: 'linux', indexCensus, descendantsOf, protectedSet, membersOfCgroup, membersOfJob, membersOfPgid,
+            readProcessCensus: async () => ({ status: 'ok', rows: [...rows.values()], capturedAtMs: Date.now() }),
+            kill(pid: number) { rows.delete(pid); },
+        });
+        const result = await owner.terminateTargets({ targets: [{ pid: 4100, start: { startTimeMs: 4100 } }], graceMs: 1,
+            verifyDescendantsBeforeSignal: true,
+            retainBeforeSignal: async witnesses => { retained.push(...witnesses.map(({ pid }) => pid)); } });
+        // The child stays and is recorded, so Stop isn't finished; the Agent itself has ended.
+        expect(result.status).toBe('incomplete');
+        expect([...rows.keys()]).toEqual([process.pid, 4101]);
+        expect(retained).toContain(4101);
+    });
+
+    it('records descendants before a signal can make the tree undiscoverable', async () => {
+        const principal = { kind: 'uid', value: '1000' };
+        const rows = new Map([process.pid, 4100, 4101, 4102].map(pid => [pid, { pid, ppid: pid > 4100 ? pid - 1 : 1,
+            state: 'running', start: { startTimeMs: pid }, principal }]));
+        let permitLeaf = false;
+        let retained: ProcessTreeTerminationInput['targets'] = [];
+        const owner = createProcessTreeOwner({ platform: 'linux', indexCensus, descendantsOf, protectedSet, membersOfCgroup, membersOfJob, membersOfPgid,
+            readProcessCensus: async () => ({ status: 'ok', rows: [...rows.values()], capturedAtMs: Date.now() }),
+            kill(pid: number) {
+                if (pid === 4102 && !permitLeaf) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+                rows.delete(pid);
+            },
+        });
+        const first = await owner.terminateTargets({ targets: [{ pid: 4100, start: { startTimeMs: 4100 } }], graceMs: 1,
+            retainBeforeSignal: async witnesses => { retained = witnesses; } });
+        expect(first.status).toBe('incomplete');
+        expect(rows.has(4100)).toBe(false);
+        expect(rows.has(4101)).toBe(false);
+        expect(rows.has(4102)).toBe(true);
+        expect(retained).toContainEqual({ pid: 4102, start: { startTimeMs: 4102 } });
+        permitLeaf = true;
+        expect((await owner.terminateTargets({ targets: retained, graceMs: 1 })).status).toBe('complete');
+        expect(rows.has(4102)).toBe(false);
+    });
+
     it('leaves Windows descendants to taskkill /T and the existing force round after a headless gentle failure', async () => {
         const rows = new Map([process.pid, 4100, 4101].map(pid => [pid, { pid, ppid: pid === 4101 ? 4100 : 1,
             state: 'running', start: { startTimeMs: pid }, principal: { kind: 'sid', value: 'fixture-owner' } }]));

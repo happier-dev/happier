@@ -10365,6 +10365,9 @@ disposes the user's pane, and exact metadata retirement and hook-artifact cleanu
 remain in the existing disposition owner.
 If required descriptor removal fails, Stop reports incomplete retirement and retains
 the exact local evidence for retry without disposing a borrowed pane.
+A released borrowed pane has no descriptor any more. If its runner dies later, explicit
+Stop settles the Session once the runner generation and its lock are gone; the pane that
+stays alive belongs to the person.
 
 In current 0.3 development, the daemon Session exit-wait grace governs physical
 exit observation before escalation. Owned children supply their process exit
@@ -10445,6 +10448,14 @@ An owned attachment without a matching Session terminal association is likewise
 refused rather than overwritten by the controller's plain placement.
 Fresh placement, borrowed hosts and canonically retired associations retain their
 ordinary startup behavior.
+
+When a borrowed attachment names its native client, terminal-host disposition ends that
+process tree before it publishes the attachment's retirement. Before each signal the shared
+process terminator records the exact descendants it saw in the same locked descriptor
+(written as v4), so a retry still ends a child whose parent is already gone. A child without
+its own verified birth and ancestry is never signalled; it keeps Stop incomplete until it
+exits. Until every recorded child has ended, no new attachment replaces the descriptor. A 0.2
+descriptor is read and updated in its original file.
 
 Cold Herdr attachment verifies the recorded standard saved namespace through the
 native session inventory before starting that same server. It uses the existing

@@ -5,7 +5,7 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { probeTerminalHostForRecovery } from '@/integrations/terminal/host/recoveryLiveness';
 import { disposeSessionHookArtifactsForSession } from '@/plugins/runtime/hooks/session/service';
 import { logger } from '@/ui/logger';
-import { retireTerminalClientProcess } from '@/terminal/host/terminalClientCustody';
+import { retireBorrowedTerminalClient } from '@/terminal/host/terminalClientCustody';
 
 import {
   readTerminalHostAttachmentState,
@@ -193,7 +193,9 @@ export async function executeTerminalHostDisposition(input: Readonly<{
       }
       try {
         if (current.version === 3 && current.nativeClientProcess) {
-          await retireTerminalClientProcess(current.nativeClientProcess);
+          await retireBorrowedTerminalClient({ happyHomeDir: input.happyHomeDir, sessionId: input.sessionId,
+            attachmentId: current.attachmentId, identity: current.nativeClientProcess,
+            capturedDescendants: current.nativeClientDescendants });
         }
         await input.beforeDescriptorRetirement?.({
           happyHomeDir: input.happyHomeDir,

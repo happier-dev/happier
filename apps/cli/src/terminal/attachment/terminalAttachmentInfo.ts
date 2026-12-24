@@ -7,6 +7,8 @@ import type { Metadata } from '@/api/types';
 import { isMultiplexerTerminalHost } from '@happier-dev/agents/runtime/terminal/inputInjection';
 import type { TerminalHostHandle } from '@happier-dev/agents';
 import { normalizeHerdrCoreTerminalIdentity, readAgentManagerTerminalIdentity } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
+import type { ProcessBirthWitness } from '@/daemon/processIdentity';
+import { ProcessBirthWitnessSchema } from '@/processes/census/decodeHelperCensus';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
 import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 import { isTerminalMode } from '@/terminal/runtime/terminalConfig';
@@ -45,11 +47,16 @@ export type BorrowedTerminalHostAttachmentInfo = Readonly<{
   version: 3;
   lifecycle: 'borrowed';
   nativeClientProcess?: BorrowedTerminalProcessIdentity;
+  nativeClientDescendants?: readonly BorrowedTerminalClientDescendant[];
   attachmentId: TerminalAttachmentId;
   sessionId: string;
   handle: TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }>;
   updatedAt: number;
 }>;
+
+export type BorrowedTerminalClientDescendant = ProcessBirthWitness
+  | (BorrowedTerminalProcessIdentity & Readonly<{ ancestryUnverified?: true }>)
+  | Readonly<{ pid: number; processInstanceFingerprint: null; ancestryUnverified?: never }>;
 
 export type ExactTerminalHostAttachmentInfo = BoundTerminalHostAttachmentInfo | BorrowedTerminalHostAttachmentInfo;
 export type TerminalHostAttachmentInfo = LegacyTerminalHostAttachmentInfo | ExactTerminalHostAttachmentInfo;
@@ -126,6 +133,9 @@ export async function writeTerminalAttachmentInfo(params: {
 
   const path = sessionFilePath(params.happyHomeDir, params.sessionId);
   await withTerminalAttachmentMetadataLock(path, async () => {
+    const current = await readRemoteDevBoundTerminalAttachmentState(params, [path]);
+    // A 0.2 record can still hold the children an unfinished Stop has to end.
+    if (current.status === 'present' && await hasRetainedDescendants(current.info)) return;
     await writeJsonAtomic(path, info);
   });
 }
@@ -262,31 +272,84 @@ export function terminalMetadataMatchesHostHandle(
   return false;
 }
 
-function parseRemoteDevExactTerminalAttachmentInfo(
-  raw: string,
+/** Whether an unfinished Stop recorded a child that isn't proven dead. */
+async function hasRetainedDescendants(info: TerminalHostAttachmentInfo): Promise<boolean> {
+  if (info.version !== 3 || !info.nativeClientDescendants?.length) return false;
+  const { readTerminalClientProcessState } = await import('@/terminal/host/terminalClientCustody');
+  for (const descendant of info.nativeClientDescendants) {
+    if (await readTerminalClientProcessState(descendant) !== 'dead') return true;
+  }
+  return false;
+}
+
+function isExactAttachmentVersion(version: unknown): version is 2 | 3 | 4 {
+  return version === 2 || version === 3 || version === 4;
+}
+
+function parseExactTerminalHostAttachmentInfo(
+  parsed: Record<string, unknown>,
   sessionId: string,
+  handle: TerminalHostHandle,
 ): ExactTerminalHostAttachmentInfo | null {
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
-  if ((parsed.version !== 2 && parsed.version !== 3) || parsed.sessionId !== sessionId) return null;
-  if (parsed.version === 3 && parsed.lifecycle !== 'borrowed') return null;
-  const nativeClientProcess = parsed.nativeClientProcess === undefined ? undefined : parseNativeClientProcess(parsed.nativeClientProcess);
-  if (parsed.nativeClientProcess !== undefined && (parsed.version !== 3 || !nativeClientProcess)) return null;
+  if (!isExactAttachmentVersion(parsed.version) || parsed.sessionId !== sessionId) return null;
+  const borrowed = parsed.version !== 2;
+  if (borrowed && parsed.lifecycle !== 'borrowed') return null;
   if (typeof parsed.attachmentId !== 'string' || !parsed.attachmentId.trim()) return null;
   if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt)) return null;
-  if (!parsed.terminal || typeof parsed.terminal !== 'object' || Array.isArray(parsed.terminal)) return null;
-  const terminal = parsed.terminal as NonNullable<Metadata['terminal']>;
-  const handle = parseTerminalHostHandle(parsed.handle);
-  if (!handle || handle.attachmentId !== parsed.attachmentId) return null;
-  if (!terminalMetadataMatchesHostHandle(terminal, handle)) return null;
+  if (handle.attachmentId !== parsed.attachmentId) return null;
+  const nativeClientProcess = parsed.nativeClientProcess === undefined ? undefined : parseNativeClientProcess(parsed.nativeClientProcess);
+  if (parsed.nativeClientProcess !== undefined && (!borrowed || !nativeClientProcess)) return null;
+  let nativeClientDescendants: BorrowedTerminalClientDescendant[] | undefined;
+  if (parsed.nativeClientDescendants !== undefined) {
+    if (!nativeClientProcess || !Array.isArray(parsed.nativeClientDescendants)) return null;
+    nativeClientDescendants = [];
+    const seen = new Set<number>();
+    for (const candidate of parsed.nativeClientDescendants) {
+      const member = parseBorrowedTerminalClientDescendant(candidate);
+      if (!member || seen.has(member.pid)
+        || ('processInstanceFingerprint' in member && member.pid === nativeClientProcess.pid
+          && member.processInstanceFingerprint === nativeClientProcess.processInstanceFingerprint)) return null;
+      seen.add(member.pid);
+      nativeClientDescendants.push(member);
+    }
+  }
   const exactBase = {
     attachmentId: parsed.attachmentId as TerminalAttachmentId,
     sessionId,
     handle: handle as TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }>,
     updatedAt: parsed.updatedAt,
   };
-  return parsed.version === 3
-    ? { version: 3, lifecycle: 'borrowed', ...exactBase, ...(nativeClientProcess ? { nativeClientProcess } : {}) }
+  return borrowed
+    ? { version: 3, lifecycle: 'borrowed', ...exactBase, ...(nativeClientProcess ? { nativeClientProcess } : {}),
+        ...(nativeClientDescendants ? { nativeClientDescendants } : {}) }
     : { version: 2, ...exactBase };
+}
+
+function parseBorrowedTerminalClientDescendant(value: unknown): BorrowedTerminalClientDescendant | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.pid !== 'number' || !Number.isSafeInteger(record.pid) || record.pid <= 1) return null;
+  if ('start' in record) {
+    const witness = ProcessBirthWitnessSchema.safeParse(record);
+    return witness.success ? witness.data : null;
+  }
+  const { pid, ancestryUnverified } = record;
+  if (record.processInstanceFingerprint === null && ancestryUnverified === undefined) {
+    return { pid, processInstanceFingerprint: null };
+  }
+  if (ancestryUnverified !== undefined && ancestryUnverified !== true) return null;
+  const identity = parseNativeClientProcess(record);
+  return identity && (ancestryUnverified ? { ...identity, ancestryUnverified } : identity);
+}
+
+function parseRemoteDevExactTerminalAttachmentInfo(
+  parsed: Record<string, unknown>,
+  sessionId: string,
+): ExactTerminalHostAttachmentInfo | null {
+  if (!parsed.terminal || typeof parsed.terminal !== 'object' || Array.isArray(parsed.terminal)) return null;
+  const handle = parseTerminalHostHandle(parsed.handle);
+  if (!handle || !terminalMetadataMatchesHostHandle(parsed.terminal as NonNullable<Metadata['terminal']>, handle)) return null;
+  return parseExactTerminalHostAttachmentInfo(parsed, sessionId, handle);
 }
 
 function remoteDevTerminalAttachmentPaths(params: Readonly<{
@@ -302,11 +365,15 @@ function remoteDevTerminalAttachmentPaths(params: Readonly<{
   return paths;
 }
 
+type StoredTerminalHostAttachment =
+  | Exclude<TerminalHostAttachmentReadState, { status: 'present' }>
+  | Readonly<{ status: 'present'; info: TerminalHostAttachmentInfo; path: string; record: Record<string, unknown> }>;
+
 async function readRemoteDevBoundTerminalAttachmentState(params: Readonly<{
   happyHomeDir: string;
   sessionId: string;
-}>): Promise<TerminalHostAttachmentReadState> {
-  for (const path of remoteDevTerminalAttachmentPaths(params)) {
+}>, paths = remoteDevTerminalAttachmentPaths(params)): Promise<StoredTerminalHostAttachment> {
+  for (const path of paths) {
     let raw: string;
     try {
       raw = await readFile(path, 'utf8');
@@ -315,11 +382,11 @@ async function readRemoteDevBoundTerminalAttachmentState(params: Readonly<{
       return { status: 'unreadable', reason: 'io_error' };
     }
     try {
-      const parsedRaw = JSON.parse(raw) as { version?: unknown };
-      if (parsedRaw.version !== 2 && parsedRaw.version !== 3) return { status: 'absent' };
-      const info = parseRemoteDevExactTerminalAttachmentInfo(raw, params.sessionId);
+      const record = JSON.parse(raw) as Record<string, unknown>;
+      if (!isExactAttachmentVersion(record.version)) return { status: 'absent' };
+      const info = parseRemoteDevExactTerminalAttachmentInfo(record, params.sessionId);
       return info
-        ? { status: 'present', info }
+        ? { status: 'present', info, path, record }
         : { status: 'unreadable', reason: 'invalid' };
     } catch {
       return { status: 'unreadable', reason: 'invalid' };
@@ -364,6 +431,10 @@ export async function writeTerminalHostAttachmentInfo(params: Readonly<{
         updatedAt: Date.now(),
       };
   await withTerminalHostDescriptorLock(params, async () => {
+    const current = await readStoredTerminalHostAttachment(params);
+    if (current.status === 'present' && await hasRetainedDescendants(current.info)) {
+      throw new Error('terminal_native_client_retirement_in_progress');
+    }
     await writeJsonAtomic(terminalHostFilePath(params.happyHomeDir, params.sessionId), info);
   });
   return info;
@@ -373,9 +444,18 @@ export async function readTerminalHostAttachmentState(params: Readonly<{
   happyHomeDir: string;
   sessionId: string;
 }>): Promise<TerminalHostAttachmentReadState> {
+  const state = await readStoredTerminalHostAttachment(params);
+  return state.status === 'present' ? { status: 'present', info: state.info } : state;
+}
+
+async function readStoredTerminalHostAttachment(params: Readonly<{
+  happyHomeDir: string;
+  sessionId: string;
+}>): Promise<StoredTerminalHostAttachment> {
+  const path = terminalHostFilePath(params.happyHomeDir, params.sessionId);
   let raw: string;
   try {
-    raw = await readFile(terminalHostFilePath(params.happyHomeDir, params.sessionId), 'utf8');
+    raw = await readFile(path, 'utf8');
   } catch (error) {
     return (error as NodeJS.ErrnoException)?.code === 'ENOENT'
       ? await readRemoteDevBoundTerminalAttachmentState(params)
@@ -385,37 +465,17 @@ export async function readTerminalHostAttachmentState(params: Readonly<{
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const handle = parseTerminalHostHandle(parsed.handle);
-    if ((parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) || parsed.sessionId !== params.sessionId || !handle) {
+    if (parsed.sessionId !== params.sessionId || !handle) {
       return { status: 'unreadable', reason: 'invalid' };
     }
     if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt)) {
       return { status: 'unreadable', reason: 'invalid' };
     }
-    if (parsed.version === 2 || parsed.version === 3) {
-      if (typeof parsed.attachmentId !== 'string' || !parsed.attachmentId.trim()) {
-        return { status: 'unreadable', reason: 'invalid' };
-      }
-      if (parsed.version === 3 && parsed.lifecycle !== 'borrowed') {
-        return { status: 'unreadable', reason: 'invalid' };
-      }
-      const nativeClientProcess = parsed.nativeClientProcess === undefined ? undefined : parseNativeClientProcess(parsed.nativeClientProcess);
-      if (parsed.nativeClientProcess !== undefined && (parsed.version !== 3 || !nativeClientProcess)) {
-        return { status: 'unreadable', reason: 'invalid' };
-      }
-      if (handle.attachmentId !== parsed.attachmentId) {
-        return { status: 'unreadable', reason: 'invalid' };
-      }
-      const exactBase = {
-          attachmentId: parsed.attachmentId as TerminalAttachmentId,
-          sessionId: params.sessionId,
-          handle: handle as TerminalHostHandle & Readonly<{ attachmentId: TerminalAttachmentId }>,
-          updatedAt: parsed.updatedAt,
-      };
-      return parsed.version === 3
-        ? { status: 'present', info: { version: 3, lifecycle: 'borrowed', ...exactBase, ...(nativeClientProcess ? { nativeClientProcess } : {}) } }
-        : { status: 'present', info: { version: 2, ...exactBase } };
+    if (parsed.version !== 1) {
+      const info = parseExactTerminalHostAttachmentInfo(parsed, params.sessionId, handle);
+      return info ? { status: 'present', info, path, record: parsed } : { status: 'unreadable', reason: 'invalid' };
     }
-    return { status: 'present', info: {
+    return { status: 'present', path, record: parsed, info: {
         version: 1,
         sessionId: params.sessionId,
         handle,
@@ -424,6 +484,47 @@ export async function readTerminalHostAttachmentState(params: Readonly<{
   } catch {
     return { status: 'unreadable', reason: 'invalid' };
   }
+}
+
+/** Use the lock and file of the exact native custody record, including released 0.2 attachments. */
+export async function withBorrowedTerminalClientCustody(input: Readonly<{
+  happyHomeDir: string;
+  sessionId: string;
+  attachmentId: TerminalAttachmentId;
+  identity: BorrowedTerminalProcessIdentity;
+}>, effect: (custody: Readonly<{
+  retainedDescendants: readonly BorrowedTerminalClientDescendant[];
+  retainDescendants: (descendants: readonly BorrowedTerminalClientDescendant[]) => Promise<void>;
+}>) => Promise<void>): Promise<'absent' | 'settled'> {
+  const settle = async (stored: StoredTerminalHostAttachment) => {
+    if (stored.status === 'absent') return 'absent' as const;
+    if (stored.status !== 'present' || stored.info.version !== 3 || stored.info.attachmentId !== input.attachmentId
+      || stored.info.nativeClientProcess?.pid !== input.identity.pid
+      || stored.info.nativeClientProcess.processInstanceFingerprint !== input.identity.processInstanceFingerprint) {
+      throw new Error('terminal_native_client_custody_changed');
+    }
+    let retained = stored.info.nativeClientDescendants ?? [];
+    await effect({
+      retainedDescendants: retained,
+      retainDescendants: async descendants => {
+        if (JSON.stringify(descendants) === JSON.stringify(retained)) return;
+        await writeJsonAtomic(stored.path, {
+          ...stored.record, version: 4, nativeClientDescendants: descendants,
+        });
+        retained = descendants;
+      },
+    });
+    return 'settled' as const;
+  };
+  return await withTerminalHostDescriptorLock(input, async () => {
+    const stored = await readStoredTerminalHostAttachment(input);
+    if (stored.status === 'present' && stored.path !== terminalHostFilePath(input.happyHomeDir, input.sessionId)) {
+      return await withTerminalAttachmentMetadataLock(stored.path, async () => settle(
+        await readRemoteDevBoundTerminalAttachmentState(input, [stored.path]),
+      ));
+    }
+    return await settle(stored);
+  });
 }
 
 export async function readTerminalHostAttachmentInfo(params: Readonly<{
@@ -466,7 +567,7 @@ export function observePublishedTerminalHostAttachments(params: Readonly<{
     let record: { sessionId?: unknown; version?: unknown } | null;
     try { record = JSON.parse(raw); } catch { record = null; }
     const sessionId = record?.sessionId;
-    if (typeof sessionId === 'string' && (record?.version === 2 || record?.version === 3)
+    if (typeof sessionId === 'string' && isExactAttachmentVersion(record?.version)
       && (path === terminalHostFilePath(happyHomeDir, sessionId)
         || remoteDevTerminalAttachmentPaths({ happyHomeDir, sessionId }).includes(path))) {
       // Membership carries no host custody. Liveness still uses the exact reader.
@@ -529,7 +630,7 @@ async function removeRemoteDevBoundTerminalAttachmentInfo(params: Readonly<{
         if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
         throw error;
       }
-      const current = parseRemoteDevExactTerminalAttachmentInfo(raw, params.sessionId);
+      const current = parseRemoteDevExactTerminalAttachmentInfo(JSON.parse(raw) as Record<string, unknown>, params.sessionId);
       if (!current) return false;
       const expectedAttachmentId = params.expectedAttachmentId ?? params.expectedHandle?.attachmentId;
       if (!expectedAttachmentId || current.attachmentId !== expectedAttachmentId) return false;
@@ -580,12 +681,12 @@ function parseTerminalAttachmentInfo(
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    if ((parsed.version !== 1 && parsed.version !== 2 && parsed.version !== 3) || parsed.sessionId !== sessionId) return null;
+    if ((parsed.version !== 1 && !isExactAttachmentVersion(parsed.version)) || parsed.sessionId !== sessionId) return null;
     if (!parsed.terminal || typeof parsed.terminal !== 'object') return null;
     const terminal = parsed.terminal as NonNullable<Metadata['terminal']>;
     if (!isTerminalMode(terminal.mode)) return null;
     if (typeof parsed.updatedAt !== 'number' || !Number.isFinite(parsed.updatedAt)) return null;
-    if ((parsed.version === 2 || parsed.version === 3) && !parseRemoteDevExactTerminalAttachmentInfo(raw, sessionId)) return null;
+    if (parsed.version !== 1 && !parseRemoteDevExactTerminalAttachmentInfo(parsed, sessionId)) return null;
     return {
       version: 1,
       sessionId,
@@ -675,7 +776,7 @@ export async function disposeTerminalAttachmentInfoForSession(params: Readonly<{
       // Remote Dev stored exact v2/v3 host descriptors at the display-metadata
       // path. Preserve supported predecessors until terminal-host disposition
       // proves and retires the exact host.
-      if (parseRemoteDevExactTerminalAttachmentInfo(raw, params.sessionId)) return;
+      if (parseRemoteDevExactTerminalAttachmentInfo(JSON.parse(raw) as Record<string, unknown>, params.sessionId)) return;
       await unlink(path);
     });
   }));

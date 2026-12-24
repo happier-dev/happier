@@ -685,12 +685,16 @@ export function createStopSession(params: Readonly<{
       if (attachmentInfo?.version === 3 && options?.expectedTrackedRunner) {
         return incompleteStopSession('tracked_runner_absent');
       }
-      if (legacyRecoveryEvidence) {
-        return await retireLegacyAttachmentAfterPositiveDeath(legacyRecoveryEvidence, {
+      const legacyRetirement = legacyRecoveryEvidence
+        ? await retireLegacyAttachmentAfterPositiveDeath(legacyRecoveryEvidence, {
           runnerExitProven: false,
           exitedRunnerPids: [],
-        });
-      }
+        })
+        : null;
+      // A living Herdr pane may be the person's own, already released: recovery knows who opened it.
+      const livingHerdrPane = predecessorAttachmentInfo?.terminal.mode === 'herdr'
+        && legacyRetirement?.status === 'incomplete' && legacyRetirement.reason === 'legacy_attachment';
+      if (legacyRetirement && !livingHerdrPane) return legacyRetirement;
       if (!isPidFallback && params.recoverStrandedTerminalControlServiceability) {
         try {
           const recovered = await params.recoverStrandedTerminalControlServiceability({
@@ -740,6 +744,7 @@ export function createStopSession(params: Readonly<{
         logWarning(`[DAEMON RUN] Refusing to destroy terminal host without exact tracked-runner exit proof for session ${normalizedSessionId}`);
         return incompleteStopSession('tracked_runner_absent');
       }
+      if (legacyRetirement) return legacyRetirement;
       logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} not found`);
       return { status: 'not_found' };
     }
