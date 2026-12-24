@@ -919,7 +919,8 @@ export function OptionPickerOverlay<TValue = string>(props: OptionPickerOverlayP
 }
 
 const styles = StyleSheet.create((theme) => ({
-    section: { gap: theme.space.s6 },
+    // Shrinks into a bounded host (a card on a short window), so its list scrolls instead of running past the edge.
+    section: { gap: theme.space.s6, flexShrink: 1, minHeight: 0 },
     /** The pane's top and bottom insets travel with the scrolling content beneath the fixed search row. */
     paneHeader: { gap: theme.space.s6, paddingTop: theme.space.s12, paddingBottom: theme.space.s4 },
     paneFooter: { gap: theme.space.s12, paddingTop: theme.space.s12, paddingBottom: theme.space.s16 },

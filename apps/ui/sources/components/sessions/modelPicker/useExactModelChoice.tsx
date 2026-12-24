@@ -19,6 +19,8 @@ import {
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { computeOfferedModelOptionControls } from '@/sync/domains/models/modelOptions';
 import { Modal } from '@/modal';
+import { resolveSelectionListModalHeightBehavior, SELECTION_LIST_MODAL_CARD_SCROLL,
+  SELECTION_LIST_MODAL_MAX_HEIGHT } from '@/components/ui/selectionList/selectionListModalPresentation';
 import { useProviderModelProjection } from '@/providers/hooks/useProviderModelProjection';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { useProviderCatalogForServer } from '@/sync/store/useProviderCatalog';
@@ -79,6 +81,10 @@ function ExactModelChoiceModal(
   React.useEffect(props.onPresented, [props.onPresented]);
   return (
     <SessionModelPicker
+      // The card's own header already says "Model".
+      showTitle={false}
+      maxHeight={SELECTION_LIST_MODAL_MAX_HEIGHT}
+      heightBehavior={resolveSelectionListModalHeightBehavior()}
       agentTargetKey={props.agentTargetKey}
       purpose={props.purpose}
       clearOption={props.clearOption}
@@ -382,7 +388,10 @@ function useExactModelChoiceDialog(params: ExactModelChoiceParams) {
         chrome: {
           kind: 'card',
           title,
+          testID: 'exact-model-choice',
           dimensions: { size: 'lg' },
+          // The card keeps to its models up to the window, then they scroll inside it.
+          ...SELECTION_LIST_MODAL_CARD_SCROLL,
         },
         closeOnBackdrop: true,
         onRequestClose: onDismiss,
