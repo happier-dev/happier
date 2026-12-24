@@ -612,7 +612,7 @@ const fetchSessionsPageMock = vi.hoisted(() => vi.fn(async () => ({
     nextCursor: null,
     hasNext: false,
 })));
-const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<() => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
+const fetchSessionByIdCompatMock = vi.hoisted(() => vi.fn<(request: Readonly<{ token: string }>) => Promise<FetchSessionByIdCompatMockResult>>(async () => ({
     id: 'sess-gemini-connected',
     metadata: '{}',
     metadataVersion: 1,
