@@ -1,7 +1,7 @@
 import { MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { prepareManagedAcquireProvisionerAdmissionV1, prepareManagedPowerProvisionerAdmissionV1, executeManagedProvisionerDiscovery, projectAccountManagedProvisioners,
     type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
-import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
@@ -84,6 +84,12 @@ export async function executeUiManagedMachinePresetCapture(
     io: Pick<Parameters<typeof executeManagedMachinePresetCaptureV1>[2], 'readCaptureMachineSetup' | 'create'>,
 ) {
     return withUiPresetAuthoringCustody(account, context.signal, ports => executeManagedMachinePresetCaptureV1(input, context, { ...ports, ...io }));
+}
+
+/** Nothing here may call the provider for a computer made from a preset; its own daemon keeps the same log. */
+export function readsManagedLogFromComputer(machine: ManagedMachineV1, actionId: string, input: object): boolean {
+    return actionId === 'machines.managed.inspect' && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics === true
+        && !machine.controller && Boolean(machine.preset);
 }
 
 /** Runs at original Action preparation, before the executor reviews any descriptor-derived role. */
@@ -187,7 +193,8 @@ export async function prepareUiManagedProvisionerAdmission(
             const structural = unwrapManagedMachineReadV1(read);
             if (structural.id !== input.managedId || structural.homeId !== input.homeId)
                 return { ok: false as const, errorCode: 'managed_response_invalid', error: 'managed_response_invalid' };
-            if (structural.controller || isManagedHomeOwnedControlV1(structural, request.actionId, input)) return null;
+            if (structural.controller || isManagedHomeOwnedControlV1(structural, request.actionId, input)
+                || readsManagedLogFromComputer(structural, request.actionId, input)) return null;
             const [opened] = await openManagedMachineReadSnapshots(account.accountLifetime.scope, [read], request.context.signal);
             account.assertCurrent();
             if (!opened?.launch) return { ok: false as const, errorCode: 'content_unavailable', error: 'content_unavailable' };

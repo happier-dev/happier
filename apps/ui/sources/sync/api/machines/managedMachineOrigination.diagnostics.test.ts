@@ -31,6 +31,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     });
 });
 const { executeManagedMachineNativeAction } = await import('./managedMachineOrigination');
+const { prepareUiManagedProvisionerAdmission } = await import('@/sync/ops/actions/managedProvisionerAction');
 afterEach(standardCleanup);
 afterEach(() => { machineRpc.requests = []; machineRpc.answer = null; });
 
@@ -190,8 +191,11 @@ it.each(['its owner', 'its owner, computer offline', 'another person who may man
         sessionDiagnostics: { context: { sessionId: '', metadataStatus: 'unavailable' }, logs: [{ kind: 'daemon', status: 'collected',
             artifact: { filename: 'daemon.log', sourceKind: 'daemon', contentType: 'text/plain', content: 'the computer says' } }] },
     };
-    const result = await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.inspect',
-        input: { homeId, managedId: machine.id, includeGuestDiagnostics: true },
+    const input = { homeId, managedId: machine.id, includeGuestDiagnostics: true } as const;
+    // The App asks this first; a refusal here means the read below is never reached.
+    expect(await prepareUiManagedProvisionerAdmission({ actionId: 'machines.managed.inspect', input,
+        context: { surface: 'ui', authority: 'present_user' } }, account)).toBeNull();
+    const result = await executeManagedMachineNativeAction({ account, actionId: 'machines.managed.inspect', input,
         context: { surface: 'ui', authority: 'present_user', actionRequestId: 'read-log', runtimeAccountId: accountId } });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { machine: { id: machine.id },
         guestDiagnostics: reader === 'its owner' ? { status: 'collected', snapshot: { daemonState: { startedWithCliVersion: 'guest-version' },

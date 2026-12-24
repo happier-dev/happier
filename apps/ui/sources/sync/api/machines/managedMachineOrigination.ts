@@ -14,6 +14,7 @@ import { projectExternalActionManagedAdmissionV1 } from '@happier-dev/protocol/a
 import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { listActionOperations } from '@/sync/ops/actionOperations';
 import { machineCollectBugReportDiagnostics } from '@/sync/ops/machines';
+import { readsManagedLogFromComputer } from '@/sync/ops/actions/managedProvisionerAction';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { isManagedHomeOwnedControlV1, type ManagedControllerAccessV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ActionOperationActionInputSchemasV1, ActionOperationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -295,9 +296,7 @@ export async function executeManagedMachineNativeAction(params: ManagedMachineNa
         return await executeUiManagedAccountControl(params, { action: actionId,
             input: ManagedMachineActionInputSchemasV1[actionId].parse(input) });
     }
-    if (!controller && retainedMachine?.preset && actionId === 'machines.managed.inspect'
-        && 'includeGuestDiagnostics' in input && input.includeGuestDiagnostics) {
-        // Nothing here may call the provider for a computer made from a preset; its own daemon keeps the same log.
+    if (retainedMachine && readsManagedLogFromComputer(retainedMachine, actionId, input)) {
         const machineId = retainedMachine.enrolledMachineId;
         const unavailable = (code: string) => ({ status: 'unavailable' as const, code, requestId });
         const snapshot = machineId && !foreignManagedCustody ? await machineCollectBugReportDiagnostics(machineId, {
