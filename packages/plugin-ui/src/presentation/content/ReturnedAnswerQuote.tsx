@@ -3,7 +3,6 @@ import { View } from 'react-native';
 
 import { HAPPIER_RADIUS_V1 } from '../../environment/radius.js';
 import { HAPPIER_SPACE_STEPS } from '../../environment/spacing.js';
-import type { HappierPortableStyle } from '../portableTypes.js';
 import { HappierCollapsibleBody } from './CollapsibleBody.js';
 
 /** A returned answer longer than this many lines of its body text is clipped behind Show more. */
@@ -83,14 +82,11 @@ export type HappierReturnedAnswerQuoteProps = Readonly<{
   /**
    * Bounds a long answer to a few lines of the caller's body text (`lineHeight`) with a Show more /
    * Show less control under it. The full answer stays reachable; an answer that fits is drawn whole.
-   * `fade` is the caller's bottom-edge fade (its scroll-edge mask owner) applied while the answer is
-   * clipped, so the clip never slices a line of text in half.
    */
   collapse?: Readonly<{
     lineHeight: number;
     showMore: string;
     showLess: string;
-    fade?: HappierPortableStyle | Readonly<{ maskImage: string; WebkitMaskImage: string }>;
   }>;
   space?: Readonly<Record<'s2' | 's6' | 's8' | 's10' | 's12', number>>;
 }>;
@@ -221,7 +217,7 @@ function ReturnedAnswerBody(
       showMore={collapse.showMore}
       showLess={collapse.showLess}
       Action={Action}
-      {...(collapse.fade === undefined ? {} : { fade: collapse.fade })}
+      fadeLineHeight={collapse.lineHeight}
       gap={props.gap}
       {...(props.testID === undefined ? {} : { testID: props.testID, actionTestID: `${props.testID}.fold` })}
     >

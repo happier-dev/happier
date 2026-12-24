@@ -5,9 +5,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { View } from 'react-native';
-
-import type { HappierPortableStyle } from '../portableTypes.js';
+import { Platform, View } from 'react-native';
 
 /** The control under a clipped body: Show more / Show less, told whether the body is open and which body it opens. */
 export type HappierCollapsibleBodyActionProps = Readonly<{
@@ -30,10 +28,8 @@ export type HappierCollapsibleBodyProps = Readonly<{
   showMore: string;
   showLess: string;
   Action: ComponentType<HappierCollapsibleBodyActionProps>;
-  /** The caller's bottom-edge fade (its scroll-edge mask owner) while the body is clipped. */
-  fade?:
-    | HappierPortableStyle
-    | Readonly<{ maskImage: string; WebkitMaskImage: string }>;
+  /** The body's text line height: while clipped, its last line is kept clear for the opener and the line above fades. */
+  fadeLineHeight?: number;
   gap?: number;
   /** On the clipping box. */
   testID?: string;
@@ -47,8 +43,8 @@ export type HappierCollapsibleBodyProps = Readonly<{
 /**
  * A long body bounded to a preview height with a Show more / Show less control; a body that fits is drawn whole with
  * nothing to open. One owner for every clipped preview (a returned answer, a pull request description, a long comment).
- * While clipped under a fade, the opener stands centred in the fade, on the words it opens; open (or with no fade to
- * stand in), the control sits centred under the body, on the same axis.
+ * While clipped under a fade, the opener stands centred on the line the fade keeps clear, never on text; open (or
+ * where no fade can be drawn), the control sits centred under the body, on the same axis.
  *
  * The clip is visual, so what it hides must not stay reachable unseen: when keyboard focus enters the body (a link
  * below the fold), the body opens first, and the control says whether it is open and which body it opens. Visible
@@ -66,7 +62,8 @@ export function HappierCollapsibleBody(
     naturalHeight > props.maxHeight + (props.slack ?? 0);
   const clipped = !expanded && (naturalHeight === null || overflowing);
   // The opener stands in the fade it explains, a sibling of the masked box so the mask never fades the control itself.
-  const inFade = overflowing && !expanded && props.fade !== undefined;
+  const fade = resolveClipFade(props.fadeLineHeight);
+  const inFade = overflowing && !expanded && fade !== undefined;
   return (
     <View style={{ minWidth: 0 }}>
       <View
@@ -78,7 +75,7 @@ export function HappierCollapsibleBody(
                 minWidth: 0,
                 maxHeight: props.maxHeight,
                 overflow: 'hidden',
-                ...(overflowing ? props.fade : null),
+                ...(overflowing ? fade : null),
               }
             : { minWidth: 0 }
         }
@@ -124,4 +121,15 @@ export function HappierCollapsibleBody(
       ) : null}
     </View>
   );
+}
+
+/**
+ * The bound falls wherever the content's blocks fall (headings and gaps break the line grid), so the last line's
+ * height is fully clear and the whole line above it fades: a reader never sees the tops of cut glyphs, nor text
+ * behind the opener. Only the web draws masks.
+ */
+function resolveClipFade(lineHeight: number | undefined) {
+  if (lineHeight === undefined || Platform.OS !== 'web') return undefined;
+  const mask = `linear-gradient(to bottom, black calc(100% - ${String(lineHeight * 2.5)}px), transparent calc(100% - ${String(lineHeight)}px))`;
+  return { maskImage: mask, WebkitMaskImage: mask };
 }

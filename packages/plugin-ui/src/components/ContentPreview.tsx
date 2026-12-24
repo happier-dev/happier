@@ -1,5 +1,4 @@
 import type { ReactElement, ReactNode } from 'react';
-import { Platform } from 'react-native';
 
 import { useOptionalHappierUiAccessibility, useOptionalHappierUiTypography } from '../environment/context.js';
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
@@ -31,9 +30,6 @@ export type ContentPreviewProps = Readonly<{
 export function ContentPreview(props: ContentPreviewProps): ReactElement {
   const theme = usePluginTheme();
   const lineHeight = theme.typography.reading.lineHeight;
-  // The bound falls wherever the content's blocks fall (headings and gaps break the line grid), so the last line's
-  // height is fully clear and the whole line above it fades: a reader never sees the tops of cut glyphs.
-  const mask = `linear-gradient(to bottom, black calc(100% - ${String(lineHeight * 2.5)}px), transparent calc(100% - ${String(lineHeight)}px))`;
   return (
     <HappierCollapsibleBody
       maxHeight={lineHeight * props.lines}
@@ -42,7 +38,7 @@ export function ContentPreview(props: ContentPreviewProps): ReactElement {
       showLess={props.showLessLabel}
       Action={PreviewAction}
       gap={theme.spacing.small}
-      {...(Platform.OS === 'web' ? { fade: { maskImage: mask, WebkitMaskImage: mask } } : {})}
+      fadeLineHeight={lineHeight}
       {...(props.testID === undefined ? {} : { contentTestID: props.testID })}
     >
       {props.children}

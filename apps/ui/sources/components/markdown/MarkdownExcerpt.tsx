@@ -9,7 +9,6 @@ import {
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 
@@ -58,7 +57,7 @@ export function MarkdownExcerpt(
 }
 
 /**
- * A few lines of Markdown inside interface chrome, ending in the shared scroll-edge fade so a preview never stops on
+ * A few lines of Markdown inside interface chrome, fading out so a preview never stops on
  * half a line, with the rest behind Show more. Clipping and its disclosure belong to `HappierCollapsibleBody`.
  */
 export function ClippedMarkdown(
@@ -74,10 +73,6 @@ export function ClippedMarkdown(
 ) {
   const { theme } = useUnistyles();
   const lineHeight = props.textStyle?.lineHeight ?? EXCERPT_LINE_HEIGHT;
-  const fade = resolveVerticalScrollEdgeMaskStyle(
-    { top: false, bottom: true, left: false, right: false },
-    { fadeSize: lineHeight * 1.5 },
-  );
   return (
     <HappierCollapsibleBody
       maxHeight={props.lines * lineHeight}
@@ -85,7 +80,7 @@ export function ClippedMarkdown(
       showMore={props.showMore}
       showLess={props.showLess}
       Action={ExcerptAction}
-      {...(fade ? { fade } : {})}
+      fadeLineHeight={lineHeight}
       gap={theme.space.s6}
       {...(props.testID
         ? {

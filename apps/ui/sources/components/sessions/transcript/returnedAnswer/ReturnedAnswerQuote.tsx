@@ -11,7 +11,7 @@ import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
-import { transcriptMarkdownTextStyle, useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
+import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
 import { useSelectedSessionMessageReply } from '@/components/sessions/transcript/references/useSelectedSessionMessageReply';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
@@ -19,15 +19,8 @@ import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerS
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
-
-// The clip ends in the shared scroll-edge fade, so a long answer never ends on half a line of text.
-const QUOTE_CLIP_FADE = resolveVerticalScrollEdgeMaskStyle(
-  { top: false, bottom: true, left: false, right: false },
-  { fadeSize: transcriptMarkdownTextStyle.lineHeight * 1.5 },
-) ?? undefined;
 
 function readLabels(): HappierReturnedAnswerQuoteLabels {
   return {
@@ -126,7 +119,6 @@ export function ReturnedAnswerQuote(
       radius={theme.borderRadius.xl}
       collapse={{
         lineHeight: transcriptTextStyle.lineHeight,
-        fade: QUOTE_CLIP_FADE,
         showMore: t('session.returnedAnswer.showMore'),
         showLess: t('session.returnedAnswer.showLess'),
       }}
