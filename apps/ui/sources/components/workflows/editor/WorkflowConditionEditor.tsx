@@ -1,9 +1,10 @@
-import { formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowConditionSentence, WORKFLOW_CONDITION_OPERATOR_LABEL_KEYS as OPERATOR_LABEL_KEYS, workflowPercentChangeDirectionLabels } from '../presentation/workflowConditionPresentation';
 import * as React from 'react';
 import { View } from 'react-native';
 
 import {
     collectWorkflowConditionValueReferences,
+    isWorkflowSeriesCondition,
     type WorkflowCondition,
     type WorkflowValueReference,
 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
@@ -199,18 +200,31 @@ function ConditionRule(props: RuleContext & Readonly<{
         <IconButton testID={`${props.testIDPrefix}-remove`} variant="plain" iconName="x"
             accessibilityLabel={t('workflows.condition.removeCondition')} tooltip={t('workflows.condition.removeCondition')} onPress={props.onRemove} />
     );
-    if (props.condition.kind === 'anomaly') {
+    if (isWorkflowSeriesCondition(props.condition)) {
         const condition = props.condition;
         return <View testID={props.testIDPrefix} style={workflowEditorStyles.conditionGroup}>
             <View style={workflowEditorStyles.conditionRule}>
-                <Text style={workflowEditorStyles.conditionLead}>{t('workflows.condition.anomalyAdd')}</Text>
+                <Text style={workflowEditorStyles.conditionLead}>{t(condition.kind === 'anomaly' ? 'workflows.condition.anomalyAdd' : 'workflows.condition.percentChangeAdd')}</Text>
                 <AnomalySeries {...props} series={condition.series} testID={`${props.testIDPrefix}-anomaly-series`}
                     onChange={(series) => props.onChange({ ...condition, series })} />
                 {remove === null ? null : <View style={workflowEditorStyles.conditionRemove}>{remove}</View>}
             </View>
-            <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
-                testID={`${props.testIDPrefix}-anomaly-score`}
-                onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
+            {condition.kind === 'anomaly' ? (
+                <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={condition.robustScoreThreshold}
+                    testID={`${props.testIDPrefix}-anomaly-score`}
+                    onChange={(robustScoreThreshold) => { if (robustScoreThreshold !== null) props.onChange({ ...condition, robustScoreThreshold }); }} />
+            ) : <>
+                <WorkflowFieldSelect testID={`${props.testIDPrefix}-percent-direction`}
+                    label={t('workflows.condition.percentChangeDirection')}
+                    items={Object.entries(workflowPercentChangeDirectionLabels).map(([id, key]) => ({ id, title: t(key) }))}
+                    selectedId={condition.direction}
+                    onSelect={(id) => {
+                        if (Object.hasOwn(workflowPercentChangeDirectionLabels, id)) props.onChange({ ...condition, direction: id as typeof condition.direction });
+                    }} />
+                <AnomalyNumber label={t('workflows.condition.percentChangeThreshold')} value={condition.percentThreshold}
+                    testID={`${props.testIDPrefix}-percent-threshold`}
+                    onChange={(percentThreshold) => { if (percentThreshold !== null) props.onChange({ ...condition, percentThreshold }); }} />
+            </>}
             <AnomalyNumber label={t('workflows.condition.anomalyMinAbsolute')} value={condition.minAbsoluteChange}
                 testID={`${props.testIDPrefix}-anomaly-min-absolute`}
                 onChange={(minAbsoluteChange) => { if (minAbsoluteChange !== null) props.onChange({ ...condition, minAbsoluteChange }); }} />
@@ -301,7 +315,7 @@ function ConditionGroup(props: RuleContext & Readonly<{
         return <View style={workflowEditorStyles.conditionGroup}>
             <ConditionRule {...props} lead={props.label} condition={props.condition}
                 {...(props.onRemoveAll === undefined ? {} : { onRemove: props.onRemoveAll })} />
-            {isWorkflowConditionUnset(props.condition) || props.condition.kind === 'anomaly' ? null : add}
+            {isWorkflowConditionUnset(props.condition) || isWorkflowSeriesCondition(props.condition) ? null : add}
         </View>;
     }
     const modes: readonly WorkflowConditionGroupMode[] = mode === 'not_all' ? ['all', 'any', 'none', 'not_all'] : ['all', 'any', 'none'];

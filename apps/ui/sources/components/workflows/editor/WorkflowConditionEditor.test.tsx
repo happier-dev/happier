@@ -80,6 +80,20 @@ describe('building a condition as one sentence', () => {
         expect(changed.mock.lastCall?.[0]).toEqual({ ...anomaly, robustScoreThreshold: 4.5 });
     });
 
+    it('edits a saved percentage change condition as its own rule', async () => {
+        const change: WorkflowCondition = {
+            kind: 'percent_change', direction: 'increase', percentThreshold: 45,
+            series: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] },
+            minAbsoluteChange: 10, minPercentChange: 5, seasonality: 'none', cooldownMs: 0,
+        };
+        const { screen, changed, menu } = await render(change);
+        await act(async () => screen.changeTextByTestId('cond-percent-threshold', '60'));
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...change, percentThreshold: 60 });
+        await act(async () => menu('cond-percent-direction')!.props.onSelect('decrease'));
+        expect(changed.mock.lastCall?.[0]).toEqual({ ...change, direction: 'decrease' });
+        expect(screen.findByTestId('cond-add')).toBeNull();
+    });
+
     it.each(['number', 'choice', 'boolean'] as const)('keeps a chosen Event %s comparison typed after rendering the selected value', async (kind) => {
         const event = { pluginId: 'example.events', localId: 'check' };
         const path = kind === 'number' ? 'attempt' : kind === 'choice' ? 'verdict' : 'passed';

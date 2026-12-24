@@ -37,6 +37,12 @@ export function formatWorkflowConditionSentence(draft: WorkflowValuePresentation
                 source: formatConditionValue(draft, condition.series),
                 score: condition.robustScoreThreshold,
             });
+        case 'percent_change':
+            return t('workflows.condition.percentChangeSentence', {
+                source: formatConditionValue(draft, condition.series),
+                direction: t(workflowPercentChangeDirectionLabels[condition.direction]),
+                threshold: condition.percentThreshold,
+            });
         case 'exists':
             return `${formatConditionValue(draft, condition.value)} ${t('workflows.condition.exists')}`;
         case 'compare': {
