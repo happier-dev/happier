@@ -17,6 +17,7 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { createRequesterHopFixture } from '@/testkit/auth/requesterHop';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createOtherComputerSignInToken } from '@/testkit/http/otherComputerSignIn';
 
 // Expo is the outward push boundary.
 const push = vi.hoisted(() => ({ devices: [] as unknown[] }));
@@ -94,7 +95,8 @@ async function setup(ownerPush = true) {
     notices,
     async crawl(asker: 'owner' | 'guest', signIn?: Readonly<{ push?: boolean; settingsWithheld?: true; onFirstUse?: true }>, localId = 'crawl') {
       const accountId = asker === 'owner' ? people.installed.accountId : people.requester.accountId;
-      const credentials = people.requester.credentials;
+      // What a person's work brings to somebody else's computer: the sign-in the Home made for it.
+      const credentials = { ...people.requester.credentials, token: createOtherComputerSignInToken(people.requester.accountId, machineId) };
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `root-${accountId}`, binding: {
         accountId, custodianAccountId: people.installed.accountId, authentication: { kind: 'account', tokenEpoch: 1 },
         accountEncryptionMode: 'plain', serverIdentityId: 'srv_notices', machineId, installationId: 'installation', actionId: 'action.invoke',

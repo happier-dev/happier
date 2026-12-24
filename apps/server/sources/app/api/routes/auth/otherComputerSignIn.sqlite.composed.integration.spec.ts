@@ -10,7 +10,10 @@ import { ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_H
 import {
     buildAccountStoredContentCompatibilitySocketAuthV1,
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+    ARTIFACT_PLAIN_DATA_KEY_MARKER,
+    encodePlainArtifactStoredContent,
 } from "@happier-dev/protocol";
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 
 import { auth } from "@/app/auth/auth";
 import { startSocket } from "@/app/api/socket";
@@ -22,8 +25,10 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 
 import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { registerPluginPermissionGrantRoutes } from "@/app/plugins/permissions/routes";
+import { artifactsRoutes } from "../artifacts/artifactsRoutes";
 import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
 import { machinesRoutes } from "../machines/machinesRoutes";
+import { pushRoutes } from "../push/pushRoutes";
 import { authRoutes } from "./authRoutes";
 
 describe("a sign-in made for another person's computer", () => {
@@ -36,6 +41,7 @@ describe("a sign-in made for another person's computer", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-other-computer-routes-", initAuth: true, initEncrypt: true });
         app = createAuthenticatedTestApp({ authentication: "real" });
         authRoutes(app); machinesRoutes(app); connectConnectExternalRoutes(app); registerPluginPermissionGrantRoutes(app);
+        artifactsRoutes(app); pushRoutes(app);
         registerEphemeralRunnerRoutes(app, { ...process.env, HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: "1" });
         closeSockets = startSocket(app);
         origin = await app.listen({ host: "127.0.0.1", port: 0 });
@@ -100,6 +106,23 @@ describe("a sign-in made for another person's computer", () => {
             expect.soft((await call(terminal, method, url, payload)).body, url).not.toEqual({ error: "present_user_required" });
         }
         expect(await db.machine.count({ where: { accountId: person.accountId, signInId: (await auth.verifyToken(made))?.signIn?.id } })).toBe(0);
+    });
+
+    it("writes the person's Inbox entry and finds the devices of their App", async () => {
+        const [person, owner] = [await createPerson(), await createPerson()];
+        const made = await make(person.app, "studio");
+        for (const [{ app: token }, device] of [[person, "ExponentPushToken[guest]"], [owner, "ExponentPushToken[owner]"]] as const) {
+            expect((await call(token, "POST", "/v1/push-tokens", { token: device })).status).toBe(200);
+        }
+        const body = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, type: "blocked", resolved: false,
+            source: { kind: "plugin", pluginId: "example.notices", itemId: "crawl" } });
+        const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title: "Regression", status: "open" });
+        const id = randomUUID();
+        expect((await call(made, "POST", "/v1/artifacts", { id, header: encodePlainArtifactStoredContent(header),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER })).status).toBe(200);
+        expect(await call(person.app, "GET", `/v1/artifacts/${id}`)).toMatchObject({ status: 200, body: { access: "owner", header: encodePlainArtifactStoredContent(header) } });
+        expect((await call(owner.app, "GET", `/v1/artifacts/${id}`)).status).toBe(404);
+        expect((await call(made, "GET", "/v1/push-tokens")).body.tokens.map((row: { token: string }) => row.token)).toEqual(["ExponentPushToken[guest]"]);
     });
 
     it("is refused when its signed mark is incomplete or on another kind of sign-in", async () => {
