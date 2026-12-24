@@ -249,9 +249,13 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     const childSettings = readChildPolicyContext().actionsSettings;
     const answeredByCreation = childSettings && isManagedMachineEnrollmentStepWithoutAccessV1(childId, newComputerIdentity)
       && readExplicitActionApprovalPreferenceV1(childId, childSettings, context, scope?.approvalScope) !== true;
+    // The person chose the Project's files on the Start they just pressed; only their own Ask on opening Projects asks again.
+    const childContext = childId === 'projects.open' && actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+      && context.surface === 'ui' && context.authority === 'present_user'
+      ? { ...readChildPolicyContext(), bypassApprovals: true } : readChildPolicyContext();
     const policy = (consumesReview || answeredByCreation) && surface.kind !== 'ambiguous'
       ? { action: child.action, role: child.role, surface: surface.surface }
-      : prepareHostReviewedChildPolicyV1(child, readChildPolicyContext(), scope?.approvalScope, admittedStart || params.reviewAdmitted);
+      : prepareHostReviewedChildPolicyV1(child, childContext, scope?.approvalScope, admittedStart || params.reviewAdmitted);
     if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
     if ('personDecisionRequired' in policy && policy.personDecisionRequired) childRequiresPerson = true;
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);

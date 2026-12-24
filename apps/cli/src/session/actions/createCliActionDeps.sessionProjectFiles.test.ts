@@ -168,11 +168,12 @@ const sandboxPolicy = {
 
 it.each([
   { scenario: 'own-Machine folder reuse', review: false },
-  { scenario: 'Machine policy sandbox copy', sandbox: true, review: true },
-  { scenario: 'cross-Machine folder copy', crossMachine: true, review: true },
-  { scenario: 'real Git source', git: true, review: true },
+  { scenario: 'Machine policy sandbox copy', sandbox: true, review: false },
+  { scenario: 'cross-Machine folder copy', crossMachine: true, review: false },
+  { scenario: 'real Git source', git: true, review: false },
+  { scenario: 'Account Ask on opening Projects', crossMachine: true, askOpen: true, review: true },
   { scenario: 'Account Ask on own-Machine folder reuse', ask: true, review: true },
-])('routes New Session Start review for $scenario', async ({ sandbox, crossMachine, git, ask, review }) => {
+])('routes New Session Start review for $scenario', async ({ sandbox, crossMachine, git, ask, askOpen, review }) => {
   const executionTarget = baseSpawnInput.executionTarget;
   const { machineId, serverId } = executionTarget;
   const directory = { kind: 'path', path: '/workspace/project' } as const;
@@ -217,7 +218,8 @@ it.each([
       },
     }),
     actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
-      actions: ask ? { 'session.spawn_new': { approvalRequiredSurfaces: ['ui'] } } : {},
+      actions: ask ? { 'session.spawn_new': { approvalRequiredSurfaces: ['ui'] } }
+        : askOpen ? { 'projects.open': { approvalRequiredSurfaces: ['ui'] } } : {},
     }),
   });
   expect(result, JSON.stringify(result)).toMatchObject(review
