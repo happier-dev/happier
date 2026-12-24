@@ -17,6 +17,12 @@ export function sessionAgentRunsInManagedTarget(owner: HeldAgentOwner): boolean 
     return owner.spawnOptions?.managedTargetPlacement !== undefined && !owner.controllerWorkspaceRelaySocketPath;
 }
 
+/** A Connected Account model is reached through an address of the daemon that launched the runner. */
+export function usesConnectedAccountModel(owner: Pick<TrackedSession, 'spawnOptions'>): boolean {
+    const selection = owner.spawnOptions?.modelSelection;
+    return selection?.v === 2 && selection.ref.source === 'connected_account';
+}
+
 export type SessionTargetRelayRecovery =
     | Readonly<{ kind: 'controller'; socketPath: string }>
     | Readonly<{ kind: 'workspace'; socketPath: string; held: SessionHeldAgentV1 }>;

@@ -241,7 +241,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
           ]),
           sourceEnvelopeTransport: runtime.sourceEnvelopeTransport,
           isSourceCurrent: async currentSignal => !currentSignal.aborted && await catalog.isCurrent(),
-          callerSignal: signal });
+          callerSignal: signal, rejoinsEndedGateway: true });
         if (!acquired) return refuse('provider_endpoint_unavailable');
         if ('unavailable' in acquired) return refuse('provider_endpoint_unavailable', acquired.failureCause ? acquired : undefined);
         source = { ...acquired.projection, retire: acquired.retire };

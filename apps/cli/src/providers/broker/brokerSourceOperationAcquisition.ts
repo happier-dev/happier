@@ -38,6 +38,9 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
   /** Source authority at this opening's admission boundary. */
   isSourceCurrent(signal: AbortSignal): Promise<boolean>;
   callerSignal: AbortSignal;
+  /** A Session's own launch outlives its gateway: the cleanup of an ended runner
+   * retires the claim both share, and a gateway process can die. */
+  rejoinsEndedGateway?: true;
 }>): Promise<AcquiredBrokerSourceOperation | Readonly<{ unavailable: 'source_currentness_unknown'; failureCause?: ActionFailureCauseV1 }> | null> {
   let authorizationCurrent = true;
   // Asserted so TypeScript does not narrow this closure-written local to 'current'.
@@ -74,7 +77,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
   const retire = (): Promise<void> => {
     if (retired) return Promise.resolve();
     retireInFlight ??= (async () => {
-      await refreshInFlight;
+      await refreshInFlight?.catch(() => undefined);
       await input.custody.retire({
         identity: input.identity,
         operationClaim: input.operationClaim,
@@ -144,7 +147,7 @@ export async function acquireBrokerSourceOperation(input: Readonly<{
     }
     return lastSourceRead === 'unknown' ? { unavailable: 'source_currentness_unknown', failureCause: sourceFailureCause } : null;
   }
-  if (!input.sharedGateway) return Object.freeze({ projection: acquired, isAuthorizationCurrent, retire });
+  if (!input.sharedGateway && !input.rejoinsEndedGateway) return Object.freeze({ projection: acquired, isAuthorizationCurrent, retire });
   let projection = acquired;
   // A surviving consumer retains its admitted source, not a dead physical endpoint.
   // Rejoin the exact existing explicit-Start claim before dispatch, never

@@ -3,6 +3,7 @@ import {
   acquireAuthoritativePluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/runtimeLease';
 
+import { usesConnectedAccountModel } from '../processSupervision/sparedHeldAgents';
 import type { TrackedSession } from '../types';
 import { resolveTrackedSessionCatalogAgentId } from './resolveTrackedSessionCatalogAgentId';
 import { resolveTrackedSessionRunnerIdentity } from './sessionReportCorrelation';
@@ -69,6 +70,17 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
     const sessionId = tracked.happySessionId?.trim() ?? '';
     if (sessionId) restartUnavailableSessionIds.add(sessionId);
   };
+  for (const tracked of survivors) {
+    // The Agent reaches a Connected Account model through an address of the daemon that
+    // launched it. That daemon is gone, and only a new launch gives the Agent another one.
+    if (
+      tracked.agentRuntimeRunnerRestartDisposition
+        === 'runner_authority_unavailable'
+      || usesConnectedAccountModel(tracked)
+    ) {
+      rememberRestartUnavailableSession(tracked);
+    }
+  }
   const unresolved = survivors.filter(
     (tracked) => {
       if (
@@ -82,15 +94,6 @@ export async function reconcileAgentRuntimeRestartDisposition(params: Readonly<{
       );
     },
   );
-  for (const tracked of survivors) {
-    if (
-      tracked.agentRuntimeRunnerRestartDisposition
-        === 'runner_authority_unavailable'
-    ) {
-      rememberRestartUnavailableSession(tracked);
-    }
-  }
-
   if (unresolved.length > 0) {
     const lease = await (
       params.acquireRegistryLease ?? acquireAuthoritativePluginRuntimeRegistryLease

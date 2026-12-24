@@ -73,6 +73,31 @@ describe('reconcileAgentRuntimeRestartDisposition', () => {
     expect(acquireRegistryLease).not.toHaveBeenCalled();
   });
 
+  it('retires a survivor whose Connected Account model address ended with the previous daemon, and only that one', async () => {
+    const attached = (sessionId: string, pid: number, ref: Record<string, unknown>) => tracked({
+      pid,
+      trackingKey: legacyPidSessionTrackingKey(pid),
+      happySessionId: sessionId,
+      processStartTimeMs: 1_000,
+      processCommandHash: 'f'.repeat(64),
+      agentRuntimeDaemonServiceAuthorityFilePath: '/tmp/happier/runner-authority.json',
+      agentRuntimeDaemonServiceCapabilityHash: `sha256:${'a'.repeat(64)}`,
+      runnerAgentSourceCustodyV1: { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'localPath' },
+      spawnOptions: { ...tracked().spawnOptions!, modelSelection: { v: 2, updatedAt: 1, ref } as never },
+    });
+    const model = { agentTargetKey: 'agent:pi', modelId: 'example' };
+    const connected = attached('session-connected', 1001, { ...model, source: 'connected_account', endpointTemplateId: 'api',
+      purpose: { consumer: { pluginId: 'acme.gateway', localId: 'gateway' }, purpose: 'upstream' } });
+    const native = attached('session-native', 1002, { ...model, source: 'native' });
+    const retireSession = vi.fn(async () => ({ status: 'stopped' }) as never);
+
+    await reconcileAgentRuntimeRestartDisposition({ trackedSessions: [connected, native], retireSession,
+      acquireRegistryLease: vi.fn() as never });
+
+    expect(retireSession.mock.calls).toEqual([['session-connected']]);
+    expect(native.agentRuntimeRunnerRestartDisposition).toBeUndefined();
+  });
+
   it('fails closed for a catalogued native Agent before its lazy runtime registration activates', async () => {
     const current = tracked();
     await reconcileAgentRuntimeRestartDisposition({

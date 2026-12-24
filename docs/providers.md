@@ -3050,6 +3050,11 @@ with `providerConnectionId: null` and the source profile in the V2
 `connectedServices` binding for that purpose. Pi uses the `meta/` prefix for
 Muse model IDs, while Codex uses the unprefixed IDs. The Machine Run uses the
 same source catalog and gateway launch owner as Session spawn.
+A Session's launch rejoins its gateway at the next request if the gateway ended,
+for example when an ended runner of the same Session is cleaned up late. The
+address the Agent uses belongs to the daemon that launched it, so a daemon that
+starts retires a surviving runner with such a model; the next message launches
+the Session again with a new address.
 
 In 0.3 development source, a managed-purpose Session placed in a daemonless
 target receives a target-local loopback endpoint before its Agent binding is

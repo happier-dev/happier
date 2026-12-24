@@ -498,6 +498,45 @@ describe('Provider-managed Connected Account purpose launch', () => {
       } finally { await cleanup?.(); await fixture.cleanup(); }
     });
   });
+  it('keeps a reopened Session answering when the ended runner is cleaned up after the new one started', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-reopen-' }, async ({ homeDir }) => {
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+      const unexpected = async (): Promise<never> => { throw new Error('Persisted Provider connection path must not run'); };
+      const launch = async () => {
+        const admitted = await prepareProviderLaunch({
+          selection: selectSource(fixture.agentTargetKey, 'example'),
+          backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+          machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
+          connectedServices: retainedServices, featureEnabled: true,
+          resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected,
+          managedPurposeContext: { lease: fixture.lease, happyHomeDir: homeDir,
+            resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection },
+        });
+        if (!admitted.ok || admitted.kind !== 'managedPurpose') throw new Error('Expected managed-purpose admission');
+        const materialized = await admitted.materialize({ kind: 'session', sessionId: 'reopened-session' });
+        if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
+        const read = (name: string) => materialized.environmentOverlay.find(entry => entry.name === name)!.value!;
+        return { cleanup: materialized.cleanup, request: () => fetch(read('RUN_PROVIDER_URL') + '/responses', { method: 'POST',
+          headers: { authorization: 'Bearer ' + read('RUN_PROVIDER_TOKEN'), 'content-type': 'application/json' },
+          body: JSON.stringify({ model: 'example', input: 'after reopening' }) }) };
+      };
+      try {
+        const ended = await launch();
+        const reopened = await launch();
+        await ended.cleanup();
+        for (const _turn of ['first', 'second']) {
+          const response = await reopened.request();
+          expect(response.status).toBe(200);
+          expect(await response.text()).toBe('ok');
+        }
+        // One gateway for the ended runner, one for every later turn.
+        expect((await readFile(join(homeDir, 'fixture', 'gateway-starts'), 'utf8')).trim().split('\n')).toHaveLength(2);
+        await reopened.cleanup();
+        await expect(reopened.request()).rejects.toThrow();
+      } finally { await fixture.cleanup(); }
+    });
+  });
   it.each(['session', 'execution_run'] as const)('admits %s through managed custody, refuses a missing model, and recovers on a fresh launch', async kind => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-launch-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
