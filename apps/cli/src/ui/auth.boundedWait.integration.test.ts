@@ -163,6 +163,39 @@ describe('terminal auth wait bound', () => {
         }
     }, 60_000);
 
+    it('keeps waiting when the Home cannot be reached for a moment', async () => {
+        const app = fastify({ logger: false });
+        let polls = 0;
+        app.get('/v1/features', async (_req, reply) => reply.send({
+            features: {},
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
+        }));
+        app.post('/v1/auth/request', async (_req, reply) => reply.send({ state: 'requested' }));
+        app.get('/v1/auth/request/status', async (req, reply) => {
+            polls += 1;
+            if (polls === 1) {
+                req.raw.socket.destroy();
+                return reply;
+            }
+            if (polls === 2) return reply.code(502).send({ error: 'bad_gateway' });
+            return reply.send({ status: 'not_found' });
+        });
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        envScope.patch({ HAPPIER_SERVER_URL: origin });
+        vi.resetModules();
+        const { doAuth } = await import('./auth');
+
+        const output = captureConsoleText();
+        try {
+            expect(await doAuth()).toBeNull();
+            // Only the Home's own answer ends the wait.
+            expect(polls).toBe(3);
+        } finally {
+            output.restore();
+            await app.close().catch(() => {});
+        }
+    });
+
     it('keeps waiting when no bound was asked for', async () => {
         const app = pendingRelay();
         const origin = await app.listen({ host: '127.0.0.1', port: 0 });

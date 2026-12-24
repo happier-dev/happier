@@ -49,6 +49,7 @@ import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyFo
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { ApiClient } from '@/api/api';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
+import { isRetryableHomeOperationError } from '@/api/client/retryHomeOperation';
 import { readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -874,6 +875,10 @@ async function waitForAuthentication(
                         if (code === 404) {
                             print('\n\nThis Home runs an older Happier that can\'t connect this computer. Update the Home and try again.');
                             return null;
+                        }
+                        if (isRetryableHomeOperationError(e)) {
+                            await waitForNextPoll();
+                            continue;
                         }
                         throw e;
                     }
