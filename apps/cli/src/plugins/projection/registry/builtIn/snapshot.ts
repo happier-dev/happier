@@ -79,10 +79,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
     const errorCode = readActionErrorCodeV1(data)
       ?? (typedHttpError.success ? typedHttpError.data.error : null)
       ?? failureCause.errorCode;
-    // Only these two can name a certificate: this computer's own files, or a gateway's 400.
-    const mayNameCertificate = failureCause.httpStatus === 400
-      || readActionErrorCodeV1(error) === 'client_certificate_unavailable';
-    const certificateReason = serverUrl === undefined || !mayNameCertificate ? undefined
+    const certificateReason = serverUrl === undefined ? undefined
       : await (await import('@/api/connection/createLoopbackReadinessProbe')).readHomeCertificateFailure(error, serverUrl, params?.signal);
     params?.signal?.throwIfAborted();
     accountFailure = Object.freeze({ failureCause: Object.freeze({ ...failureCause, errorCode,

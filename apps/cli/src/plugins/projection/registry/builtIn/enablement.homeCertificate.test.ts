@@ -20,6 +20,7 @@ afterEach(() => { env.restore(); reloadConfiguration(); });
 it.each([
   { files: 'refused', text: 'The Home gateway refused the configured client certificate.' },
   { files: 'gone', text: 'The configured Home certificate or private key file is missing.' },
+  { files: 'dropped', text: 'The Home gateway closed the connection' },
   { files: 'accepted', text: 'Account plugin availability could not be checked.' },
 ] as const)('names the certificate, not the plugin, when the Home cannot be read: $files files', async ({ files, text }) => {
   const [server, accepted, refused] = await Promise.all([createEphemeralTlsServerFixture(),
@@ -29,6 +30,7 @@ it.each([
   // A gateway such as nginx completes the handshake and answers every request without an accepted certificate with 400.
   // Behind it this Home answers the plugin read with 400 too, which says nothing about the certificate.
   const gateway = createServer({ key, cert, ca, requestCert: true, rejectUnauthorized: false }, (request, response) => {
+    if (files === 'dropped') return request.socket.destroy();
     const admitted = request.socket instanceof TLSSocket && request.socket.authorized;
     response.writeHead(admitted && request.method === 'GET' ? 503 : 400).end();
   });
@@ -41,7 +43,7 @@ it.each([
       env.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined, HAPPIER_SERVER_URL: undefined,
         HAPPIER_LOCAL_SERVER_URL: undefined, HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined, NO_PROXY: '127.0.0.1' });
       reloadConfiguration();
-      const identity = files === 'accepted' ? accepted : refused;
+      const identity = files === 'refused' ? refused : accepted;
       await addServerProfile({ name: 'Certificate Home', serverUrl: origin, webappUrl: origin, use: true,
         clientCertificate: files === 'gone' ? { origin, certificatePath: join(homeDir, 'gone.crt'), keyPath: join(homeDir, 'gone.key') }
           : { origin, certificatePath: identity.leafCertificatePath, keyPath: identity.privateKeyPath } });
@@ -50,7 +52,10 @@ it.each([
         readCredentials: async () => ({ token: 'fixture', encryption: null }), resolveBaseUrl: () => origin } });
       const fact = facts['happier.agent.pi']!;
       expect(fact.unavailableCode).toBe('plugin_account_census_failed');
-      expect(describeUnavailableAgentPlugin({ ...fact, code: 'plugin_account_census_failed' }, 'switched off')).toContain(text);
+      const description = describeUnavailableAgentPlugin({ ...fact, code: 'plugin_account_census_failed' }, 'switched off');
+      expect(description).toContain(text);
+      // A gateway that only drops the connection says nothing against the files, so nobody is sent to replace them.
+      expect(description.includes('--client-certificate')).toBe(files === 'refused' || files === 'gone');
     });
   } finally {
     setDefaultCACertificates(trusted);

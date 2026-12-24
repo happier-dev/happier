@@ -19,14 +19,16 @@ export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObs
 
 /**
  * Why a starting daemon can't go on before somebody repairs its Home connection. Waiting longer for it shows nothing new.
- * A Home that is only away for a moment is no such reason.
+ * A Home that is only away for a moment, or a gateway that only dropped the connection, is no such reason.
  */
 export function readDaemonStartBlockedByHome(
   inspection: Readonly<{ status: string; state?: Readonly<{ homeRoute?: DaemonHomeRouteObservation }> | null }>,
 ): DaemonHomeRouteObservation | undefined {
   const homeRoute = inspection.status === 'starting' ? inspection.state?.homeRoute : undefined;
-  return homeRoute?.carrier === null && !('waitingReason' in homeRoute && homeRoute.waitingReason === 'home_unreachable')
-    ? homeRoute : undefined;
+  if (homeRoute?.carrier !== null) return undefined;
+  const connectsByItself = 'waitingReason' in homeRoute ? homeRoute.waitingReason === 'home_unreachable'
+    : 'certificateReason' in homeRoute && homeRoute.certificateReason === 'handshake_closed';
+  return connectsByItself ? undefined : homeRoute;
 }
 
 export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {

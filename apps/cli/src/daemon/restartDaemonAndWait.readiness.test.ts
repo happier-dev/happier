@@ -175,6 +175,40 @@ describe('daemon restart readiness', () => {
     });
   }, 20_000);
 
+  it('keeps waiting for a replacement whose Home connection only closed, because it connects again by itself', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'daemon-restart-closed-', env: {
+      HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '1',
+      HAPPIER_DAEMON_START_WAIT_POLL_MS: '1',
+      HAPPIER_DAEMON_RESTART_STABILITY_TIMEOUT_MS: '1',
+    } }, async ({ homeDir }) => {
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ status: 'ok' }));
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture port');
+      const child = spawnTestProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '/repo/dist/index.mjs', 'daemon', 'start-sync']);
+      const pid = child.pid!;
+      let connected: Promise<unknown> | undefined;
+      spawnDaemon.mockImplementationOnce(async () => {
+        writeDaemonState({ pid, httpPort: 0, startedAt: Date.now(), startedWithCliVersion: 'test',
+          startedWithPublicReleaseChannel: 'dev', startupSource: 'self-restart', machineControlReady: false,
+          homeRoute: { carrier: null, certificateReason: 'handshake_closed' } });
+        connected = new Promise(resolve => setTimeout(resolve, 200)).then(() => writeDaemonStateFixture(
+          homeDir, configuration.activeServerId, { pid, httpPort: address.port, controlToken: 'successor-token' }));
+        return Object.assign(child, { detachedDaemonPid: pid });
+      });
+      try {
+        await expect(restartDaemonAndWait()).resolves.toEqual({ ok: true });
+      } finally {
+        await connected;
+        await stopChild(child);
+        await new Promise<void>(resolve => server.close(() => resolve()));
+      }
+    });
+  }, 20_000);
+
   it('reports start failure when the owned successor exits before publishing readiness', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'daemon-restart-exited-', env: {
       HAPPIER_DAEMON_START_WAIT_TIMEOUT_MS: '1',

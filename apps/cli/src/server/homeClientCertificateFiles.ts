@@ -22,7 +22,7 @@ const unavailableReasons = {
   key_mismatch: 'The configured Home private key does not match the certificate.',
   invalid_configuration: 'Configure an HTTPS API origin, certificate chain file and private key file together.',
   rejected: 'The Home gateway refused the configured client certificate.',
-  handshake_closed: 'The protected Home connection closed before the gateway could be verified.',
+  handshake_closed: 'The Home gateway closed the connection before the Home answered. Try again; if it keeps happening, ask whoever runs the gateway.',
   managed_identity_unavailable: 'The managed Home certificate is unavailable to this process. Ask your administrator for a supported identity or an authorized certificate and private key file.',
 } satisfies Record<HomeClientCertificateFailureReason, string>;
 
@@ -30,10 +30,10 @@ export function formatHomeCertificateFailureReason(reason: HomeClientCertificate
   return unavailableReasons[reason];
 }
 
-/** The reason with the way to repair it. The reasons only an administrator or `server set` can settle already name it. */
+/** The reason with the way to repair it. Some reasons already name theirs: a dropped connection says nothing against the files. */
 export function describeHomeCertificateFailure(reason: HomeClientCertificateFailureReason, serverId: string): string {
   const message = formatHomeCertificateFailureReason(reason);
-  if (reason === 'managed_identity_unavailable') return message;
+  if (reason === 'managed_identity_unavailable' || reason === 'handshake_closed') return message;
   return `${message} Replace the certificate and key files, or choose others with `
     + `\`happier server set --server-id ${serverId} --client-certificate <pem> --client-key <pem>\`.`;
 }
