@@ -228,12 +228,22 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
         ? createContextualResourceWatchOwner({ ...input, resource: binding }) : null;
     let owner = createOwner(resource);
     const hostWatches = new Map<string, () => void>();
+    // Watches whose Machine binding was withdrawn: they open again on the next one.
+    const interrupted = new Set<string>();
     return Object.freeze({
         updateResource(next: PluginContextualResourceBinding | undefined): void {
             if (next === resource) return;
+            for (const subscriptionId of owner?.contentWatchIds() ?? []) interrupted.add(subscriptionId);
             owner?.dispose();
             resource = next;
             owner = createOwner(next);
+            if (!owner) return;
+            // A restarted Machine brings a new binding. Silence would leave the page reading through a watch that is gone.
+            const ended = [...interrupted];
+            interrupted.clear();
+            for (const subscriptionId of ended) {
+                input.deliver(terminalEvent(subscriptionId, 'expired_resource', 'plugin_resource_binding_replaced'));
+            }
         },
         watchResource: async (
             request: PluginResourceHostRequest,
@@ -394,6 +404,7 @@ export function createPluginSurfaceResourceWatchHandlers(input: Readonly<{
                 return errorPayload('invalid_payload', 'plugin_surface_resource_subscription_payload_invalid');
             }
             owner?.retire(parsed.data.subscriptionId);
+            interrupted.delete(parsed.data.subscriptionId);
             hostWatches.get(parsed.data.subscriptionId)?.();
             // This is a transport-control operation, not an author-visible
             // result. The hosted wire acknowledges it separately.

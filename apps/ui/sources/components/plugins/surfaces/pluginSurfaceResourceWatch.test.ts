@@ -487,6 +487,23 @@ describe('mounted plugin surface live resource invalidation (EU-4b)', () => {
             expect(daemon.opens).toHaveLength(1);
         } finally { handlers.dispose(); }
     });
+    it('tells a watch to open again once its restarted Machine is bound, and stays quiet for a disposed one', async () => {
+        const daemon = createFakeDaemon();
+        const events: PluginUiResourceSubscriptionEventV1[] = [];
+        const resource = { machineId: 'machine-1', serverId: 'server-1', expectedCallerOccurrenceId: 'before-restart', context: TARGETED_RESOURCE_CONTEXT };
+        const handlers = createPluginSurfaceResourceWatchHandlers({ pluginId: 'acme.preview', resource,
+            transport: daemon.transport, deliver: event => { events.push(event); } });
+        const watch = (subscriptionId: string) => handlers.watchResource({ requestId: subscriptionId, method: 'watchResource',
+            payload: { subscriptionId, resource: 'status', input: { connection: 'shop' } } });
+        try {
+            for (const id of ['kept', 'closed']) await expect(watch(id)).resolves.toMatchObject({ subscriptionId: id });
+            handlers.updateResource(undefined);
+            expect(events).toEqual([]);
+            await handlers.disposeHostResource({ requestId: 'close', method: 'disposeHostResource', payload: { subscriptionId: 'closed' } });
+            handlers.updateResource({ ...resource, expectedCallerOccurrenceId: 'after-restart' });
+            expect(events).toEqual([expect.objectContaining({ subscriptionId: 'kept', kind: 'error', code: 'expired_resource' })]);
+        } finally { handlers.dispose(); }
+    });
     it('withdraws an exact-purpose authority watch through the mounted host without declaring a Resource', async () => {
         const daemon = createFakeDaemon();
         daemon.setOpenResult({ supported: true, result: { ok: true, subscriptionId: 'authority' } });

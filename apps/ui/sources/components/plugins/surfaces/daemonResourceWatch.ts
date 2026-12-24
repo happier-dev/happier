@@ -112,6 +112,8 @@ type ContextualResourceWatchOwner = Readonly<{
         signal?: AbortSignal;
     }>): Promise<WatchOpenResult>;
     retire(subscriptionId: string): void;
+    /** Watches of plain Resource content; a read authority or observed Action read ends with its own event. */
+    contentWatchIds(): readonly string[];
     dispose(): void;
 }>;
 
@@ -656,6 +658,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
             return opened;
         },
         retire,
+        contentWatchIds: () => [...watches.values()].filter(watch => !watch.readAuthority && !watch.actionRead)
+            .map(watch => watch.subscriptionId),
         dispose: (): void => {
             if (disposed) return;
             disposed = true;
