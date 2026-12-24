@@ -317,7 +317,8 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
 /** A row's Automation project as `post-schedule` and `social-auto-plug-schedule` take it (no Session placement). */
 export function automationProject(automation: Automation | null | undefined): SocialScheduleProject | undefined {
   const project = automation?.project;
-  if (!project) return undefined;
+  // A Home that starts Sessions in the cloud has no computer to read the post's files from.
+  if (!project || project.machineId === undefined) return undefined;
   return { machineId: project.machineId, directory: project.directory,
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
 }

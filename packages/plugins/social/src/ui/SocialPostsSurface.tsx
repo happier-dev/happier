@@ -236,7 +236,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const openAgent = async (task: string, post?: Readonly<{ id: string }>) => {
     const project = post
       ? accountScope && await projectForPost(post.id)
-      : rows.find(row => row.automation?.project)?.automation?.project;
+      : rows.map(row => automationProject(row.automation)).find(project => project !== undefined);
     return hostApi.openSideChat({ kind: 'seed', seed: {
       prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
       skills: ['social-posting'],

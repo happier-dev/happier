@@ -850,12 +850,13 @@ export async function updateScheduled(request: ReturnType<typeof updateInput.par
             throw refusal('artifact_source_unavailable');
         }
         requireMediaDigest(draft, contentHash);
-        const prepared = await localParts(draft, context, true, automation.project ?? undefined);
+        const project = automation.project?.machineId === undefined ? undefined : automation.project;
+        const prepared = await localParts(draft, context, true, project);
         validateParts(adapter, prepared);
         const hashed = await hashParts(draft, prepared);
         updatedHash = hashContent(hashed);
         if (contentHash !== undefined && contentHash !== updatedHash) throw refusal('content_hash_mismatch');
-        updatedParts = await snapshotParts(hashed, prepared, automation.project ?? undefined, context);
+        updatedParts = await snapshotParts(hashed, prepared, project, context);
         if (row.siteId !== undefined && updatedParts.some(part => part.media?.some(media => !media.artifactId || !media.artifactRevision))) {
             throw refusal('artifact_source_unavailable');
         }
