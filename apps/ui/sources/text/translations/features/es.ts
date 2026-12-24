@@ -1063,6 +1063,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'La contraseña del repositorio no coincide',
     destinationRetry: 'La prueba no terminó · reintenta',
     keepTitle: 'Conservar',
+    destinationChange: 'Cambiar…',
     keepChange: 'Cambiar',
     keepDescription:
       'Tras cada copia se eliminan las más antiguas que superen estas cifras. Déjalas vacías para conservar todas.',
@@ -1160,6 +1161,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Máquina de destino",
     setupLocalWarning: "En esta máquina · no es una copia externa",
     setupLocalGrowth: "El disco puede llenarse.",
+    setupMovedTitle: "Las copias hechas hasta ahora se quedan en el lugar anterior",
+    setupMovedBody: "Restaurar solo mostrará las copias del lugar nuevo. Para restaurar una anterior, vuelve primero al lugar de antes, con sus credenciales. Si otra persona configuró la copia nocturna, tiene que volver a configurarla ella.",
     keepEverythingNote: "Con todos los valores en 0, se conservan todas las copias.",
     setupCapacityKnown: "Espacio libre",
     setupCapacityUnknown: "Espacio libre no disponible",

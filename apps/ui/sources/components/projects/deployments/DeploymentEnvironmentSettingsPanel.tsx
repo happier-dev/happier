@@ -894,12 +894,13 @@ function BackupRows(props: SectionProps) {
       });
       return configuredResult;
     } : null, [actions, configured, editing, retentionChange.press, props.detail.environment]);
-  const setup = editing && actions && lifetime ? <DeploymentBackupSetup
-    detail={detail} serverId={editing.serverId} testID={props.testID} review={editing.review}
-    onChanged={editing.onChanged} machineName={props.machineName} onAddDatabase={props.onAddDatabase}
-    lifetime={lifetime} actions={{ configureBackup: actions.configureBackup,
-      addBackupSchedule: actions.addBackupSchedule,
-      prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults }} /> : null;
+  const setupProps = editing && actions && lifetime ? {
+    detail, serverId: editing.serverId, testID: props.testID, review: editing.review,
+    onChanged: editing.onChanged, machineName: props.machineName, onAddDatabase: props.onAddDatabase,
+    lifetime, actions: { configureBackup: actions.configureBackup,
+      addBackupSchedule: actions.addBackupSchedule, followBackupSchedules: actions.followBackupSchedules,
+      prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults } } : null;
+  const setup = setupProps ? <DeploymentBackupSetup {...setupProps} /> : null;
   // Owner 2026-11-17: where a Database page exists it owns the backup operations (back up, restore, drill, saved
   // copies) and history (P9); this section keeps the configuration and links there. Without one, the operations have
   // no other home and stay here.
@@ -949,7 +950,7 @@ function BackupRows(props: SectionProps) {
       />
       <DeploymentBackupDestinationRow detail={props.detail} configuration={backup} actions={actions}
         lifetime={props.lifetime ?? undefined} testID={props.testID} machineName={props.machineName}
-        onOpenRecovery={props.review?.openRecovery} />
+        onOpenRecovery={props.review?.openRecovery} setup={setupProps} />
       <DeploymentBackupCredentialRows
         detail={props.detail} configuration={backup} lifetime={actions ? props.lifetime ?? null : null}
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}

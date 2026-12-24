@@ -225,6 +225,8 @@ describe('failed deployment migration recovery', () => {
     { policy: 'ask', capture: true, choice: 'code' },
     { policy: 'ask', capture: true, choice: 'cancel' },
     { policy: 'rollbackCodeOnly', capture: true, choice: 'code' },
+    { policy: 'restoreBackupAndRollbackCode', capture: 'atAnEarlierPlace', choice: 'code' },
+    { policy: 'ask', capture: 'atAnEarlierPlace', choice: 'code' },
     { policy: 'restoreBackupAndRollbackCode', capture: false, choice: 'unavailable' },
   ] as const)('$policy, capture=$capture, choice=$choice reaches the public rollback with the chosen recovery', async ({ policy, capture, choice }) => {
     const homeId = `srv_${'a'.repeat(32)}`;
@@ -233,7 +235,12 @@ describe('failed deployment migration recovery', () => {
     const scope = { serverId, accountId: 'account-owner', projectSourceId: 'source-app' };
     const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const environment = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: homeId }) });
-    const detail = policy === 'restoreBackupAndRollbackCode' && capture ? { ...environment,
+    // The copy is kept with an empty destination config; this Environment backs up somewhere else since.
+    if (capture === 'atAnEarlierPlace') environment.content!.backup = { configRevision: 2,
+      destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' }, occurrenceId: 'destination',
+      config: { bucket: 'moved' }, credentialBindings: [], sources: [{ kind: 'dump', sourceId: 'database', service: 'app', consistency: 'logical' }],
+      ownership: { environmentId: environment.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' } };
+    const detail = policy === 'restoreBackupAndRollbackCode' && capture === true ? { ...environment,
       targetLinks: environment.targetLinks.map(link => ({ ...link,
         targetLink: { ...link.targetLink, activeDeploymentId: 'incumbent' } })) } : environment;
     const base = createDeploymentReceiptDetailV1();
@@ -241,7 +248,7 @@ describe('failed deployment migration recovery', () => {
     const incumbent = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({ id: 'incumbent' }),
       content: { ...base.content, sourceIntent: { ...base.content.sourceIntent, sha: 'b'.repeat(40) } } });
     const configuration: OwnServerEnvironmentConfigurationV1 = { rollout: 'recreate', autoRestorePreviousRelease: true,
-      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: policy, backupBeforeMigration: capture };
+      migration: { service: 'app', argv: ['migrate'] }, migrationFailurePolicy: policy, backupBeforeMigration: capture !== false };
     const content = DeploymentOwnServerContentV1Schema.parse({ ...base.content,
       failure: { code: 'deployment_failed', phase: 'activate' },
       machineResults: [], steps: [{ id: 'own-server-migration', label: 'Run candidate migration', state: 'failed' }],
@@ -367,7 +374,7 @@ describe('failed deployment migration recovery', () => {
       expect(offered()).toHaveLength(0);
       expect(triage.runs).toEqual([]);
       await screen.pressByTestIdAsync(actionId);
-      if (policy === 'ask') {
+      if (policy === 'ask' && capture === true) {
         expect(observed).toBeUndefined();
         const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
         expect(buttons).toHaveLength(3);

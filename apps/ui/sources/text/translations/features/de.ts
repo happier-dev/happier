@@ -1061,6 +1061,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'Das Repository-Passwort stimmt nicht',
     destinationRetry: 'Der Test wurde nicht abgeschlossen · erneut versuchen',
     keepTitle: 'Behalten',
+    destinationChange: 'Ändern…',
     keepChange: 'Ändern',
     keepDescription:
       'Nach jedem Backup werden ältere über diese Anzahl hinaus entfernt. Alles leer lassen, um jedes Backup zu behalten.',
@@ -1158,6 +1159,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Zielrechner",
     setupLocalWarning: "Auf diesem Rechner · keine externe Kopie",
     setupLocalGrowth: "Dieser Datenträger kann volllaufen.",
+    setupMovedTitle: "Bisherige Backups bleiben am alten Ort",
+    setupMovedBody: "Wiederherstellen zeigt nur Backups am neuen Ort. Um ein älteres wiederherzustellen, wechsle zuerst mit den alten Zugangsdaten zurück. Hat jemand anderes das nächtliche Backup eingerichtet, muss diese Person es neu einrichten.",
     keepEverythingNote: "Steht jede Anzahl auf 0, bleiben alle Sicherungen erhalten.",
     setupCapacityKnown: "Freier Speicherplatz",
     setupCapacityUnknown: "Freier Speicherplatz nicht verfügbar",

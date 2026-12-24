@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation } from './deploymentRestore';
+import { deploymentBackupCaptureChoices, deploymentLastBackupChoice, deploymentDatabaseMoveDestination, deploymentRestoreOperands, readDeploymentRestorePreparation, retainedBackupFromSummary } from './deploymentRestore';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { DeploymentRestorePreparationV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupConfigurationV1Schema, DeploymentPreMigrationBackupV1Schema, DeploymentRestorePreparationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBackupInventoryResultV1Schema, type DeploymentBackupInventoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentDataTargetOperands } from '@happier-dev/deployments';
 
@@ -89,6 +89,28 @@ describe('database copy restore operands', () => {
       destination: { kind: 'database', service: 'database', database: 'moved_shop' },
     });
   });
+});
+
+it('offers the copy a deploy kept only while backups still go to the place it is in', () => {
+  const place = { destinationRef: { pluginId: 'example.storage', localId: 's3' }, config: { bucket: 'first' } };
+  const saved = DeploymentBackupConfigurationV1Schema.parse({ ...place, configRevision: 1, occurrenceId: 's3', credentialBindings: [],
+    ownership: { environmentId: 'environment', prefix: '' }, retention: { kind: 'keepEverything' },
+    sources: [{ kind: 'dump', sourceId: 'database', service: 'postgres', consistency: 'logical' }] });
+  const capture = DeploymentPreMigrationBackupV1Schema.parse({ sourceFormat: 'postgresCustom',
+    target: { service: 'postgres', adapter: 'postgres-v1', database: 'shop' }, repository: { repository: 's3:https://backup.test/first' },
+    configuration: saved, source: { schemaVersion: 1, environmentId: 'environment', sourceId: 'database', kind: 'dump', configRevision: 1,
+      repositoryId: 'c'.repeat(64), snapshot: { snapshotId: 'a'.repeat(64), treeId: 'b'.repeat(64), hostname: 'host',
+        time: '2026-12-24T09:00:00Z', paths: ['/db.dump'], tags: [] },
+      totalBytesProcessed: 1, totalFilesProcessed: 1, producerChecksumSha256: 'e'.repeat(64) } });
+  const summary = { deploymentId: 'deployment', targetLinkId: 'link', backupId: 'a'.repeat(64), label: capture.source.snapshot.time, capture };
+  const offered = (backup: Parameters<typeof retainedBackupFromSummary>[2]) => retainedBackupFromSummary(summary, null, backup)?.restoreBackupId;
+  expect(offered(saved)).toBe('a'.repeat(64));
+  // The current credentials open the new place, so the copy in the old one can't be read.
+  expect(offered({ ...saved, configRevision: 2, config: { bucket: 'second' } })).toBeUndefined();
+  expect(offered({ ...saved, configRevision: 2, destinationRef: { ...place.destinationRef, localId: 'sftp' } })).toBeUndefined();
+  // Back at the first place, or with more data in it, the copy is readable again.
+  expect(offered({ ...saved, configRevision: 3 })).toBe('a'.repeat(64));
+  expect(offered({ notNeeded: true })).toBe('a'.repeat(64));
 });
 
 describe('last backup known before the inventory answers', () => {

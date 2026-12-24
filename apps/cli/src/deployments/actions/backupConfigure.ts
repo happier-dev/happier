@@ -1,5 +1,9 @@
 import type { ActionExecutorContext, EnvironmentSecretBindingV1, EnvironmentSecretBindingInputV1 } from '@happier-dev/protocol';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { deriveActionInputHints } from '@happier-dev/protocol/actions/schemaInputHints';
+import { normalizeInputHintsText } from '@happier-dev/protocol/inputs/inputFields';
+import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { hasPresentUserActionConsentV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { environmentSecretBindingIdentityV1, isSettledEnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1, type DeploymentEnvironmentBackupV1 } from '@happier-dev/deployments/contracts/v1';
@@ -44,6 +48,22 @@ function withBackupBindings<TBinding extends EnvironmentSecretBindingInputV1>(en
     const candidate = new Map<string, EnvironmentSecretBindingV1 | TBinding>(environment.content.bindings.map(binding => [environmentSecretBindingIdentityV1(binding), binding]));
     for (const binding of bindings) candidate.set(environmentSecretBindingIdentityV1(binding), binding);
     return { ...environment, content: { ...environment.content, bindings: [...candidate.values()] } };
+}
+
+function makesTheSameCopies(saved: DeploymentBackupConfigurationV1,
+    next: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config' | 'sources' | 'ownership'>): boolean {
+    const copies = ({ destinationRef, config, sources, ownership }: typeof next) => ({ destinationRef, config, sources, ownership });
+    return sameStrictJsonValue(copies(saved), copies(next));
+}
+
+type Destination = Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>;
+
+function isSameDestination(definition: Registry['contributes']['backupDestinations'][number]['definition'],
+    saved: Destination, next: Destination): boolean {
+    const inputHints = deriveActionInputHints(definition.configSchema, definition.fieldHints
+        && normalizeInputHintsText(definition.fieldHints, text => typeof text === 'string' ? text : text.fallback));
+    const place = ({ destinationRef, config }: Destination) => ({ destinationRef, config: seedInputByFieldHints({ inputHints }, config) });
+    return sameStrictJsonValue(place(saved), place(next));
 }
 
 /** Configuration owns the only backup-leaf mutation and settles native proof before publishing it. */
@@ -143,8 +163,16 @@ export function createDeploymentBackupConfigureActionForHost<TRegistry extends R
                 if (!descriptor) return failure('destination_changed');
                 const occurrenceId = lease.registry.readPluginOccurrenceId(configuration.destinationRef.pluginId);
                 if (!occurrenceId) return failure('destination_changed');
+                // A form writes out the defaults a saved destination left unsaid. That is still the same place, so the
+                // words its copies carry stay.
+                if (current && !('notNeeded' in current) && isSameDestination(descriptor.definition, current, configuration)) {
+                    configuration = { ...configuration, config: current.config };
+                }
                 const prepared = prepareDeploymentBackupConfigurationV1({ environmentId: input.environmentId,
-                    configuration: { ...configuration, ...(selectedRetention ? { retention: selectedRetention } : {}) },
+                    configuration: { ...configuration, ...(selectedRetention ? { retention: selectedRetention } : {}),
+                        // The revision says which copies belong together, so only another place or other data starts a new one.
+                        ...(current && !('notNeeded' in current) ? { configRevision: current.configRevision
+                            + (makesTheSameCopies(current, configuration) ? 0 : 1) } : {}) },
                     data: environment.content.template?.data, bindings: candidateEnvironment.content.bindings.filter(binding =>
                         binding.purpose !== 'backupDestination' || managedTargetLinkId || binding.managedTargetLinkId === undefined),
                     destination: { ref: descriptor.identity,

@@ -442,7 +442,7 @@ export function DeploymentDatabasePage(
 
   const retainedBackup =
     retained.result.value && activeId
-      ? retainedBackupFromSummary(retained.result.value, null)
+      ? retainedBackupFromSummary(retained.result.value, null, detail.content?.backup)
       : null;
   const restoreOperands = retainedBackup
     ? deploymentRestoreOperands(detail, retainedBackup)

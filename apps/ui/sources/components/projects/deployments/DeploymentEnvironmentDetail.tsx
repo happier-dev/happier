@@ -1156,7 +1156,7 @@ export const DeploymentEnvironmentDetail = React.memo(
       } : null;
 
     const retainedBackup = backupSummary.result.value && servingReceipt
-      ? retainedBackupFromSummary(backupSummary.result.value, servingVersion) : null;
+      ? retainedBackupFromSummary(backupSummary.result.value, servingVersion, detail.content.backup) : null;
     const restoreAction = props.restore ?? null;
     const restoreOperands = retainedBackup ? deploymentRestoreOperands(detail, retainedBackup) : null;
     const restoreTarget = deploymentDataTargetOperands(detail);

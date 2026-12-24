@@ -463,7 +463,8 @@ it('opens the existing backup setup sheet for the exact readiness Environment wi
     throw new Error(`Opening backup setup must not execute an effect: ${request.method}`);
   });
   const { createDeploymentActions } = await import('./deploymentActions');
-  const actions = createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId);
+  const configureBackup = vi.fn<ReturnType<typeof createDeploymentActions>['configureBackup']>();
+  const actions = { ...createDeploymentActions(account.accountLifetime, detail.environment.projectSourceId), configureBackup };
   const sourceChoices = [{ kind: 'dump' as const, sourceId: 'db', service: 'db', consistency: 'logical' as const }];
   homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
     body: { ok: true, environment: detail.environment, targetLinks: [] },
@@ -493,6 +494,45 @@ it('opens the existing backup setup sheet for the exact readiness Environment wi
       actions={actions} lifetime={account.accountLifetime} />));
     expect(modal.show).toHaveBeenCalledTimes(1);
     expect(homes.requests.filter(request => request.path.includes('/sessions'))).toEqual([]);
+
+    // The place was saved but its credentials were not: saving again in the open sheet continues from what was saved.
+    const { HappyError } = await import('@/utils/errors/errors');
+    const [{ props: { configure } }] = modal.show.mock.calls[0] as unknown as [{ props: Pick<ConfigureProps, 'configure'> }];
+    const draft: Parameters<typeof configure>[0] = { intent: 'save', configuration: { configRevision: 1,
+      destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, config: {}, sources: sourceChoices,
+      ownership: { environmentId: detail.environment.id, prefix: '' } } };
+    configureBackup.mockRejectedValueOnce(new HappyError('deployment_access_denied', false, { code: 'deployment_access_denied',
+      details: { environmentId: detail.environment.id, revision: detail.environment.revision + 1, backupBindings: [] } }));
+    await expect(configure(draft)).rejects.toMatchObject({ code: 'deployment_access_denied' });
+    // Any other refusal, such as someone else's change, is not carried on from.
+    configureBackup.mockRejectedValueOnce(new HappyError('deployment_conflict', false, { code: 'deployment_conflict',
+      details: { environmentId: detail.environment.id, revision: detail.environment.revision + 7 } }));
+    await expect(configure(draft)).rejects.toMatchObject({ code: 'deployment_conflict' });
+    configureBackup.mockResolvedValueOnce({ kind: 'notNeeded', environmentId: detail.environment.id, revision: 9 });
+    await configure(draft);
+    expect(configureBackup.mock.calls.map(([environment]) => environment.revision))
+      .toEqual([0, 1, 1].map(saved => detail.environment.revision + saved));
+
+    // A configured destination opens the same sheet, filled with what is saved, for whoever can change settings.
+    modal.show.mockClear();
+    const current = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 2,
+      destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, occurrenceId: destination.id, config: { bucket: 'backups' },
+      credentialBindings: [], sources: sourceChoices, ownership: { environmentId: detail.environment.id, prefix: '' },
+      retention: { kind: 'keep', daily: 7 } });
+    const setup = { detail, serverId, testID: 'backups', review: { pendingId: null, request() {}, open() {} },
+      machineName: (id: string) => id, onChanged: () => {}, actions, lifetime: account.accountLifetime };
+    await act(async () => screen.update(<DeploymentBackupDestinationRow detail={detail} configuration={current}
+      actions={null} testID="backups" />));
+    expect(screen.findByTestId('backups.destination')).not.toBeNull();
+    expect(screen.findByTestId('backups.destination.change')).toBeNull();
+    await act(async () => screen.update(<DeploymentBackupDestinationRow detail={detail} configuration={current}
+      actions={null} testID="backups" setup={setup} />));
+    const { SectionActionButton } = await import('@/components/ui/lists/SectionActionButton');
+    await waitForHomeGovernance(() => expect(screen.findAllByType(SectionActionButton)
+      .find(node => node.props.testID === 'backups.destination.change')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('backups.destination.change');
+    await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledWith(expect.objectContaining({
+      component: DeploymentBackupSetupSheet, props: expect.objectContaining({ detail, current, sourceChoices }) })));
   } finally { await screen.unmount(); storage.setState({ endpointStatus }); account.dispose(); }
 });
 

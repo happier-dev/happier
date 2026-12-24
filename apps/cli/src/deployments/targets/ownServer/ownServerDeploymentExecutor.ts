@@ -4,7 +4,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
+import { isDeploymentBackupInSavedPlaceV1, resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import { TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1, usesOwnTelemetryCollectorV1 } from '@happier-dev/deployments/telemetry';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedReviewedChildHttpProofV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
@@ -1744,6 +1744,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             }
                             const backup = current?.content.ownServer?.preMigrationBackup;
                             if (!current || !backup) refuse('backup_required');
+                            // Refused before anything stops: the saved credentials open only the current destination.
+                            if (!isDeploymentBackupInSavedPlaceV1(backup.configuration, snapshot.environment.content.backup)) refuse('backup_destination_changed');
                             const captureReceipt = current;
                             const generationId = previous?.currentDeploymentId ?? snapshot.link.activeDeploymentId;
                             if (!generationId) refuse('deployment_generation_required');

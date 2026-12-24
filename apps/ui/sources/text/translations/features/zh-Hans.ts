@@ -1055,6 +1055,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: '仓库密码不匹配',
     destinationRetry: '测试未完成 · 重试',
     keepTitle: '保留',
+    destinationChange: '更改…',
     keepChange: '更改',
     keepDescription:
       '每次备份后，超出这些数量的旧备份会被移除。全部留空则保留所有备份。',
@@ -1148,6 +1149,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "目标机器",
     setupLocalWarning: "保存在此机器上 · 不是异地副本",
     setupLocalGrowth: "此磁盘可能会被占满。",
+    setupMovedTitle: "已有的备份会留在原来的位置",
+    setupMovedBody: "“恢复”只会列出新位置的备份。要恢复较早的备份，请先改回原来的位置并使用其凭据。如果夜间备份是由其他人设置的，需要由那个人重新设置。",
     keepEverythingNote: "所有数量为 0 时，保留全部备份。",
     setupCapacityKnown: "可用空间",
     setupCapacityUnknown: "可用空间未知",

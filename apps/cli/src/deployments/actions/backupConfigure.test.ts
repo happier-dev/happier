@@ -44,8 +44,9 @@ function fixture() {
                 pluginId: configuration.destinationRef.pluginId, manifestPath: '/fixture/plugin.json',
                 identity: configuration.destinationRef, definition: {
                 id: 'local', title: 'Local', resticTransport: 'local' as const, locality: 'local' as const,
-                credentialRoles: [{ role: 'repositoryPassword' }], configSchema: { type: 'object' as const, properties: { path: { type: 'string' as const } },
-                    required: ['path'], additionalProperties: false },
+                credentialRoles: [{ role: 'repositoryPassword' }], configSchema: { type: 'object' as const, properties: { path: { type: 'string' as const },
+                    region: { type: 'string' as const } }, required: ['path'], additionalProperties: false },
+                fieldHints: { fields: [{ path: 'region', title: 'Region', widget: 'text' as const, defaultValue: 'auto' }] },
                 actions: { test: configuration.destinationRef, open: configuration.destinationRef },
             } }] }, readPluginOccurrenceId: () => currentOccurrenceId,
         }, async release() {} }; },
@@ -92,6 +93,37 @@ describe('backup configure coordinator', () => {
         await expect(configure({ ...f.input, intent: 'save', configuration: { ...configuration, sources: [source] } }, {}))
             .resolves.toMatchObject({ kind: 'configured', revision: f.input.expectedRevision + 2 });
         expect(writes).toEqual([[{ ...f.environment.content.bindings[0], managedTargetLinkId: 'managed-postgres' }]]);
+    });
+
+    it.each([
+        { edit: 'other keep counts', next: { retention: { kind: 'keep' as const, daily: 7 } }, revision: 4 },
+        { edit: 'another place', next: { config: { path: '/mnt/offsite' } }, revision: 5 },
+        { edit: 'other data', next: { sources: [{ ...configuration.sources[0]!, sourceId: 'uploads' }] }, revision: 5 },
+    ])('tells backups made before $edit apart only when they are not the same copies', async ({ next, revision }) => {
+        const f = fixture();
+        const current = { ...configuration, configRevision: 4 };
+        f.environment.content.backup = current;
+        // The caller's own number never decides: an editor may send the one it opened with, or 1.
+        for (const configRevision of [4, 1]) {
+            await expect(createDeploymentBackupConfigureActionForHost(f.host)({ ...f.input, intent: 'save',
+                configuration: { ...current, configRevision, ...next } }, {}))
+                .resolves.toMatchObject({ kind: 'configured', configuration: { configRevision: revision } });
+            expect(f.saved()).toMatchObject({ configRevision: revision, ...next });
+        }
+    });
+
+    it.each([
+        { region: 'auto', config: { path: '/backups' }, revision: 4 },
+        { region: 'eu-central', config: { path: '/backups', region: 'eu-central' }, revision: 5 },
+    ])('keeps a destination in place when a form only writes out its default ($region)', async ({ region, config, revision }) => {
+        const f = fixture();
+        const current = { ...configuration, configRevision: 4 };
+        f.environment.content.backup = current;
+        await expect(createDeploymentBackupConfigureActionForHost(f.host)({ ...f.input, intent: 'save',
+            configuration: { ...current, config: { ...current.config, region } } }, {})).resolves.toMatchObject({ kind: 'configured' });
+        expect(f.saved()).toMatchObject({ configRevision: revision });
+        // Copies are told apart by the place they carry, so an unchanged one keeps its saved words.
+        expect((f.saved() as DeploymentBackupConfigurationV1).config).toEqual(config);
     });
 
     it('refuses Cloud Vault assent supplied by an unattended caller before contacting Home or the destination', async () => {

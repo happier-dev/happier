@@ -3928,7 +3928,10 @@ describe('own-server target at the Action host boundary', () => {
                     }
                     return;
                 }
-                if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'nativeFailure', 'recorded'] as const) {
+                if (scenario === 'public_restore') for (const mode of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup', 'placeChanged', 'nativeFailure', 'recorded'] as const) {
+                    // The backups moved between the failed migration and the way back; the current credentials open the new place.
+                    environment.content.backup = mode !== 'placeChanged' ? capture.configuration : { ...capture.configuration,
+                        configRevision: 2, config: { ...capture.configuration.config, bucket: 'moved' } };
                     recoveryCapture = structuredClone(serving);
                     recoveryCapture.deployment = { ...recoveryCapture.deployment, id: 'failed-migration', state: 'failed' };
                     recoveryCapture.content.ownServer!.preMigrationBackup = structuredClone(capture);
@@ -3954,7 +3957,8 @@ describe('own-server target at the Action host boundary', () => {
                     const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                         phase: 'activate', selectedDeploymentId: receipt.deployment.id });
                     expect(result).toMatchObject(mode === 'recorded' ? { ok: true } : mode === 'nativeFailure' ? { ok: false } : {
-                        ok: false, errorCode: mode === 'otherEnvironment' ? 'stale_input' : 'backup_required' });
+                        ok: false, errorCode: mode === 'otherEnvironment' ? 'stale_input'
+                            : mode === 'placeChanged' ? 'backup_destination_changed' : 'backup_required' });
                     expect((await docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(before + (mode === 'recorded' ? 1 : 0));
                     if (mode === 'nativeFailure' || mode === 'recorded') {
                         const headers = [...stored.values()].map(row => decodePlainArtifactStoredContent(String(row.header)));

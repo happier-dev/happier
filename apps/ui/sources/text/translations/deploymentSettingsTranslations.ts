@@ -231,6 +231,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   destinationPasswordIncorrect: string;
   destinationRetry: string;
   keepTitle: string;
+  destinationChange: string;
   keepChange: string;
   keepDescription: string;
   keepLast: string;
@@ -290,6 +291,8 @@ export type DeploymentSettingsTranslations = Readonly<{
   setupReceiverMachine: string;
   setupLocalWarning: string;
   setupLocalGrowth: string;
+  setupMovedTitle: string;
+  setupMovedBody: string;
   keepEverythingNote: string;
   setupCapacityKnown: string;
   setupCapacityUnknown: string;
@@ -402,6 +405,7 @@ export const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: "The repository password doesn't match",
     destinationRetry: "The test didn't finish · Retry",
     keepTitle: 'Keep',
+    destinationChange: 'Change…',
     keepChange: 'Change',
     keepDescription:
       'After each backup, older ones past these counts are removed. Leave them all at 0 to keep every backup.',
@@ -497,6 +501,8 @@ export const deploymentSettingsTranslations = {
     setupReceiverMachine: "Destination Machine",
     setupLocalWarning: "On this Machine · not an off-site copy",
     setupLocalGrowth: "This disk can fill up.",
+    setupMovedTitle: "Backups made so far stay in the old place",
+    setupMovedBody: "Restore will only list backups in the new place. To restore an older one, change back first, with its credentials. If someone else set up the nightly backup, they need to set it up again.",
     keepEverythingNote: "With every count at 0, all backups are kept.",
     setupCapacityKnown: "Free space",
     setupCapacityUnknown: "Free space unavailable",

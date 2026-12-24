@@ -1065,6 +1065,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'La contrasenya del repositori no coincideix',
     destinationRetry: 'La prova no ha acabat · torna-ho a provar',
     keepTitle: 'Conserva',
+    destinationChange: 'Canvia…',
     keepChange: 'Canvia',
     keepDescription:
       'Després de cada còpia, s’eliminen les més antigues que superin aquestes xifres. Deixa-ho tot buit per conservar-les totes.',
@@ -1162,6 +1163,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Màquina de destinació",
     setupLocalWarning: "En aquesta màquina · sense còpia externa",
     setupLocalGrowth: "El disc es pot omplir.",
+    setupMovedTitle: "Les còpies fetes fins ara es queden al lloc antic",
+    setupMovedBody: "Restaura només mostrarà les còpies del lloc nou. Per restaurar-ne una d’anterior, torna primer al lloc antic, amb les seves credencials. Si la còpia nocturna la va configurar una altra persona, l’ha de tornar a configurar ella.",
     keepEverythingNote: "Amb tots els valors a 0, es conserven totes les còpies.",
     setupCapacityKnown: "Espai lliure",
     setupCapacityUnknown: "Espai lliure no disponible",

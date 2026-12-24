@@ -20,6 +20,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { publishBackupFreshnessNotices } from './backups/freshness';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { DeploymentBackupTargetV1Schema, DeploymentPreMigrationBackupV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { deploymentNoticeMigrationRecoveryChoices } from './deploymentNoticeRecovery';
 import { createBackupSettlementNotices, createDeploymentSettlementNotices, readEnvironmentAlertDeliveryForHost } from './deploymentSettlementNotices';
 import { AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
@@ -332,6 +333,13 @@ describe('settlement notice admission and arrival cost', () => {
           });
         }
       }
+
+      // Backups that moved since then leave the copy where the current credentials can't open it.
+      const offered = (config: Record<string, string>) => deploymentNoticeMigrationRecoveryChoices({ ...environment,
+        content: { ...environment.content, backup: { ...capture.configuration, configRevision: 2, config } } },
+        link, receipt, noticeId).map(choice => choice.label);
+      expect(offered({})).toEqual(['Restore backup and roll back code', 'Roll back code only', 'Keep and fix forward']);
+      expect(offered({ path: '/moved' })).toEqual(['Roll back code only', 'Keep and fix forward']);
 
       rows.clear();
       const publishFailure = async (failed: typeof receipt) => publish(request,

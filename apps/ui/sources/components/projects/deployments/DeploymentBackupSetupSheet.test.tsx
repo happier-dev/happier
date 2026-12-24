@@ -180,6 +180,62 @@ describe('Backup destination setup fields', () => {
         expect(screen.getTextContent()).not.toContain(linkId);
     });
 
+    describe('changing a configured backup', () => {
+        const database = { kind: 'dump' as const, sourceId: 'database', service: 'database', consistency: 'logical' as const };
+        const uploads = { kind: 'volume' as const, sourceId: 'uploads', service: 'web', volume: 'uploads', consistency: 'stopDuringCopy' as const };
+        const offsite = { ...destination, id: 'com.acme.backups/offsite', definition: { ...destination.definition, id: 'offsite', title: 'Offsite',
+            credentialRoles: [] } };
+        async function open() {
+            const detail = environmentDetail();
+            const current = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 4,
+                destinationRef: { pluginId: destination.pluginId, localId: 'archive' }, occurrenceId: 'archive', config: { layout: 'legacy' },
+                credentialBindings: [], sources: [database], ownership: { environmentId: detail.environment.id, prefix: 'owned' },
+                retention: { kind: 'keep', daily: 7 } });
+            const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
+            const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>(async () => {});
+            const onClose = vi.fn();
+            const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination} current={current}
+                destinations={[offsite, destination]} sourceChoices={[database, uploads]} machine="Controller"
+                defaults={{ values: { retainPreviousDeployments: 1, backupRetention: { kind: 'keep', daily: 14 },
+                    backupSchedule: { kind: 'cron', scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } },
+                    sources: { backupSchedule: 'project', backupRetention: 'project' } }}
+                review={{ pendingId: null, request() {}, open() {} }} configure={configure} onConfigured={onConfigured}
+                onChanged={() => {}} onClose={onClose} testID="setup" />);
+            const layout = () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!;
+            const choose = (id: string) => act(async () => screen.findAllByType(ValueFieldSelect)
+                .find(entry => entry.props.testID === 'setup.destination')!.props.onSelect(id));
+            return { screen, current, configure, onConfigured, onClose, layout, choose };
+        }
+
+        it('opens on what is saved, not on the defaults, and leaves the nightly schedule to the one that exists', async () => {
+            const { screen, current, configure, onConfigured, onClose, layout } = await open();
+            expect(layout().props.value).toBe('legacy');
+            expect(screen.findByTestId('setup.schedule')).toBeNull();
+            expect(screen.findByTestId('setup.moved')).toBeNull();
+            await screen.pressByTestIdAsync('setup.save');
+            expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save',
+                configuration: { ...current, configRevision: 4 } }));
+            // The caller points the existing schedules at the saved configuration; no schedule is handed over to add.
+            expect(onConfigured).toHaveBeenCalledWith(current, null);
+            expect(onClose).toHaveBeenCalledOnce();
+        });
+
+        it('says where earlier backups stay only while the place is another one', async () => {
+            const { screen, configure, layout, choose } = await open();
+            await choose(offsite.id);
+            expect(screen.findByTestId('setup.moved')).not.toBeNull();
+            await choose(destination.id);
+            // Back on the saved place, its saved values are back too.
+            expect(layout().props.value).toBe('legacy');
+            expect(screen.findByTestId('setup.moved')).toBeNull();
+            await act(async () => layout().props.onChange('modern'));
+            expect(screen.findByTestId('setup.moved')).not.toBeNull();
+            await screen.pressByTestIdAsync('setup.save');
+            expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save', configuration: expect.objectContaining({
+                config: { layout: 'modern' }, retention: { kind: 'keep', daily: 7 }, sources: [database] }) }));
+        });
+    });
+
     it('retries schedule authoring without replaying the settled Configure write', async () => {
         const detail = environmentDetail();
         const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));

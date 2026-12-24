@@ -1,4 +1,5 @@
 import { DeploymentBackupConfigurationV1Schema, validateDeploymentBackupDestinationConfigurationV1, isSettledEnvironmentSecretBindingV1, type DeploymentBackupConfigurationV1, type DeploymentBackupRetentionV1, type DeploymentEnvironmentBackupV1, type EnvironmentSecretBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { readSQLiteRuntimeAvailabilityV1, type SQLiteRuntimeUnavailableV1 } from './sqliteRuntime.js';
 import type { DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
@@ -84,6 +85,17 @@ export function prepareDeploymentBackupRetentionV1(input: Readonly<{ currentBack
     if (!input.currentBackup || 'notNeeded' in input.currentBackup) return { ok: false, code: 'backup_required' };
     if (input.currentBackup.configRevision !== input.configRevision) return { ok: false, code: 'stale_input' };
     return { ok: true, configuration: { ...input.currentBackup, retention: input.retention } };
+}
+
+/**
+ * Whether a copy is where this Environment backs up now. The saved backup credentials open only that place, so a copy
+ * made before the destination changed can't be read; without a saved destination there is nothing to compare with.
+ */
+export function isDeploymentBackupInSavedPlaceV1(copy: Pick<DeploymentBackupConfigurationV1, 'destinationRef' | 'config'>,
+    saved: DeploymentEnvironmentBackupV1 | undefined): boolean {
+    if (!saved || 'notNeeded' in saved) return true;
+    return sameStrictJsonValue({ destinationRef: copy.destinationRef, config: copy.config },
+        { destinationRef: saved.destinationRef, config: saved.config });
 }
 
 /** The Action host supplies its current configuration and authored-backup Automation lookup, not caller booleans. */

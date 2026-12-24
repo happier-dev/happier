@@ -1071,6 +1071,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'Пароль репозитория не подходит',
     destinationRetry: 'Проверка не завершилась · повторите',
     keepTitle: 'Хранить',
+    destinationChange: 'Изменить…',
     keepChange: 'Изменить',
     keepDescription:
       'После каждого копирования более старые копии сверх этих чисел удаляются. Оставьте все поля пустыми, чтобы хранить все копии.',
@@ -1165,6 +1166,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Машина назначения",
     setupLocalWarning: "На этой машине · не внешняя копия",
     setupLocalGrowth: "Диск может заполниться.",
+    setupMovedTitle: "Сделанные копии остаются на старом месте",
+    setupMovedBody: "При восстановлении видны только копии на новом месте. Чтобы восстановить более раннюю, сначала вернитесь к старому месту с его учётными данными. Если ночное копирование настроил другой человек, ему нужно настроить его заново.",
     keepEverythingNote: "Если все значения равны 0, сохраняются все копии.",
     setupCapacityKnown: "Свободное место",
     setupCapacityUnknown: "Свободное место неизвестно",

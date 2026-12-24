@@ -1066,6 +1066,7 @@ const deploymentSettingsTranslations = {
       'A palavra-passe do repositório não corresponde',
     destinationRetry: 'O teste não terminou · tente de novo',
     keepTitle: 'Manter',
+    destinationChange: 'Alterar…',
     keepChange: 'Alterar',
     keepDescription:
       'Após cada backup, os mais antigos além destes números são removidos. Deixe tudo vazio para manter todos.',
@@ -1163,6 +1164,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Máquina de destino",
     setupLocalWarning: "Nesta máquina · sem cópia externa",
     setupLocalGrowth: "O disco pode encher.",
+    setupMovedTitle: "Os backups feitos até agora ficam no lugar antigo",
+    setupMovedBody: "Restaurar mostrará só os backups do novo lugar. Para restaurar um anterior, volte primeiro ao antigo, com as credenciais dele. Se outra pessoa configurou o backup noturno, ela precisa configurá-lo de novo.",
     keepEverythingNote: "Com todos os valores a 0, todas as cópias são guardadas.",
     setupCapacityKnown: "Espaço livre",
     setupCapacityUnknown: "Espaço livre indisponível",

@@ -1085,6 +1085,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'Le mot de passe du dépôt ne correspond pas',
     destinationRetry: 'Le test n’a pas abouti · réessayez',
     keepTitle: 'Conserver',
+    destinationChange: 'Modifier…',
     keepChange: 'Modifier',
     keepDescription:
       'Après chaque sauvegarde, les plus anciennes au-delà de ces nombres sont supprimées. Laissez tout vide pour tout conserver.',
@@ -1182,6 +1183,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Machine de destination",
     setupLocalWarning: "Sur cette machine · sans copie hors site",
     setupLocalGrowth: "Ce disque peut se remplir.",
+    setupMovedTitle: "Les sauvegardes déjà faites restent à l’ancien emplacement",
+    setupMovedBody: "Restaurer n’affichera que les sauvegardes du nouvel emplacement. Pour en restaurer une plus ancienne, revenez d’abord à l’ancien, avec ses identifiants. Si quelqu’un d’autre a configuré la sauvegarde nocturne, cette personne doit la configurer à nouveau.",
     keepEverythingNote: "Avec chaque nombre à 0, toutes les copies sont conservées.",
     setupCapacityKnown: "Espace libre",
     setupCapacityUnknown: "Espace libre indisponible",

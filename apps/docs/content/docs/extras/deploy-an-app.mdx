@@ -692,6 +692,19 @@ an SFTP server or **Another Machine**. The setup form shows the fields and
 credentials for the selected destination. A backup on the deployment Machine's
 own disk shares that disk's failure risk.
 
+In 0.3 development builds, an Environment manager can choose **Change…** beside
+the destination to back up to another place. Backups made so far stay in the old
+place, and Restore lists only backups in the new one, so run **Back up now**
+after the change. To restore an older backup, change back to the old place with
+its credentials first. Until then, rolling back a deployment whose backup is in
+the old place restores only its code.
+
+A nightly schedule only backs up to the setup it was approved for. When you
+change the place or how many backups to keep in the app, your own active
+schedules follow. Other schedules stop backing up until their owner opens
+**Change…** and saves again: one set up by someone else, one that is paused
+(turn it on first), and any schedule after an agent or the CLI made the change.
+
 Use **Test** to check the destination, then run **Back up now** and wait for its
 completed result. Open **Verify backup**, select the new snapshot, and use
 **Manifest read-back** to read back its manifest and payload. This checks the

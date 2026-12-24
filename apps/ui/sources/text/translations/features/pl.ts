@@ -1061,6 +1061,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'Hasło repozytorium się nie zgadza',
     destinationRetry: 'Test się nie zakończył · ponów',
     keepTitle: 'Zachowuj',
+    destinationChange: 'Zmień…',
     keepChange: 'Zmień',
     keepDescription:
       'Po każdej kopii starsze ponad te liczby są usuwane. Zostaw wszystkie puste, aby zachować każdą kopię.',
@@ -1155,6 +1156,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "Maszyna docelowa",
     setupLocalWarning: "Na tej maszynie · bez kopii poza nią",
     setupLocalGrowth: "Dysk może się zapełnić.",
+    setupMovedTitle: "Dotychczasowe kopie zostają w starym miejscu",
+    setupMovedBody: "Przywracanie pokaże tylko kopie z nowego miejsca. Aby przywrócić starszą, najpierw wróć do starego miejsca i jego danych dostępu. Jeśli nocną kopię skonfigurował ktoś inny, ta osoba musi skonfigurować ją ponownie.",
     keepEverythingNote: "Gdy każda liczba wynosi 0, zachowywane są wszystkie kopie.",
     setupCapacityKnown: "Wolne miejsce",
     setupCapacityUnknown: "Wolne miejsce niedostępne",

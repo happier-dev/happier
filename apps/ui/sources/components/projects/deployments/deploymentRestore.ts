@@ -8,7 +8,7 @@ import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/dep
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
-import { deploymentDataTargetOperands } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1 } from '@happier-dev/deployments';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 
 import type { DeploymentUiRestoreInput } from './deploymentActions';
@@ -30,13 +30,18 @@ export type DeploymentRetainedBackup = Readonly<{
   versionLabel: string | null;
 }>;
 
-/** The sheet's view of the retained-backup summary the receipt read owner projects. */
+/**
+ * The sheet's view of the retained-backup summary the receipt read owner projects. Restore opens the copy with the
+ * Environment's current backup credentials, so a copy made before the backups moved to another place isn't offered.
+ */
 export function retainedBackupFromSummary(
   summary: DeploymentRetainedBackupSummary,
   versionLabel: string | null,
+  saved: NonNullable<DeploymentEnvironmentReadDetailV1['content']>['backup'],
 ): DeploymentRetainedBackup | null {
   const { capture } = summary;
   if (capture.source.kind !== 'dump') return null;
+  if (!isDeploymentBackupInSavedPlaceV1(capture.configuration, saved)) return null;
   const takenAtMs = Date.parse(capture.source.snapshot.time);
   if (!Number.isFinite(takenAtMs)) return null;
   return {

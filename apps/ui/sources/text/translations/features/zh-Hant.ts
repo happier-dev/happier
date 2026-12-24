@@ -1076,6 +1076,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: '儲存庫密碼不符',
     destinationRetry: '測試未完成 · 重試',
     keepTitle: '保留',
+    destinationChange: '變更…',
     keepChange: '變更',
     keepDescription:
       '每次備份後，超出這些數量的舊備份會被移除。全部留空則保留所有備份。',
@@ -1169,6 +1170,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "目標機器",
     setupLocalWarning: "儲存在此機器上 · 不是異地副本",
     setupLocalGrowth: "此磁碟可能會被佔滿。",
+    setupMovedTitle: "已有的備份會留在原來的位置",
+    setupMovedBody: "「還原」只會列出新位置的備份。要還原較早的備份，請先改回原來的位置並使用其憑證。如果夜間備份是由其他人設定的，需要由那個人重新設定。",
     keepEverythingNote: "所有數量為 0 時，保留全部備份。",
     setupCapacityKnown: "可用空間",
     setupCapacityUnknown: "可用空間未知",

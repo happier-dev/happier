@@ -40,8 +40,7 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
         if (input.machineId !== host.machineId) return failure('service_operation_unavailable', 'capture');
         const operations = await host.readBackupOperations?.(input, context);
         if (!operations) return failure('service_operation_unavailable', 'capture');
-        const { backups, captures, verifications } = projectDeploymentBackupHistory(operations);
-        const latestBackup = captures[0];
+        const { backups, captures, verifications } = projectDeploymentBackupHistory(operations, configuration.configRevision);
         const allVerified = configuration.sources.every(source => {
             const capture = captures.find(item => item.manifests.some(manifest => manifest.sourceId === source.sourceId
                 && manifest.kind === source.kind && manifest.configRevision === configuration.configRevision));
@@ -51,7 +50,7 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
                 && latest.evidence.backupOperationId === capture.snapshot.operationId;
         });
         return { status: allVerified ? 'ready' : 'actionNeeded',
-            reason: allVerified ? 'configured_sources_verified' : !latestBackup ? 'no_verified_backup_yet' : 'backup_verification_required',
+            reason: allVerified ? 'configured_sources_verified' : !backups.lastSuccessfulBackup ? 'no_verified_backup_yet' : 'backup_verification_required',
             backups };
     };
 }
@@ -85,7 +84,7 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
             }
             const operations = await host.readBackupOperations?.(input, context);
             if (!operations) return failure('service_operation_unavailable', 'capture');
-            const recorded = projectDeploymentBackupHistory(operations);
+            const recorded = projectDeploymentBackupHistory(operations, input.configRevision);
             if (actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1) {
                 return DeploymentBackupActionResultSchemasV1[actionId].parse({ kind: 'history',
                     environmentId: input.environmentId, configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory }) as DeploymentBackupActionResultV1<TId>;

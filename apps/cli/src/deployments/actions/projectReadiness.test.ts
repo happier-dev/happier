@@ -328,6 +328,15 @@ describe('Project readiness through the public Action', () => {
         lastVerification: { operationId: 'verify-1', completedAt: verified.settledAt, configRevision: 2,
           backupOperationId: 'capture', snapshotId: manifests[1]!.snapshot.snapshotId, level: 'manifestReadBack', result: 'verified' },
       }) })]) } });
+
+    // The backups move to another place: what was made and checked in the old one says nothing about the new one.
+    detail.content.backup = { ...backup, configRevision: 3, destinationRef: { ...backup.destinationRef, localId: 'offsite' } };
+    const moved = await executor.execute('projects.readiness.read', { ...input, environments: [{ ...input.environments[0]!,
+      backups: { ...target, configRevision: 3 } }] }, context);
+    expect(moved).toMatchObject({ ok: true, result: { facts: expect.arrayContaining([expect.objectContaining({ kind: 'backups',
+      status: 'actionNeeded', reason: 'no_verified_backup_yet', backups: { history: { entries: expect.arrayContaining([
+        expect.objectContaining({ operationId: 'capture', configRevision: 2, state: 'succeeded' })]) } } })]) } });
+    expect(JSON.stringify(moved)).not.toMatch(/lastSuccessfulBackup|lastVerification/);
     expect(nativeReads).toEqual([]);
   });
   it('shows failed backup attempts and pruned snapshots alongside the last verification from scoped receipts', async () => {

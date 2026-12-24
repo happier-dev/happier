@@ -14,8 +14,10 @@ const readStep = (result: unknown): string | undefined => result && typeof resul
     && 'step' in result && typeof result.step === 'string' ? result.step : undefined;
 
 /** Both readiness and the target-host history Action consume this receipt projection.
- * Retention remains the operation store's existing policy; this is not a second ledger. */
-export function projectDeploymentBackupHistory(operations: readonly DeploymentBackupOperation[]) {
+ * Retention remains the operation store's existing policy; this is not a second ledger.
+ * The last backup and its check answer for the saved configuration: a copy made for an earlier place is not in this one.
+ * `entries` keep every attempt. Restore selects from `restorable` alone and names no configuration. */
+export function projectDeploymentBackupHistory(operations: readonly DeploymentBackupOperation[], configRevision?: number) {
     const completed = operations.filter(({ snapshot }) => snapshot.settledAt !== undefined)
         .sort((a, b) => b.snapshot.settledAt! - a.snapshot.settledAt!);
     const captures = completed.flatMap(({ snapshot }) => {
@@ -104,7 +106,8 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
             ...(excludedPostgresSchemas?.length ? { excludedPostgresSchemas } : {}),
             ...(snapshot.error ? { code: snapshot.error.errorCode } : {}), ...(step ? { step } : {}) });
     }
-    const latestBackup = captures[0];
+    const latestBackup = captures.find(capture => capture.manifests[0]?.configRevision === configRevision);
+    const latestVerification = verifications.find(verification => verification.evidence.configRevision === configRevision);
     const backups: DeploymentBackupRecordedHealthV1['backups'] = {
         history: { entries: scoped ? entries.map(entry => {
             const { excludedPostgresSchemas: _excluded, ...legacy } = entry;
@@ -113,7 +116,7 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         ...(latestBackup ? { lastSuccessfulBackup: { operationId: latestBackup.snapshot.operationId,
             completedAt: latestBackup.snapshot.settledAt!, configRevision: latestBackup.manifests[0]!.configRevision,
             snapshotIds: latestBackup.manifests.map(manifest => manifest.snapshot.snapshotId) } } : {}),
-        ...(verifications[0] ? { lastVerification: verifications[0].evidence } : {}),
+        ...(latestVerification ? { lastVerification: latestVerification.evidence } : {}),
     };
     return { backups, captures, restorable, verifications,
         ...(scoped ? { scopedHistory: { schemaVersion: 2 as const, history: { entries } } } : {}) };

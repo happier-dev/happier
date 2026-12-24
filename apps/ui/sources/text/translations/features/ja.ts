@@ -1061,6 +1061,7 @@ const deploymentSettingsTranslations = {
     destinationPasswordIncorrect: 'リポジトリのパスワードが一致しません',
     destinationRetry: 'テストが完了しませんでした · 再試行',
     keepTitle: '保持',
+    destinationChange: '変更…',
     keepChange: '変更',
     keepDescription:
       '各バックアップの後、これらの数を超えた古いバックアップは削除されます。すべて空欄ならすべて保持します。',
@@ -1155,6 +1156,8 @@ const deploymentSettingsTranslations = {
     setupReceiverMachine: "保存先のマシン",
     setupLocalWarning: "このマシンに保存 · オフサイトのコピーではありません",
     setupLocalGrowth: "ディスクがいっぱいになる場合があります。",
+    setupMovedTitle: "これまでのバックアップは元の場所に残ります",
+    setupMovedBody: "復元には新しい場所のバックアップだけが表示されます。以前のものを復元するには、先に元の場所とその認証情報に戻してください。夜間バックアップをほかの人が設定した場合は、その人が設定し直す必要があります。",
     keepEverythingNote: "すべての数が 0 のときは、すべてのバックアップを保持します。",
     setupCapacityKnown: "空き容量",
     setupCapacityUnknown: "空き容量を取得できません",

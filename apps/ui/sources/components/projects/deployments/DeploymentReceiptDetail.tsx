@@ -1,4 +1,4 @@
-import type { DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
+import { isDeploymentBackupInSavedPlaceV1, type DeploymentEnvironmentDestinationV1 } from '@happier-dev/deployments';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -493,13 +493,17 @@ export const DeploymentReceiptDetail = React.memo(
     const restored = facts.restoration.kind === 'succeeded';
     const migrationRan = content.steps.some(step => step.id === 'own-server-migration' && step.state !== 'skipped');
     const migrationPolicy = content.ownServer?.approvedInputBasis.ownServer?.migrationFailurePolicy;
-    const backupId = content.ownServer?.preMigrationBackup?.source.snapshot.snapshotId;
+    const backupCopy = content.ownServer?.preMigrationBackup;
+    // A copy left at an earlier backup destination can't be opened now, so only the code can go back.
+    const backupLeftBehind = backupCopy !== undefined
+      && !isDeploymentBackupInSavedPlaceV1(backupCopy.configuration, environmentValue?.content?.backup);
+    const backupId = backupLeftBehind ? undefined : backupCopy?.source.snapshot.snapshotId;
     const needsBackupChoice = migrationRan && (migrationPolicy === 'ask' || migrationPolicy === 'restoreBackupAndRollbackCode');
     // Restoring code does not restore migrated data, even when the incumbent is already serving again.
     const missingRollbackContent = facts.retainedRollbackContentMissing;
     const backupTarget = needsBackupChoice && backupId && deployment.state === 'failed' && rollback !== null
       && target?.deploymentId !== missingRollbackContent ? target : null;
-    const codeTarget = (!migrationRan || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
+    const codeTarget = (!migrationRan || backupLeftBehind || migrationPolicy === 'rollbackCodeOnly' || migrationPolicy === 'ask')
       && deployment.state === 'failed' && rollback !== null && !restored ? facts.retainedRollbackTarget : null;
     const rollbackTarget = backupTarget ?? codeTarget;
     const retryRollbackTo = deployment.state === 'failed' && deployment.operation === 'rollback' && rollback !== null
