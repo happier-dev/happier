@@ -251,9 +251,9 @@ default_places() { # size
 # What has to be free, in GB, before a run starts.
 needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
-# Prints the free memory in GB when this worker can take a run now: a place, enough memory, 20 GB of disk.
+# Prints the free memory in GB when this worker can take a run now: a place, enough memory, 30 GB of disk: other services of the host write there too.
 probe_worker() { # caller size places
-  [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
+  [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 30000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || return
   for place in $(seq "${3:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then echo "$memory"; return; fi
