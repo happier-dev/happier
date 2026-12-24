@@ -81,7 +81,8 @@ export function createUiPrepareSessionSpawnNewInput(ports: PreparationPorts): No
             ...input,
             ...(acquiredTarget ? { sessionPlacement: undefined } : {}),
             ...(authoredPlacement ? { sessionPlacement: authoredPlacement } : {}),
-            ...(authoredChoices.executionTarget ? { executionTarget: authoredChoices.executionTarget } : {}),
+            // A computer that is only sent along is nobody's choice, so the Project's own default goes first.
+            executionTarget: authoredChoices.executionTarget,
         }, { documents, managed: defaultsContext, routingFor: () => undefined, deferredRouting: true });
         if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
             error: selected.refusal.code, details: selected.refusal, effectAttempted: false });

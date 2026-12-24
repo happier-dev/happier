@@ -1968,6 +1968,56 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('starts a Crew on the computer the composer shows, though its lead has a fixed computer of its own', async () => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+        const { CREW_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/artifactKindV1');
+        const { CrewArtifactHeaderV1Schema, CrewArtifactV1Schema } = await import('@happier-dev/protocol/sessions');
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const accountId = 'catalog-authoring-crew-computer';
+        const homeId = 'srv_crew_computer';
+        const starts: unknown[] = [];
+        const shown = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
+            serverIdentityId: homeId, accountId, machineId: 'credential-devbox', installationId: 'installation',
+            actionId: 'session.spawn_new', tokenEpoch: 0,
+            execute: input => { starts.push(input); return { type: 'success', sessionId: 'started-session' }; } });
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => accountId, encryptionMode: 'plain' });
+        const fixture = await restoreCatalogAuthoringFixture({ name: 'crew-computer', target: bundledTarget, seedDraft: false,
+            serverIdentityId: homeId, credentials: { token: createServedHomeAccountToken(accountId, true) },
+            externalActionRequest: async (request, init) => {
+                if (request.pathname === '/v2/sessions/lookup-by-tags') return Response.json({ sessions: [] });
+                if (request.pathname === '/v1/machines/read-batch' && init?.method === 'POST') {
+                    return createMachineReadBatchResponseFixture(init.body, id => id === shown.machine.id ? shown.machine : null);
+                }
+                return await artifacts.handle(request.pathname + request.search, init)
+                    ?? (request.pathname.startsWith('/v1/actions/session.spawn_new') || request.pathname === `/v1/machines/${shown.machine.id}/access`
+                        ? shown.handle(request, init) : null);
+            } });
+        const header = CrewArtifactHeaderV1Schema.parse({ kind: CREW_ARTIFACT_KIND_V1, v: 1, title: 'Web crew', startable: true, marks: [] });
+        const crew = CrewArtifactV1Schema.parse({ name: header.title, members: [], lead: { rowId: 'lead', as: 'session', label: 'Lead', job: 'Lead the work',
+            setup: { kind: 'custom', setup: { placement: { fixed: { serverId: fixture.scope.serverId, machineId: 'the-leads-own' } } } } } });
+        artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', isDecrypted: true, title: header.title,
+            header, rawHeader: header, body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, accountId));
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Say hello', targetServerId: fixture.scope.serverId,
+            selectedMachineId: null, selectedPath: '/work', agentType: 'claude', backendTarget: bundledTarget,
+            acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
+            authoredAgentChoice: { kind: 'crew', crewId: 'crew-web' } } });
+        const hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }));
+        const props = () => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current.simpleProps;
+        };
+        try {
+            await act(async () => { await vi.waitFor(() => expect({ startAs: props().startAsLabel, machine: props().selectedMachineId, canCreate: props().canCreate })
+                .toEqual({ startAs: 'Web crew', machine: 'credential-devbox', canCreate: true }), { timeout: 10_000 }); });
+            act(() => { void props().handleCreateSession(); });
+            await vi.waitFor(() => expect(starts).toEqual([expect.objectContaining({
+                executionTarget: expect.objectContaining({ machineId: 'credential-devbox' }) })]), { timeout: 10_000 });
+        } finally { await hook.unmount(); }
+    });
+
     it.each(['route', 'temp-data', 'temporary-computer', 'linked-checkout', 'remounted-temp-data'] as const)('reviews the failed allocation before accepting a %s target request', async (entry) => {
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
