@@ -322,7 +322,9 @@ export async function authorizeResolvedAgentNativeExecLaunchForHost(
             launch.release?.();
             return fail('plugin_exec_native_launch_unavailable', 'Native Agent launch authority is unavailable');
         }
-        return await authorize.authorize(launch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial);
+        // As in `authorizeLaunch`: this Machine admits a placed Session's workspace by its Session path.
+        const hostLaunch = launch.cwd === undefined ? launch : { ...launch, cwd: resolveSessionHostCwd(launch.cwd) };
+        return await authorize.authorize(hostLaunch, signal, nativeLaunch, agentLaunchKind, mcpLaunchMaterial);
     } catch (error) { throw withExecLaunchNotStarted(error); }
 }
 

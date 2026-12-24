@@ -125,6 +125,7 @@ import { resolvePermissionMode } from './permissionMode';
 import { importToolSidechain } from './importToolSidechain';
 import { buildAcpPromptContentBlocks } from './buildAcpPromptContentBlocks';
 import { createAgentInputFilesService } from '@/session/attachments/createAgentInputFilesService';
+import { resolveSessionAgentPath } from '@/subprocess/supervision/sessionTargetRelay';
 import { createPublicAcpPreAcknowledgementBuffer } from './publicAcpPreAcknowledgementBuffer';
 import { deliverAcpSteer, observeAcpSteerReceipt, prepareAcpSteer } from './deliverAcpSteer';
 import { createAcpToolUpdatePolicy } from './acpToolUpdatePolicy';
@@ -804,7 +805,9 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       finalizedRelease = finalized.release;
       assertComposerCurrent(dependencies);
       launch = Object.freeze({ ...launch, command: finalized.command, args: finalized.args,
-        cwd: finalized.cwd, launcherCwd: finalized.launcherCwd, env: finalized.env,
+        // `session/new` and the Agent's own files use the workspace path the Agent sees.
+        cwd: finalized.cwd === undefined ? undefined : resolveSessionAgentPath(finalized.cwd),
+        launcherCwd: finalized.launcherCwd, env: finalized.env,
         stdinPreamble: finalized.stdinPreamble,
         unsetEnv: Object.freeze([]), hostFinalizedLaunch: true,
         windowsVerbatimArguments: finalized.windowsVerbatimArguments,

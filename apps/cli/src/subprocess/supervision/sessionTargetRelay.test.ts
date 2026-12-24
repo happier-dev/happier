@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
 
@@ -24,6 +24,7 @@ import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/se
 import { createAgentSessionRunnerFactoryBinding } from '@/plugins/runtime/runner/agentSessionRunnerFactoryBinding';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { RunnerDaemonPluginServiceOperationV1Schema, decodeRunnerDaemonPluginServiceWireValueV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import { createPublicAcpSession } from '@/agent/acp/runtime/publicSession/createPublicAcpSession';
 import { queryWithContext } from '../../../../../packages/plugins/claude/src/agent/sdk/query';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import { resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
@@ -180,6 +181,57 @@ createInterface({ input: process.stdin }).on('line', line => {
         } finally {
             await client?.dispose();
             await shared?.dispose();
+            session.abort();
+            delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY];
+            await Promise.all(channels.filter(child => child.exitCode === null).map(child => new Promise<void>(resolve => child.once('close', () => resolve()))));
+        }
+    });
+
+    it('admits an ACP Agent by the Session path of this Machine and starts it in the target workspace', async () => {
+        const session = new AbortController();
+        const channels: ChildProcess[] = [];
+        const { socketPath } = await serveSessionTargetRelay({ operations: shellOperations(channels), lifetime: session.signal,
+            readTrustedCallerPid: () => process.pid, socketPath: join(directory, 'acp.sock') });
+        const hostRoot = join(directory, 'acp-host');
+        const targetRoot = join(directory, 'acp-workspace');
+        await Promise.all([mkdir(hostRoot), mkdir(targetRoot)]);
+        sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify({
+            id: 'managed:acp', holderPath: holderExecutable, socketDirectory: directory, relaySocketPath: socketPath,
+            launch: { executables: { [process.execPath]: process.execPath }, env: {}, workspace: { hostRoot, targetRoot } } });
+        const capture = join(directory, 'acp-session.json');
+        // The native ACP Agent is the boundary fixture; placement, launch admission and the ACP opener remain real.
+        const agent = String.raw`
+const { createInterface } = require('node:readline');
+createInterface({ input: process.stdin }).on('line', line => {
+  const request = JSON.parse(line);
+  if (request.id === undefined) return;
+  if (request.method === 'session/new') require('node:fs').writeFileSync(process.argv[1],
+    JSON.stringify({ processCwd: process.cwd(), sessionCwd: request.params.cwd }));
+  const result = request.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: {} }
+    : request.method === 'session/new' ? { sessionId: 'placed' } : {};
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\n');
+});`;
+        const admittedCwds: Array<string | undefined> = [];
+        const exec = createStablePluginExecService({ signal: session.signal, isOccurrenceCurrent: () => true,
+            resolveExecutable: async () => { throw new Error('Resolved launch only'); }, resolvePath: async () => hostRoot,
+            prepareAgentNativeLaunch: async (_signal, cwd) => { admittedCwds.push(cwd); return undefined; } });
+        let runtime: Awaited<ReturnType<typeof createPublicAcpSession>> | undefined;
+        try {
+            // The open request names the workspace as the Agent sees it.
+            runtime = await createPublicAcpSession({ kind: 'create', sessionId: 'placed-acp', cwd: targetRoot },
+                { transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture' } } }, {
+                    pluginId: 'fixture', agentId: 'fixture', signal: session.signal, isCurrent: () => true, exec,
+                    nativeLaunch: issueAgentNativeLaunchQualifierForHost(exec),
+                    resolveHostLaunch: () => ({ command: process.execPath, args: ['-e', agent, '--', capture], env: {}, unsetEnv: [], timeouts: {}, release() {} }),
+                    systemTools: { resolve: async () => { throw new Error('Resolved launch only'); } },
+                    interactions: { async request() { throw new Error('Unexpected interaction'); } },
+                    media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+                    models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+                });
+            expect(admittedCwds).toEqual([hostRoot]);
+            expect(JSON.parse(await readFile(capture, 'utf8'))).toEqual({ processCwd: targetRoot, sessionCwd: targetRoot });
+        } finally {
+            await runtime?.dispose();
             session.abort();
             delete sessionProcessEnvironment()[SESSION_TARGET_PLACEMENT_ENV_KEY];
             await Promise.all(channels.filter(child => child.exitCode === null).map(child => new Promise<void>(resolve => child.once('close', () => resolve()))));
