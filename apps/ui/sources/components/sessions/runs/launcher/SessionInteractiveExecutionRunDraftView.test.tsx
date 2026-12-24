@@ -1267,6 +1267,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         );
     });
 
+    it('asks which of a tool\'s reviews to run on its own card, and never a second time in Advanced', async () => {
+        const profileSourceCustody = { kind: 'managed', immutableGenerationId: 'generation-1', installSource: 'archive' } as const;
+        reviewProfileIds = { claude: 'fixture.claude/review' };
+        executionRunProfiles = ['review', 'security', 'codex-review'].map(id => ({ id: `fixture.claude/${id}`, title: id, intent: 'review',
+            available: true, compatibleAgents: [id === 'codex-review' ? 'codex' : 'claude'], sourceCustody: profileSourceCustody,
+            defaults: { retention: 'resumable', runClass: 'bounded', io: 'streaming' } }));
+        await mount({ intent: 'review' });
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const [claude] = await reviewers(['claude']);
+        await screen.pressByTestIdAsync('review-start-advanced:header');
+        expect(screen.findByTestId('review-start-report-switch')).not.toBeNull();
+        const offered = () => [...new Set(screen.root.findAll(node => String(node.props.testID ?? '').startsWith('execution-run-launcher-profile:'))
+            .map(node => node.props.testID))];
+        expect(offered()).toEqual([]);
+        await screen.pressByTestIdAsync('contextual-start-change:' + claude);
+        await waitFor(() => expect(offered()).toEqual(['execution-run-launcher-profile:fixture.claude/review', 'execution-run-launcher-profile:fixture.claude/security']));
+        await screen.pressByTestIdAsync('execution-run-launcher-profile:fixture.claude/security');
+        await settle();
+        const stored = () => screen.findByType(ReviewStartBody).props.input.reviewers;
+        expect(stored()).toEqual([{ kind: 'engine', engineId: 'claude', profileId: 'fixture.claude/security', profileSourceCustody }]);
+        await screen.pressByTestIdAsync('execution-run-launcher-profile:fixture.claude/review');
+        await settle();
+        expect(stored()).toEqual([{ kind: 'engine', engineId: 'claude' }]);
+    });
+
     it('starts with the reopened alternate reviewer Profile, its options and its own consent', async () => {
         // The Account asks before paid work, so each cost starts unaccepted.
         setSettings({ paidAutomaticWorkV1: { mode: 'manual' } });
@@ -1985,17 +2010,18 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             sessionLists: home.requests.filter(request => /^\/v[12]\/sessions(?:\/query)?$/.test(request.path)).length,
             accountMemory: home.requests.filter(request => request.path.includes('authoring-memory')).length,
         });
+        // The App reads its authoring memory once by itself, soon after a page other than Home is ready
+        // (`Sync.authoringMemory.bootstrap`). Let that read pass, so any further one is this form's own.
+        await waitFor(() => expect(readCounts().accountMemory).toBe(1));
         const before = readCounts();
         await showAgentChoices();
         console.info('flows.F.A2 owner observations', JSON.stringify({ before,
             listPaths: home.requests.filter(request => /^\/v[12]\/sessions(?:\/query)?$/.test(request.path)).map(request => request.url),
             memoryPaths: home.requests.filter(request => request.path.includes('authoring-memory')).map(request => request.path) }));
         // Canonical Run startup already detects its exact target and reads its merged catalog
-        // (the G1 baseline). Sync reads authoring memory only when a surface asks for it
-        // (f28e2f6ce09), and a Start asks for none. Shared fields must not
+        // (the G1 baseline). Shared fields must not
         // activate Opinion's separate participant discovery or another authoring-memory owner.
         expect(before.capabilities).toBe(5);
-        expect(before.accountMemory).toBe(0);
         const codex = [...new Set(screen.root.findAll(node => typeof node.props.testID === 'string'
             && node.props.testID.startsWith('contextual-start-agent:') && node.props.testID.includes('codex')).map(node => node.props.testID))][0];
         expect(codex).toBeDefined();
@@ -3747,10 +3773,28 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.findByTestId('review-start-problem')).toBeNull();
     });
 
+    it('offers the Reviewer role as one ready row of the list, on the Session\'s own Agent, and starts it', async () => {
+        await mount({ intent: 'review' });
+        const foot = () => screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string')).join('');
+        await waitFor(() => expect(screen.findByTestId('review-start-role:reviewer')).not.toBeNull());
+        await waitFor(() => expect(foot()).toBe(t('agentStart.reviewerNeeded')));
+        const selected = () => [...whoList().props.selection.selectedIds];
+        expect(selected()).toEqual([]);
+        await screen.pressByTestIdAsync('review-start-role:reviewer');
+        await settle();
+        expect(selected()).toEqual(['review-role:reviewer']);
+        // One reviewer reads as one choice: the Agent it runs on is not ticked a second time.
+        expect(selectedAgentIds()).toEqual([]);
+        expect(screen.findByTestId('execution-run-start-foot')).toBeNull();
+        await send();
+        expect(relayedReviewStarts[0]!.reviewers).toEqual([{ kind: 'engine', engineId: 'claude', roleId: 'reviewer' }]);
+    });
     it('names the implicit Reviewer role while leaving an unchosen roleId absent from the start', async () => {
         await mount({ intent: 'review' });
-        await waitFor(() => expect(roleLabel()).toBe('roles.builtInNames.reviewer'));
         await reviewers();
+        // The role is asked in the list alone, so the heading has no second menu for it.
+        expect(roleLabel()).toBeUndefined();
         await send();
         expect(relayedReviewStarts).toHaveLength(1);
         const relayed = relayedReviewStarts[0]!;
@@ -3789,15 +3833,15 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         await screen.pressByTestIdAsync('review-start-step:1:header');
         await screen.pressByTestIdAsync('review-start-step:1:header');
         expect([...screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[1]!.props.selection.selectedIds]).toHaveLength(1);
-        const accessories = screen.root.findAll(node => node.props.testID === 'contextual-start-who-accessory'
-            && typeof node.props.onPress === 'function');
-        await act(async () => { accessories.at(-1)!.props.onPress(); });
-        await waitFor(() => expect(screen.findByTestId('roles-rail-option:scout')).not.toBeNull());
-        await screen.pressByTestIdAsync('roles-rail-option:scout');
-        await settle();
-        const roleLabels = screen.findAllHostsByTestId('contextual-start-who-accessory')
-            .map(node => node.props.accessibilityLabel);
-        expect(roleLabels).toEqual(['roles.builtInNames.reviewer', 'roles.builtInNames.scout']);
+        const step = (index: number) => screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')[index]!;
+        const scout = () => step(1).props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
+            section.kind === 'static' ? section.options : []).find((row: SelectionListOption) => row.testID === 'review-start-role:scout');
+        if (!scout()) await act(async () => { step(1).props.rootStep.sections.flatMap((section: SelectionListSectionDescriptor) =>
+            section.kind === 'static' ? section.options : []).find((row: SelectionListOption) => row.id === 'who:show-all')!.onSelect!(); });
+        await act(async () => { scout()!.onSelect!(); });
+        expect([...step(1).props.selection.selectedIds]).toContain('review-role:scout');
+        expect([...step(0).props.selection.selectedIds]).toHaveLength(1);
+        expect(selectedAgentIds()).toHaveLength(1);
         expect(relayedReviewStarts).toEqual([]);
     });
     it('heads the review engine choices in the mounted Who picker', async () => {
