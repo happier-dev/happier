@@ -5240,8 +5240,6 @@ model PluginWebhookEndpoint {
     ensureRequestFingerprint          String? @db.Char(64)
     setupKind                         String? @db.VarChar(64)
     telegramStatusNoticeBinding       Json?
-    /// Closed ExecutionTargetV1. NULL preserves an endpoint's legacy materialized Machine target.
-    executionTarget                   Json?
     routingPolicy                     Json?
     routeId                           String @db.VarChar(25)
     route                             PluginWebhookRoute @relation("PluginWebhookRouteEndpoints", fields: [routeId], references: [id], onDelete: Restrict)
@@ -5343,8 +5341,6 @@ model PluginWebhookDelivery {
     route                       PluginWebhookRoute @relation(fields: [routeId], references: [id], onDelete: Restrict)
     deliveryIdentityDigest      String @db.Char(64)   @unique
     verifierKind                String @db.VarChar(64)
-    /// Frozen ExecutionTargetV1. Preset deliveries leave the Machine binding empty until enrollment.
-    executionTarget             Json?
     targetMachineId             String? @db.VarChar(256)
     targetMachineInstallationId String? @db.VarChar(256)
     targetMaterializationId     String? @db.VarChar(256)
