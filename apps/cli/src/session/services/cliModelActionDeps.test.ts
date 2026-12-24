@@ -78,12 +78,15 @@ describe('CLI model transition recovery', () => {
     expect(callSessionRpc).toHaveBeenCalledWith(expect.objectContaining({ request: { v: 1, selection: modelSelection } }));
   });
 
-  it.each(['restart_required', 'unsupported', 'apply_failed'] as const)(
-    'preserves %s and the actual model, offering new-Session recovery only for restart',
-    async (status) => {
+  it.each([
+    ['restart_required', undefined], ['restart_required', 'provider_binding_changed'],
+    ['unsupported', 'exact_model_mutation_requires_live_transition'], ['apply_failed', undefined],
+  ] as const)(
+    'preserves %s (%s) and the actual model, and offers a new Session only when the next message can not apply the change',
+    async (status, reason) => {
       const transition = SessionModelTransitionResultV1Schema.parse({
         ok: false, status, activeSelection, requestedSelection,
-        ...(status === 'unsupported' ? { reason: 'exact_model_mutation_requires_live_transition' } : {}),
+        ...(reason ? { reason } : {}),
         ...(status === 'apply_failed' ? { failureCause: {
           phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32602,
         } } : {}),
@@ -105,7 +108,11 @@ describe('CLI model transition recovery', () => {
       const presented = normalizeActionExecuteResult({ ok: true, result });
       expect(presented.ok).toBe(false);
       if (!presented.ok) {
-        if (status === 'restart_required') expect(presented.errorMessage).toContain('happier session create');
+        if (status === 'restart_required' && reason) expect(presented.errorMessage).toContain('happier session create');
+        else if (status === 'restart_required') {
+          expect(presented.errorMessage).toMatch(/next message/);
+          expect(presented.errorMessage).not.toMatch(/new Session/);
+        }
         else expect(presented.errorMessage).toBe(status);
       }
     },
