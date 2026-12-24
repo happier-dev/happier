@@ -37,6 +37,7 @@ describe('redactVoicePathLikeString', () => {
         ['a file in a repository', 'https://code.example/team/repo/blob/main/src/client.ts', 'https://code.example<path_redacted>'],
         ['a path after a comma', 'https://shop.example/pay,/srv/work/client', 'https://shop.example<path_redacted>'],
         ['a sign-in code', 'https://shop.example/callback?code=abc123#key=def456', 'https://shop.example/callback'],
+        ['what follows an apostrophe', "https://shop.example/pay?name=O'Brien&code=abc123", 'https://shop.example/pay'],
         ['a user name and password', 'https://alice:hunter2@shop.example/pay', 'https://shop.example/pay'],
         ['another kind of address', 'postgres://alice:hunter2@db.example/orders', 'postgres:'],
     ])('takes %s out of an address', (_what, address, said) => {

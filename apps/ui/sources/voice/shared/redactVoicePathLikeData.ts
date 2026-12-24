@@ -12,7 +12,7 @@ const ABSOLUTE_PATH_PATTERNS = [
 ] as const;
 
 // An address is matched whole: its site stays readable, and only its page is judged as a path.
-const CANDIDATE_PATH_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>]+|[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
+const CANDIDATE_PATH_TOKEN_PATTERN = /[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"<>]+|[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
 const COMMON_RELATIVE_PATH_ROOTS = new Set([
     '.project',
     '.vscode',
