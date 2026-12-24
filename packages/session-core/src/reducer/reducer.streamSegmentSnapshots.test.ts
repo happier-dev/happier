@@ -121,6 +121,33 @@ describe('reducer (stream segment snapshots)', () => {
     expect(stored.text).toBe('Hello');
   });
 
+  it.each(['assistant', 'thinking'] as const)(
+    'gives a live %s segment the place of its stored row even when newer live text arrived first',
+    (segmentKind) => {
+      const state = createReducer();
+      const segment = (seq: number | null, text: string, updatedAtMs: number) => ({
+        id: seq === null ? 'live-1' : 'stored-1',
+        ...(seq === null ? {} : { seq }),
+        localId: `${segmentKind}-segment-1`,
+        createdAt: 1_000,
+        role: 'agent',
+        content: [segmentKind === 'assistant'
+          ? { type: 'text', text, uuid: 'u1', parentUUID: null }
+          : { type: 'thinking', thinking: text, uuid: 'u1', parentUUID: null }],
+        isSidechain: false,
+        meta: buildStreamSegmentMeta({ segmentKind, updatedAtMs }),
+      }) as NormalizedMessage;
+
+      const live = reducer(state, [segment(null, 'Hello world', 2_000)], null).messages;
+      expect(live).toHaveLength(1);
+
+      // The stored row carries older text; only its place is news, and only once.
+      const stored = reducer(state, [segment(7, 'Hello', 1_500)], null).messages;
+      expect(stored).toEqual([{ ...live[0], seq: 7 }]);
+      expect(reducer(state, [segment(7, 'Hello', 1_500)], null).messages).toEqual([]);
+    },
+  );
+
   it('upserts thinking stream segments by localId and replaces snapshot text', () => {
     const state = createReducer();
 

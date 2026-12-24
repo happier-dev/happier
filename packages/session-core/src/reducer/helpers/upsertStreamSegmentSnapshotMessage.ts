@@ -48,6 +48,11 @@ export function upsertStreamSegmentSnapshotMessage(args: Readonly<{
             return { messageId: null, didCreate: false, accepted: false };
         }
         if (!shouldApplyStreamSegmentSnapshotUpdate({ prev, nextText, nextMeta: args.meta, nextSeq })) {
+            // Live text can overtake its stored row. The older text stays out, but only that row knows the place.
+            if (prev.seq === null && nextSeq !== null) {
+                prev.seq = nextSeq;
+                args.markChanged(existingId);
+            }
             return { messageId: existingId, didCreate: false, accepted: false };
         }
 

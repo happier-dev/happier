@@ -9,7 +9,7 @@ import { setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { Encryption } from '@/sync/encryption/encryption';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { fetchAndApplyPendingMessagesV2 } from '@/sync/engine/pending/pendingQueueV2';
-import { handleUpdateContainer } from './socket';
+import { handleEphemeralSocketUpdate, handleUpdateContainer } from './socket';
 
 /**
  * The pending -> committed handover ACROSS THE SOCKET, which is where its two halves actually race.
@@ -244,6 +244,111 @@ describe('socket pending -> committed ordering', () => {
         expect(framesWithoutTheUtterance).toEqual([]);
         expect(storage.getState().sessionPending[SESSION_ID]?.messages ?? []).toHaveLength(0);
         expect(carriesTheUtterance(storage.getState())).toBe(true);
+    });
+
+    /**
+     * The Agent stores an answer and then sends its last live frame. The Home relays a live frame at
+     * once but announces a stored row only after writing it, so the live frame can arrive first. The
+     * stored row is then older than the text on screen, but only it knows the answer's place in the
+     * conversation.
+     */
+    it('places a finished answer above the next message when its last live frame overtook the stored answer', async () => {
+        armSession({ enabled: true, windowMs: 200 });
+        const params = buildBaseParams();
+        const answerRecord = (text: string, updatedAtMs: number, segmentState: 'streaming' | 'complete') => ({
+            role: 'agent',
+            content: { type: 'acp', agentId: 'agent', data: { type: 'message', message: text } },
+            meta: {
+                happierStreamSegmentV1: {
+                    v: 1,
+                    segmentKind: 'assistant',
+                    segmentLocalId: 'answer-1',
+                    segmentState,
+                    startedAtMs: 2_000,
+                    updatedAtMs,
+                },
+            },
+        });
+        const sendLiveAnswer = (tick: number, text: string, updatedAtMs: number, segmentState: 'streaming' | 'complete') => (
+            handleEphemeralSocketUpdate({
+                update: {
+                    type: 'transcript-stream-segment',
+                    sessionId: SESSION_ID,
+                    message: {
+                        localId: 'answer-1',
+                        messageRole: 'agent',
+                        tick,
+                        content: { t: 'plain', v: answerRecord(text, updatedAtMs, segmentState) },
+                        createdAt: 2_000,
+                        updatedAt: updatedAtMs,
+                    },
+                },
+                addActivityUpdate: () => {},
+                addMachineActivityUpdate: () => {},
+                getSessionEncryption: () => null,
+                getSession: () => storage.getState().sessions[SESSION_ID],
+                applyMessages: params.applyMessages,
+            })
+        );
+        const storedAnswer = {
+            id: 'update-answer-1',
+            seq: 3,
+            createdAt: 2_000,
+            body: {
+                t: 'new-message',
+                delivery: 'full' as const,
+                sid: SESSION_ID,
+                message: {
+                    id: 'stored-answer-1',
+                    seq: 3,
+                    localId: 'answer-1',
+                    createdAt: 2_000,
+                    updatedAt: 2_100,
+                    content: { t: 'plain', v: answerRecord('The answer', 2_100, 'complete') },
+                },
+            },
+        } as ApiUpdateContainer;
+
+        const readConversation = () => {
+            const messages = storage.getState().sessionMessages[SESSION_ID]!;
+            return messages.messageIdsOldestFirst.map((id) => {
+                const message = messages.messagesById[id]!;
+                return { kind: message.kind, seq: message.seq ?? null, text: 'text' in message ? message.text : null };
+            });
+        };
+
+        await handleUpdateContainer({
+            ...params,
+            updateData: buildCommittedTwinUpdate({ id: 'question-1', seq: 2, localId: null }),
+        });
+        await sendLiveAnswer(1, 'The ans', 2_050, 'streaming');
+        await sendLiveAnswer(2, 'The answer', 2_140, 'complete');
+        await vi.advanceTimersByTimeAsync(1_000);
+        // Before its stored row arrives, the answer is the newest thing on screen and has no place yet.
+        expect(readConversation()).toEqual([
+            { kind: 'user-text', seq: 2, text: 'hello' },
+            { kind: 'agent-text', seq: null, text: 'The answer' },
+        ]);
+        await handleUpdateContainer({ ...params, updateData: storedAnswer });
+        await handleUpdateContainer({
+            ...params,
+            updateData: buildCommittedTwinUpdate({ id: 'question-2', seq: 4, localId: null }),
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        const settled = [
+            { kind: 'user-text', seq: 2, text: 'hello' },
+            { kind: 'agent-text', seq: 3, text: 'The answer' },
+            { kind: 'user-text', seq: 4, text: 'hello' },
+        ];
+        expect(readConversation()).toEqual(settled);
+
+        // The same stored answer again changes nothing.
+        const before = storage.getState().sessionMessages[SESSION_ID]!.messageIdsOldestFirst;
+        await handleUpdateContainer({ ...params, updateData: storedAnswer });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(readConversation()).toEqual(settled);
+        expect(storage.getState().sessionMessages[SESSION_ID]!.messageIdsOldestFirst).toBe(before);
     });
 
     /**
