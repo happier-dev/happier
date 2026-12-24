@@ -1,5 +1,6 @@
 import {
   acquireHomeCarrierByPolicy,
+  resolveDescriptorApplicationOrigin,
   HomeCarrierPolicyError,
   resolveHomeCarrierPreferredTransport,
   readHomeApplicationCarrierEligibilityFromEnv,
@@ -13,6 +14,7 @@ import {
   type NodeIrohHomeTunnelSession,
 } from '@happier-dev/iroh-native/node';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
+import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { readHomeEnrollmentCarrierFailure, type HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
@@ -102,6 +104,10 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   let irohFailureReason: HomeEnrollmentCarrierFailure['reason'] | undefined;
   let observedHome: Awaited<ReturnType<typeof observeHttpsHome>> | undefined;
   const selectApplicationOrigin = (declared: string) => 'descriptor' in descriptorOrTarget ? descriptorOrTarget.applicationUrl : declared;
+  const declaredOrigin = resolveDescriptorApplicationOrigin(descriptor);
+  // A loopback address names whatever listens on this computer, and the identity it would answer with is public.
+  const probesDeclaredOrigin = declaredOrigin !== null
+    && !isLoopbackHostname(new URL(selectApplicationOrigin(declaredOrigin)).hostname);
   const shutdownCreatedSession = async (): Promise<void> => {
     const current = session;
     if (current) await current.shutdown();
@@ -112,10 +118,10 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     preferredTransport,
     // As for the daemon and the browser, a verified declared origin serves at once: a native dial that can't reach the
     // Home takes QUIC's whole handshake limit. This read carries no sign-in, so even another Home's answer leaves Iroh open.
-    probeApplicationOrigin: async applicationOrigin => {
+    ...(probesDeclaredOrigin ? { probeApplicationOrigin: async (applicationOrigin: string) => {
       observedHome = await observeHttpsHome(selectApplicationOrigin(applicationOrigin), descriptor, signal);
       if (observedHome instanceof HomeCarrierPolicyError) throw observedHome;
-    },
+    } } : {}),
     acquireIroh: async ({ descriptor: requestedDescriptor, endpoint }) => {
       attemptedCarrier = 'iroh';
       const borrowed = await borrowServerHttpRuntimeHomeTunnel(requestedDescriptor, signal);
@@ -160,6 +166,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   }
 
   if (result.kind === 'https') {
+    await shutdownCreatedSession().catch(() => undefined);
     const runtimeOrigin = selectApplicationOrigin(result.runtimeOrigin);
     const observation = observedHome ?? await observeHttpsHome(runtimeOrigin, descriptor, signal);
     if (observation instanceof HomeCarrierPolicyError) return refuseDeclaredOrigin(observation);

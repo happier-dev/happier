@@ -300,6 +300,8 @@ Native clients choose a working direct or relayed path automatically. Normal
 users do not choose between those paths, and path changes do not change the
 Home URL, credentials, or session identity. Direct-versus-relay details and
 EndpointIds are technical diagnostics, not routine connection controls.
+When a new computer signs in, it uses the Home's HTTPS address first if that
+address works, and Iroh otherwise.
 
 The applied native policy is either automatic or disabled. Automatic uses the
 relay URLs explicitly configured for the endpoint and lets Iroh choose direct

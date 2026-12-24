@@ -72,8 +72,7 @@ describe('remote enrollment carrier composition', () => {
         releaseHomeTunnel: vi.fn(async () => JSON.stringify({ ok: true, result: null })),
       } : {}) };
       nativeBoundary.addon = addon;
-      const { normalizeServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
-      const fetchBoundary = vi.fn<typeof fetch>(async url => path === 'relay' && String(url).startsWith(normalizeServerHttpBaseUrl(origin)) ? new Response('', { status: 503 }) : Response.json({ features: {},
+      const fetchBoundary = vi.fn<typeof fetch>(async () => Response.json({ features: {},
         capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: identityMatches ? descriptor.homeServerIdentityId : 'srv_other_home' } },
         ...(publicDescriptor ? { homeConnectionDescriptor: descriptor } : {}) }));
       vi.stubGlobal('fetch', fetchBoundary);
@@ -82,6 +81,7 @@ describe('remote enrollment carrier composition', () => {
         status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } });
       const { resolveHomeTargetFromDescriptor } = await import('@happier-dev/cli-common/homeTarget');
       const { runRemoteTerminalEnrollment } = await import('./remoteTerminalEnrollment');
+      const { normalizeServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
       let paired = false;
       const enrollment = runRemoteTerminalEnrollment({ target: resolveHomeTargetFromDescriptor({ descriptor: selectedDescriptor, authority: 'trusted_enrollment' }),
         timeoutMs: 5000, onPairingRequest(request) {
@@ -95,13 +95,11 @@ describe('remote enrollment carrier composition', () => {
         carrierFailure: { attemptedCarrier: 'https', reason: 'identity_mismatch',
           irohAttempt: { outcome: 'unavailable', reason: 'home_unreachable' } } });
       expect(paired).toBe(identityMatches);
-      expect(fetchBoundary).toHaveBeenCalledTimes(path === 'relay' ? 2 : 1);
+      expect(fetchBoundary).toHaveBeenCalledTimes(1);
       expect(post).toHaveBeenCalledTimes(identityMatches ? 1 : 0);
       if (identityMatches) expect(String(post.mock.calls[0]?.[0])).toBe(`${path === 'relay' ? 'http://127.0.0.1:48123' : normalizeServerHttpBaseUrl(origin)}/v1/auth/request`);
-      // A proven declared origin needs no native dial.
-      const dials = path === 'unreachable' && identityMatches ? 0 : 1;
-      expect(addon.ensureHomeTunnel).toHaveBeenCalledTimes(dials);
-      expect(addon.shutdownEndpoint).toHaveBeenCalledTimes(dials);
+      expect(addon.ensureHomeTunnel).toHaveBeenCalledOnce();
+      expect(addon.shutdownEndpoint).toHaveBeenCalledOnce();
     });
   });
 
@@ -172,7 +170,7 @@ describe('remote enrollment carrier composition', () => {
       }
       expect(addon.ensureHomeTunnel).toHaveBeenCalledOnce();
       expect(addon.shutdownEndpoint).toHaveBeenCalledOnce();
-      expect(fetchBoundary).toHaveBeenCalledTimes(carrier === 'iroh' ? 2 : 1);
+      expect(fetchBoundary).toHaveBeenCalledTimes(carrier === 'acquisition' ? 0 : 1);
     });
   });
 });

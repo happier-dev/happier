@@ -95,12 +95,27 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
   it('reaches its Home natively when the declared origin answers as another Home', async () => {
     const fetchMock = serveHomeFeatures('srv_other_home');
     const native = nativeEnrollmentBoundary();
-    const acquired = await acquireTerminalAuthEnrollmentRuntime(GUEST_DESCRIPTOR, {
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
       createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
       classifyFailure: classifyIrohHomeCarrierFailure,
     });
     expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
     expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('Authorization')).toBe(false);
+    if (acquired.ok) await acquired.close();
+  });
+
+  it('never asks its own loopback for a Home that is reachable natively, even when that listener repeats the Home identity', async () => {
+    const fetchMock = serveHomeFeatures(DESCRIPTOR.homeServerIdentityId);
+    const native = nativeEnrollmentBoundary();
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(HomeConnectionDescriptorV1Schema.parse({ ...DESCRIPTOR,
+      canonicalServerUrl: 'http://127.0.0.1:3005',
+      endpoints: [{ kind: 'https', url: 'http://127.0.0.1:3005' }, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+    }), {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+    expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
+    expect(fetchMock).not.toHaveBeenCalled();
     if (acquired.ok) await acquired.close();
   });
 
