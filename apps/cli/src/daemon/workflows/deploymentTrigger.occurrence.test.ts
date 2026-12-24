@@ -132,7 +132,7 @@ describe('GitLab deployment trigger occurrence', () => {
           // Home Action transport is the boundary; identity and admission remain real.
           if (actionId === 'deployments.environments.get') return { ok: true, result: { ok: true, environment, targetLinks: [targetLink] } };
           if (actionId === 'projects.sources.read') return { ok: true, result: { ok: true, canManage: true, source: {
-            id: environment.projectSourceId, revision: 1, name: 'Widgets', audience: [], createdByAccountId: 'account-owner',
+            id: environment.projectSourceId, revision: 1, name: 'Widgets', owner: { kind: 'account', accountId: 'account-owner' }, audience: [], createdByAccountId: 'account-owner',
             repository: { provider: { id: 'happier.scm.forge.gitlab', kind: 'gitlab', displayName: 'GitLab', baseUrl },
               repository: { nameWithOwner: 'acme/widgets' }, protocol: 'https' } } } };
           throw new Error(`Unexpected Action ${actionId}`);

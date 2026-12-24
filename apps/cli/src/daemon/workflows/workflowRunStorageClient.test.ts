@@ -5,7 +5,10 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationMan
 import * as currentMachineInstallation from '@/daemon/identity/currentMachineInstallation';
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
-vi.mock('axios', () => ({ default: { defaults: {}, post } }));
+vi.mock('axios', async importOriginal => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } }, post } };
+});
 
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol';

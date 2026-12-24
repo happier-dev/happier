@@ -39,8 +39,7 @@ describe('Workflow reviewed data-role child custody', () => {
       providerEnvironment: { kind: 'native', selection: { branchId: 'parent-branch' } }, providerIdentity: {
         providerAccountId: 'organization', providerResourceId: 'database-project', providerEnvironment: 'parent-branch' } });
     const input = { ...custody, ...(provider === 'neon' ? { id: 'database', purpose: 'data.connection', database: 'neondb', role: 'owner',
-      labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' }, audience: { accountGrants: [accountId] },
-      rolePasswordLabel: 'Generated password', initialization: 'parent-schema', correlation: {
+      labels: { DATABASE_URL: 'Application database', DIRECT_URL: 'Migration database' }, audience: { accountGrants: [accountId] }, initialization: 'parent-schema', correlation: {
         repository: { kind: 'gitlab', deployment: 'https://gitlab.example', repository: 'group/repo' }, pullRequestId: '17' } } : { withData: false }), name: 'Preview 17' };
     const definition = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'database', actionId: qualified,
       input: Object.fromEntries(Object.entries(input).map(([field, value]) => [field, { kind: 'literal', value }])) }] };

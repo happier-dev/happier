@@ -8,13 +8,10 @@ import {
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }));
-vi.mock('axios', () => ({
-  default: {
-    defaults: {},
-    interceptors: { request: { use: vi.fn() } },
-    post,
-  },
-}));
+vi.mock('axios', async importOriginal => {
+  const { default: axios } = await importOriginal<typeof import('axios')>();
+  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } }, post } };
+});
 
 import { WorkflowStepProgress } from './stepProgress';
 import { createWorkflowRunStorageClient } from './workflowRunStorageClient';

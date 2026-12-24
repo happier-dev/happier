@@ -17,6 +17,7 @@ import { GITHUB_PLUGIN_ID } from '../../../../../packages/plugins/scm-github/src
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
 import { GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1 } from '../../../../../packages/plugins/scm-github/src/triage/previewStatusWorkflow';
 import { previewStatusInput, previewStatusTransport } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { createWorkflowCoordinator } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -29,7 +30,7 @@ async function publicationRun(stub: ReturnType<typeof previewStatusTransport>, i
     const actionId = formatQualifiedPluginActionId({ pluginId: GITHUB_PLUGIN_ID, localId });
     const action = PLUGIN_MANIFEST.contributes.actions!.find(item => item.id === localId)!;
     const workflow = PLUGIN_MANIFEST.contributes.workflows!.find(item => item.id === GITHUB_PREVIEW_STATUS_WORKFLOW_ID_V1)!;
-    const definition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: actionId, title: action.title,
+    const definition = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: actionId, title: resolvePluginLocalizedStringV2Text(action.title),
         description: null, safety: 'danger', placements: [], slash: null, bindings: null, examples: null,
         surfaces: { agent: true }, inputHints: null, inputSchema: action.inputSchema, outputSchema: action.resultSchema });
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition: workflow.definition,
