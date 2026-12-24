@@ -4600,6 +4600,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     throw workflowError('continuation_unavailable');
   }
+  /**
+   * A Run that ended before anything was sealed for it has no content to open. Its listed row already tells every
+   * reader of the Run how it ended, so the refusal repeats that row and nothing else.
+   */
+  const explainEndedBeforeStart = async (error: unknown, args: Parameters<WorkflowRunActionOwner['execute']>[0]): Promise<never> => {
+    if ((args.actionId !== 'workflow.run.get' && args.actionId !== 'workflow.run.wait')
+      || (error as { code?: unknown } | null)?.code !== 'content_unavailable') throw error;
+    const { runId } = args.input;
+    const listed = await execute({ actionId: 'workflow.run.list', input: { runId }, context: args.context }).catch(() => null);
+    const page = WorkflowRunListResultV1Schema.safeParse(listed);
+    const run = page.success ? page.data.runs.find(row => row.id === runId) : undefined;
+    if (!page.success || !run || page.data.metadataByRunId[runId]
+      || (run.state !== 'failed' && run.state !== 'cancelled' && run.state !== 'skipped')) throw error;
+    const { state, errorCode } = run;
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'content_unavailable',
+      error: `This Run ${state === 'skipped' ? 'was skipped' : state === 'failed' ? 'failed before it started' : 'was cancelled before it started'}${errorCode ? `: ${errorCode}` : ''}.`,
+      details: { reason: 'ended_before_start', state, ...(errorCode ? { errorCode } : {}) } });
+  };
+
   return { waitAutomaticCheck: async ({ run, context }) => {
     deps.assertCurrent?.();
     try {
@@ -4680,7 +4699,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   }, execute: async (args, ingressContext) => {
     deps.assertCurrent?.();
     try {
-      return await execute(args, ingressContext);
+      return await execute(args, ingressContext).catch(error => explainEndedBeforeStart(error, args));
     } finally {
       deps.assertCurrent?.();
     }

@@ -111,6 +111,7 @@ function withStoredRoot(runId: string, execute: Parameters<typeof createRunOwner
     const response = await execute(operation, options);
     if (operation.operation !== 'invocations.list' || !response || typeof response !== 'object'
       || !('invocations' in response) || !Array.isArray(response.invocations)) return response;
+    if (Array.isArray(operation.invocationIds) && !operation.invocationIds.includes(STORED_ROOT_ID)) return response;
     const pageEnvelopes = 'progressEnvelopesByInvocationId' in response ? response.progressEnvelopesByInvocationId : undefined;
     return { ...response, invocations: [index, ...response.invocations],
       ...(operation.progressEnvelopes === true ? { progressEnvelopesByInvocationId: {
@@ -118,6 +119,18 @@ function withStoredRoot(runId: string, execute: Parameters<typeof createRunOwner
         [index.id]: contentEnvelope,
       } } : {}) };
   };
+}
+
+/** One stored page as the Home answers it: only the selected rows, their envelopes beside them when asked for. */
+function storedInvocationPage(operation: Readonly<Record<string, unknown>>,
+  rows: readonly Readonly<{ index: Readonly<{ id: string }>; contentEnvelope: unknown }>[],
+  page: Readonly<{ parentRevision: number; nextCursor?: string }>) {
+  const { invocationIds } = operation;
+  const selected = Array.isArray(invocationIds) ? rows.filter(row => invocationIds.includes(row.index.id)) : rows;
+  return { ...page, invocations: selected.map(row => row.index),
+    ...(operation.progressEnvelopes === true ? {
+      progressEnvelopesByInvocationId: Object.fromEntries(selected.map(row => [row.index.id, row.contentEnvelope])),
+    } : {}) };
 }
 
 describe('workflow Run Actions', () => {
@@ -526,18 +539,14 @@ describe('workflow Run Actions', () => {
     expect(execute.mock.calls.filter(([operation]) => operation.operation === 'invocations.list')).toHaveLength(4);
     expect(execute.mock.calls.filter(([operation]) => operation.operation === 'invocations.get')).toHaveLength(0);
 
-    // The first usage page needs no fact from the exact Run read: both leave in
-    // one storage wave, and decryption still waits for the opened Run key.
+    // The Home adds up a plain Run itself: its sum is used and no invocation page is read.
     execute.mockClear();
-    let releaseRun!: () => void;
-    const runRead = new Promise<void>(resolve => { releaseRun = resolve; });
-    const overlapped = createWorkflowRunActionOwner({ ...deps, storage: { execute: async (operation: Readonly<Record<string, unknown>>) => {
-      if (operation.operation === 'get') await runRead;
-      return await execute(operation);
-    } } }).execute({ actionId: 'workflow.run.get', input: { runId }, context: {} });
-    await vi.waitFor(() => expect(execute.mock.calls.some(([operation]) => operation.operation === 'invocations.list')).toBe(true));
-    releaseRun();
-    await expect(overlapped).resolves.toMatchObject({ usage: { inputTokens: 14, outputTokens: 8, costUsd: 0.14 } });
+    const usageSummary = { inputTokens: 21, outputTokens: 9, costUsd: 0.21 };
+    await expect(createWorkflowRunActionOwner({ ...deps, storage: { execute: async (operation: Readonly<Record<string, unknown>>) => {
+      const stored = await execute(operation);
+      return operation.operation === 'get' && operation.includeUsage === true ? { ...stored, run: { ...run, usageSummary } } : stored;
+    } } }).execute({ actionId: 'workflow.run.get', input: { runId }, context: {} })).resolves.toMatchObject({ usage: usageSummary });
+    expect(execute.mock.calls.map(([operation]) => operation.operation)).toEqual(['get']);
 
     // A caller that discards usage never pays for the scan.
     execute.mockClear();
@@ -1613,10 +1622,14 @@ describe('workflow Run Actions', () => {
           keyCensus: plainRunKeyCensus(runId, accountCurrentness.version) }
         : { run: runRow, acceptedEnvelope, checkpointEnvelope: checkpoint, resultEnvelope: null,
           keyCensus: plainRunKeyCensus(runId, accountCurrentness.version) };
-      if (operation.operation === 'invocations.list') return { parentRevision: committedRecovery ? 3 : 2,
-        progressEnvelopesByInvocationId: { [priorId]: priorProgressEnvelope }, invocations: [{ ...priorIndex,
-        ...(committedRecovery ? { lifecycle: 'superseded', contentRevision: (BigInt(priorIndex.contentRevision) + 1n).toString() } : {}),
-      }] };
+      if (operation.operation === 'invocations.list') return storedInvocationPage(operation, [
+        { index: { ...priorIndex, ...(committedRecovery
+          ? { lifecycle: 'superseded', contentRevision: (BigInt(priorIndex.contentRevision) + 1n).toString() } : {}) },
+          contentEnvelope: priorProgressEnvelope },
+        ...(committedRecovery ? (committedRecovery.recoveries as ReadonlyArray<Readonly<{ newInvocationId: string; contentEnvelope: string }>>)
+          .map(item => ({ index: { ...priorIndex, id: item.newInvocationId, sequence: '5', attempt: '1', lifecycle: 'pending' },
+            contentEnvelope: item.contentEnvelope })) : []),
+      ], { parentRevision: committedRecovery ? 3 : 2 });
       if (operation.operation === 'invocations.get') {
         if (operation.invocationId === priorId) return { invocation: { index: { ...priorIndex,
           ...(committedRecovery ? { lifecycle: 'superseded', contentRevision: (BigInt(priorIndex.contentRevision) + 1n).toString() } : {}),
@@ -2010,13 +2023,10 @@ describe('workflow Run Actions', () => {
         acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null,
       };
       if (operation.operation === 'invocations.list' && operation.cursor === undefined) {
-        return { invocations: [], nextCursor: 'page-2', parentRevision: 3 };
+        return storedInvocationPage(operation, [], { nextCursor: 'page-2', parentRevision: 3 });
       }
       if (operation.operation === 'invocations.list' && operation.cursor === 'page-2') {
-        return { invocations: [index], nextCursor: undefined, parentRevision: 3 };
-      }
-      if (operation.operation === 'invocations.get') {
-        return { invocation: { index, contentEnvelope, parentRevision: 3 } };
+        return storedInvocationPage(operation, [{ index, contentEnvelope }], { parentRevision: 3 });
       }
       throw new Error(`unexpected:${String(operation.operation)}`);
     });
@@ -2056,8 +2066,9 @@ describe('workflow Run Actions', () => {
     }));
     let listed = 0;
     const execute = vi.fn(async (operation: Readonly<Record<string, unknown>>) => {
-      if (operation.operation === 'invocations.list') return { invocations: listed++ === 0 ? [] : [index], parentRevision: listed };
-      if (operation.operation === 'invocations.get') return { invocation: { index, contentEnvelope, parentRevision: 1 } };
+      if (operation.operation === 'invocations.list') {
+        return storedInvocationPage(operation, listed++ === 0 ? [] : [{ index, contentEnvelope }], { parentRevision: listed });
+      }
       if (operation.operation === 'get') return { run: { attentionRequired: false, failureUnseen: false, invocationAttentionRequired: false, attentionSeenFailureAt: null, finishedAt: null, sourceArtifactId: null, ownerAccountId: 'account-1', visibleTeamId: null, id: runId, origin: { kind: 'direct' }, state: 'running', revision: 0, machineId: 'machine-1', workflowCustodyState: 'pending', originDeliveryAckRevision: null, availability: { pause: true, resumeBoundary: false,    restoreWorkspace: false, cancel: true, inspectExecution: true, disabledReasons: [] }, createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' }, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null };
       if (operation.operation === 'wait') return { observation: 'changed', run: { revision: 1 } };
       throw new Error(`unexpected:${String(operation.operation)}`);

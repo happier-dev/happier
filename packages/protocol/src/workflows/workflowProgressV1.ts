@@ -1372,8 +1372,13 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('content_unavailable'),
-    details: z.optional(z.strictObject({ reason: z.union([WorkflowDefinitionContentUnavailableReasonV1Schema,
-      z.literal('account_role_overrides_unavailable')]) })),
+    details: z.optional(z.union([
+      z.strictObject({ reason: z.union([WorkflowDefinitionContentUnavailableReasonV1Schema,
+        z.literal('account_role_overrides_unavailable')]) }),
+      // Nothing was ever sealed for this Run: its listed row is all there is to read.
+      z.strictObject({ reason: z.literal('ended_before_start'), state: z.enum(['failed', 'cancelled', 'skipped']),
+        errorCode: z.optional(z.string().check(z.minLength(1))) }),
+    ])),
   }),
   z.extend(envelope, {
     errorCode: z.enum(AGENT_START_REFUSAL_CODES_V1.filter((code) => code !== 'target_unavailable' && code !== 'run_access_denied')),

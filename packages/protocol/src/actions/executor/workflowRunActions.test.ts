@@ -243,6 +243,27 @@ it.each([true, false])('opens the typed input refusal only for the matching Run 
   else expect(outcome).not.toMatchObject({ failureCause: { workflowInputReason: expect.anything() } });
 });
 
+it.each([
+  { run: { state: 'failed', errorCode: 'provider_unavailable' }, details: { reason: 'ended_before_start', state: 'failed', errorCode: 'provider_unavailable' }, says: 'provider_unavailable' },
+  { run: { state: 'cancelled' }, details: { reason: 'ended_before_start', state: 'cancelled' }, says: 'cancelled' },
+  { run: { state: 'failed', errorCode: 'provider_unavailable' }, sealed: true, details: undefined, says: 'unavailable' },
+  { run: { state: 'queued' }, details: undefined, says: 'unavailable' },
+  { run: null, details: undefined, says: 'unavailable' },
+] as const)('says why a Run ended before its start, from the row its reader may list (%j)', async ({ run, details, says, ...row }) => {
+  const { run: base, keyCensus, acceptedEnvelope } = runSnapshot();
+  const owner = createWorkflowAccountRunActionOwner(ownerDeps({ execute: async operation => {
+    if (operation.operation === 'list') return { runs: run ? [{ ...base, workflowCustodyState: 'settled', ...run }] : [],
+      acceptedEnvelopesByRunId: 'sealed' in row ? { [runId]: acceptedEnvelope } : {}, keyCensusByRunId: { [runId]: keyCensus } };
+    throw Object.assign(new Error('HTTP 422'), { response: { status: 422, data: { error: 'content_unavailable' } } });
+  } }));
+  const outcome = await createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner })({
+    actionId: 'workflow.run.get', input: { runId }, context: { surface: 'agent' },
+  });
+  expect(outcome).toMatchObject({ ok: false, errorCode: 'content_unavailable', error: expect.stringContaining(says) });
+  if (details) expect(outcome).toMatchObject({ details });
+  else expect(outcome).not.toHaveProperty('details');
+});
+
 const definition = validateWorkflowDefinition({
   version: 1,
   defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
