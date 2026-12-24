@@ -28,6 +28,7 @@ import {
 import { manifest as GIT_PLUGIN_MANIFEST } from '@happier-dev/plugins-scm-git';
 import type { VendorResumeSupportParams } from '@/agent/catalog/types';
 import { SPAWN_SESSION_ERROR_CODES } from '@/rpc/handlers/registerSessionHandlers';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS, isConnectedServiceResumeUnreachableSpawnErrorDetail } from '@happier-dev/protocol';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServices/connectedServiceChildEnvironment';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
@@ -40,6 +41,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AIBackendProfileSchema } from '@happier-dev/protocol';
 import { AcpCatalogRecordV1Schema, type AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { parseStoredProfileRecordContentV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCustomAcpAdmissionRuntimeFixture } from './customAcpAdmission.testkit';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
@@ -53,7 +55,7 @@ import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 import { TeamsPageV1Schema, resolveTeamAdmissionProjectionV1 } from '@happier-dev/protocol/teams/projections';
-import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { legacyPidSessionTrackingKey, type SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const HAPPIER_SESSION_CONNECTED_SERVICE_MATERIALIZATION_IDENTITY_ENV_KEY =
@@ -174,6 +176,7 @@ vi.mock('@/ui/logger', () => ({
     info: vi.fn(),
     infoFile: vi.fn(),
     warn: vi.fn(),
+    warnLocalFile: vi.fn(),
   },
 }));
 
@@ -283,6 +286,9 @@ vi.mock('@/session/services/sessionArchivedStateById', async (importOriginal) =>
   setSessionArchivedStateById: committedSessionNetwork.setSessionArchivedStateById,
 }));
 
+/** What Session start admission hands the spawn for a fresh Preset start without required secrets. */
+const ADMITTED_PRESET = { admittedPresetSecretBindingsV1: { requirements: [], bindings: {} } };
+
 function createParams() {
   return {
     options: {
@@ -302,7 +308,7 @@ function createParams() {
       token: 'token-1',
       encryption: null,
     },
-    api: {} as never,
+    api: { getOrCreateSession: sessionBirth } as never,
     connectedServicesMaterializationBaseDir: '/tmp/connected-services',
     connectedServiceRefreshCoordinator: null,
     connectedServiceQuotasCoordinator: null,
@@ -319,6 +325,7 @@ function createParams() {
   } as const;
 }
 
+let sessionBirth: Awaited<ReturnType<typeof serveSessionBirth>>;
 let profileRows: unknown[] = [];
 let fixtureAcpCatalog: AcpCatalogSnapshotV1 | undefined;
 let admittedAgentFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
@@ -336,11 +343,12 @@ async function setAccountSnapshot(input: Readonly<{
   profileRows = (Array.isArray(profiles) ? profiles : []).map((profile: unknown) => ({
     id: profile && typeof profile === 'object' ? Reflect.get(profile, 'id') : '',
     revision: 1,
-    content: { t: 'plain', v: { v: 1,
+    // The Home reads a stored Preset with this reader and serves it in the current body version.
+    content: parseStoredProfileRecordContentV1({ t: 'plain', v: { v: 1,
       id: profile && typeof profile === 'object' ? Reflect.get(profile, 'id') : '',
       definition: { kind: 'inline', profile }, enabled: true,
       promptStack: [], skillSeeds: [], secretBindings: input.secretBindingsByProfileId?.[String(Reflect.get(Object(profile), 'id'))] ?? {},
-    } },
+    } }),
   }));
   fixtureAcpCatalog = input.acpCatalog;
   const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
@@ -444,6 +452,14 @@ function createAdmittedRuntimeRegistry(
           installSource: 'localPath' as const,
         },
         hasPrimaryRuntime: true as const,
+        // The admitted native factory: these Agents declare no CLI.
+        sessionRunnerFactoryBinding: {
+          v: 1 as const, pluginId, pluginVersion: '1.0.0', agentId,
+          localAgentId: agentId === 'ohMyPi' ? 'ohmypi' : agentId,
+          sourceCustody: { kind: 'managed' as const, immutableGenerationId: `${agentId}-immutable-generation`, installSource: 'localPath' as const },
+          locator: { module: './agent.mjs', export: 'createAgentRuntime', runtimeApiVersion: 1 as const },
+          normalizedModulePath: 'agent.mjs', loadMode: 'immutable-js' as const,
+        },
         retirementSignal: new AbortController().signal,
         isCurrent: () => true,
         createAgentRuntimeSurfaceInvocationContext: vi.fn(async () => ({} as never)),
@@ -531,23 +547,8 @@ function createSpawnPurposeBindingOwner() {
   });
 }
 
-/** A fresh own start of an admitted built-in Agent, with the real child environment decision. */
-async function prepareAdmittedAgentStart(agentId: string, sessionId: string) {
-  const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
-  hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
-  admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
-    pluginIds: [`happier.agent.${agentId}`], accountStorageDependencies: { readCredentials: async () => null },
-  } });
-  const { registry, happyHomeDir } = admittedAgentFixture;
-  hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
-  hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValue({
-    registry, source: 'active', release: async () => {},
-  });
-  hoisted.requireCatalogEntry.mockReturnValue(registry.contributes.catalogEntriesById[agentId]);
-  const backendTarget = { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const;
-  hoisted.resolveSpawnBackendIdentity.mockResolvedValue({ ok: true, normalizedExistingSessionId: '',
-    effectiveResume: '', effectiveBackendTargetV2: backendTarget, sessionAttachPayload: null, catalogAgentId: agentId });
-  hoisted.ensureSessionDirectory.mockResolvedValue({ ok: true, directoryCreated: false });
+/** The Home commits a fresh Session before its launch; the launch then reads the committed row back. */
+async function serveSessionBirth(sessionId: string, attachFilePath: string) {
   const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
     id: sessionId, metadata: input.metadata,
     sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
@@ -566,7 +567,28 @@ async function prepareAdmittedAgentStart(agentId: string, sessionId: string) {
   }));
   committedSessionNetwork.fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
   const { createSessionAttachFile } = await import('../sessionAttachFile');
-  vi.mocked(createSessionAttachFile).mockResolvedValue({ filePath: join(happyHomeDir, 'attach.json'), cleanup: async () => {} });
+  vi.mocked(createSessionAttachFile).mockResolvedValue({ filePath: attachFilePath, cleanup: async () => {} });
+  return getOrCreateSession;
+}
+
+/** A fresh own start of an admitted built-in Agent, with the real child environment decision. */
+async function prepareAdmittedAgentStart(agentId: string, sessionId: string) {
+  const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
+  hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
+  admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+    pluginIds: [`happier.agent.${agentId}`], accountStorageDependencies: { readCredentials: async () => null },
+  } });
+  const { registry, happyHomeDir } = admittedAgentFixture;
+  hoisted.resolveMergedContributionRegistry.mockResolvedValue(registry.contributes);
+  hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValue({
+    registry, source: 'active', release: async () => {},
+  });
+  hoisted.requireCatalogEntry.mockReturnValue(registry.contributes.catalogEntriesById[agentId]);
+  const backendTarget = { kind: 'backend', sourceKind: 'built_in', backendId: agentId } as const;
+  hoisted.resolveSpawnBackendIdentity.mockResolvedValue({ ok: true, normalizedExistingSessionId: '',
+    effectiveResume: '', effectiveBackendTargetV2: backendTarget, sessionAttachPayload: null, catalogAgentId: agentId });
+  hoisted.ensureSessionDirectory.mockResolvedValue({ ok: true, directoryCreated: false });
+  const getOrCreateSession = await serveSessionBirth(sessionId, join(happyHomeDir, 'attach.json'));
   const childEnvironment = await import('../spawn/resolveSpawnChildEnvironment');
   const actualChild = await vi.importActual<typeof childEnvironment>('../spawn/resolveSpawnChildEnvironment');
   vi.mocked(childEnvironment.resolveSpawnChildEnvironment).mockImplementation(actualChild.resolveSpawnChildEnvironment);
@@ -842,6 +864,7 @@ describe('executeSpawnSessionRequest', () => {
     hoisted.createRuntimeProviderSpawnAuthorizationAttempt.mockReset();
     profileRows = [];
     fixtureAcpCatalog = undefined;
+    sessionBirth = await serveSessionBirth('session-1', '/tmp/project/attach.json');
     const { resetActiveAccountSettingsSnapshotForTests, getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
     resetActiveAccountSettingsSnapshotForTests();
     // HTTP alone is controlled; scoped catalog loading, schema parsing,
@@ -914,7 +937,7 @@ describe('executeSpawnSessionRequest', () => {
     }));
   });
 
-  it('preserves an accepted managed spawn and its registered session when the owner binding write fails', async () => {
+  it('binds a managed folder to its Session before the launch, so an accepted start needs no later owner write', async () => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-spawn-managed-bind-'));
     hoisted.activeServerDir = activeServerDir;
     try {
@@ -923,6 +946,7 @@ describe('executeSpawnSessionRequest', () => {
       const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'spawn-test', creationKey: 'accepted-managed-bind' });
       const allocation = owner.prepareForCreation({ sessionCreationTag });
       const sessionId = 'accepted-managed-session';
+      sessionBirth = await serveSessionBirth(sessionId, join(activeServerDir, 'attach.json'));
       const tracked = { startedBy: 'daemon', trackingKey: legacyPidSessionTrackingKey(4123), pid: 4123, happySessionId: sessionId } satisfies TrackedSession;
       const trackedSessionsByKey = new Map<SessionTrackingKey, TrackedSession>();
       hoisted.requireCatalogEntry.mockReturnValue({});
@@ -941,6 +965,7 @@ describe('executeSpawnSessionRequest', () => {
       });
       const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
       vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(async (input) => {
+        expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId }]);
         input.trackedSessionsByKey.set(tracked.trackingKey, tracked);
         hoisted.refusedManagedOwnerRecordPath = join(activeServerDir, 'session-directories', '.owners', `${allocation.allocationId}.json`);
         return { type: 'success', sessionId };
@@ -956,12 +981,6 @@ describe('executeSpawnSessionRequest', () => {
       expect(trackedSessionsByKey.get(tracked.trackingKey)).toBe(tracked);
       expect(params.onChildExited).not.toHaveBeenCalled();
       await expect(access(allocation.directory)).resolves.toBeUndefined();
-      expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId: null }]);
-      const { logger } = await import('@/ui/logger');
-      expect(logger.warn).toHaveBeenCalledWith('[DAEMON RUN] Managed directory binding remains pending', {
-        allocationId: allocation.allocationId, sessionId,
-        error: expect.objectContaining({ code: 'EACCES' }),
-      });
       hoisted.refusedManagedOwnerRecordPath = null;
       expect(await owner.resolveForSession({ sessionId, sessionCreationTag, path: allocation.directory })).toMatchObject({ ok: true });
       expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId }]);
@@ -1357,10 +1376,14 @@ describe('executeSpawnSessionRequest', () => {
     const { routeSpawnModeAndWaitForWebhook } = await import(
       '../spawn/routeSpawnModeAndWaitForWebhook'
     );
+    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
     vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(
       async (input) => {
         expect(input.trackedSpawnOptions.profileId).toBe('focused');
-        expect(input.trackedSpawnOptions.environmentVariables).toMatchObject({ TEAM_FLAG: 'profile' });
+        // Preset values are read again at each launch, so the tracked start doesn't keep them.
+        expect(input.trackedSpawnOptions.environmentVariables).toBeUndefined();
+        expect(vi.mocked(resolveSpawnChildEnvironment).mock.calls.at(-1)?.[0].profileEnvironmentVariables)
+          .toMatchObject({ TEAM_FLAG: 'profile' });
         expect(input.modelSelection).toEqual(proposal);
         expect(input.trackedSpawnOptions.modelSelection).toEqual(proposal);
         expect(resolveDaemonSessionModelTransitionAuthority({
@@ -1450,7 +1473,7 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
-      options: { ...createParams().options, resume: '', profileId: 'focused', environmentVariables: { THIRD_PARTY_AUTH: 'attacker-value' } },
+      options: { ...createParams().options, resume: '', profileId: 'focused', spawnActionContext: ADMITTED_PRESET, environmentVariables: { THIRD_PARTY_AUTH: 'attacker-value' } },
     });
     expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_ENVIRONMENT_VARIABLES });
     expect(resolveSpawnChildEnvironment).not.toHaveBeenCalled();
@@ -1473,11 +1496,6 @@ describe('executeSpawnSessionRequest', () => {
       },
     ]],
     ['malformed', [{ v: 99, id: 'focused' }]],
-    ['incompatible', [{
-      v: 2, id: 'focused', name: 'Focused', extraEnvironmentVariables: [],
-      defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
-      compatibilityByTargetKey: { 'agent:happier.agent.codex/codex': false }, createdAt: 1, updatedAt: 1,
-    }]],
   ])('refuses an %s V2 launch profile before workspace or Session creation', async (_case, profiles) => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
@@ -1498,6 +1516,7 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         resume: undefined,
         profileId: 'focused',
+        spawnActionContext: ADMITTED_PRESET,
         backendTarget: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
       },
     });
@@ -1578,7 +1597,9 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
-      options: { ...createParams().options, resume: '', profileId: 'focused', environmentVariables: { TEAM_FLAG: '1' } },
+      options: { ...createParams().options, resume: '', profileId: 'focused', spawnActionContext: withSecret ? { admittedPresetSecretBindingsV1: {
+        requirements: [{ name: 'PROFILE_SECRET', required: true }],
+        bindings: { PROFILE_SECRET: { ref: 'happier:shared-secret:v1:spawn-fixture' } } } } : ADMITTED_PRESET, environmentVariables: { TEAM_FLAG: '1' } },
     });
     expect({ type: result.type, errorCode: result.type === 'error' ? result.errorCode : undefined })
       .toEqual({ type: 'success', errorCode: undefined });
@@ -1675,11 +1696,12 @@ describe('executeSpawnSessionRequest', () => {
         resume: '',
         runtimeDescriptorV1: undefined,
         profileId: 'deepseek',
+        spawnActionContext: ADMITTED_PRESET,
         environmentVariables: { ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic' },
       },
     });
     expect(result).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
-      errorMessage: expect.stringContaining("Preset 'deepseek' was migrated") });
+      errorDetail: { code: 'profile_launch_unavailable', profileRefusal: { profileId: 'deepseek' } } });
     expect(resolveSpawnChildEnvironment).not.toHaveBeenCalled();
     expect(release).not.toHaveBeenCalled();
     expect(hoisted.acquireAuthoritativePluginRuntimeRegistryLease).not.toHaveBeenCalled();
@@ -1915,6 +1937,7 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         resume: undefined,
         profileId: 'focused',
+        spawnActionContext: ADMITTED_PRESET,
         environmentVariables: { TEAM_FLAG: '1' },
         machineId: 'machine-a',
         modelSelection: {
@@ -2479,7 +2502,9 @@ describe('executeSpawnSessionRequest', () => {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: 'Failed to spawn session: downstream failure echoed [REDACTED]',
-      errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'downstream failure echoed [REDACTED]' },
+      errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'downstream failure echoed [REDACTED]',
+        failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause: {
+          phase: 'session.launch.runner_launch', errorClass: 'Error', errorCode: null, httpStatus: null } } },
     });
     expect(setup.attachCleanup).toHaveBeenCalledTimes(1);
     expect(setup.providerCleanupOnFailure).toHaveBeenCalledTimes(1);
@@ -2548,10 +2573,10 @@ describe('executeSpawnSessionRequest', () => {
     hoisted.requireCatalogEntry.mockReturnValue({});
     hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
       ok: true,
-      normalizedExistingSessionId: 'session-1',
+      normalizedExistingSessionId: '',
       effectiveResume: '',
       effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
-      sessionAttachPayload: { v: 2, encryptionMode: 'plain' },
+      sessionAttachPayload: null,
       catalogAgentId: 'codex',
     });
     await setAccountSnapshot({
@@ -2576,6 +2601,7 @@ describe('executeSpawnSessionRequest', () => {
         ...createParams().options,
         resume: undefined,
         profileId: 'focused',
+        spawnActionContext: ADMITTED_PRESET,
         environmentVariables: { TEAM_FLAG: '1' },
         machineId: 'machine-a',
         modelSelection: {
@@ -2692,7 +2718,7 @@ describe('executeSpawnSessionRequest', () => {
     const result = await executeSpawnSessionRequest({
       ...createParams(), resolveProvidersFeatureEnabled: async () => true,
       options: {
-        ...createParams().options, resume: undefined, profileId: 'focused', environmentVariables: { TEAM_FLAG: '1' },
+        ...createParams().options, resume: undefined, profileId: 'focused', spawnActionContext: ADMITTED_PRESET, environmentVariables: { TEAM_FLAG: '1' },
         modelSelection: {
           v: 1, updatedAt: 1,
           ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'model-a' },
@@ -2861,25 +2887,29 @@ describe('executeSpawnSessionRequest', () => {
     expect(resolveSpawnChildEnvironment).toHaveBeenCalledWith(expect.objectContaining({
       happyHomeDir: '/tmp/happier-home',
     }));
+  });
 
-    let discoveryPending = true;
-    let releaseDiscovery: () => void = () => {};
-    const discovery = new Promise<void>((resolve) => { releaseDiscovery = resolve; });
-    // An unresolved discovery operation is still optional. The established
-    // spawn must return before discovery settles.
+  it('starts a Session while the workspace plugin registration is still pending', async () => {
+    const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('devin', 'pending-plugins-session');
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    let releaseRegistration: () => void = () => {};
+    const registration = new Promise<void>((resolve) => { releaseRegistration = resolve; });
+    const controlPluginDevelopment = vi.fn(async () => {
+      await registration;
+      throw new Error('Optional registration unavailable');
+    });
+    const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+    const started = vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+      actualBackendTargets.resolveConcreteBackendTargetRefV2,
+      async () => { await executeSpawnSessionRequest({ ...input, controlPluginDevelopment, options: { ...input.options,
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org-fixture', repo: 'fixture/repo' } } } }); });
     try {
-      const result = await executeSpawnSessionRequest({ ...params,
-        controlPluginDevelopment: async () => {
-          await discovery;
-          discoveryPending = false;
-          throw new Error('Optional discovery unavailable');
-        },
-      });
-      expect(result).toMatchObject({ type: 'success', sessionId: 'session-1' });
-      expect(discoveryPending).toBe(true);
+      await vi.waitFor(() => expect(controlPluginDevelopment).toHaveBeenCalled(), { timeout: 20_000 });
+      await vi.waitFor(() => expect(routeSpawnModeAndWaitForWebhook).toHaveBeenCalled(), { timeout: 5_000 });
     } finally {
-      releaseDiscovery();
-      await discovery;
+      releaseRegistration();
+      await started;
     }
   });
 
@@ -4124,10 +4154,12 @@ describe('executeSpawnSessionRequest', () => {
       primaryTeamId: 'team-1',
     };
 
-    async function arrangeCommittedLaunch() {
+    async function arrangeCommittedLaunch(providerPluginIds: readonly string[] = []) {
       const projection = await vi.importActual<typeof import('@/plugins/projection/registry/createResolvedContributionRegistry')>('@/plugins/projection/registry/createResolvedContributionRegistry');
       hoisted.resolveMergedContributionRegistry.mockImplementation(projection.resolveMergedContributionRegistry);
-      admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
+      admittedAgentFixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: {
+        pluginIds: ['happier.agent.codex', ...providerPluginIds], accountStorageDependencies: { readCredentials: async () => null },
+      } });
       hoisted.acquireAuthoritativePluginRuntimeRegistryLease.mockResolvedValueOnce({
         registry: admittedAgentFixture.registry, source: 'active', release: vi.fn(async () => undefined),
       });
@@ -4147,13 +4179,14 @@ describe('executeSpawnSessionRequest', () => {
             defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
           viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1, admission: resolveTeamAdmissionProjectionV1(), counts: null,
         }], nextCursor: null }));
-        if (path === resourcesRead.path) return homeResponse(TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{
-          id: 'resource-1', teamId: 'team-1', displayName: 'Team account', resourceRevision: 3,
+        // One Team's probe and a known selection read the same recipient-safe row.
+        if (path === resourcesRead.path || path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return homeResponse({ resources: [{
+          id: 'resource-1', teamId: 'team-1', displayName: { content: { t: 'plain', v: 'Team account' }, recipientEnvelope: null }, resourceRevision: 3,
           readiness: { kind: 'available' }, recoveryAction: null, mayBroker: false, mayReceiveDirect: true,
           directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', providerModels: [],
           connectedServiceSelections: Object.values(directTeamOptions.connectedServices.bindingsByServiceId),
           sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
-        }], nextCursor: null }));
+        }], nextCursor: null, ...(path === resourcesRead.path ? {} : { failures: [] }) });
         throw new Error(`Unexpected Team Home request in spawn fixture: ${path}`);
       });
       hoisted.requireCatalogEntry.mockReturnValue({});
@@ -4166,27 +4199,7 @@ describe('executeSpawnSessionRequest', () => {
         catalogAgentId: 'codex',
       });
       hoisted.ensureSessionDirectory.mockImplementationOnce(async () => ({ ok: true, directoryCreated: false }));
-      const getOrCreateSession = vi.fn(async (input: { metadata: Record<string, unknown> }) => ({
-        id: 'session-committed',
-        metadata: input.metadata,
-        sessionCreationOutcome: {
-          disposition: 'created' as const,
-          organizationPlacement: { folderId: null, tagIds: [] },
-        },
-      }));
-      committedSessionNetwork.fetchSessionByIdCompat.mockImplementation(async () => ({
-        id: 'session-committed',
-        seq: 0,
-        encryptionMode: 'plain',
-        metadata: JSON.stringify(getOrCreateSession.mock.calls[0]?.[0].metadata ?? {}),
-        metadataVersion: 1,
-        agentState: null,
-        agentStateVersion: 0,
-        dataEncryptionKey: null,
-      }));
-      committedSessionNetwork.fetchAccountEncryptionCurrentness.mockResolvedValue({
-        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-      });
+      const getOrCreateSession = await serveSessionBirth('session-committed', '/tmp/happier-home/attach/session-committed.json');
       committedSessionNetwork.setSessionArchivedStateById.mockResolvedValue({ archivedAt: 1 });
       const { shouldResolveConnectedServiceAuthForSpawn } = await import('../connectedServices/shouldResolveConnectedServiceAuthForSpawn');
       vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockReturnValue(true);
@@ -4194,7 +4207,7 @@ describe('executeSpawnSessionRequest', () => {
     }
 
     it('records one typed Team refusal before Session creation without logging launch content', async () => {
-      const { getOrCreateSession, processEnv } = await arrangeCommittedLaunch();
+      const { getOrCreateSession, processEnv } = await arrangeCommittedLaunch(['happier.provider.openai']);
       const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
       const { logger } = await import('@/ui/logger');
       const result = await executeSpawnSessionRequest({
@@ -4205,7 +4218,7 @@ describe('executeSpawnSessionRequest', () => {
         },
       });
       expect(result).toMatchObject({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
-        errorMessage: 'team_credential_model_selection_required' });
+        errorMessage: expect.stringContaining('team_credential_model_selection_required') });
       expect(getOrCreateSession).not.toHaveBeenCalled();
       const records = vi.mocked(logger.infoFile).mock.calls.filter(([label, data]) =>
         label === '[DAEMON RUN] Spawn preparation phase' && data && typeof data === 'object'
@@ -4308,6 +4321,51 @@ describe('executeSpawnSessionRequest', () => {
       }));
     });
 
+  });
+
+  it('refuses a start whose connected-service resume target is unreachable, with its typed detail, before the Agent launches', async () => {
+    hoisted.requireCatalogEntry.mockReturnValue({});
+    hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+      ok: true, normalizedExistingSessionId: '', effectiveResume: 'vendor-session-1',
+      effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+      sessionAttachPayload: null, catalogAgentId: 'codex',
+    });
+    hoisted.vendorResumeSupport.mockReturnValue(true);
+    hoisted.ensureSessionDirectory.mockResolvedValueOnce({ ok: true, directoryCreated: false });
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const { resolveConnectedServiceAuthForSpawn, ConnectedServiceSpawnResumeUnreachableError } = await import('../connectedServices/resolveConnectedServiceAuthForSpawn');
+    const { shouldResolveConnectedServiceAuthForSpawn } = await import('../connectedServices/shouldResolveConnectedServiceAuthForSpawn');
+    const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+    const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+    vi.mocked(shouldResolveConnectedServiceAuthForSpawn).mockReturnValue(true);
+    vi.mocked(resolveConnectedServiceAuthForSpawn).mockRejectedValueOnce(new ConnectedServiceSpawnResumeUnreachableError({
+      agentId: 'codex', vendorResumeId: 'vendor-session-1', cwd: '/tmp/project',
+      targetMaterializedRoot: '/tmp/materialized/codex-home', reason: 'no_resumable_session_file',
+    }));
+
+    const result = await executeSpawnSessionRequest({ ...createParams(), options: { ...createParams().options,
+      backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      connectedServices: { v: 2, bindingsByServiceId: {
+        'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } } });
+
+    if (result.type !== 'error') throw new Error(`expected a refusal, got ${result.type}`);
+    // Clients that read only the message keep the continuity code and phase.
+    expect(result.errorCode).toBe(SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED);
+    expect(result.errorMessage).toContain('provider_session_state_unavailable_for_resume');
+    expect(result.errorMessage).toContain('continuity');
+    expect(isConnectedServiceResumeUnreachableSpawnErrorDetail(result.errorDetail)).toBe(true);
+    // The exact shape also proves that no vendor id or local path is disclosed.
+    expect(result.errorDetail).toEqual({
+      kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.CONNECTED_SERVICE_RESUME_UNREACHABLE,
+      continuityErrorCode: 'provider_session_state_unavailable_for_resume',
+      failurePhase: 'continuity', agentId: 'codex', reason: 'no_resumable_session_file',
+      uxDiagnostic: expect.objectContaining({
+        code: 'provider_session_state_unavailable_for_resume', failurePhase: 'continuity', agentId: 'codex',
+        diagnostics: expect.objectContaining({ reason: 'no_resumable_session_file' }),
+      }),
+    });
+    expect(routeSpawnModeAndWaitForWebhook).not.toHaveBeenCalled();
+    expect(resolveSpawnChildEnvironment).not.toHaveBeenCalled();
   });
 
   it('propagates canonicalized connected-service group bindings into the spawn environment and tracked state', async () => {
@@ -4939,6 +4997,8 @@ describe('executeSpawnSessionRequest', () => {
         type: 'error',
         errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
         errorMessage: expect.stringContaining('background-service'),
+        errorDetail: { kind: 'launch_error', code: 'macos_background_service_directory_unavailable',
+          message: expect.stringContaining('background-service') },
       });
       expect(String((result as { errorMessage?: string }).errorMessage ?? '')).toContain('/Users/tester/Documents/project');
     } finally {

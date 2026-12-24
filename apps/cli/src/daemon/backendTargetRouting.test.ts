@@ -8,7 +8,7 @@ import {
 
 describe('backendTargetRouting', () => {
   let runtime: Awaited<ReturnType<typeof createCustomAcpAdmissionRuntimeFixture>>;
-  beforeAll(async () => { runtime = await createCustomAcpAdmissionRuntimeFixture(); });
+  beforeAll(async () => { runtime = await createCustomAcpAdmissionRuntimeFixture(['happier.agent.codex']); });
   afterAll(async () => { await runtime?.dispose(); });
 
   it('fails closed when backend target is missing', () => {

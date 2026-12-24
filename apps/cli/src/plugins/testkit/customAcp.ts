@@ -9,7 +9,7 @@ export async function createCustomAcpAdmittedRuntimeFixture(
         ...params,
         runtimeOptions: {
             ...params.runtimeOptions,
-            pluginIds: [PLUGIN_MANIFEST.id],
+            pluginIds: [PLUGIN_MANIFEST.id, ...(params.runtimeOptions?.pluginIds ?? [])],
         },
     });
     const activation = await fixture.registry.activateContributionsOnDemand([
