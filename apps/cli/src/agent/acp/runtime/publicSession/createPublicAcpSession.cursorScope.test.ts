@@ -132,8 +132,8 @@ it.each([
       },
     } as unknown as AgentSessionRuntimeContext;
     const base = { sessionId: 'session-trust', cwd, launchEnvironment: { values: { HOME: cwd, USERPROFILE: cwd }, unset: [] } };
-    const failure: unknown = await openCursorConversation(request === 'resume'
-      ? { ...base, kind: 'resume', providerSessionId: 'cursor-native' } : { ...base, kind: 'create' }, context)
+    const failure: unknown = await Promise.resolve(openCursorConversation(request === 'resume'
+      ? { ...base, kind: 'resume', providerSessionId: 'cursor-native' } : { ...base, kind: 'create' }, context))
       .then(() => { throw new Error('Expected Cursor to refuse'); }, reason => reason);
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, provider: 'cursor', startupPhase: 'client_start' });
 
