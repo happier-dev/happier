@@ -79,6 +79,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     latestProps.current = props;
     const managedAttempt = React.useRef<ManagedWorkflowAttempt | null>(null);
     const managedAbort = React.useRef<AbortController | null>(null);
+    /** The person's Cancel of the creation in flight. */
+    const managedCancel = React.useRef<AbortController | null>(null);
     const [managedBusy, setManagedBusy] = React.useState(false);
     const [managedState, setManagedState] = React.useState<Readonly<{ attempt: ManagedWorkflowAttempt; progress: ManagedMachineCreationProgress }> | null>(null);
     const managedApproval = useActionApprovalContinuation({ scopeKey: `new-workflow:${scope ? serverAccountScopeKeySuffix(scope) : 'unbound'}`,
@@ -87,6 +89,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const retireManagedAttempt = React.useCallback(() => {
         managedAbort.current?.abort();
         managedAbort.current = null;
+        managedCancel.current = null;
         managedAttempt.current = null;
         setManagedState(null);
         setManagedBusy(false);
@@ -222,6 +225,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             const activeAttempt = attempt;
             const cancellation = new AbortController();
             managedAbort.current = cancellation;
+            const cancelled = new AbortController();
+            if (recovery?.setupRecovery === 'delete') cancelled.abort();
+            managedCancel.current = cancelled;
             const retirement = lifetime.onRetire(() => cancellation.abort());
             const isCurrent = () => mounted.current && lifetime.isCurrent() && !cancellation.signal.aborted
                 && selectionRef.current === selection && managedAttempt.current === activeAttempt
@@ -234,7 +240,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 // Persist paid-resource correlation before its explicit acquire can be admitted.
                 managed.onAcquisitionChange(activeAttempt.acquisition);
                 const result = await runNewManagedWorkflowCreation({ draft, acquisition: activeAttempt.acquisition,
-                    accepted: activeAttempt.accepted, scope: lifetime.scope, signal: cancellation.signal, isCurrent,
+                    accepted: activeAttempt.accepted, scope: lifetime.scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
                     readScopeDraft: () => latestProps.current.managedMachineDraft?.selection ?? null,
                     onAcquisitionChange: value => {
                         activeAttempt.acquisition = value;
@@ -245,11 +251,9 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     startRun: (machineId, managedCreation) => startRun({ machineId, directory: props.selectedPath || '~' }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
-                // Cancel after a failed creation: the reviewed Delete was accepted (or the machine was already gone).
-                if (isCurrent() && recovery?.setupRecovery === 'delete' && result.kind === 'failed'
-                    && (result.code === undefined || result.code === 'enrollment_retired')) {
+                if (isCurrent() && result.kind === 'delete_requested') {
                     retireManagedAttempt();
-                    managed.cancel?.();
+                    managed.retire?.();
                     return;
                 }
                 if (!isCurrent() || result.kind !== 'accepted') return;
@@ -265,6 +269,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 retirement.dispose();
                 if (managedAbort.current === cancellation) {
                     managedAbort.current = null;
+                    managedCancel.current = null;
                     if (mounted.current) setManagedBusy(false);
                 }
             }
@@ -282,20 +287,19 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         ? managedState?.progress : undefined, [managedState, props.managedMachineDraft?.selection]);
     const managedMachineDraft: NewSessionManagedMachineDraftModel | undefined = selection && props.managedMachineDraft ? {
         ...props.managedMachineDraft, creationScope: 'task', progress: managedProgress ?? { kind: 'idle' },
-        cancel: () => { retireManagedAttempt(); props.managedMachineDraft?.cancel?.(); },
         retryInstallation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { retryInstallation: true }, values.directory); },
         retryCreation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, undefined, values.directory); },
         retrySetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'retry' }, values.directory); },
         continueWithoutSetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'skip' }, values.directory); },
-        // A failed creation's Cancel removes what it allocated through the reviewed Delete (owner ruling 2026-12-05).
-        cancelFailedCreation: () => {
+        cancel: () => {
+            if (managedCancel.current) { managedCancel.current.abort(); return; }
             const values = submittedValues.current;
             if (managedAttempt.current?.acquisition.managedId && values) {
                 void submit(values.inputs, values.roleOverrides, { setupRecovery: 'delete' }, values.directory);
                 return;
             }
             retireManagedAttempt();
-            props.managedMachineDraft?.cancel?.();
+            props.managedMachineDraft?.retire?.();
         },
     } : undefined;
     // The machine this run creates stands above its composer, as a Session draft's does (owner ruling 2026-12-05).

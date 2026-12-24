@@ -29,7 +29,6 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     retryManagedMachineCreation: UseCreateNewSessionResult['retryManagedMachineCreation'];
     retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];
     continueWithoutManagedMachineSetup: UseCreateNewSessionResult['continueWithoutManagedMachineSetup'];
-    deleteManagedMachineAfterFailedCreation: UseCreateNewSessionResult['deleteManagedMachineAfterFailedCreation'];
     releaseFailedCreationThen: UseCreateNewSessionResult['releaseFailedCreationThen'];
     cancelManagedMachineCreation: UseCreateNewSessionResult['cancelManagedMachineCreation'];
 }> {

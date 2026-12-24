@@ -63,10 +63,10 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     retryCreation?: () => void;
     retrySetup?: () => void;
     continueWithoutSetup?: () => void;
-    /** Running: stop the work. */
+    /** Stops the work and asks whether the computer it made stays (reviewed Delete); the draft keeps its text. */
     cancel?: () => void;
-    /** A failed or interrupted creation's Cancel: removes what it allocated (reviewed Delete), keeps the draft's text. */
-    cancelFailedCreation?: () => void;
+    /** The draft lets go of a creation that ended elsewhere. */
+    retire?: () => void;
     /** Opens the composer's machine picker. */
     changeMachine?: () => void;
     /** Reopens a one-off's step two with the reviewed values kept, its archive choice named for `creationScope`. */

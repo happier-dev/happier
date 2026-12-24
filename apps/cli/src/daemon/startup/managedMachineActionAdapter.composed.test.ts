@@ -2873,6 +2873,57 @@ describe('daemon managed Machine Action factory', () => {
         expect(creations).toHaveLength(starts);
     });
 
+    it.each(['while the computer is made', 'while its Session starts'] as const)('answers a Cancel pressed %s with what really happened', async pressed => {
+        vi.mocked(globalThis.fetch).mockImplementation(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId: 'srv_home' },
+                guestCli: { source: 'public-release', line: '0.3', channel: 'publicdev' } } })));
+        const selection = { kind: 'one-off' as const, homeId: 'srv_home', controller: { machineId: 'controller', installationId: 'installation' },
+            launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
+            retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false };
+        const enrolled = { id: 'managed', homeId: 'srv_home', custodianAccountId: 'account', enrollmentIdentity, launch: selection.launch,
+            controller: selection.controller, allocation: 'bound', resource: { contributionRef: selection.launch.provider, schemaVersion: 1, value: { id: 'native' } },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            enrolledMachineId: 'actual-guest', retention: selection.retention, wakeOnAcceptedMessage: false };
+        const controllerRuntime = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account',
+            generateOperationId: () => 'acquire' });
+        const cancel = async () => { answers.push((await controllerRuntime.handlers.cancel({ operationId: 'acquire' })).kind); };
+        const answers: string[] = [];
+        vi.spyOn(axios, 'post').mockImplementation(async url => {
+            const admits = new URL(String(url)).pathname.endsWith('/admit');
+            if (admits && pressed === 'while the computer is made') await cancel();
+            return { status: 200, data: admits ? { machine: enrolled, replayed: true } : { machine: enrolled } };
+        });
+        const sessions: string[] = [];
+        // The connection to the new computer is the boundary: dropping the request does not take back what that computer started.
+        const managedMachineAction = adapter(true, async (input, context) => {
+            sessions.push('made-session');
+            await cancel();
+            if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+            return { ok: true, result: { type: 'success', disposition: 'created', sessionId: 'made-session',
+                executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                initialInput: { status: 'accepted', localId: 'message' } } };
+        });
+        const input = { enrollmentIdentity, selection, agentStart: { creationKey: 'manual:start', directory: { kind: 'managed' as const },
+            initialInput: { text: 'Do the work' },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.agent', localId: 'coding' } } } };
+        await controllerRuntime.observeExecution({ actionId: 'machines.managed.acquire', input, actionRequestId: 'request',
+            response: 'terminal', execute: async context => ({ ok: true, result: await managedMachineAction({ actionId: 'machines.managed.acquire', input,
+                context: { ...context, surface: 'cli', authority: 'present_user', serverId: configuration.activeServerId,
+                    presentUserConfirmation: { actionId: 'session.spawn_new' } }, signal: context.signal }) }) }).catch(() => undefined);
+        const settled = await controllerRuntime.handlers.getV2({ operationId: 'acquire', waitForTerminal: true });
+        if (pressed === 'while the computer is made') {
+            expect(settled).toMatchObject({ kind: 'found', operation: { state: 'cancelled' } });
+            expect(sessions).toEqual([]);
+            expect(answers).toEqual(['requested']);
+        } else {
+            // Too late: the Session is there, so the operation says so and does not claim it was cancelled.
+            expect(settled).toMatchObject({ kind: 'found', operation: { state: 'succeeded',
+                domainRef: { kind: 'managedMachine', id: 'managed', childSessionId: 'made-session' } } });
+            expect(sessions).toEqual(['made-session']);
+            expect(answers).toEqual(['unsupported']);
+        }
+    });
+
 
     it.each(['success', 'error', 'cancel', 'foreign-source-success', 'foreign-source-home-withdrawal'] as const)('keeps the original managed parent pending until the guest records %s through requester-private approval custody', async scenario => {
         const settlement = scenario === 'error' || scenario === 'cancel' ? scenario : 'success';

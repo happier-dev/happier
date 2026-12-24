@@ -649,13 +649,16 @@ export function useCreateNewSession(params: Readonly<{
     retryManagedMachineCreation: (() => void) | undefined;
     retryManagedMachineSetup: () => void;
     continueWithoutManagedMachineSetup: () => void;
-    deleteManagedMachineAfterFailedCreation: () => void;
     /**
      * Applies a replacement machine selection. After a failed or interrupted creation that allocated a machine, it first
      * releases that machine through the same reviewed Delete Cancel uses, and applies once the Delete is requested; a
      * declined review keeps the failed draft (owner ruling 2026-12-05: changing the machine leaves no orphan).
      */
     releaseFailedCreationThen: (apply: () => void) => Promise<void>;
+    /**
+     * Running, failed or interrupted: stops the work where it runs, asks whether the computer it made stays, and only
+     * then lets the draft go. A Session it already started is opened instead.
+     */
     cancelManagedMachineCreation: () => void;
 }> {
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
@@ -708,6 +711,10 @@ export function useCreateNewSession(params: Readonly<{
     const createInFlightRef = React.useRef(false);
     const launchAbortRef = React.useRef<AbortController | null>(null);
     const launchAbortIntentRef = React.useRef<{ signature: string } | null>(null);
+    /** The person's Cancel of the creation in flight. */
+    const managedCancelRef = React.useRef<AbortController | null>(null);
+    /** A Cancel found the Session already started: the ordinary Send opens it. */
+    const opensStartedSessionRef = React.useRef(false);
     // An ordinary launch that may outlive its screen is in flight, and whether it was handed off. Without a
     // hand-off, leaving the screen retires the launch; with one, it runs on and only stops presenting here.
     const backgroundableLaunchInFlightRef = React.useRef(false);
@@ -1049,14 +1056,18 @@ export function useCreateNewSession(params: Readonly<{
                 if (launchAbortRef.current === cancellation) launchAbortRef.current = null;
             };
             cancellation.signal.addEventListener('abort', releaseAccount, { once: true });
+            const cancelled = new AbortController();
+            if (deletesManagedMachine) cancelled.abort();
+            managedCancelRef.current = cancelled;
             releaseManagedAccountOnRejection = releaseAccount;
             const isCurrent = () => mountedRef.current && !cancellation.signal.aborted
-                && (deletesManagedMachine || readLaunchIntent(latestParamsRef.current) === admittedIntent.signature)
+                // What is left belongs to the computer, so unrelated Session authoring may continue.
+                && (cancelled.signal.aborted || readLaunchIntent(latestParamsRef.current) === admittedIntent.signature)
                 && sameStrictJsonValue(managedMachineCreationIntent(latestParamsRef.current.managedMachineSelection), managedMachineCreationIntent(managedDraft))
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());
             const progress = (value: ManagedMachineCreationProgress) => {
-                if (isCurrent()) setManagedProgress({ signature: deletesManagedMachine ? readLaunchIntent(latestParamsRef.current) : signature,
+                if (isCurrent()) setManagedProgress({ signature: cancelled.signal.aborted ? readLaunchIntent(latestParamsRef.current) : signature,
                     value: keepsEditedDraft && (value.kind === 'acquiring' || value.kind === 'failed') ? { ...value, keepsEdits: true } : value });
             };
             if (!isDeferredManagedMachineAuthorPresetDraft(managedDraft) && managedDraft.archiveEffect !== 'keep'
@@ -1145,7 +1156,8 @@ export function useCreateNewSession(params: Readonly<{
                 managedAcquisitionRef.current = acquisition;
                 current.onManagedMachineAcquisitionChange(acquisition);
                 current.onLaunchUserAttemptIdChange?.(acquisition.requestId);
-                if (!createsMachineOnly && !acquisition.managedId && !submitted.authoringDraft) {
+                const cancels = cancelled.signal.aborted;
+                if (!cancels && !createsMachineOnly && !acquisition.managedId && !submitted.authoringDraft) {
                     progress({ kind: 'failed', code: 'managed_continuation_unavailable' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
@@ -1155,7 +1167,7 @@ export function useCreateNewSession(params: Readonly<{
                 if (lastSent?.requestId === acquisition.requestId && (asksAgain || lastSent.signature === signature)) {
                     agentInstallConsent = lastSent.agentStart.agentInstallConsent;
                 }
-                const preparesStart = !createsMachineOnly && !acquisition.managedId && !asksAgain;
+                const preparesStart = !cancels && !createsMachineOnly && !acquisition.managedId && !asksAgain;
                 if (preparesStart && (!await collectAgentInstallConsent({ kind: 'newMachine', name: readManagedMachineSelectionName(managedDraft) ?? t('managedMachines.picker.newMachine') }) || !isCurrent())) {
                     progress({ kind: 'idle' });
                     reportAfterCreatedSettlement({ status: 'rejected' });
@@ -1207,7 +1219,7 @@ export function useCreateNewSession(params: Readonly<{
                     ? sentAgentStart.agentStart : undefined;
                 keepsEditedDraft = agentStart !== undefined && sentAgentStart?.signature !== signature;
                 const result = await runManagedMachineCreation({
-                    draft: managedDraft, acquisition, scope, signal: cancellation.signal, isCurrent,
+                    draft: managedDraft, acquisition, scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
                     teamCredentialPresentation: current.teamCredentialPresentation,
                     ...(agentStart ? { agentStart, sentRequest: sentAgentStart!.sentRequest } : {}),
                     retryInstallation: opts.managedMachineRetryInstallation,
@@ -1218,6 +1230,7 @@ export function useCreateNewSession(params: Readonly<{
                         if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                 });
+                managedCancelRef.current = null;
                 if (isCurrent() && result.kind === 'delete_requested') {
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.
                     retireAttempt(acquisition.requestId);
@@ -1244,6 +1257,14 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     reportAfterCreatedSettlement({ status: 'rejected' });
                     return;
+                }
+                if (cancelled.signal.aborted) {
+                    Modal.alert(t('managedMachines.creation.startedTooLateTitle'), t('managedMachines.creation.startedTooLateBody'));
+                    if (deletesManagedMachine) {
+                        opensStartedSessionRef.current = true;
+                        reportAfterCreatedSettlement({ status: 'rejected' });
+                        return;
+                    }
                 }
                 managedCreation = { homeId: result.machine.homeId, managedId: result.machine.id,
                     controller: result.machine.controller };
@@ -1298,6 +1319,7 @@ export function useCreateNewSession(params: Readonly<{
                 reportAfterCreatedSettlement({ status: 'rejected' });
                 return;
             } finally {
+                if (managedCancelRef.current === cancelled) managedCancelRef.current = null;
                 if (!accountRetainedForBinding) releaseAccount();
                 createInFlightRef.current = false;
                 submitted.setIsCreating(false);
@@ -3463,11 +3485,6 @@ export function useCreateNewSession(params: Readonly<{
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'skip' });
     }, [handleCreateSession]);
-    const deleteManagedMachineAfterFailedCreation = React.useCallback(() => {
-        if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
-        replacementAfterDeleteRef.current = null;
-        void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'delete' });
-    }, [handleCreateSession]);
     const releaseFailedCreationThen = React.useCallback(async (apply: () => void) => {
         const progress = managedProgressRef.current.kind;
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection
@@ -3485,14 +3502,29 @@ export function useCreateNewSession(params: Readonly<{
         }
     }, [handleCreateSession]);
     const cancelManagedMachineCreation = React.useCallback(() => {
-        // Local cancellation must retire custody before a late install can settle,
-        // not wait for React to commit removal of the selected draft.
+        if (managedCancelRef.current) {
+            launchAbortIntentRef.current = null;
+            managedCancelRef.current.abort();
+            return;
+        }
+        if (!createInFlightRef.current && managedAcquisitionRef.current && latestParamsRef.current.managedMachineSelection) {
+            replacementAfterDeleteRef.current = null;
+            const ordinary = { ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: undefined };
+            void handleCreateSession({ ...ordinary, managedMachineSetupRecovery: 'delete' }).then(() => {
+                if (!opensStartedSessionRef.current) return;
+                opensStartedSessionRef.current = false;
+                return handleCreateSession(ordinary);
+            });
+            return;
+        }
+        // Nothing was sent, so only the draft lets go.
         launchAbortRef.current?.abort();
         const prewarm = prewarmRef.current;
         prewarmRef.current = null;
         void prewarm?.abandon();
         latestParamsRef.current.setIsCreating(false);
-    }, []);
+        latestParamsRef.current.onManagedMachineDeleteRequested?.();
+    }, [handleCreateSession]);
     const retainedManagedId = params.managedMachineAcquisition?.managedId;
     // A ready computer stays ready when the sent text leaves the draft before its Session opens.
     const visibleManagedProgress: ManagedMachineCreationProgress = managedProgress.signature === launchIntentSignature
@@ -3543,5 +3575,5 @@ export function useCreateNewSession(params: Readonly<{
 
     return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, launchPreparationFailure, providerLaunchError, agentLaunchRefusal, profileLaunchFailure, retryProviderLaunch, useOwnAccountForThisStart, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation: canRetryManagedMachineCreation ? retryManagedMachineCreation : undefined, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
-        deleteManagedMachineAfterFailedCreation, releaseFailedCreationThen, cancelManagedMachineCreation };
+        releaseFailedCreationThen, cancelManagedMachineCreation };
 }

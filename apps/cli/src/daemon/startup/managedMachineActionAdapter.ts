@@ -304,8 +304,10 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                     if (!machine.enrolledMachineId) {
                         throw Object.assign(new Error('intent_changed'), { code: 'intent_changed' });
                     }
-                    // The machine joined. What still runs, and can still be refused, is only its Session.
-                    context.operationOwnerUpdate?.update({ progress: { phase: MANAGED_AGENT_START_PHASE_V1, label: 'Starting Session' } });
+                    // The machine joined. What still runs, and can still be refused, is only its Session. Dropping this
+                    // request would not take back a Session the machine already started, so from here the Start is read out.
+                    context.operationOwnerUpdate?.update({ cancellation: 'unsupported',
+                        progress: { phase: MANAGED_AGENT_START_PHASE_V1, label: 'Starting Session' } });
                     const result = await executeSessionStart(bindManagedAgentStartV1(agentStart, {
                         executionTarget: { serverId: params.serverId, machineId: machine.enrolledMachineId },
                         managedCreation: { homeId: machine.homeId, managedId: machine.id, controller: machine.controller },

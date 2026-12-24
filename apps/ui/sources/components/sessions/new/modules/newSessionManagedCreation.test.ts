@@ -413,7 +413,9 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     losesAcquireResponse?: 'accepted' | 'absent' | {
         commit: Promise<void>;
         onReadBeforeCommit: () => void;
-    }; cancelRace?: 'revise' | 'enroll' | 'conflict' }> = {}) {
+    }; cancelRace?: 'revise' | 'enroll' | 'conflict';
+    /** The controller works until the test finishes it or its operation is cancelled; finishing starts the Session it was given. */
+    worksUntilFinished?: boolean }> = {}) {
     // Persisted actor policy is fixture input, not a mocked policy decision or production waiver.
     const settings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
         'machines.setup.apply': ['ui'], 'machines.managed.setup.skip': ['ui'],
@@ -422,7 +424,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         'machines.setup.adminAccess.set': ['ui'], 'machines.agentIsolation.set': ['ui'],
         'machines.managed.acquire': ['ui', 'agent'], 'machines.managed.bootstrap.retry': ['ui'],
         'machines.managed.bootstrap.respond': ['ui'], 'machines.managed.cancel': ['ui'],
-        'machines.managed.get': ['ui'], 'action.operations.get': ['ui'],
+        'machines.managed.get': ['ui'], 'action.operations.get': ['ui'], 'action.operations.cancel': ['ui'],
         // The Agent-policy case permits the compute recipe's ordinary role seed.
         'machines.roles.set': ['agent'],
     } });
@@ -441,6 +443,9 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
     let pendingAcquireCommit: Promise<void> | undefined;
     let acquireCommitted = false;
     let actionFailure = input.actionFailure;
+    // The controller's side of one creation, as its operation runtime settles it.
+    const work: { state: 'running' | 'cancelled' | 'succeeded'; startsSession: boolean; sessions: string[]; changed: () => void } = {
+        state: 'running', startsSession: false, sessions: [], changed: () => {} };
     const executor = createActionExecutor(createActionExecutorBoundaryFixture({
         resolveAgentStartContext: async () => ({ caller: { kind: 'session', sessionId: 'parent', starterDepth: 0, turnDepth: 0 },
             baseline: { machineId: 'parent-machine', directory: '/work' }, roles: {}, ledSubtreeSessionIds: [],
@@ -529,6 +534,13 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             if (request.actionId === 'machines.managed.acquire' || request.actionId === 'machines.managed.bootstrap.retry') {
                 if (input.beforeAcceptance) await input.beforeAcceptance();
                 reviewedChild = request.context.hostReviewedChild;
+                if (input.accountExecution && input.worksUntilFinished) {
+                    acceptedAcquireRequestId = request.context.actionRequestId;
+                    // This device does the work itself, so only its own dispatch signal stops it.
+                    await new Promise<void>((_resolve, reject) => {
+                        request.context.signal?.addEventListener('abort', () => { work.state = 'cancelled'; reject(request.context.signal!.reason); });
+                    });
+                }
                 if (input.accountExecution) {
                     expect(request.context.executionRunTargetMachineId).toBeUndefined();
                     machine = { ...machine, enrolledMachineId: 'guest' };
@@ -579,6 +591,24 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         },
         actionOperationAction: async request => {
             actions.push(request);
+            if (input.worksUntilFinished) {
+                if (request.actionId === 'action.operations.cancel') {
+                    if (work.state !== 'running') return { kind: 'already_settled' };
+                    if (work.startsSession) return { kind: 'unsupported' };
+                    work.state = 'cancelled';
+                    work.changed();
+                    return { kind: 'requested' };
+                }
+                if ('waitForTerminal' in request.input && request.input.waitForTerminal && work.state === 'running') {
+                    await new Promise<void>(resolve => { const previous = work.changed; work.changed = () => { previous(); resolve(); }; });
+                }
+                return { kind: 'found', operation: { version: 1, operationId: 'install', revision: work.state === 'running' ? 1 : 2,
+                    actionId: 'machines.managed.acquire', state: work.state, scope: { accountId: 'account', machineId: 'controller' },
+                    title: 'Install', createdAt: 1, startedAt: 1, ...(work.state === 'running' ? {} : { settledAt: 2 }),
+                    cancellation: work.startsSession ? 'unsupported' : 'supported',
+                    domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller,
+                        ...(work.sessions[0] ? { childSessionId: work.sessions[0] } : {}) } } };
+            }
             await input.wait?.();
             if (input.trustBeforeConsent && !trusted) return { kind: 'found', operation: {
                 version: 1, operationId: 'install', revision: 1, actionId: 'machines.managed.acquire', state: 'running',
@@ -654,7 +684,7 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
         sessionAgentSpawnPolicyV1: SessionAgentSpawnPolicyV1Schema.parse({ allowBackendTargetOverride: false }),
     });
     const runInput = (options: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete';
-        reviewDelete?: (census: MachineReferenceCensusV1) => Promise<boolean>;
+        reviewDelete?: (census: MachineReferenceCensusV1) => Promise<boolean>; cancelRequested?: AbortSignal;
         acquisition?: ManagedMachineAcquisitionDraft; draft?: typeof draft; agentStart?: ManagedAcquireAgentStartV1 }> = {}): Parameters<typeof runManagedMachineCreation>[0]
             & { executeAction: ReturnType<typeof createFrontDoorActionExecute> } => ({
         draft: options.draft ?? draft, acquisition: options.acquisition ?? acquisition, scope: { serverId: input.serverId ?? 'server', accountId: 'account' },
@@ -700,7 +730,20 @@ function transport(input: Readonly<{ current?: () => boolean; wait?: () => Promi
             },
         });
     };
-    return { run, runInput, runWorkflow, actions, progress, additionalConfirmations, establishPasswords, getAcquisition: () => acquisition, readMachine: () => machine,
+    const controllerWork = {
+        join: () => { machine = { ...machine, enrolledMachineId: 'guest' }; },
+        startSession: () => { controllerWork.join(); work.startsSession = true; work.sessions.push('made-session'); },
+        /** What the controller does when nobody stopped it: it starts the Session it was given. */
+        finish: () => {
+            if (work.state !== 'running') return;
+            if (!work.startsSession) controllerWork.startSession();
+            work.state = 'succeeded';
+            work.changed();
+        },
+        sessions: work.sessions,
+        readState: () => work.state,
+    };
+    return { run, runInput, runWorkflow, actions, controllerWork, progress, additionalConfirmations, establishPasswords, getAcquisition: () => acquisition, readMachine: () => machine,
         readReviewedChild: () => input.pairingReview === 'admitted' ? reviewedChild
             : input.pairingReview === 'forged' && reviewedChild ? { parent: reviewedChild.parent, invoke: reviewedChild.invoke }
             : input.pairingReview === 'unrelated' ? createHostReviewedChildPortV1({ actionId: 'machines.managed.inspect',
@@ -1389,6 +1432,102 @@ describe('ordinary managed creation continuation', () => {
         expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete').map(value => value.input))
             .toEqual([{ homeId: 'home', managedId: 'paid', when: 'now', expectedRevision: 1, intent: 'delete', reviewedDependencies: true }]);
         expect(boundary.actions.filter(value => ['machines.managed.bootstrap.retry', 'machines.managed.acquire'].includes(value.actionId))).toHaveLength(1);
+    });
+    describe('Cancel while a computer is made', () => {
+        const agentStart: ManagedAcquireAgentStartV1 = { creationKey: buildManualSessionCreationKey('send-1'), directory: { kind: 'path', path: '/work' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, initialInput: { text: 'Do the work' } };
+        const waitsFor = (boundary: ReturnType<typeof transport>, actionId: string) =>
+            vi.waitFor(() => expect(boundary.actions.map(action => action.actionId)).toContain(actionId));
+        it.each(['before the computer is accepted', 'while it is made', 'after the app was reopened'] as const)(
+            'stops it where it runs and asks about the computer, pressed %s', async pressed => {
+            const accepted = createDeferred<void>();
+            const boundary = transport({ worksUntilFinished: true,
+                ...(pressed === 'before the computer is accepted' ? { beforeAcceptance: () => accepted.promise } : {}) });
+            const cancel = new AbortController();
+            const reviewed: MachineReferenceCensusV1[] = [];
+            const reviewDelete = async (census: MachineReferenceCensusV1) => {
+                reviewed.push(census);
+                // The work ended before the question is asked, so no answer can let a Session through.
+                expect(boundary.controllerWork.readState()).toBe('cancelled');
+                return true;
+            };
+            const running = pressed === 'after the app was reopened'
+                ? boundary.run({ acquisition: { ...initial, managedId: 'paid', operation: { operationId: 'install' } }, setupRecovery: 'delete', reviewDelete })
+                : boundary.run({ agentStart, cancelRequested: cancel.signal, reviewDelete });
+            if (pressed === 'before the computer is accepted') {
+                await waitsFor(boundary, 'machines.managed.acquire');
+                cancel.abort();
+                accepted.resolve();
+            } else if (pressed === 'while it is made') {
+                await waitsFor(boundary, 'action.operations.get');
+                cancel.abort();
+            }
+            const result = await running;
+            boundary.controllerWork.finish();
+            expect(boundary.controllerWork.sessions).toEqual([]);
+            expect(result, JSON.stringify(result)).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+            expect(reviewed).toHaveLength(1);
+            expect(boundary.actions.filter(action => action.actionId === 'machines.managed.acquire')).toHaveLength(pressed === 'after the app was reopened' ? 0 : 1);
+            expect(boundary.actions.filter(action => action.actionId === 'action.operations.cancel').map(action => action.input))
+                .toEqual([{ serverId: 'server', machineId: 'controller', operationId: 'install' }]);
+        });
+        it('keeps the computer when the person says so, and the next try goes on with it', async () => {
+            const boundary = transport({ worksUntilFinished: true });
+            const cancel = new AbortController();
+            const running = boundary.run({ agentStart, cancelRequested: cancel.signal, reviewDelete: async () => false });
+            await waitsFor(boundary, 'action.operations.get');
+            boundary.controllerWork.join();
+            cancel.abort();
+            expect(await running).toEqual({ kind: 'failed', code: 'creation_canceled' });
+            expect(boundary.actions.some(action => action.actionId === 'machines.managed.delete')).toBe(false);
+            expect(boundary.controllerWork.sessions).toEqual([]);
+            expect(await boundary.run()).toMatchObject({ kind: 'enrolled', machine: { id: 'paid', enrolledMachineId: 'guest' } });
+        });
+        it('returns the Session that was already started instead of asking to delete its computer', async () => {
+            const boundary = transport({ worksUntilFinished: true });
+            const cancel = new AbortController();
+            const reviewDelete = vi.fn(async () => true);
+            const running = boundary.run({ agentStart, cancelRequested: cancel.signal, reviewDelete });
+            await waitsFor(boundary, 'action.operations.get');
+            boundary.controllerWork.startSession();
+            cancel.abort();
+            await waitsFor(boundary, 'action.operations.cancel');
+            boundary.controllerWork.finish();
+            expect(await running).toMatchObject({ kind: 'enrolled', childSessionId: 'made-session' });
+            expect(reviewDelete).not.toHaveBeenCalled();
+            expect(boundary.actions.some(action => action.actionId === 'machines.managed.delete')).toBe(false);
+        });
+        it('says that the stop did not reach the controller, and leaves the computer', async () => {
+            const boundary = transport({ worksUntilFinished: true });
+            const cancel = new AbortController();
+            const executor = boundary.runInput().executeAction;
+            const executeAction = Object.assign(((...args: Parameters<typeof executor>) => executor(...args)) as typeof executor, executor, {
+                confirmed: (async (...args: Parameters<typeof executor.confirmed>) => args[0] === 'action.operations.cancel'
+                    ? { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' } : executor.confirmed(...args)) as typeof executor.confirmed,
+            });
+            const reviewDelete = vi.fn(async () => true);
+            const running = runManagedMachineCreation({ ...boundary.runInput({ agentStart, cancelRequested: cancel.signal, reviewDelete }), executeAction });
+            await waitsFor(boundary, 'action.operations.get');
+            cancel.abort();
+            expect(await running).toMatchObject({ kind: 'failed', code: 'target_unavailable' });
+            expect(reviewDelete).not.toHaveBeenCalled();
+            boundary.controllerWork.finish();
+        });
+        it('stops the work this device does itself and finds the computer it began', async () => {
+            const { controller: _receiptController, ...receipt } = draft.receipt;
+            if (draft.selection.kind !== 'one-off') throw new Error('Expected a one-off creation');
+            const { controller: _selectionController, ...selection } = draft.selection;
+            const selected = createManagedMachineSelectionDraft({ ...draft, selection, receipt });
+            const boundary = transport({ accountExecution: true, worksUntilFinished: true });
+            const cancel = new AbortController();
+            const reviewDelete = vi.fn(async () => true);
+            const running = boundary.run({ draft: selected, acquisition: { requestId: 'send-1', selection }, agentStart, cancelRequested: cancel.signal, reviewDelete });
+            await waitsFor(boundary, 'machines.managed.acquire');
+            cancel.abort();
+            expect(await running).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+            expect(boundary.controllerWork.readState()).toBe('cancelled');
+            expect(reviewDelete).toHaveBeenCalledOnce();
+        });
     });
     it('retains the same resource across failed installation and explicit installation retry', async () => {
         const failed = transport({ failed: true });

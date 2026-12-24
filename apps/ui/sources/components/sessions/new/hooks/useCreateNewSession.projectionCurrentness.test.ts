@@ -29,7 +29,7 @@ import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/au
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { NewSessionLaunchAttempt } from '../modules/newSessionLaunchAttempt';
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogRowMutationV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -79,6 +79,8 @@ let restoreActionExecutorModuleLoader: (() => void) | undefined;
 let managedMachine: ManagedMachineV1 | null = null;
 let managedOperationSettled = false;
 let managedOperationWait: Promise<void> | null = null;
+/** The controller's operation runs until it is asked to stop; `settled` is when it has. */
+let managedStop: { requests: unknown[]; settled: ReturnType<typeof createDeferred<void>>; childSessionId?: string } | null = null;
 let managedDeleteSettings: ReturnType<typeof ActionsSettingsV1Schema.parse> | null = null;
 const managedDeleteRequests: Array<{ actionId: string; target: unknown; input: unknown }> = [];
 let managedActionHttp: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
@@ -106,6 +108,7 @@ beforeEach(async () => {
     managedMachine = null;
     managedOperationSettled = false;
     managedOperationWait = null;
+    managedStop = null;
     managedDeleteSettings = null;
     managedDeleteRequests.length = 0;
     managedActionHttp = null;
@@ -279,6 +282,22 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     title: 'Start Session', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
                     error: { errorCode: 'target_unavailable', error: 'target_unavailable' },
                 } } };
+            }
+            const stop = managedStop;
+            if (stop && managedMachine && (method === ACTION_OPERATION_RPC_METHODS_V1.cancel || method === ACTION_OPERATION_RPC_METHODS_V2.get)) {
+                if (method === ACTION_OPERATION_RPC_METHODS_V1.cancel) {
+                    stop.requests.push(payload.params);
+                    return { ok: true, result: { kind: stop.childSessionId ? 'unsupported' : 'requested' } };
+                }
+                const stopping = typeof payload.params === "object" && payload.params !== null && "waitForTerminal" in payload.params;
+                if (stopping) await stop.settled.promise;
+                if (stopping && stop.childSessionId) managedMachine = { ...managedMachine, enrolledMachineId: 'm1' };
+                const state = !stopping ? 'running' : stop.childSessionId ? 'succeeded' : 'cancelled';
+                return { ok: true, result: { kind: 'found', operation: { version: 1, operationId: 'bot-install', revision: stopping ? 2 : 1,
+                    actionId: 'machines.managed.acquire', state, scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install',
+                    createdAt: 1, startedAt: 1, cancellation: 'supported', ...(stopping ? { settledAt: 2 } : {}),
+                    domainRef: { kind: 'managedMachine', id: managedMachine.id, resource: managedMachine.resource, controller: managedMachine.controller,
+                        ...(stopping && stop.childSessionId ? { childSessionId: stop.childSessionId } : {}) } } } };
             }
             if (method === ACTION_OPERATION_RPC_METHODS_V2.get && managedMachine) {
                 await managedOperationWait;
@@ -1461,7 +1480,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
                 .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
             hook.params.promptStore.setPrompt('Preserve my later edits too');
-            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedCreation(); });
+            await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
             await vi.waitFor(() => expect(retired, JSON.stringify({
                 progress: hook.getCurrent().managedMachineCreationProgress, requests: managedDeleteRequests,
                 acquisitions, attempts, confirmation: vi.mocked(Modal.confirm).mock.calls,
@@ -1476,7 +1495,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => {
                 hook.getCurrent().retryManagedMachineSetup();
                 hook.getCurrent().continueWithoutManagedMachineSetup();
-                hook.getCurrent().deleteManagedMachineAfterFailedCreation();
+                hook.getCurrent().cancelManagedMachineCreation();
             });
             expect(managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete')).toHaveLength(1);
             expect(spawnRequests).toEqual([]);
@@ -1524,7 +1543,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             vi.mocked(Modal.confirm).mockClear();
             if (how === 'its answer is lost') vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
             else managedMachine = { ...failed, desired: 'delete', intentRevision: 5 };
-            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedCreation(); });
+            await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
             await vi.waitFor(() => expect(retired, JSON.stringify(hook.getCurrent().managedMachineCreationProgress)).toHaveBeenCalledOnce());
             expect(managedDeleteRequests).toHaveLength(how === 'its answer is lost' ? 1 : 0);
             expect(Modal.confirm).toHaveBeenCalledTimes(how === 'its answer is lost' ? 1 : 0);
@@ -1902,7 +1921,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         } finally { release.resolve(); await hook.unmount(); }
     });
 
-    it('retires the pending managed continuation synchronously on local Cancel without mutating the native resource', async () => {
+    it.each(['deletes the computer', 'keeps the computer', 'is too late', 'is too late in a reopened app'] as const)('stops a creation at its controller when Cancel is pressed and the person %s', async choice => {
         const selection = await createManagedDraft();
         managedMachine = {
             id: 'cancel-paid', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
@@ -1911,32 +1930,70 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         };
-        const waiting = createDeferred<void>();
-        managedOperationWait = waiting.promise;
-        managedOperationSettled = true;
-        const onManagedMachineEnrolled = vi.fn();
-        const setIsCreating = vi.fn();
-        const hook = await mount(await readCurrentProjection(), false, {
+        const made = managedMachine;
+        const tooLate = choice.startsWith('is too late');
+        managedStop = { requests: [], settled: createDeferred<void>(), ...(tooLate ? { childSessionId: 'created-session' } : {}) };
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: (input, context) => {
+                managedDeleteRequests.push({ actionId: 'machines.managed.delete', target: context.target, input });
+                managedMachine = { ...made, desired: 'delete', intentRevision: 2 };
+                return { kind: 'accepted', managedId: 'cancel-paid', intentRevision: 2, operation: { operationId: 'delete' },
+                    machineReferences: { homeId: runtime.serverIdentityId, coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const inputs = await readCurrentProjection();
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
+            { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        vi.mocked(Modal.alert).mockClear();
+        vi.mocked(Modal.confirm).mockResolvedValue(choice === 'deletes the computer');
+        const retired = vi.fn();
+        const enrolled = vi.fn(async () => {});
+        const hook = await mount(inputs, false, {
             managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null,
             managedMachineAcquisition: { requestId: 'cancel-send', selection: selection.selection,
                 managedId: 'cancel-paid', operation: { operationId: 'bot-install' } },
-            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled, setIsCreating,
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: enrolled, onManagedMachineDeleteRequested: retired,
         });
         let send: Promise<void> | undefined;
         try {
-            await act(async () => { send = startCreation(hook, { initialMessage: 'skip' }); });
-            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress.kind).toBe('acquiring'));
-            // The native operation may settle before React commits removal of the local draft.
-            await act(async () => {
-                hook.getCurrent().cancelManagedMachineCreation();
-                expect(setIsCreating).toHaveBeenLastCalledWith(false);
-                waiting.resolve(); await send;
-            });
-            expect(onManagedMachineEnrolled).not.toHaveBeenCalled();
+            hook.params.promptStore.setPrompt('Held prompt');
+            if (choice !== 'is too late in a reopened app') {
+                await act(async () => { send = startCreation(hook, { inputTextOverride: 'Held prompt' }); });
+                await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', managedId: 'cancel-paid' }));
+            }
+            await act(async () => { hook.getCurrent().cancelManagedMachineCreation(); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', stopping: true }));
+            // Writing on while it stops keeps the stop.
+            hook.params.promptStore.setPrompt('Held prompt, edited');
+            await vi.waitFor(() => expect(managedStop?.requests).toEqual([{ operationId: 'bot-install' }]));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(retired).not.toHaveBeenCalled();
+            await act(async () => { managedStop!.settled.resolve(); await send; });
             expect(spawnRequests).toEqual([]);
-            expect(managedMachine).toMatchObject({ desired: 'start', allocation: 'bound', resource: { value: { nativeId: 'retained-native' } } });
+            if (tooLate) {
+                await vi.waitFor(() => expect(enrolled).toHaveBeenCalledOnce());
+                expect(Modal.confirm).not.toHaveBeenCalled();
+                expect(managedDeleteRequests).toEqual([]);
+                expect(Modal.alert).toHaveBeenCalledWith(t('managedMachines.creation.startedTooLateTitle'), t('managedMachines.creation.startedTooLateBody'));
+                expect(enrolled).toHaveBeenCalledOnce();
+                return;
+            }
+            expect(Modal.confirm).toHaveBeenCalledExactlyOnceWith(t('managedMachines.actions.deleteMachine'), expect.any(String),
+                expect.objectContaining({ cancelText: t('common.keep'), confirmText: t('common.delete') }));
+            expect(managedDeleteRequests).toHaveLength(choice === 'deletes the computer' ? 1 : 0);
+            expect(retired).toHaveBeenCalledTimes(choice === 'deletes the computer' ? 1 : 0);
+            expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject(choice === 'deletes the computer'
+                ? { kind: 'idle' } : { kind: 'failed', code: 'creation_canceled', managedId: 'cancel-paid' });
+            expect(enrolled).not.toHaveBeenCalled();
+            expect(hook.params.promptStore.getPrompt()).toBe('Held prompt, edited');
         } finally {
-            waiting.resolve();
+            managedStop.settled.resolve();
             spawnResult.resolve({ type: 'error', code: 'target_unavailable', retryable: false });
             await act(async () => { await send; });
             await hook.unmount();

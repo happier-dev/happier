@@ -78,7 +78,7 @@ export function presentNewSessionManagedRun(
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
-    onCancel: draft.cancelFailedCreation ?? draft.cancel,
+    onCancel: draft.cancel,
   };
   if (progress.kind === 'idle') {
     // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
@@ -130,8 +130,10 @@ export function presentNewSessionManagedRun(
       : undefined,
   );
   if (!run) return null;
+  const stopping = progress.kind === 'acquiring' && progress.stopping === true;
   // The Start goes out as it was first sent, so the person sees that their edits are not in it.
-  const editsNote = (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
+  const editsNote = stopping ? { note: { text: t('managedMachines.creation.stopping'), icon: 'clock' as const } }
+    : (progress.kind === 'acquiring' || progress.kind === 'failed') && progress.keepsEdits
     ? { note: { text: t('managedMachines.creation.sendsOriginal'), icon: 'pencil-simple' as const } } : {};
   if (run.failure) {
     const retryAction = selectManagedMachineCreationRetryAction(progress);
@@ -173,10 +175,10 @@ export function presentNewSessionManagedRun(
     steps: run.steps,
     activeStepStartedAtMs: run.activeStepStartedAtMs,
     failure: null,
-    busy: false,
+    busy: stopping,
     onCancel: draft.cancel,
     ...editsNote,
-    ...(localRecipe && device
+    ...(localRecipe && device && !stopping
       ? {
           note: {
             text: t('managedMachines.creation.keepOpen', { name: machineName }),

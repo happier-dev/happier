@@ -48,7 +48,7 @@ export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'session_starting';
         operationAddress: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
         operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
-    | KeepsEdits & Readonly<{ kind: 'acquiring'; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
+    | KeepsEdits & Readonly<{ kind: 'acquiring'; /** The person cancelled; the work is being stopped where it runs. */ stopping?: true; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
     | Readonly<{ kind: 'enrollment_pending'; managedId: string }>
     | Readonly<{ kind: 'setup_pending'; managedId: string; machineId: string; state: 'pending' | 'running';
         machineSetup: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; operation?: ActionOperationSnapshotV1 }>
@@ -89,7 +89,8 @@ export function managedCreationThrownFailure(error: unknown): Extract<ManagedMac
 export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; childSessionId?: string; agentUpdate?: SessionAgentUpdateNoticeV1 }>
     | Readonly<{ kind: 'pending'; managedId: string }>
-    | Readonly<{ kind: 'delete_requested'; managedId: string }>
+    /** Without an id, Home holds no computer for the request. */
+    | Readonly<{ kind: 'delete_requested'; managedId?: string }>
     | Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; agentStartFailure?: Extract<
         NonNullable<NonNullable<ActionOperationSnapshotV1['error']>['details']>, { kind: 'managedAgentStart' }
     > }>;
@@ -154,8 +155,7 @@ export async function readManagedMachineCreation(
     return machine;
 }
 
-/** Explicit Run/Send joins managed creation, then reads the actual enrolled target. */
-export async function runManagedMachineCreation(input: Readonly<{
+type ManagedMachineCreationRun = Readonly<{
     draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
     /** With a retained acquisition, the exact Start its failed operation was given. */
@@ -175,7 +175,63 @@ export async function runManagedMachineCreation(input: Readonly<{
     onProgress: (value: ManagedMachineCreationProgress) => void;
     onApprovalPending: (value: ActionApprovalRegistration) => void;
     executeAction?: FrontDoorActionExecute;
+}>;
+
+/**
+ * Explicit Run/Send joins managed creation, then reads the actual enrolled target.
+ * `cancelRequested` is the person's Cancel: it ends in the same reviewed Delete as the Cancel of a failed creation.
+ */
+export async function runManagedMachineCreation(input: ManagedMachineCreationRun & Readonly<{
+    cancelRequested?: AbortSignal;
 }>): Promise<ManagedMachineCreationResult> {
+    const { cancelRequested: cancel, ...run } = input;
+    if (!cancel) return await continueManagedMachineCreation(run);
+    const { draft } = input;
+    const controller = isDeferredManagedMachineAuthorPresetDraft(draft) ? draft.presetOrigin.controller : draft.receipt.controller;
+    let acquisition = input.acquisition;
+    // A controller goes on without this app, so its acceptance is awaited: only that names the work to stop.
+    let awaitsAcceptance = Boolean(controller && (!acquisition.managedId || input.retryInstallation || input.agentStart));
+    const wait = new AbortController();
+    const cancelled = new Promise<null>(resolve => wait.signal.addEventListener('abort', () => resolve(null), { once: true }));
+    const stopping = () => input.onProgress({ kind: 'acquiring', stopping: true, ...(acquisition.managedId ? { managedId: acquisition.managedId } : {}) });
+    const onCancel = () => { stopping(); if (!awaitsAcceptance) wait.abort(); };
+    if (!cancel.aborted) try {
+        cancel.addEventListener('abort', onCancel, { once: true });
+        const result = await Promise.race([cancelled, continueManagedMachineCreation({ ...run, signal: AbortSignal.any([input.signal, wait.signal]),
+            isCurrent: () => input.isCurrent() && !wait.signal.aborted,
+            onAcquisitionChange: value => {
+                acquisition = value;
+                awaitsAcceptance = false;
+                input.onAcquisitionChange(value);
+                if (cancel.aborted) wait.abort();
+            },
+            onProgress: value => { if (!cancel.aborted) input.onProgress(value); },
+            onApprovalPending: value => {
+                input.onApprovalPending(value);
+                awaitsAcceptance = false;
+                if (cancel.aborted) wait.abort();
+            } })]);
+        if (result && !cancel.aborted) return result;
+    } finally { cancel.removeEventListener('abort', onCancel); }
+    if (!input.isCurrent() || input.signal.aborted) return { kind: 'failed', code: 'continuation_retired' };
+    if (!acquisition.managedId) {
+        const execute = input.executeAction ?? createFrontDoorActionExecute();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: input.scope.serverId,
+            expectedAccountId: input.scope.accountId, teamCredentialPresentation: input.teamCredentialPresentation, signal: input.signal };
+        const machine = await readManagedMachineCreation(execute, { homeId: acquisition.selection.homeId, creationRequestId: acquisition.requestId }, context);
+        if (!input.isCurrent() || input.signal.aborted) return { kind: 'failed', code: 'continuation_retired' };
+        if (!machine) {
+            input.onProgress({ kind: 'idle' });
+            return { kind: 'delete_requested' };
+        }
+        acquisition = { ...acquisition, managedId: machine.id };
+        input.onAcquisitionChange(acquisition);
+    }
+    return await continueManagedMachineCreation({ ...run, acquisition, agentStart: undefined, retryInstallation: undefined, setupRecovery: 'delete',
+        onProgress: value => input.onProgress(value.kind === 'acquiring' ? { ...value, stopping: true } : value) });
+}
+
+async function continueManagedMachineCreation(input: ManagedMachineCreationRun): Promise<ManagedMachineCreationResult> {
     const execute = input.executeAction ?? createFrontDoorActionExecute();
     let acquisition = input.acquisition;
     let observedOperation: ActionOperationSnapshotV1 | undefined;
@@ -218,7 +274,7 @@ export async function runManagedMachineCreation(input: Readonly<{
         teamCredentialPresentation: input.teamCredentialPresentation,
         serverId: input.scope.serverId, expectedAccountId: input.scope.accountId, signal: input.signal };
     let controller = deferredAuthorPreset ? input.draft.presetOrigin.controller : input.draft.receipt.controller;
-    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond', actionInput: unknown, nativeTarget?: string) =>
+    const withActionDispatch = (dispatch: FrontDoorActionExecute['confirmed']) => async (actionId: ManagedMachineActionIdV1 | 'machines.managed.bootstrap.respond' | 'action.operations.cancel', actionInput: unknown, nativeTarget?: string) =>
         awaitActionApprovalResult<unknown, { kind: 'completed'; value: unknown } | { kind: 'failed'; code: string; failure?: ActionExecuteFailure }>({
             signal: input.signal,
             execute: async callbacks => {
@@ -333,16 +389,18 @@ export async function runManagedMachineCreation(input: Readonly<{
     if (acquisition.operation && acquisition.selection.kind === 'preset' && !scopedMachine) return fail(readFailureCode, undefined, undefined, readFailure);
     controller ??= scopedMachine?.controller;
     let machine: ManagedMachineReadSnapshotV1 | null = null;
+    let stopped = false;
     // Enrollment can precede the child Start's settlement. Reopening consumes
     // the same operation receipt, including its already-created Session.
     if (controller && acquisition.operation) {
         let promptMachine = scopedMachine && isManagedMachineEnrollmentRequester(scopedMachine, input.scope.accountId) ? scopedMachine : null;
         input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId });
+        const stops = input.setupRecovery === 'delete';
         while (current()) {
             const result = await execute('action.operations.get', { serverId: input.scope.serverId, machineId: controller.machineId,
                 ...(promptMachine && isManagedMachineEnrollmentRequester(promptMachine, input.scope.accountId)
                     ? { managed: { homeId: promptMachine.homeId, managedId: promptMachine.id } } : {}),
-                ...acquisition.operation, waitForTerminal: true, includeManagedPrompt: true }, context);
+                ...acquisition.operation, ...(stops && !stopped ? {} : { waitForTerminal: true as const, ...(stops ? {} : { includeManagedPrompt: true as const }) }) }, context);
             if (!current()) return fail('continuation_retired');
             const outcome = classifyHomeActionOutcome(result);
             if (outcome.kind !== 'completed') return fail(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required',
@@ -367,7 +425,17 @@ export async function runManagedMachineCreation(input: Readonly<{
                 childSessionId = found.operation.domainRef.childSessionId;
             }
             input.onProgress({ kind: 'acquiring', managedId: acquisition.managedId, operation: found.operation });
-            if (promptMachine && question) {
+            if (stops && (found.operation.state === 'accepted' || found.operation.state === 'running')) {
+                // Work its controller lost sight of settles no more; the reviewed Delete is what is left.
+                if (stopped) break;
+                const stop = await executeConfirmed('action.operations.cancel', { serverId: input.scope.serverId,
+                    machineId: controller.machineId, operationId: found.operation.operationId });
+                if (!current()) return fail('continuation_retired');
+                if (stop.kind === 'failed') return fail(stop.code, undefined, undefined, stop.failure);
+                stopped = true;
+                continue;
+            }
+            if (promptMachine && question && !stops) {
                 const { taskId, ...prompt } = question;
                 const resource = { homeId: promptMachine.homeId, managedId: promptMachine.id };
                 const expectedIntentRevision = promptMachine.intentRevision;
@@ -410,21 +478,26 @@ export async function runManagedMachineCreation(input: Readonly<{
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
     const bootstrapFailureCode = bootstrapFailure ? bootstrapFailure.reason?.slice('bootstrap.'.length) || 'installation_failed' : undefined;
     let setup = managedCreationSetup(machine);
+    // The stop came too late: its Session was started and works there, so the computer stays.
+    if (deletes && childSessionId && machine.enrolledMachineId && observedOperation?.state === 'succeeded') {
+        input.onProgress({ kind: 'ready', managedId: machine.id, machineId: machine.enrolledMachineId });
+        return { kind: 'enrolled', machine: { ...machine, enrolledMachineId: machine.enrolledMachineId }, childSessionId,
+            ...(agentUpdate ? { agentUpdate } : {}) };
+    }
     if (deletes) {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
-        // A failed creation's Cancel removes what it allocated (owner ruling 2026-12-05): a failed or cancelled
-        // installation, a failed bootstrap, or a failed setup. A creation still on its way is never deleted from here.
-        if (!input.reviewEnrolledDelete && !bootstrapFailure && !operationError && observedOperation?.state !== 'cancelled'
-            && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
+        // Cancel removes what the creation allocated (owner ruling 2026-12-05), once the person says so.
         const census = await executeApproved('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
         if (!current()) return fail('continuation_retired');
         if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);
         const review = qualifyManagedMachineDeleteReview(machine, census.value);
         if (!review) return fail('managed_response_invalid');
         if (!input.reviewDelete) return fail('review_required');
-        const confirmed = await input.reviewDelete(review.census);
+        // A request nobody submitted made no computer, so there is nothing to ask about.
+        const confirmed = !input.reviewEnrolledDelete && machine.allocation === 'unsubmitted' || await input.reviewDelete(review.census);
         if (!current()) return fail('continuation_retired');
-        if (!confirmed) return fail(setup?.errorCode ?? bootstrapFailureCode ?? 'setup_failed');
+        if (!confirmed) return fail(setup?.errorCode ?? bootstrapFailureCode ?? operationError?.errorCode ?? 'creation_canceled',
+            canRetryManagedInstallation(machine));
         const currentMachine = await read();
         if (!current()) return fail('continuation_retired');
         if (!currentMachine) return fail(readFailureCode, undefined, undefined, readFailure);
@@ -446,7 +519,8 @@ export async function runManagedMachineCreation(input: Readonly<{
         return alreadyDeleted(machine.id);
     }
     const operationFailure = observedOperation?.state === 'failed' ? operationError?.errorCode ?? 'installation_failed'
-        : observedOperation?.state === 'cancelled' ? 'creation_canceled' : null;
+        // A kept computer that joined before its creation was cancelled is ready for a Session the app starts itself.
+        : observedOperation?.state === 'cancelled' && !machine.enrolledMachineId ? 'creation_canceled' : null;
     const canRecoverSetup = input.setupRecovery !== undefined
         && setup?.recoveryActions.includes(input.setupRecovery === 'retry' ? 'retrySetup' : 'continueWithoutSetup');
     // Once the enrolled Machine offers Setup recovery, an explicit recovery can outlive the failed Create.

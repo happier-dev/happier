@@ -63,5 +63,5 @@ export function confirmManagedMachineDeleteReview(
         census.references.length ? census.references.map(reference => reference.name || reference.id).join('\n')
             : t('managedMachines.dependencies.empty'),
         ...(census.coverage === 'partial' ? [t('managedMachines.dependencies.partial')] : []),
-    ].join('\n\n'), { cancelText: t('common.cancel'), confirmText: t('common.delete'), destructive: true });
+    ].join('\n\n'), { cancelText: t('common.keep'), confirmText: t('common.delete'), destructive: true });
 }

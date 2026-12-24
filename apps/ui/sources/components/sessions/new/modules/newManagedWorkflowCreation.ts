@@ -21,11 +21,11 @@ export async function runNewManagedWorkflowCreation(input: Omit<Parameters<typeo
     startRun: (machineId: string, managedCreation: SessionManagedCreationV1) => Promise<WorkflowRunStartResultV1 | null>;
     onAccepted: (value: AcceptedManagedWorkflowCreation) => void;
 }>): Promise<Readonly<{ kind: 'accepted'; accepted: AcceptedManagedWorkflowCreation; binding: ManagedCreationScopeBindingResult }>
-    | Readonly<{ kind: 'pending' | 'failed'; code?: string }>> {
+    | Readonly<{ kind: 'pending' | 'failed' | 'delete_requested'; code?: string }>> {
     let accepted = input.accepted;
     if (!accepted) {
         const acquired = await runManagedMachineCreation(input);
-        if (acquired.kind !== 'enrolled') return { kind: acquired.kind === 'pending' ? 'pending' : 'failed',
+        if (acquired.kind !== 'enrolled') return { kind: acquired.kind,
             ...('code' in acquired ? { code: acquired.code } : {}) };
         if (!input.isCurrent() || input.signal.aborted) return { kind: 'failed', code: 'continuation_retired' };
         const run = await input.startRun(acquired.machine.enrolledMachineId, {

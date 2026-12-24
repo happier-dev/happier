@@ -207,7 +207,7 @@ function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, h
         const retainedMachine = { machine: row };
         const creating = frame === 'A' || frame === 'J' || frame === 'Jd';
         const actions = { select: NEVER_OPENS, retryInstallation: NEVER_OPENS, retryCreation: NEVER_OPENS, cancel: NEVER_OPENS,
-            cancelFailedCreation: NEVER_OPENS, changeMachine: NEVER_OPENS, editSettings: NEVER_OPENS,
+            changeMachine: NEVER_OPENS, editSettings: NEVER_OPENS,
             retrySetup: NEVER_OPENS, continueWithoutSetup: NEVER_OPENS };
         const nowMs = Date.now();
         return presentNewSessionManagedRun({ selection, acquisition: null, retainedMachine, ...actions,

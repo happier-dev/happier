@@ -4887,9 +4887,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         retryManagedMachineCreation,
         retryManagedMachineSetup,
         continueWithoutManagedMachineSetup,
-        deleteManagedMachineAfterFailedCreation,
         releaseFailedCreationThen,
-        cancelManagedMachineCreation: abortManagedMachineCreation,
+        cancelManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
         teamCredentialPresentation,
         managedDefaultsContext: creationDefaultsContext,
@@ -5018,20 +5017,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         launchHandOffRef.current = handOffLaunchToBackground;
         return () => { if (launchHandOffRef.current === handOffLaunchToBackground) launchHandOffRef.current = null; };
     }, [handOffLaunchToBackground, launchHandOffRef]);
-    const cancelManagedMachineCreation = React.useCallback(() => {
-        // Retire synchronously before React commits the replacement target.
-        abortManagedMachineCreation();
-        // The ordinary draft retires its continuation; the Account row remains resource authority.
-        retireManagedMachineCreationDraft();
-    }, [abortManagedMachineCreation, retireManagedMachineCreationDraft]);
-    // A failed creation's Cancel (owner ruling 2026-12-05) removes what it allocated through the reviewed Delete, which
-    // retires the draft's machine once accepted; with nothing allocated, the draft just drops the machine. Text stays.
-    const allocatedManagedId = managedMachineAcquisition?.managedId;
     releaseFailedCreationThenRef.current = releaseFailedCreationThen;
-    const cancelFailedManagedMachineCreation = React.useCallback(() => {
-        if (allocatedManagedId) deleteManagedMachineAfterFailedCreation();
-        else cancelManagedMachineCreation();
-    }, [allocatedManagedId, deleteManagedMachineAfterFailedCreation, cancelManagedMachineCreation]);
 
     // Send needs both contracts: a published artifact for the chosen platform
     // (eligibility) and an exact, current, compatible Team credential provider
@@ -5937,7 +5923,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             retryCreation: retryManagedMachineCreation, changeMachine: changeManagedMachine, editSettings: editManagedMachineSettings,
             ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}),
             retrySetup: retryManagedMachineSetup, continueWithoutSetup: continueWithoutManagedMachineSetup,
-            cancel: cancelManagedMachineCreation, cancelFailedCreation: cancelFailedManagedMachineCreation },
+            cancel: cancelManagedMachineCreation, retire: retireManagedMachineCreationDraft },
         simplePanelProps,
         checkoutCreationDraft,
         setCheckoutCreationDraft,

@@ -44,7 +44,7 @@ export type ManagedRunPresentation =
       /** The owner's typed failure as a sentence; its code or diagnostic, said once, behind Technical details. */
       failure: Readonly<{ cause: string; details?: string }> | null;
       /** A fact the person must know with it ("Keep Happier open until … joins", which text is sent), with its glyph. */
-      note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' | 'pencil-simple' }>;
+      note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' | 'pencil-simple' | 'clock' }>;
       busy: boolean;
       /** Running: stop the work. Failed: leave it (a draft keeps its text and drops the machine). */
       onCancel?: () => void;

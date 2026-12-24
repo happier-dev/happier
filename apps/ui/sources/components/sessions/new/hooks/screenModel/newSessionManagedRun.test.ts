@@ -253,33 +253,21 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     }
   });
 
-  it('cancels a failed or interrupted creation through the owner that removes what it allocated, keeping the draft', () => {
+  it('offers one Cancel for a running, failed or interrupted creation, and says when it is stopping', () => {
     const cancel = vi.fn();
-    const cancelFailedCreation = vi.fn();
-    const failed = presentNewSessionManagedRun(
-      draft({
-        cancel,
-        cancelFailedCreation,
-        progress: { kind: 'failed', code: 'installation_failed', managedId: row.id },
-      }),
-    );
-    if (failed?.kind !== 'run') throw new Error('Expected the run surface');
-    failed.onCancel?.();
-    expect(cancelFailedCreation).toHaveBeenCalledOnce();
-    const interrupted = presentNewSessionManagedRun(
-      draft({ selection: selectionFor(), cancel, cancelFailedCreation, retainedMachine: { machine: row } }),
-    );
-    if (interrupted?.kind !== 'run') throw new Error('Expected the run surface');
-    interrupted.onCancel?.();
-    expect(cancelFailedCreation).toHaveBeenCalledTimes(2);
-    // While it runs, Cancel stops the work; nothing is deleted from the progress surface.
-    const running = presentNewSessionManagedRun(
-      draft({ cancel, cancelFailedCreation, progress: { kind: 'acquiring' } }),
-    );
-    if (running?.kind !== 'run') throw new Error('Expected the run surface');
-    running.onCancel?.();
-    expect(cancel).toHaveBeenCalledOnce();
-    expect(cancelFailedCreation).toHaveBeenCalledTimes(2);
+    const runs = [
+      draft({ cancel, progress: { kind: 'failed', code: 'installation_failed', managedId: row.id } }),
+      draft({ selection: selectionFor(), cancel, retainedMachine: { machine: row } }),
+      draft({ cancel, progress: { kind: 'acquiring' } }),
+    ].map(presentNewSessionManagedRun);
+    for (const run of runs) {
+      if (run?.kind !== 'run') throw new Error('Expected the run surface');
+      expect(run.busy).toBe(false);
+      run.onCancel?.();
+    }
+    expect(cancel).toHaveBeenCalledTimes(3);
+    const stopping = presentNewSessionManagedRun(draft({ cancel, progress: { kind: 'acquiring', stopping: true } }));
+    expect(stopping).toMatchObject({ busy: true, note: { text: t('managedMachines.creation.stopping') } });
   });
 
   it('keeps the owner diagnostic behind the card\'s Technical details, not in the cause', () => {
