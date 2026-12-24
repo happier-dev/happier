@@ -83,7 +83,7 @@ it('reads observed low effort after a retained Claude SDK turn with a high catal
   });
   const createRuntime = plan.config.createSessionRuntime;
   if (!createRuntime) throw new Error('Missing native Session runtime factory');
-  const opened = await createRuntime({ session: storedSession } as Parameters<typeof createRuntime>[0]);
+  const opened = await createRuntime({ session: storedSession, metadata } as Parameters<typeof createRuntime>[0]);
   const source = opened.nativeRuntime?.models;
   if (!source) throw new Error('Missing native Session model source');
   const publisher = createSessionRuntimeModelsPublisher({ agentId: 'claude', session: storedSession, source });

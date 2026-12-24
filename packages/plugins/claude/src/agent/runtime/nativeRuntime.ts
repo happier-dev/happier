@@ -712,8 +712,18 @@ export function createClaudeNativeSessionRuntimeFromOperations(
     const { sequence: _sequence, sessionId: _sessionId, emittedAtMs, ...input } = event;
     enqueueOrEmit(input, emittedAtMs);
   }) ?? (() => undefined);
+  // Claude may answer with another listed name of the same model. Keep the catalog's name,
+  // unless the person asked for the other one.
+  const nameRunningModel = (observedModelId: string): string => {
+    const asked = currentProviderBinding?.model.id ?? appliedConfiguration?.model.value;
+    return asked === observedModelId ? observedModelId
+      : CLAUDE_STATIC_MODELS.find(model => model.aliases?.includes(observedModelId))?.id ?? observedModelId;
+  };
+  const nameContextModel = <T extends Readonly<{ modelId: string | null }>>(snapshot: T): T => (
+    snapshot.modelId ? { ...snapshot, modelId: nameRunningModel(snapshot.modelId) } : snapshot
+  );
   const unsubscribeEffectiveModel = operations.subscribeEffectiveModel?.((evidence: ClaudeEffectiveModelEvidence) => {
-    const modelId = evidence.modelId.trim();
+    const modelId = nameRunningModel(evidence.modelId.trim());
     if (!modelId || disposed) return;
     const previousModelId = currentModelId;
     const previousEffort = observedEffort?.value;
@@ -752,7 +762,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
           observationId: `claude-context-${randomUUID()}`,
           source: observation.source,
           scope: 'session_cumulative',
-          context: observation.contextSnapshot,
+          context: nameContextModel(observation.contextSnapshot),
         }, observation.contextSnapshot.observedAtMs);
         return;
       }
@@ -773,7 +783,7 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...(observation.modelId ? { modelId: observation.modelId } : {}),
         tokens: observation.tokens,
         ...(observation.cost ? { cost: observation.cost } : {}),
-        ...(observation.contextSnapshot ? { context: observation.contextSnapshot } : {}),
+        ...(observation.contextSnapshot ? { context: nameContextModel(observation.contextSnapshot) } : {}),
         ...(observation.promptCache ? { promptCache: observation.promptCache } : {}),
       }, observation.observedAtMs);
     },

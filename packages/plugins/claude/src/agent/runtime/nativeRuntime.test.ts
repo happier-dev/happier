@@ -1748,6 +1748,36 @@ describe('createClaudeNativeRuntime', () => {
     } finally { await session.dispose(); }
   });
 
+  it.each([
+    ['its dated name', 'claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5'],
+    ['its dated name when nothing was asked', null, 'claude-haiku-4-5-20251001', 'claude-haiku-4-5'],
+    ['the dated name that was asked', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001'],
+    ['another model', 'claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-4-6'],
+  ] as const)('names a running model answered with %s', async (_label, asked, observed, running) => {
+    const operations = createNativeOperations('model-names');
+    const bindModels = vi.fn((_source: AgentSessionModelsSource) => ({ dispose() {} }));
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations.runtime, {
+      kind: 'create', sessionId: 'model-names', cwd: '/workspace',
+      configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: asked, updatedAtMs: 1 },
+        permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
+    }, { ...context, session: { services: { ...context.session.services, models: { bind: bindModels } } } } as unknown as AgentSessionRuntimeContext);
+    const usage: AgentSessionRuntimeEvent[] = [];
+    session.watch(event => { if (event.kind === 'usage-observed') usage.push(event); });
+    try {
+      const source = bindModels.mock.calls[0]![0];
+      operations.publishEffectiveModel({ modelId: observed, contextWindowTokens: 190_000, reasoningEffort: 'high' });
+      expect(source.read()).toMatchObject({ currentModelId: running, currentModelEvidence: 'provider_observed' });
+      expect(source.read().models?.find(model => model.id === running)?.contextWindowTokens).toBe(190_000);
+      expect(source.read().models?.filter(model => model.name === 'Haiku 4.5')).toHaveLength(running === 'claude-haiku-4-5-20251001' ? 2 : 1);
+      operations.publishUsage({ provider: 'claude', source: 'claude-assistant-usage', scope: 'turn_delta', key: 'claude-session',
+        modelId: observed, tokens: { input: 5, output: 1, total: 6 }, cost: null, contextUsedTokens: 5, contextWindowTokens: 190_000,
+        contextSnapshot: { v: 1, modelId: observed, usedTokens: 5, windowTokens: 190_000, totalProcessedTokens: null, baselineTokens: null,
+          isAutoCompactEnabled: null, categories: null, observedAtMs: 1, source: 'provider_live' } });
+      // The context reading names the running model; the bill keeps the name the provider used.
+      expect(usage.at(-1)).toMatchObject({ modelId: observed, context: { modelId: running } });
+    } finally { await session.dispose(); }
+  });
+
   it('publishes observed native models separately from next-prompt configuration', async () => {
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
