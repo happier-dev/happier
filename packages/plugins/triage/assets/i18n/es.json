@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "{count} fuentes más necesitan atención",
   "plugins.triage.surface.sources.outsideAttention.review": "Revisar",
   "plugins.triage.surface.sources.add": "Añadir una fuente",
+  "plugins.triage.surface.sources.connecting": "Conectando {name}",
   "plugins.triage.surface.account.unreachable": "Happier no puede acceder a tu cuenta ahora mismo, así que no se pueden cambiar los fijados ni las vistas guardadas.",
   "plugins.triage.surface.detail.openedAt": "Abierto {age}",
   "plugins.triage.surface.detail.openedBy": "Abierto {age} · {author}",

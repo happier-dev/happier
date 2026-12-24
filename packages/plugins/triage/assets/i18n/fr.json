@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "{count} autres sources demandent ton attention",
   "plugins.triage.surface.sources.outsideAttention.review": "Voir",
   "plugins.triage.surface.sources.add": "Ajouter une source",
+  "plugins.triage.surface.sources.connecting": "Connexion de {name}",
   "plugins.triage.surface.account.unreachable": "Happier ne peut pas joindre ton compte pour l’instant : les épingles et les vues enregistrées ne peuvent pas être modifiées.",
   "plugins.triage.surface.detail.openedAt": "Ouvert {age}",
   "plugins.triage.surface.detail.openedBy": "Ouvert {age} · {author}",

@@ -34,7 +34,7 @@ function GithubAlertFamilyFields({ draft, busy, onChange }: TriageSourceSettings
       <Stack gap="xsmall">
         <Text variant="heading" value={text('plugins.github.settings.alerts.title', 'Security alerts')} />
         <Text variant="meta" tone="secondary" value={text('plugins.github.settings.alerts.description',
-          'Show Dependabot and code scanning alerts for these repositories in PRs & Issues, beside everything else. Nothing is read until you turn a family on.')} />
+          'Also show Dependabot and code scanning alerts for these repositories in PRs & Issues. Both are off until you turn them on.')} />
       </Stack>
       <Form.Toggle label={text('plugins.github.settings.alerts.dependabot', 'Dependabot alerts')} value={families.dependabot}
         disabled={busy} onChange={(value) => change({ ...families, dependabot: value })} />

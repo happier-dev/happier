@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "Inne źródła wymagające uwagi: {count}",
   "plugins.triage.surface.sources.outsideAttention.review": "Sprawdź",
   "plugins.triage.surface.sources.add": "Dodaj źródło",
+  "plugins.triage.surface.sources.connecting": "Łączenie z {name}",
   "plugins.triage.surface.account.unreachable": "Happier nie może teraz połączyć się z Twoim kontem, więc przypięć i zapisanych widoków nie można zmienić.",
   "plugins.triage.surface.detail.openedAt": "Otwarto {age}",
   "plugins.triage.surface.detail.openedBy": "Otwarto {age} · {author}",

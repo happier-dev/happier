@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "另有 {count} 個來源需要處理",
   "plugins.triage.surface.sources.outsideAttention.review": "查看",
   "plugins.triage.surface.sources.add": "新增來源",
+  "plugins.triage.surface.sources.connecting": "正在連結 {name}",
   "plugins.triage.surface.account.unreachable": "Happier 暫時無法存取你的帳戶，因此無法變更釘選與已儲存的檢視。",
   "plugins.triage.surface.detail.openedAt": "{age}開啟",
   "plugins.triage.surface.detail.openedBy": "{author} {age}開啟",

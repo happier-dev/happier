@@ -160,7 +160,6 @@ describe('the source settings discovery model', () => {
     expect(state.candidates[0]).toMatchObject({
       label: 'acme/api',
       accountId: 'account-1',
-      keyFollowsProviderName: false,
     });
   });
 
@@ -247,20 +246,6 @@ describe('the source settings discovery model', () => {
       failure: { class: 'transient', code: 'plugin_action_failed', retryable: true }, message: 'The daemon is unavailable.' });
     expect(readTriageSourceDiscovery({ status: 'outcomeUnknown', code: 'timeout', message: 'x' }))
       .toEqual({ kind: 'outcomeUnknown' });
-  });
-
-  it('says when a candidate key follows the provider display name', () => {
-    const state = readTriageSourceDiscovery({
-      status: 'success',
-      result: {
-        kind: 'complete',
-        candidates: [draft('acme/api', { keyStability: 'locatorDerived' })],
-        failures: [],
-      },
-    });
-
-    if (state.kind !== 'listed') throw new Error('expected a listed discovery state');
-    expect(state.candidates[0]?.keyFollowsProviderName).toBe(true);
   });
 });
 
@@ -653,7 +638,7 @@ describe('the configured-instance read', () => {
     expect(unreachable?.sourceInstanceId).toBe(ID_B);
     expect(unreachable?.tone).toBe('warning');
     expect(unreachable?.status).toBe(
-      'In PRs & Issues, but Example Tracker can no longer reach it. Its entries stop arriving until the account or scope comes back.',
+      'In PRs & Issues, but Example Tracker can no longer reach it. Its entries stop arriving until the account has access again.',
     );
   });
 
@@ -906,7 +891,10 @@ describe('the source failure sentence', () => {
           const translated = bundle[key]!;
           expect(translated.trim().length, `${id}:${locale}:${key}`).toBeGreaterThan(0);
           expect(placeholders(translated)).toEqual(placeholders(source));
-          if (locale !== 'en') expect(translated).not.toBe(source);
+          // "in" is the same word in German, and the page's name is kept.
+          if (locale !== 'en' && !(locale === 'de' && key === 'plugins.triage.sourceSettings.heading')) {
+            expect(translated, `${id}:${locale}:${key}`).not.toBe(source);
+          }
         }
       }
     }

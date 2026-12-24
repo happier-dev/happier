@@ -7,6 +7,7 @@ import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { Button } from '@happier-dev/plugin-ui';
 import {
+  TRIAGE_APP_PAGE_DESTINATION_V1,
   TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1,
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
   TriageSourceAdministrationActionInputV1Schema,
@@ -180,12 +181,14 @@ function createHarness(options: Readonly<{
   }
 
   const connectedAccountsRequests: unknown[] = [];
+  const openedSurfaces: unknown[] = [];
 
   return {
     recorded,
     executeAction,
     administrations,
     connectedAccountsRequests,
+    openedSurfaces,
     connect: options.connect,
   };
 }
@@ -208,6 +211,7 @@ async function mountSettings(
       adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
       handlers: {
         executeAction: async ({ action, input, signal }) => await harness.executeAction({ action, input, signal }),
+        openSurface: ({ view }) => { harness.openedSurfaces.push(view); },
         openConnectedAccounts: async ({ request }) => {
           harness.connectedAccountsRequests.push(request);
           return await harness.connect?.() ?? null;
@@ -785,14 +789,27 @@ describe('the mounted PRs & Issues source settings page', () => {
     ]);
   });
 
-  it('reads as a settings page: its accounts and scopes are one titled section', async () => {
+  it('shows the list once a source is added, and stays here when what it includes changes', async () => {
+    const harness = createHarness({
+      discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
+      administration: [{ kind: 'active', sourceInstanceId: INSTANCE_ID }, { kind: 'reconfigured', sourceInstanceId: INSTANCE_ID }],
+    });
+    const page = await mountSettings(harness);
+    await pressControl(page, 'Add acme/api to PRs & Issues');
+    expect(harness.openedSurfaces).toEqual([TRIAGE_APP_PAGE_DESTINATION_V1]);
+    await pressControl(page, 'Update acme/api from the provider');
+    expect(harness.administrations()).toHaveLength(2);
+    expect(harness.openedSurfaces).toHaveLength(1);
+  });
+
+  it('reads as a settings page: its accounts are one titled section', async () => {
     const harness = createHarness({
       discovery: { kind: 'complete', candidates: [candidate('acme/api')], failures: [] },
     });
     const page = await mountSettings(harness);
 
     // An untitled group has no sheet and no column: the rows sat flush on the page.
-    await expect(page.getByRole('heading', { name: 'Accounts and scopes' })).resolves.toBeDefined();
+    await expect(page.getByRole('heading', { name: 'Accounts' })).resolves.toBeDefined();
     await expect(page.getByRole('button', { name: 'Add acme/api to PRs & Issues' })).resolves.toBeDefined();
   });
 
@@ -912,7 +929,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     // rendered together. Substituting one for the other drops either the fact
     // the reader can act on or the action they can take.
     await expect(page.getByText(
-      'The connected account cannot see this scope. Grant it access at the provider.'
+      'The connected account can’t see this. Give it access at the provider.'
       + ' (acme/private is not visible to this account.)',
     )).resolves.toBeDefined();
     // Neither half renders alone.
@@ -963,7 +980,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     // is still real, still in the product, and still the user's to remove — so it
     // gets an unusable state and the one arm that does not need a fresh draft.
     await expect(page.getByText(
-      `In PRs & Issues, but ${SOURCE_DISPLAY_NAME} can no longer reach it. Its entries stop arriving until the account or scope comes back.`,
+      `In PRs & Issues, but ${SOURCE_DISPLAY_NAME} can no longer reach it. Its entries stop arriving until the account has access again.`,
     )).resolves.toBeDefined();
     await expect(page.queryByRole('button', { name: 'Update acme/api from the provider' }))
       .resolves.toBeUndefined();
@@ -1107,7 +1124,7 @@ describe('the mounted PRs & Issues source settings page', () => {
 
     await expect(page.getByText(`${SOURCE_DISPLAY_NAME} could not be read`))
       .resolves.toEqual({ content: `${SOURCE_DISPLAY_NAME} could not be read` });
-    await expect(page.queryByText(`No ${SOURCE_DISPLAY_NAME} scopes to add`)).resolves.toBeUndefined();
+    await expect(page.queryByText(`No ${SOURCE_DISPLAY_NAME} account to add`)).resolves.toBeUndefined();
   });
 
   it('cancels held discovery when the host withdraws it and ignores its late answer', async () => {

@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "{count} fonts més necessiten atenció",
   "plugins.triage.surface.sources.outsideAttention.review": "Revisa",
   "plugins.triage.surface.sources.add": "Afegeix una font",
+  "plugins.triage.surface.sources.connecting": "S’està connectant {name}",
   "plugins.triage.surface.account.unreachable": "Happier no pot accedir al teu compte ara mateix, així que no es poden canviar els fixats ni les vistes desades.",
   "plugins.triage.surface.detail.openedAt": "Obert {age}",
   "plugins.triage.surface.detail.openedBy": "Obert {age} · {author}",

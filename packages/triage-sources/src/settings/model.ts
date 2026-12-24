@@ -58,12 +58,6 @@ export type TriageSourceSettingsCandidateV1 = Readonly<{
   label: string;
   path: string | null;
   accountId: string | null;
-  /**
-   * A `locatorDerived` key follows the provider's own display value, so the
-   * same scope renamed upstream becomes a different configured instance. The
-   * page says so rather than letting the user discover it after a rename.
-   */
-  keyFollowsProviderName: boolean;
 }>;
 
 /** One exact-binding discovery failure, projected beside the candidates it concerns. */
@@ -267,7 +261,6 @@ type TriageSourceSettingsRowSubjectV1 = Readonly<{
   label: string;
   /** The provider location, or null when the provider gave none: an account's id is not a place a person knows. */
   locator: string | null;
-  keyFollowsProviderName: boolean;
 }> & (
   | Readonly<{ presence: 'discovered'; draft: TriageSourceInstanceDraftV1 }>
   | Readonly<{ presence: 'missing' | 'unlisted'; draft?: TriageSourceInstanceDraftV1 }>
@@ -293,7 +286,6 @@ export type TriageSourceSettingsRowV1 = Readonly<{
   draft: TriageSourceInstanceDraftV1 | null;
   /** Stored or successfully committed source-owned configuration; never decoded here. */
   configuredConfiguration: TriageSourceInstanceConfigurationV1 | null;
-  keyFollowsProviderName: boolean;
   failure: TriageSourceReadFailureV1 | null;
 }>;
 
@@ -327,7 +319,6 @@ function projectCandidate(draft: TriageSourceInstanceDraftV1): TriageSourceSetti
     label: draft.locator.displayLabel,
     path: draft.locator.displayPath ?? null,
     accountId: 'account' in draft.binding ? draft.binding.account.accountId : null,
-    keyFollowsProviderName: draft.keyStability === 'locatorDerived',
   };
 }
 
@@ -568,7 +559,7 @@ function describeLifecycle(
         return {
           text: text(
             'plugins.triage.sourceSettings.lifecycle.missing',
-            `In ${PRODUCT_NAME}, but ${sourceDisplayName} can no longer reach it. Its entries stop arriving until the account or scope comes back.`,
+            `In ${PRODUCT_NAME}, but ${sourceDisplayName} can no longer reach it. Its entries stop arriving until the account has access again.`,
             { product: PRODUCT_NAME, source: sourceDisplayName },
           ),
           tone: 'warning',
@@ -695,7 +686,6 @@ function projectTriageSourceSettingsRow(input: Readonly<{
     sourceInstanceId: lifecycle.kind === 'unknown' ? null : lifecycle.sourceInstanceId,
     draft,
     configuredConfiguration: input.configuredConfiguration,
-    keyFollowsProviderName: subject.keyFollowsProviderName,
   };
 }
 
@@ -706,7 +696,6 @@ function subjectFromCandidate(
     key: candidate.key,
     label: candidate.label,
     locator: candidate.path,
-    keyFollowsProviderName: candidate.keyFollowsProviderName,
     presence: 'discovered',
     draft: candidate.draft,
   };
@@ -720,9 +709,6 @@ function subjectFromConfigured(
     key: instance.key,
     label: instance.label,
     locator: instance.locator,
-    // Key stability is a property of a fresh discovery, not of a stored row.
-    // Claiming it here would put the warning badge on a guess.
-    keyFollowsProviderName: false,
     presence,
     ...(instance.draft === undefined ? {} : { draft: instance.draft }),
   };

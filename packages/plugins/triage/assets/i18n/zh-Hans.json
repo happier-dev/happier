@@ -478,6 +478,7 @@
   "plugins.triage.surface.sources.outsideAttention.other": "另有 {count} 个来源需要处理",
   "plugins.triage.surface.sources.outsideAttention.review": "查看",
   "plugins.triage.surface.sources.add": "添加来源",
+  "plugins.triage.surface.sources.connecting": "正在连接 {name}",
   "plugins.triage.surface.account.unreachable": "Happier 暂时无法访问你的账户，因此无法更改置顶和已保存的视图。",
   "plugins.triage.surface.detail.openedAt": "{age}打开",
   "plugins.triage.surface.detail.openedBy": "{author} {age}打开",

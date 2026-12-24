@@ -60,7 +60,6 @@ import { TriageSourceReadFailureDetails } from '../ui/readFailure.js';
 import * as React from 'react';
 import type { OpenConnectedAccountsRequest, PluginUiActionResultFor, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
-  Badge,
   Banner,
   BrandMark,
   Button,
@@ -80,6 +79,7 @@ import {
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
+  TRIAGE_APP_PAGE_DESTINATION_V1,
   TRIAGE_SOURCES_ADMINISTER_ACTION_REF_V1,
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
   type TriageSourceAdministrationActionInputV1,
@@ -350,8 +350,13 @@ export function createTriageSourceSettingsSurface(
           : { v: 1, kind: 'reconfigure', sourceInstanceId: row.sourceInstanceId, draft };
       }
       const outcome = await submit(row.key, input);
-      if (isSettledConfigurationSuccess(outcome)) setDraftEdit(null);
-    }, [identity.pluginId, identity.sourceLocalId, submit]);
+      if (!isSettledConfigurationSuccess(outcome)) return;
+      setDraftEdit(null);
+      // Adding is what the person came for: show them the list it feeds. Changing what is included stays here.
+      if (control !== 'reconfigure' && hostApi.version().methods.includes('openSurface')) {
+        await hostApi.openSurface(TRIAGE_APP_PAGE_DESTINATION_V1).catch(() => {});
+      }
+    }, [hostApi, identity.pluginId, identity.sourceLocalId, submit]);
 
     const runControl = React.useCallback((
       row: TriageSourceSettingsRowV1,
@@ -435,7 +440,7 @@ export function createTriageSourceSettingsSurface(
             title={text('plugins.triage.sourceSettings.heading', '{source} in PRs & Issues', { source: sourceDisplayName })}
             description={text(
               'plugins.triage.sourceSettings.intro',
-              'Choose which {source} accounts and scopes appear in PRs & Issues.',
+              'Choose which {source} accounts appear in PRs & Issues, and what to include from each.',
               { source: sourceDisplayName },
             )}
             leading={<BrandMark size="medium" externallyLabelled />}
@@ -470,7 +475,7 @@ export function createTriageSourceSettingsSurface(
               tone="warning"
               title={text('plugins.triage.sourceSettings.incomplete.title', 'This list may be incomplete')}
               description={state.listingFailure === null
-                ? text('plugins.triage.sourceSettings.incomplete.description', 'Some accounts or scopes could not be enumerated, so one you expect may be missing.')
+                ? text('plugins.triage.sourceSettings.incomplete.description', 'Some accounts could not be read, so one you expect may be missing.')
                 : describeTriageSourceFailure(state.listingFailure, text)}
             />
             <TriageSourceReadFailureDetails failures={[state.listingFailure]} />
@@ -486,9 +491,9 @@ export function createTriageSourceSettingsSurface(
             unable to remove it.
           */}
           <ItemGroup
-            title={text('plugins.triage.sourceSettings.section.title', 'Accounts and scopes')}
+            title={text('plugins.triage.sourceSettings.section.title', 'Accounts')}
             description={text('plugins.triage.sourceSettings.section.description', 'Each one you add appears in PRs & Issues.')}
-            accessibilityLabel={text('plugins.triage.sourceSettings.scopesLabel', '{source} scopes', { source: sourceDisplayName })}
+            accessibilityLabel={text('plugins.triage.sourceSettings.scopesLabel', '{source} accounts', { source: sourceDisplayName })}
             action={refreshControl}
           >
             {state.kind === 'loading' && rows.length === 0 ? (
@@ -529,7 +534,7 @@ export function createTriageSourceSettingsSurface(
             {rows.length === 0 && state.kind === 'listed' ? (
               <EmptyState
                 layout="line"
-                title={text('plugins.triage.sourceSettings.empty.title', 'No {source} scopes to add', { source: sourceDisplayName })}
+                title={text('plugins.triage.sourceSettings.empty.title', 'No {source} account to add', { source: sourceDisplayName })}
                 action={<Button title={text('plugins.triage.sourceSettings.connectAccount', 'Connect account')} variant="primary" size="small" onPress={() => openConnectedAccounts()} />}
               />
             ) : null}
@@ -568,9 +573,6 @@ export function createTriageSourceSettingsSurface(
                     accessoryOutsidePressable
                     accessory={editing ? undefined : (
                       <>
-                        {row.keyFollowsProviderName ? (
-                          <Badge tone="neutral" value={text('plugins.triage.sourceSettings.followsProviderName', 'Follows the provider name')} />
-                        ) : null}
                         {inline.map((control) => (
                           <Button
                             key={control.id}
