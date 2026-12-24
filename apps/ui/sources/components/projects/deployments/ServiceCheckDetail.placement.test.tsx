@@ -643,6 +643,8 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       line: () => t('alwaysOnLookAfter.monitorLimit', { home: HOME }) },
     { status: 409, body: { ok: false, error: 'monitor_interval_too_short' },
       line: () => t('alwaysOnLookAfter.monitorHomeUnsupported', { home: HOME }) },
+    { status: 409, body: { ok: false, error: 'monitor_address_not_public' },
+      line: () => t('alwaysOnLookAfter.monitorAddressNotPublic', { home: HOME }) },
   ])('says the Home\'s typed refusal $body.error in place and keeps the check where it was', async ({ status, body, line }) => {
     const view = await mount('pro', oneCheck, () => ({ status, body }));
     try {

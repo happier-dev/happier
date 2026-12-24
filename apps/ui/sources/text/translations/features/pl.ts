@@ -24441,6 +24441,8 @@ const pl: WorkflowTriggersCopy = {
         sendToDefault: 'Twoje ustawienia powiadomień',
         channel: 'Kanał',
         sendToFailed: 'Nie udało się wczytać miejsc docelowych',
+        sendToNeedsComputer: 'E-mail i czat',
+        sendToNeedsComputerReason: 'Włącz jeden ze swoich komputerów, aby je wybrać.',
         workflow: 'Przepływ',
         choose: 'Wybierz…',
     },

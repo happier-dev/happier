@@ -24452,6 +24452,8 @@ const ru: WorkflowTriggersCopy = {
         sendToDefault: 'Ваши настройки уведомлений',
         channel: 'Канал',
         sendToFailed: 'Не удалось загрузить способы отправки',
+        sendToNeedsComputer: 'Почта и чат',
+        sendToNeedsComputerReason: 'Чтобы выбрать их, включите один из своих компьютеров.',
         workflow: 'Процесс',
         choose: 'Выбрать…',
     },

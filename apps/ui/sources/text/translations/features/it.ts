@@ -24413,6 +24413,8 @@ const it: WorkflowTriggersCopy = {
         sendToDefault: 'Le tue impostazioni di notifica',
         channel: 'Canale',
         sendToFailed: 'Impossibile caricare le destinazioni',
+        sendToNeedsComputer: 'Email e chat',
+        sendToNeedsComputerReason: 'Accendi uno dei tuoi computer per sceglierle.',
         workflow: "Flusso di lavoro",
         choose: 'Scegli…',
     },

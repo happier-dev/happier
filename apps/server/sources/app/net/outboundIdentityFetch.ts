@@ -268,6 +268,17 @@ export function assertPublicMonitorAddresses(addresses: readonly string[], endpo
     if (!decision.allowed) throw new OutboundIdentityEndpointError(decision.code, endpoint, decision.reason);
 }
 
+/** Whether the monitor policy refuses where a host points. A name without an answer is not refused: that is a failing check. */
+export async function isMonitorHostRefused(host: string, signal: AbortSignal): Promise<boolean> {
+    try {
+        await resolveOutboundTargetAddresses({ policy: publicMonitorNetworkPolicy, hostname: normalizeOutboundHostname(host),
+            endpoint: "<monitor host>", signal, requiresLoopbackAddresses: false });
+        return false;
+    } catch (error) {
+        return error instanceof OutboundIdentityEndpointError && error.code === "outbound_address_forbidden";
+    }
+}
+
 /** Read the peer's certificate on a public, hostname-verified TLS connection. */
 export async function probeOutboundTls(url: URL, signal: AbortSignal) {
     const endpoint = redactEndpoint(url);

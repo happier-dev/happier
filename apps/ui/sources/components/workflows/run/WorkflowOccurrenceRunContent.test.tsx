@@ -19,6 +19,8 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { AutomationSourceSelectorIdV1Schema} from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { AutomationTriggerIdSchema} from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationV3RunDetailSchema, type AutomationV3RunDetail, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCanonicalJsonSigningInput} from '@happier-dev/protocol/crypto/canonicalJson';
@@ -1228,6 +1230,17 @@ describe('canonical Run page occurrence target', () => {
         expect(screen.getTextContent()).toContain('Private Run detail is temporarily unavailable while account encryption changes.');
         expect(screen.getTextContent()).not.toContain('The admitted issue private');
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(sealed.executionInputEnvelope);
+    });
+
+    it('leads from a Run a Home check started to that check, instead of advice about an Event source', async () => {
+        const row = privateDetail(run({ updatedAt: 12 }), 'The failed check', { eventRef: HOME_MONITOR_EVENT_REFS_V1.failed,
+            sourceInstanceId: 'trigger-1', payload: { transition: 'failed' } });
+        harness.answer(serverId, DETAIL_PATH, { body: row });
+        const screen = await open();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('automation-run-home-check')).not.toBeNull());
+        expect(screen.findAll(node => node.props.title === 'Observation source')).toHaveLength(0);
+        await screen.pressByTestIdAsync('automation-run-home-check');
+        expect(routerPushSpy).toHaveBeenLastCalledWith(buildServiceCheckHref({ automationId: 'a1', triggerId: 'trigger-1', checkId: 'trigger-1' }));
     });
 
     it('opens admitted recipe, evidence, result and failure through canonical codecs and keeps them route-local', async () => {

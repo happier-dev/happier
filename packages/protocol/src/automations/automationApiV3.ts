@@ -1887,6 +1887,8 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
     sourceSelectorId: z.optional(AutomationSourceSelectorIdV1Schema),
     /** A new check whose Machine already treated the current failure as one: it starts nothing a second time. */
     previousStatus: z.optional(z.enum(['down', 'degraded'])),
+    /** A new check with no Workflow: the Home saves it under `automationId`, and a failure only tells the person. */
+    startsNothing: z.optional(z.literal(true)),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
@@ -1896,7 +1898,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
 export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
 /** `expectedRevision: null`: a check the Home does not run yet. */
-export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'expectedRevision'> & {
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'expectedRevision'> & {
   automationId: string;
   triggerId: string;
   check: HealthCheckDefinitionV1;
@@ -1941,6 +1943,6 @@ export const HomeMonitorPlacementSetResultV1Schema = lazyZodSchema(() => z.stric
 export const HomeMonitorPlacementSetFailureV1Schema = lazyZodSchema(() => z.union([
   AlwaysOnLimitFailureV1Schema,
   z.strictObject({ ok: z.literal(false), error: z.enum(['not_found', 'revision_conflict', 'plan_config_unavailable',
-    'monitor_interval_too_short', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
+    'monitor_interval_too_short', 'monitor_address_not_public', 'heartbeat_endpoint_unavailable', 'environment_unavailable',
     'machine_monitor_unavailable']) }),
 ]));

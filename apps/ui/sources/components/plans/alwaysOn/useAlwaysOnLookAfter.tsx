@@ -126,6 +126,7 @@ export function alwaysOnOutcomeLine(outcome: AlwaysOnLookAfterOutcome, home: str
         return t('alwaysOnLookAfter.monitorHomeUnsupported', { home });
     }
     if (outcome.code === 'add_on_change_pending') return t('alwaysOnLookAfter.addOnChangePending');
+    if (outcome.code === 'monitor_address_not_public') return t('alwaysOnLookAfter.monitorAddressNotPublic', { home });
     if (outcome.code === 'server_monitor_limit') return t('alwaysOnLookAfter.monitorLimit', { home });
     if (outcome.code === 'managed_server_limit') return t('alwaysOnLookAfter.refusedLimit', { home });
     if (outcome.code === 'machine_unavailable') return t('alwaysOnLookAfter.refusedMachine', { home });

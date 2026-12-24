@@ -53,9 +53,17 @@ Under **When it fails**, choose what starts and where it runs. A saved cloud
 computer can start for it while your computers are off. If you choose one of
 your own computers, the investigation waits until that computer is online.
 
-Your Home connects from the internet, so use an address it can reach there. On
-an encrypted Account, your Home can read the address you ask it to check. The
-Workflow it starts stays encrypted.
+To hear about a failure and start nothing, choose **Notify me**. Your Home
+sends that notification to your phone and devices itself, so there is no
+computer to choose. A webhook, email or chat under **Send to** needs a computer
+that sends it, and email and chat can only be chosen while one of your
+computers is online.
+
+Your Home connects from the internet, so use an address it can reach there. It
+refuses an address that isn't public, such as one on your own network or on a
+private VPN. Run that check from one of your machines instead. On an encrypted
+Account, your Home can read the address you ask it to check. The Workflow it
+starts stays encrypted.
 
 To watch a backup or another scheduled job, choose the kind **Heartbeat** and
 how often the job should ping. After you add the check, open its page and choose
@@ -72,12 +80,13 @@ and how often it expects a ping. A heartbeat you added this way stays on your
 Home; to run one from a computer, add it there.
 
 For the other kinds, your Home looks twice before it calls a failure one, and
-then starts one Run for it. When the address answers again, the check shows it
-and nothing else starts. You aren't sent a separate message about the recovery.
+then starts one Run for it, unless **Notify me** goes only to your phone. When
+the address answers again, the check shows it and nothing else starts. You
+aren't sent a separate message about the recovery.
 
-When no Run starts, because you chose nothing or because it could not start,
-your Home sends one notification to your phone. It says that a check is
-failing, not which one, and opens the check's page. You get no more
+When no Run starts, because the check only notifies you or because the Run could
+not start, your Home sends one notification to your phone. It says that a check
+is failing, not which one, and opens the check's page. You get no more
 notifications while the check keeps failing. The notification is silent unless
 your Home knows your alert choices from
 [closed-app alerts](/extras/notifications-setup#closed-app-session-alerts). To

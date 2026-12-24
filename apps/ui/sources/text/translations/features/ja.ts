@@ -24349,6 +24349,8 @@ const ja: WorkflowTriggersCopy = {
         sendToDefault: '通知設定',
         channel: 'チャンネル',
         sendToFailed: '送信先を読み込めませんでした',
+        sendToNeedsComputer: 'メールとチャット',
+        sendToNeedsComputerReason: '選ぶには、いずれかのコンピューターをオンにしてください。',
         workflow: 'ワークフロー',
         choose: '選択…',
     },

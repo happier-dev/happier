@@ -1034,10 +1034,15 @@ export function resolveMachineAvailabilityReasonCopy(reason: string | null | und
     }
 }
 
+/** None of the person's own computers is on to answer. */
+export function isNoOwnComputerReachable(details: unknown): boolean {
+    const reported = readRecord(details).diagnostic ?? details;
+    return ActionRefusalDiagnosticV1Schema.safeParse(reported).data?.reason === 'own_reachable_machine_absent';
+}
+
 export function resolveMachineTargetUnavailableReasonCopy(details: unknown, machine?: string | null): string | null {
     const reported = readRecord(details).diagnostic ?? details;
-    const diagnostic = ActionRefusalDiagnosticV1Schema.safeParse(reported).data;
-    if (diagnostic?.reason === 'own_reachable_machine_absent') {
+    if (isNoOwnComputerReachable(details)) {
         return t('pluginRuntime.machineTargetUnavailable');
     }
     const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(reported).data;

@@ -5,7 +5,7 @@ import type { WorkflowDefinitionV1, WorkflowTriggerProjectV1 } from '@happier-de
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowDefinition, deleteWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
-import { listWorkflowTriggerSets, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { listWorkflowTriggerSets, removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
 
 import { setHealthCheckMonitorPlacement, type AlwaysOnLookAfterOutcome } from './alwaysOnLookAfter';
 
@@ -19,7 +19,8 @@ export type AddHomeHealthCheckResult =
  * Add a check the Home runs by itself. What its failure starts is saved first as a Workflow with the place it runs, then
  * the one placement owner puts the check on the Home as that Workflow's trigger. Turning it on comes last, with the
  * permission to start a cloud computer: a trigger added later would end that permission. A press that stops part way removes the
- * Workflow again with its check, so nothing is saved that no check can start.
+ * Workflow again with its check, so nothing is saved that no check can start. With no `onFailure` there is no Workflow:
+ * the Home saves the check alone and tells the person's phone itself.
  */
 export async function addHomeHealthCheck(params: Readonly<{
     lifetime: ServerAccountScopeLifetime;
@@ -30,15 +31,19 @@ export async function addHomeHealthCheck(params: Readonly<{
         definition: WorkflowDefinitionV1;
         project: WorkflowTriggerProjectV1;
         executionTarget: Readonly<{ kind: 'session' | 'detached_run' }>;
-    }>;
+    }> | null;
 }>): Promise<AddHomeHealthCheckResult> {
     const { lifetime, offer, check, title, onFailure } = params;
-    const { project, executionTarget } = onFailure;
     const automationId = randomUUID();
     const triggerId = randomUUID();
     const account = { accountLifetime: lifetime };
     let saving = false;
     const undo = async () => {
+        if (!onFailure) {
+            // Nothing was saved, unless only the Home's answer was lost.
+            await removeWorkflowTrigger({ automationId }, { confirmed: true, ...account }).catch(() => {});
+            return false;
+        }
         if (!saving) return false;
         try {
             await deleteWorkflowDefinition({ definitionId: automationId, title, confirmed: true, ...account });
@@ -50,13 +55,15 @@ export async function addHomeHealthCheck(params: Readonly<{
     try {
         const outcome = await setHealthCheckMonitorPlacement({ lifetime, offer, seed: {
             placement: 'new', automationId, triggerId, check,
-            create: async () => {
+            ...(onFailure === null ? { startsNothing: true as const } : { create: async () => {
                 saving = true;
                 await createWorkflowDefinition({ definitionId: automationId, definition: onFailure.definition,
-                    metadata: { title }, schedule: { project, triggers: [] }, ...account });
-            },
+                    metadata: { title }, schedule: { project: onFailure.project, triggers: [] }, ...account });
+            } }),
         } });
         if (outcome.kind !== 'done') return { kind: 'stopped', outcome, leftBehind: await undo() };
+        if (onFailure === null) return { kind: 'added', automationId, triggerId };
+        const { project, executionTarget } = onFailure;
         const [placed] = await listWorkflowTriggerSets({ automationId }, account);
         await updateWorkflowTrigger({ automationId, expectedRevision: placed!.revision,
             patch: { enabled: true, project, executionTarget } }, account);

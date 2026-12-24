@@ -3,6 +3,8 @@ import { getStringAsync } from 'expo-clipboard';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationDefinitionDetailSchema, HomeMonitorStoredAutomationDefinitionV1Schema,
   type HomeMonitorPlacementSetInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { NotificationChannelCatalogRecordV1Schema, NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
@@ -90,14 +92,29 @@ const laptop = createMachineFixture({ id: 'laptop', active: false, activeAt: 1, 
 const cloudComputer: WorkflowProjectTargetV1 = { machineId: laptop.id, directory: '/repo',
   sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud-small', projectFiles: { kind: 'none' } } };
 
-type Automations = ReturnType<typeof createWorkflowAutomationHttpBoundary>;
+const WEBHOOK = { v: 1, id: 'ops-webhook', kind: 'webhook', url: 'https://hooks.example/ops', enabled: true, topics: {},
+  readyIncludeMessageText: false, requestIncludeMessageText: true, signingSecretRef: null };
+
+type Automations = ReturnType<typeof createWorkflowAutomationHttpBoundary>
+  & Readonly<{ persist: (input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => Promise<{ status: number; body: unknown }> }>;
 /** What the Home saves for a placement: the check as the Workflow's trigger, and the next revision of both. */
-function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetInputV1, state: object = {}) {
+function savePlacement(automations: Automations, request: HomeMonitorPlacementSetInputV1, state: object = {}) {
+  const { rows } = automations;
   const row = rows.get(request.automationId);
-  if (!row || request.placement !== 'server') throw new Error('Expected the saved Workflow a check is placed on');
+  if (request.placement !== 'server') throw new Error('Expected a check on the Home');
+  if (!row && request.startsNothing) {
+    rows.set(request.automationId, AutomationDefinitionDetailSchema.parse({ id: request.automationId, name: request.definition.name ?? 'Check',
+      description: null, enabled: true, workflowDefinitionId: null, scopeSessionId: null, targetType: null, existingSessionId: null,
+      templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1, observationOnly: { kind: 'observationOnly', templateVersion: 1 },
+      scheduleOccurrences: [], assignments: [], triggers: [] }));
+    savePlacement(automations, request, state);
+    return;
+  }
+  if (!row) throw new Error('Expected the saved Workflow a check is placed on');
   const templateVersion = row.templateVersion + 1;
   rows.set(row.id, AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
-    executionRecipe: { ...row.executionRecipe, templateVersion },
+    ...(row.executionRecipe ? { executionRecipe: { ...row.executionRecipe, templateVersion } } : {}),
+    ...(row.observationOnly ? { observationOnly: { ...row.observationOnly, templateVersion } } : {}),
     triggers: [...row.triggers.filter(trigger => trigger.id !== request.triggerId), { id: request.triggerId, enabled: true,
       revision: request.expectedRevision === null ? 0 : request.expectedRevision + 1, createdAt: 1, updatedAt: CHECKED_AT, kind: 'pluginEvent',
       eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
@@ -108,15 +125,17 @@ function savePlacement({ rows }: Automations, request: HomeMonitorPlacementSetIn
 }
 
 /** A person whose computers are all off opens Monitoring. */
-async function openMonitoring({ placement, e2eeSecret, machines = [laptop] }: Readonly<{
+async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels }: Readonly<{
   placement?: (request: HomeMonitorPlacementSetInputV1, automations: Automations) => HomeDomainAnswer | undefined;
   e2eeSecret?: Uint8Array;
   machines?: readonly (typeof laptop)[];
+  /** The places the Account saved to be told. */
+  channels?: readonly object[];
 }> = {}) {
-  const automations = createWorkflowAutomationHttpBoundary();
+  const boundary = createWorkflowAutomationHttpBoundary();
   const placements: HomeMonitorPlacementSetInputV1[] = [];
   const persist = async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
-    const response = await automations.handle(new URL(request.url), request.init);
+    const response = await boundary.handle(new URL(request.url), request.init);
     if (!response) throw new Error(`Automation boundary has no answer for ${request.init?.method} ${request.url}`);
     const body = await response.json() as { id?: string };
     if (request.init?.method === 'POST' && body.id) {
@@ -126,8 +145,11 @@ async function openMonitoring({ placement, e2eeSecret, machines = [laptop] }: Re
     }
     return { status: response.status, body: body as unknown };
   };
+  const automations: Automations = { ...boundary, persist };
   const { serverId } = await account.restore({ currentAccount: true, serverIdentityId: HOME_ID, machines, ...(e2eeSecret ? { e2eeSecret } : {}), httpAnswers: {
     '/v1/account/plan': { body: PLAN },
+    ...(channels ? { [`GET ${NOTIFICATION_CHANNELS_ROUTE_V1}`]: { body: { status: 'present', revision: 1,
+      content: { t: 'plain', v: NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels }) } } } } : {}),
     'GET /v3/automations': { select: persist },
     'POST /v3/automations': { select: persist },
     'POST /v3/automations/query': { select: (input, request) => (input as { savedHealthWatchers?: unknown }).savedHealthWatchers
@@ -293,6 +315,89 @@ describe('Add check while every computer is off', () => {
       });
       expect(view.status()).not.toContain(t('projects.deployments.monitoring.homeCheck.leftBehind'));
       expect(view.node('health-setup-endpoint', 'onChange')?.props.value).toBe(ENDPOINT);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('lets the Home itself tell the phone: no computer to choose, no message to write and no Workflow', async () => {
+    const view = await openMonitoring({ channels: [WEBHOOK] });
+    const h = 'projects.deployments.monitoring.homeCheck' as const;
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'notifyMe');
+      await vi.waitFor(() => expect(view.screen.getTextContent()).toContain(t(`${h}.nothingStarts`)));
+      expect(view.screen.getTextContent()).toContain(t(`${h}.phoneAndDevices`));
+      expect(view.node('home-check.runs-on', 'onChange')).toBeUndefined();
+      expect(view.screen.findByTestId('home-check.then-message')).toBeNull();
+      // With every computer off, the Account's own places stay choosable; the others say what they need.
+      await vi.waitFor(() => expect(view.node('home-check.send-to', 'onSelect')?.props.items).toEqual([
+        expect.objectContaining({ id: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID, checked: true }),
+        expect.objectContaining({ id: WEBHOOK.id }),
+        expect.objectContaining({ disabled: true, subtitle: t('workflows.triggers.then.sendToNeedsComputerReason') }),
+      ]));
+      expect(view.screen.findByTestId('home-check.send-to-failed')).toBeNull();
+
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.placements, view.status()).toHaveLength(1));
+      const [placed] = view.placements;
+      expect(placed).toEqual({ placement: 'server', automationId: expect.any(String), triggerId: expect.any(String), expectedRevision: null,
+        startsNothing: true, definition: expect.objectContaining({ target: expect.objectContaining({ endpoint: ENDPOINT }) }) });
+      await vi.waitFor(() => expect(JSON.stringify(routerMock.spies.push.mock.calls), view.status()).toContain(placed!.automationId));
+      expect(view.automations.creates).toEqual([]);
+      expect(view.automations.reconciles).toEqual([]);
+      expect(view.automations.rows.get(placed!.automationId)).toMatchObject({ enabled: true, triggers: [{ id: placed!.triggerId }] });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('asks where it runs and what to say once a webhook is told as well', async () => {
+    const view = await openMonitoring({ channels: [WEBHOOK] });
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'notifyMe');
+      await vi.waitFor(() => expect(view.node('home-check.send-to', 'onSelect')?.props.items).toHaveLength(3));
+      await view.call('home-check.send-to', 'onSelect', WEBHOOK.id);
+      const message = t('projects.deployments.monitoring.homeCheck.message', { address: ENDPOINT });
+      await vi.waitFor(() => expect(view.screen.root.findAll(node => node.props.value === message).length).toBeGreaterThan(0));
+      expect(view.node('home-check.add', 'onPress')?.props.disabled).toBe(true);
+      await view.call('home-check.runs-on', 'onChange', cloudComputer);
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.automations.reconciles, view.status()).toHaveLength(1));
+      expect(view.placements[0]).not.toHaveProperty('startsNothing');
+      // The saved Workflow is what tells the webhook.
+      const written = account.home.requests.filter(request => request.path.startsWith('/v1/artifacts') && request.input !== undefined)
+        .map(request => { const { body } = (request.input ?? {}) as { body?: string }; return body ? atob(body) : ''; }).join();
+      expect(written).toContain(WEBHOOK.id);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('leaves no check behind when the answer that saved a check for the phone is lost', async () => {
+    const view = await openMonitoring({ placement: (request, automations) => {
+      savePlacement(automations, request);
+      for (const method of ['GET', 'PUT', 'PATCH', 'DELETE']) {
+        account.home.answer(account.serverId, `${method} /v3/automations/${request.automationId}`, { select: automations.persist });
+      }
+      return { status: 502, body: { error: 'bad_gateway' } };
+    } });
+    try {
+      await view.call('monitoring.empty.addCheck', 'onPress');
+      await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'notifyMe');
+      await vi.waitFor(() => expect(view.node('home-check.add', 'onPress')?.props.disabled, view.status()).toBe(false));
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(view.placements).toHaveLength(1);
+        expect(view.automations.rows.size).toBe(0);
+        expect(view.status()).toBeTruthy();
+      });
     } finally {
       await view.screen.unmount();
     }

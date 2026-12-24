@@ -1014,8 +1014,9 @@ export function ThenRows(props: Readonly<{
     then: TriggerThenValue;
     onChange: (next: TriggerThenValue) => void;
     workflowOptions: readonly TriggerWorkflowOption[];
-    sendToOptions: readonly SendToOption[];
-    sendToFailure: Readonly<{ message: string; retry: () => void }> | null;
+    /** Null where the host shows **Send to** itself. */
+    sendToOptions: readonly SendToOption[] | null;
+    sendToFailure: SendToFailure | null;
     scope: 'session' | 'account';
     machineId: string | null;
     sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
@@ -1093,16 +1094,14 @@ export function ThenRows(props: Readonly<{
                         allowEmpty
                         onCommit={(title) => props.onChange({ ...then, title })}
                     />
-                    <SendToSelect
+                    {props.sendToOptions === null ? null : <SendToSelect
                         testID={`${props.testID}-send-to`}
                         options={props.sendToOptions}
+                        failure={props.sendToFailure}
                         selected={then.channels}
                         machineId={props.machineId}
                         onChange={(channels) => props.onChange({ ...then, channels })}
-                    />
-                    {props.sendToFailure ? <SurfaceStateCard testID={`${props.testID}-send-to-failed`} kind="error" size="line"
-                        title={t('workflows.triggers.then.sendToFailed')} reason={props.sendToFailure.message}
-                        action={{ testID: `${props.testID}-send-to-retry`, label: t('common.retry'), onPress: props.sendToFailure.retry }} /> : null}
+                    />}
                 </>
             );
         case 'runWorkflow':
@@ -1336,6 +1335,8 @@ function DoActionRows(props: Readonly<{
     );
 }
 
+type SendToFailure = Readonly<{ message: string; retry: () => void }>;
+
 /**
  * Send to (F2): a multi-select over Notify me's own channel options, read only while this row is
  * shown; none chosen means your notification settings (03 §3.4).
@@ -1347,6 +1348,9 @@ export function SendToSelect(props: Readonly<{
     onChange: (selected: readonly NotificationSendTo[]) => void;
     /** The Machine that sends, and so lists the recipients; any connected one when none is chosen yet. */
     machineId: string | null;
+    failure?: SendToFailure | null;
+    /** What the current choice means, under the row's title. */
+    description?: string;
     stackField?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
@@ -1373,11 +1377,16 @@ export function SendToSelect(props: Readonly<{
                 testID: `${props.testID}:${option.value}`,
                 title: option.label,
                 checked: props.selected.some(entry => entry.channelId === option.value),
+                ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }),
             }))}
             onSelect={(id) => { void choose(id); }}
             itemTrigger={{ title: t('workflows.triggers.then.sendTo'), detailFormatter: () => summary,
-                itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout } }}
+                itemProps: { accessoryLayout: props.stackField ? 'stacked' : accessoryLayout,
+                    ...(props.description === undefined ? {} : { subtitle: props.description, subtitleLines: 0 }) } }}
         />
+        {props.failure ? <SurfaceStateCard testID={`${props.testID}-failed`} kind="error" size="line"
+            title={t('workflows.triggers.then.sendToFailed')} reason={props.failure.message}
+            action={{ testID: `${props.testID}-retry`, label: t('common.retry'), onPress: props.failure.retry }} /> : null}
         {recipientsUnavailable ? <SurfaceStateCard testID={`${props.testID}-recipients-unavailable`} size="line" kind="unavailable"
             title={t('workflows.bi.scheduledDestinationUnavailable')} /> : null}
     </>);

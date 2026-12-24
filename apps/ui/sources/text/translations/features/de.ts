@@ -23910,6 +23910,8 @@ const de: WorkflowTriggersCopy = {
         sendToDefault: 'Deine Benachrichtigungseinstellungen',
         channel: 'Kanal',
         sendToFailed: 'Ziele konnten nicht geladen werden',
+        sendToNeedsComputer: 'E-Mail und Chat',
+        sendToNeedsComputerReason: 'Schalte einen deiner Computer ein, um sie zu wählen.',
         workflow: 'Workflow',
         choose: 'Auswählen…',
     },

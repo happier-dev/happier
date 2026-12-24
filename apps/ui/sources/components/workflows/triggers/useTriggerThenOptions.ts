@@ -12,6 +12,10 @@ import {
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { isNoOwnComputerReachable } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { useNotificationChannelCatalog } from '@/sync/store/useNotificationChannelCatalog';
+import { t } from '@/text';
 import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 export { useWorkflowReferenceDefinition as useTriggerWorkflowDefinition } from '@/components/workflows/presentation/useWorkflowReferenceDefinition';
 
@@ -52,14 +56,15 @@ export function useTriggerThenOptions(options?: Readonly<{ libraryEnabled?: bool
     return { workflowOptions, resolveWorkflowTitle, isWorkflowTitlePending };
 }
 
-export type SendToOption = Readonly<{ value: string; label: string }>;
+export type SendToOption = Readonly<{ value: string; label: string; unavailableReason?: string }>;
 type NotifyMeChannelRead =
     | Readonly<{ kind: 'ready'; options: readonly SendToOption[] }>
     | Readonly<{ kind: 'failed'; error: unknown }>;
 
 /**
  * Notify me's **Send to** choices (F2): the Notify me Action's own `channels` options source,
- * resolved through the Action front door only while the row is shown.
+ * resolved through the Action front door only while the row is shown. A computer answers it, as the
+ * channels plugins add live there. With every computer off, the Account's own channels stay choosable.
  */
 export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: ServerAccountScopeLifetime | null) {
     const addressedLifetime = useWorkflowAccountLifetime(explicitLifetime);
@@ -105,7 +110,20 @@ export function useNotifyMeChannelOptions(enabled: boolean, explicitLifetime?: S
         );
         return () => controller.abort();
     }, [accountLifetime, addressedLifetime, attempt, enabled]);
-    const result = enabled && read !== null && read.accountLifetime === accountLifetime && read.attempt === attempt
+    const settled = enabled && read !== null && read.accountLifetime === accountLifetime && read.attempt === attempt
         ? read.result : null;
+    const allOff = settled?.kind === 'failed' && settled.error instanceof WorkflowActionError
+        && isNoOwnComputerReachable(settled.error.rawDetails);
+    const catalog = useNotificationChannelCatalog(allOff ? accountLifetime?.scope ?? null : null);
+    const result = React.useMemo((): NotifyMeChannelRead | null => {
+        if (!allOff || catalog.status === 'unavailable') return settled;
+        if (catalog.status === 'loading') return null;
+        return { kind: 'ready', options: [
+            ...catalog.channels.filter(channel => channel.enabled).map(channel => ({ value: channel.id,
+                label: channel.kind === 'expo_push' ? t('settingsNotifications.push.title') : channel.id })),
+            { value: 'needs-computer', label: t('workflows.triggers.then.sendToNeedsComputer'),
+                unavailableReason: t('workflows.triggers.then.sendToNeedsComputerReason') },
+        ] };
+    }, [allOff, catalog, settled]);
     return { result, retry };
 }

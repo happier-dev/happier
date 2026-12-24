@@ -508,6 +508,11 @@ it.each(['daemon_offline', 'http'] as const)('settles %s through Home admission'
         await worker.settled();
         if (kind === 'daemon_offline') await expect(place({ ...timing, kind, target: { machineId: foreign.id } }))
             .resolves.toEqual({ ok: false, error: 'machine_monitor_unavailable' });
+        // An address only the Home's own network reaches would never get a result, so it is refused at once.
+        else for (const endpoint of ['https://127.0.0.1/health', 'https://100.64.0.5/health', 'https://[fd7a::1]/health']) {
+            await expect(place({ ...timing, kind, target: { endpoint, expectStatus: 200 } }))
+                .resolves.toEqual({ ok: false, error: 'monitor_address_not_public' });
+        }
         expect(await place(kind === 'daemon_offline' ? { ...timing, kind, target: { machineId: machine.id } }
             : { ...timing, kind, target: { endpoint: 'https://example.com/health', expectStatus: 200 } })).toMatchObject({ ok: true });
         await worker.settled();

@@ -24430,6 +24430,8 @@ const ca: WorkflowTriggersCopy = {
         sendToDefault: 'La teva configuració de notificacions',
         channel: 'Canal',
         sendToFailed: 'No s’han pogut carregar els destins',
+        sendToNeedsComputer: 'Correu i xat',
+        sendToNeedsComputerReason: 'Engega un dels teus ordinadors per triar-los.',
         workflow: 'Flux',
         choose: 'Tria…',
     },

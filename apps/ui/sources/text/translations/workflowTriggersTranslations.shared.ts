@@ -536,6 +536,8 @@ export const en = {
         sendToDefault: 'Your notification settings',
         channel: 'Channel',
         sendToFailed: 'Couldn’t load where to send it',
+        sendToNeedsComputer: 'Email and chat',
+        sendToNeedsComputerReason: 'Turn on one of your computers to choose these.',
         workflow: 'Workflow',
         choose: 'Choose…',
     },

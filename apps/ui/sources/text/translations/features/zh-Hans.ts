@@ -24289,6 +24289,8 @@ const zhHans: WorkflowTriggersCopy = {
         sendToDefault: '你的通知设置',
         channel: '渠道',
         sendToFailed: '无法加载发送目标',
+        sendToNeedsComputer: '电子邮件和聊天',
+        sendToNeedsComputerReason: '打开你的任一台电脑即可选择。',
         workflow: '工作流',
         choose: '选择…',
     },

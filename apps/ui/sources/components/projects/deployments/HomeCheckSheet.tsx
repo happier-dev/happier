@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { AlwaysOnPlacementChoice } from '@happier-dev/plugin-ui/components';
 import { HomeHealthCheckFields } from '@happier-dev/plugins-machine-services/happier-plugin-ui/health-setup';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
 import { buildHealthCheckMonitorPlacementInputV1, type HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
 
@@ -18,7 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { buildTriggerExecutionTarget, buildTriggerTarget, createDefaultThen, type TriggerThenValue } from '@/components/workflows/triggers/sessionTriggerForm';
-import { FieldSelect, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
+import { FieldSelect, SendToSelect, ThenRows } from '@/components/workflows/triggers/TriggerPopover';
 import { TriggerRunsOnRow } from '@/components/workflows/triggers/TriggerRunsOnRow';
 import { useNotifyMeChannelOptions } from '@/components/workflows/triggers/useTriggerThenOptions';
 import { Modal } from '@/modal';
@@ -39,6 +40,7 @@ const WHEN_FAILS = ['sendPrompt', 'notifyMe'] as const;
 type WhenFails = (typeof WHEN_FAILS)[number];
 export type FieldCheck = Parameters<React.ComponentProps<typeof HomeHealthCheckFields>['onChange']>[0];
 type Check = HealthCheckMonitorPlacementInputV1['check'];
+const PHONE = Object.freeze([{ channelId: BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID }]);
 const NO_WORKFLOWS = Object.freeze([]);
 const NO_INPUT_TEXT = Object.freeze({});
 const NOTHING = () => {};
@@ -85,6 +87,11 @@ function describeTarget(check: Check): string {
   if (typeof config.endpoint === 'string') return config.endpoint;
   if (typeof config.hostname === 'string') return config.hostname;
   return `${String(config.host)}:${String(config.port)}`;
+}
+
+/** The Home itself tells the person's phone; it starts no computer for that. Any other place needs one that sends. */
+function homeTells(then: TriggerThenValue): boolean {
+  return then.kind === 'notifyMe' && then.channels.length === 1 && then.channels[0]!.channelId === PHONE[0]!.channelId;
 }
 
 /** Until the person writes their own words, they name the check as it is typed. */
@@ -137,7 +144,8 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     setThen(next);
   };
 
-  const missing = !check ? t(`${h}.needsCheck`)
+  const byHome = homeTells(onFailure);
+  const missing = !check ? t(`${h}.needsCheck`) : byHome ? null
     : (onFailure.kind === 'sendPrompt' && !onFailure.prompt.trim()) || (onFailure.kind === 'notifyMe' && !onFailure.message.trim())
       ? t(`${h}.needsWords`)
       : !project ? t(`${h}.needsPlace`)
@@ -145,12 +153,15 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
   const canAdd = missing === null && room !== null && !room.blocked && !saving;
 
   const add = async () => {
-    if (!canAdd || !check || !project || title === null || target?.kind !== 'inline') return;
+    if (!canAdd || !check || title === null) return;
+    const starts = byHome ? null : project && target?.kind === 'inline'
+      ? { definition: target.definition, project, executionTarget: buildTriggerExecutionTarget(onFailure) } : undefined;
+    if (starts === undefined) return;
     setSaving(true);
     setStatus(null);
     const result = await addHomeHealthCheck({ lifetime, offer, check,
       title: t(onFailure.kind === 'notifyMe' ? `${h}.notifyName` : `${h}.investigateName`, { name: title }),
-      onFailure: { definition: target.definition, project, executionTarget: buildTriggerExecutionTarget(onFailure) } });
+      onFailure: starts });
     setSaving(false);
     if (!lifetime.isCurrent()) return;
     if (result.kind === 'added') {
@@ -208,17 +219,23 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             if (kind === onFailure.kind || !WHEN_FAILS.some(entry => entry === kind)) return;
             setOwnWords(false);
             setStatus(null);
-            setThen(createDefaultThen(kind as WhenFails));
+            const next = createDefaultThen(kind as WhenFails);
+            setThen(next.kind === 'notifyMe' ? { ...next, channels: PHONE } : next);
           }} />
-        <TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project}
+        {onFailure.kind === 'notifyMe' ? <SendToSelect testID={`${TEST_ID}.send-to`} selected={onFailure.channels}
+          options={[{ value: PHONE[0]!.channelId, label: t(`${h}.phoneAndDevices`) },
+            ...(channels.result?.kind === 'ready' ? channels.result.options : []).filter(option => option.value !== PHONE[0]!.channelId)]}
+          failure={channels.result?.kind === 'failed'
+            ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null}
+          {...(byHome ? { description: t(`${h}.nothingStarts`) } : {})}
+          machineId={project?.machineId ?? null} onChange={next => changeThen({ ...onFailure, channels: next })} /> : null}
+        {byHome ? null : <><TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project}
           onChange={next => { setStatus(null); setProject(next); }} description={t(`${h}.runsOnDescription`)} />
         <ThenRows testID={`${TEST_ID}.then`} then={onFailure} onChange={changeThen} scope="account"
           machineId={project?.machineId ?? null} serverId={lifetime.scope.serverId} directory={project?.directory ?? null}
-          sendToOptions={channels.result?.kind === 'ready' ? channels.result.options : NO_WORKFLOWS}
-          sendToFailure={channels.result?.kind === 'failed'
-            ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null}
+          sendToOptions={null} sendToFailure={null}
           workflowOptions={NO_WORKFLOWS} workflowFields={NO_WORKFLOWS} rawInputText={NO_INPUT_TEXT}
-          onChangeInputText={NOTHING} onChangeInputValue={NOTHING} pending={saving} />
+          onChangeInputText={NOTHING} onChangeInputValue={NOTHING} pending={saving} /></>}
       </ItemGroup>
     </View>
   </ListPresentationProvider>;

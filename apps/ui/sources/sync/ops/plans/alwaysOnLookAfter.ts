@@ -200,7 +200,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 }
 
 /** A check the Home does not run yet. `create` saves what its failure starts, once the Home has room for one more. */
-export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus'> & {
+export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing'> & {
     placement: 'new';
     automationId: string;
     triggerId: string;
@@ -242,7 +242,8 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     const input = buildHealthCheckMonitorPlacementInputV1({ automationId, triggerId, check,
         ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision } : { expectedRevision: null,
             ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
-            ...(seed.previousStatus && { previousStatus: seed.previousStatus }) }) });
+            ...(seed.previousStatus && { previousStatus: seed.previousStatus }),
+            ...(seed.startsNothing && { startsNothing: seed.startsNothing }) }) });
     if (!input) return HOME_UNSUPPORTED;
     try {
         // Every cloud check in use: one more pack first, as the press named it.

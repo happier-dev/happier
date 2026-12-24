@@ -8,7 +8,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AutomationRunCause, AutomationV3RunDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { isHomeMonitorTransitionEventV1, readHomeMonitorRemediationV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 import { Modal } from '@/modal';
 import { Item } from '@/components/ui/lists/Item';
@@ -21,6 +21,7 @@ import { pruneMachineStorageDockerViaAction } from '@/sync/domains/machines/stor
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
+import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -890,7 +891,11 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
     const holdSets = useHeldWorkflowTriggerSets(scheduleTriggerId === null ? [] : [run.automationId], accountLifetime, active);
     const scheduleHold = readTriggerScheduleHold(holdSets.get(run.automationId), scheduleTriggerId);
     const holdsSchedule = scheduleHold !== undefined && 'runId' in scheduleHold && scheduleHold.runId === run.id;
-    const sourceReference = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
+    const router = useRouter();
+    // A check the Home runs is no Event source a machine watches: it has its own page.
+    const homeCheckTriggerId = run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
+        && isHomeMonitorTransitionEventV1(run.cause.evidence.eventRef) ? run.cause.triggerId : null;
+    const sourceReference = homeCheckTriggerId === null && run.cause.kind === 'trigger' && run.cause.triggerKind === 'pluginEvent'
         ? { automationId: run.automationId, cause: run.cause } : null;
     const sourceLabel = useWorkflowPluginEventSourceLabel(sourceReference, accountLifetime, active);
     const unknownDate = t('automations.detail.unknownDate');
@@ -949,6 +954,10 @@ function WorkflowOccurrenceCauseAndHistory({ run, events: runHistory, includeAdm
                                 detail={sourceLabel.kind === 'ready' ? sourceLabel.label
                                     : t(sourceLabel.kind === 'loading' ? 'common.loading' : 'automations.form.trigger.sourceUnavailable')}
                                 showChevron={false} mode="info" /> : null}
+                            {homeCheckTriggerId !== null ? <Item testID="automation-run-home-check"
+                                title={t('projects.deployments.services.checkPageTitle')}
+                                onPress={() => router.push(buildServiceCheckHref({ automationId: run.automationId,
+                                    triggerId: homeCheckTriggerId, checkId: homeCheckTriggerId }))} /> : null}
                             {holdsSchedule ? <Item testID="automation-run-holds-schedule"
                                 title={t('workflows.triggers.row.holdsSchedule')} titleLines={0} showChevron={false} mode="info" /> : null}
                             {triggerRetired ? (

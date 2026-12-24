@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { z } from 'zod/mini';
 import {
-    type HomeMonitorPlacementSetFailureV1Schema, type HomeMonitorPlacementSetInputV1,
+    AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, type HomeMonitorPlacementSetFailureV1Schema, type HomeMonitorPlacementSetInputV1,
     type HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
-import { loadAutomationTx, publishHomeMonitorTriggerMutationInTx } from '@/app/automations/automationCrudService';
+import { createAutomationInTx, loadAutomationTx, publishHomeMonitorTriggerMutationInTx } from '@/app/automations/automationCrudService';
 import { admitAutomationDeploymentMutationInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { AutomationValidationError } from '@/app/automations/automationValidation';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
@@ -22,14 +22,26 @@ import { queuedArmedWorkflowRunsWhere } from '@/app/automations/automationArming
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { resolveHomeHeartbeatEndpointInTx } from '@/app/plugins/webhooks/homeHeartbeatEndpoint';
 import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
+import { isMonitorHostRefused } from '@/app/net/outboundIdentityFetch';
 import { inTx } from '@/storage/inTx';
 
 import { homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, type StoredHomeMonitor } from './homeMonitorStorage';
+
+/** The host a check connects to. A DNS check only asks public resolvers, and the other kinds connect to nothing. */
+function connectsTo({ kind, target }: Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>['definition']): string | null {
+    if (kind === 'tcp') return target.host;
+    return kind === 'http' || kind === 'certificate' ? new URL(target.endpoint).hostname : null;
+}
 
 export async function setHomeMonitor(params: Readonly<{
     accountId: string; input: HomeMonitorPlacementSetInputV1; authentication?: DeploymentAuthentication; now?: Date;
 }>): Promise<z.infer<typeof HomeMonitorPlacementSetResultV1Schema> | z.infer<typeof HomeMonitorPlacementSetFailureV1Schema>> {
     const { accountId, input } = params;
+    const host = input.placement === 'server' ? connectsTo(input.definition) : null;
+    if (input.placement === 'server' && host !== null && await isMonitorHostRefused(host,
+        AbortSignal.timeout(Math.min(input.definition.timeoutMs, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS)))) {
+        return { ok: false, error: 'monitor_address_not_public' };
+    }
     return await inTx(async tx => {
         try {
             await admitAutomationDeploymentMutationInTx(tx, { accountId, automationId: input.automationId,
@@ -48,13 +60,14 @@ export async function setHomeMonitor(params: Readonly<{
             sourceTriggerWhere: { automationId: input.automationId } });
         const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
         if (fence.status !== 'ready') return { ok: false, error: 'revision_conflict' };
-        const owner = await loadAutomationTx(tx, { accountId, automationId: input.automationId, lockForMutation: true });
-        if (!owner) return { ok: false, error: 'not_found' };
+        let owner = await loadAutomationTx(tx, { accountId, automationId: input.automationId, lockForMutation: true });
+        const startsNothing = input.placement === 'server' && input.startsNothing === true;
+        if (!owner && !startsNothing) return { ok: false, error: 'not_found' };
         const current = await tx.automationTrigger.findUnique({ where: { id: input.triggerId },
             select: { automationId: true, kind: true, eventPluginId: true, eventLocalId: true, deletedAt: true, enabled: true,
                 revision: true },
         });
-        if (current && (current.automationId !== owner.id || current.deletedAt || !isHomeMonitorTrigger(current))) {
+        if (current && (current.automationId !== owner?.id || current.deletedAt || !isHomeMonitorTrigger(current))) {
             return { ok: false, error: 'not_found' };
         }
         if ((current?.revision ?? null) !== input.expectedRevision) return { ok: false, error: 'revision_conflict' };
@@ -97,6 +110,10 @@ export async function setHomeMonitor(params: Readonly<{
                 webhookEndpointId: null, observationStartsAt: null,
                 watcherMachineId: null, watcherMachineInstallationId: null, watcherPluginId: null, watcherMaterializationId: null,
             } as const;
+            // Saved last, with the check itself: a refusal above leaves nothing behind.
+            owner ??= await createAutomationInTx(tx, { accountId, authentication: params.authentication, input: {
+                automationId: input.automationId, name: definition.name ?? AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, enabled: true,
+                observationOnly: { kind: 'observationOnly', templateVersion: 1 }, triggers: [], assignments: [] } });
             if (current) {
                 const result = await tx.automationTrigger.updateMany({
                     where: { id: input.triggerId, revision: current.revision, deletedAt: null }, data: value,
@@ -109,6 +126,7 @@ export async function setHomeMonitor(params: Readonly<{
                 }, select: { id: true } });
             }
         }
+        if (!owner) return { ok: false, error: 'not_found' };
         await publishHomeMonitorTriggerMutationInTx(tx, owner, input.triggerId, now);
         return { ok: true, placement: input.placement, revision };
     });

@@ -80,13 +80,13 @@ describe('a failing check of the Home (real SQLite)', () => {
     }
 
     /** Runs one check on a freshly started Home: what each look finds, in order. */
-    async function look(saved: Awaited<ReturnType<typeof save>>, found: readonly number[]) {
+    async function look(saved: Readonly<{ accountId: string; automationId: string }>, found: readonly number[], added: Readonly<{ startsNothing?: true }> = {}) {
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
         let clock = Date.now();
         const timers = new Map<number, () => void>();
         let next = 0;
         expect(await setHomeMonitor({ accountId: saved.accountId, now: new Date(clock), input: { placement: 'server',
-            automationId: saved.automationId, triggerId, expectedRevision: null, definition: { kind: 'http',
+            automationId: saved.automationId, triggerId, expectedRevision: null, ...added, definition: { kind: 'http',
                 target: { endpoint: 'https://private-shop.example.com/health', expectStatus: 200 }, name: 'Private checkout',
                 intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 } } })).toMatchObject({ ok: true });
         const worker = startHomeMonitorWorker({ now: () => clock, http: async () => found[next++]!, arm: (at, wake) => {
@@ -150,6 +150,19 @@ describe('a failing check of the Home (real SQLite)', () => {
         await look(saved, FAILS);
         expect(sent().map(message => message.to)).toEqual(['ExponentPushToken[on]']);
         expect(sent()[0]).not.toHaveProperty('sound');
+    });
+
+    it.each(['plain', 'e2ee'] as const)('tells about a check a person without a computer added with no Workflow, once per failure (%s Account)', async mode => {
+        const account = await db.account.create({ data: mode === 'plain' ? { publicKey: randomUUID(), encryptionMode: mode }
+            : { encryptionMode: mode, ...createSignedAccountContentBinding() } });
+        await db.accountPushToken.create({ data: { accountId: account.id, token: 'ExponentPushToken[phone]' } });
+        const automationId = randomUUID();
+        const triggerId = await look({ accountId: account.id, automationId }, [200, 503, 503, 503, 200, 503, 503], { startsNothing: true });
+        expect(sent()).toHaveLength(2);
+        expect(sent()[0]!.data).toMatchObject({ topic: 'home_check', automationId, triggerId });
+        expect(await db.automationRun.count({ where: { automationId } })).toBe(0);
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automationId }, select: { accountId: true, enabled: true, name: true } }))
+            .toEqual({ accountId: account.id, enabled: true, name: 'Private checkout' });
     });
 
     it('leaves the news to the Workflow a failure starts, and tells when that Workflow could not start', async () => {

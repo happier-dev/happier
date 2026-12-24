@@ -24309,6 +24309,8 @@ const zhHant: WorkflowTriggersCopy = {
         sendToDefault: '你的通知設定',
         channel: '頻道',
         sendToFailed: '無法載入傳送目標',
+        sendToNeedsComputer: '電子郵件和聊天',
+        sendToNeedsComputerReason: '開啟你的任一台電腦即可選擇。',
         workflow: '工作流程',
         choose: '選擇…',
     },

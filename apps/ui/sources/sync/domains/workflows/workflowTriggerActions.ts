@@ -61,6 +61,8 @@ type CallOptions = Readonly<{
     execute?: WorkflowActionExecute;
     /** Host-owned target facts, used only when the Action needs native host observations. */
     context?: Omit<ActionExecutorContext, 'signal'>;
+    /** A press takes back what it has just saved itself, so there is nothing to ask the person. */
+    confirmed?: true;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
     focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
@@ -127,6 +129,7 @@ async function callTriggerAction<TResult>(
         ...(options.operationProgress === undefined ? {} : { operationProgress: options.operationProgress }),
         ...(options.execute === undefined ? {} : { execute: options.execute }),
         ...(options.context === undefined ? {} : { context: options.context }),
+        ...(options.confirmed ? { confirmed: options.confirmed } : {}),
         ...(workflowTriggerArmingPreset ? { workflowTriggerArmingPreset } : {}),
     });
     if (!scope?.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
