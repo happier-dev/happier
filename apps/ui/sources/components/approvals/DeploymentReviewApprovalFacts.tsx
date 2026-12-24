@@ -483,6 +483,9 @@ function describeReviewFields(
           ? t('projects.deployments.review.servicesOn', { machine: nameOf(machine.id)! })
           : t('projects.deployments.review.servicesTitle'),
         machine.review.services.map((service) => joinHappierFacts(service.name, describeService(service) || null)).join('\n')),
+      // Replacing a version with one that has fewer services stops the rest: said beside what starts.
+      ...field(`stops.${index}`, t('projects.deployments.overviewStatus.stopsTitle'), machine.review.stoppedServices?.join(', '),
+        { ...LEAD, note: t('projects.deployments.overviewStatus.stopsDataNote') }),
     ]),
     ...field('telemetryCollector', t('projects.deployments.review.telemetryCollector'), valueNameOf(collectorMachineId),
       { note: t('projects.deployments.review.telemetryCollectorAtLaunch') }),

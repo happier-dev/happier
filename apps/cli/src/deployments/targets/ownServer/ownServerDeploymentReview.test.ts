@@ -89,6 +89,29 @@ describe('own-server deployment review reference changes', () => {
         expect(projectOwnServerDeploymentReview({ ...input, servingReceipt: null })).not.toHaveProperty('referenceChanges');
     });
 
+    it('names the services the serving version runs and the reviewed one no longer has', () => {
+        const environment = createDeploymentEnvironmentDetailV1();
+        const receipt = createDeploymentReceiptDetailV1();
+        const link = environment.targetLinks[0]!.targetLink;
+        const running = (services: readonly string[]) => OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
+            environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+            targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+            members: link.members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+            bindings: [], images: [], manifestFingerprint: 'review-fixture', configInputDigests: [],
+            physicalProjectName: 'review-fixture', toolVersion: '2.39.4', services, profiles: [] });
+        receipt.content.ownServer = { approvedInputBasis: running(['db', 'database-2']) };
+        const input = { machineId: 'machine-a', environment, inputBasis: running(['db']), servingReceipt: receipt,
+            nativeReview: { inspection: 'complete' as const, services: [], risks: [] },
+            target: { engine: 'native' as const, requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' as const } };
+        const review = projectOwnServerDeploymentReview(input);
+        expect(review.stoppedServices).toEqual(['database-2']);
+        expect(DeploymentMachineReviewV1Schema.parse(review)).toEqual(review);
+        // Choosing some services leaves the others running; the same services, or a first deploy, stop nothing.
+        expect(projectOwnServerDeploymentReview({ ...input, selectedServices: ['db'] })).not.toHaveProperty('stoppedServices');
+        expect(projectOwnServerDeploymentReview({ ...input, inputBasis: running(['db', 'database-2', 'web']) })).not.toHaveProperty('stoppedServices');
+        expect(projectOwnServerDeploymentReview({ ...input, servingReceipt: null })).not.toHaveProperty('stoppedServices');
+    });
+
     it('carries the resolver\'s route for a changed Happier network reference, and none for a native one', () => {
         const environment = createDeploymentEnvironmentDetailV1();
         const receipt = createDeploymentReceiptDetailV1();

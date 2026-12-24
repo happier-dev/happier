@@ -92,6 +92,10 @@ type DeploymentOverviewTranslations = Readonly<{
   /** A database the person's own Compose file runs; Happier copies its files, not a dump. */
   dataFromCompose: (params: { service: string }) => string;
   dataComposePending: string;
+  dataNotRunning: string;
+  stopsTitle: string;
+  stopsDataNote: string;
+  restoreCopyHint: string;
   consoleTitle: string;
   /** Serving now receipt (lab envOv hero) and Recent activity (Timeline). */
   stillServing: string;
@@ -256,6 +260,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "The databases this environment uses. Add one here; apps reach it through Variables.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · From your Compose file. A backup stops it and copies its volume.`,
     dataComposePending: "Databases from your Compose file show here once the app is deployed.",
+    dataNotRunning: "Not part of the running version",
+    stopsTitle: "What stops",
+    stopsDataNote: "Its saved data stays.",
+    restoreCopyHint: "Makes a copy of this environment with its latest backup, so you can check the data. The copy stays until you delete it.",
   },
   "fr": {
     openProject: ({ project }) => `Ouvrir ${project}`,
@@ -378,6 +386,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Les bases de données de cet environnement. Ajoutez-en une ici ; les apps y accèdent via les Variables.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Depuis votre fichier Compose. Une sauvegarde l’arrête et copie son volume.`,
     dataComposePending: "Les bases de données de votre fichier Compose s’affichent ici une fois l’app déployée.",
+    dataNotRunning: "Ne fait pas partie de la version en cours",
+    stopsTitle: "Ce qui s’arrête",
+    stopsDataNote: "Ses données enregistrées restent.",
+    restoreCopyHint: "Crée une copie de cet environnement avec sa dernière sauvegarde, pour vérifier les données. La copie reste jusqu’à ce que vous la supprimiez.",
   },
   "de": {
     openProject: ({ project }) => `${project} öffnen`,
@@ -500,6 +512,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Die Datenbanken dieser Umgebung. Füge hier eine hinzu; Apps erreichen sie über Variablen.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Aus deiner Compose-Datei. Ein Backup hält sie an und kopiert ihr Volume.`,
     dataComposePending: "Datenbanken aus deiner Compose-Datei erscheinen hier, sobald die App bereitgestellt ist.",
+    dataNotRunning: "Nicht Teil der laufenden Version",
+    stopsTitle: "Was stoppt",
+    stopsDataNote: "Die gespeicherten Daten bleiben.",
+    restoreCopyHint: "Erstellt eine Kopie dieser Umgebung mit ihrer letzten Sicherung, damit du die Daten prüfen kannst. Die Kopie bleibt, bis du sie löschst.",
   },
   "es": {
     openProject: ({ project }) => `Abrir ${project}`,
@@ -622,6 +638,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Las bases de datos de este entorno. Añade una aquí; las apps llegan a ella con Variables.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · De tu archivo Compose. Una copia de seguridad la detiene y copia su volumen.`,
     dataComposePending: "Las bases de datos de tu archivo Compose aparecen aquí cuando la app está desplegada.",
+    dataNotRunning: "No forma parte de la versión en uso",
+    stopsTitle: "Qué se detiene",
+    stopsDataNote: "Sus datos guardados se conservan.",
+    restoreCopyHint: "Crea una copia de este entorno con su última copia de seguridad para que compruebes los datos. La copia se queda hasta que la elimines.",
   },
   "it": {
     openProject: ({ project }) => `Apri ${project}`,
@@ -744,6 +764,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "I database di questo ambiente. Aggiungine uno qui; le app lo raggiungono tramite le Variabili.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Dal tuo file Compose. Un backup lo ferma e ne copia il volume.`,
     dataComposePending: "I database del tuo file Compose compaiono qui quando l’app è distribuita.",
+    dataNotRunning: "Non fa parte della versione in esecuzione",
+    stopsTitle: "Cosa si ferma",
+    stopsDataNote: "I dati salvati restano.",
+    restoreCopyHint: "Crea una copia di questo ambiente con il suo ultimo backup, così puoi controllare i dati. La copia resta finché non la elimini.",
   },
   "pt": {
     openProject: ({ project }) => `Abrir ${project}`,
@@ -866,6 +890,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Os bancos de dados deste ambiente. Adicione um aqui; os apps o acessam pelas Variáveis.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Do seu arquivo Compose. Um backup o interrompe e copia o volume.`,
     dataComposePending: "Os bancos de dados do seu arquivo Compose aparecem aqui quando o app estiver implantado.",
+    dataNotRunning: "Não faz parte da versão em execução",
+    stopsTitle: "O que para",
+    stopsDataNote: "Os dados salvos permanecem.",
+    restoreCopyHint: "Cria uma cópia deste ambiente com o backup mais recente para você verificar os dados. A cópia fica até você excluí-la.",
   },
   "ca": {
     openProject: ({ project }) => `Obre ${project}`,
@@ -988,6 +1016,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Les bases de dades d’aquest entorn. Afegeix-ne una aquí; les apps hi arriben amb Variables.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Del teu fitxer Compose. Una còpia de seguretat l’atura i en copia el volum.`,
     dataComposePending: "Les bases de dades del teu fitxer Compose apareixen aquí quan l’app està desplegada.",
+    dataNotRunning: "No forma part de la versió en execució",
+    stopsTitle: "Què s’atura",
+    stopsDataNote: "Les dades desades es conserven.",
+    restoreCopyHint: "Crea una còpia d’aquest entorn amb la seva darrera còpia de seguretat perquè en comprovis les dades. La còpia es queda fins que l’eliminis.",
   },
   "pl": {
     openProject: ({ project }) => `Otwórz ${project}`,
@@ -1110,6 +1142,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Bazy danych tego środowiska. Dodaj tu nową; aplikacje łączą się przez Zmienne.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Z Twojego pliku Compose. Kopia zapasowa zatrzymuje ją i kopiuje jej wolumin.`,
     dataComposePending: "Bazy danych z pliku Compose pojawią się tutaj po wdrożeniu aplikacji.",
+    dataNotRunning: "Nie należy do działającej wersji",
+    stopsTitle: "Co się zatrzyma",
+    stopsDataNote: "Zapisane dane zostają.",
+    restoreCopyHint: "Tworzy kopię tego środowiska z jego najnowszą kopią zapasową, aby można było sprawdzić dane. Kopia zostaje, dopóki jej nie usuniesz.",
   },
   "ru": {
     openProject: ({ project }) => `Открыть ${project}`,
@@ -1232,6 +1268,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "Базы данных этого окружения. Добавьте здесь; приложения подключаются через переменные.",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Из вашего файла Compose. При резервном копировании она останавливается, и копируется её том.`,
     dataComposePending: "Базы данных из файла Compose появятся здесь после развёртывания приложения.",
+    dataNotRunning: "Не входит в работающую версию",
+    stopsTitle: "Что остановится",
+    stopsDataNote: "Сохранённые данные останутся.",
+    restoreCopyHint: "Создаёт копию этого окружения с последней резервной копией, чтобы вы проверили данные. Копия остаётся, пока вы её не удалите.",
   },
   "ja": {
     openProject: ({ project }) => `${project} を開く`,
@@ -1354,6 +1394,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "この環境のデータベース。ここで追加でき、アプリは変数から接続します。",
     dataFromCompose: ({ service }: { service: string }) => `${service} · Compose ファイルのデータベースです。バックアップでは停止してボリュームをコピーします。`,
     dataComposePending: "Compose ファイルのデータベースは、アプリをデプロイするとここに表示されます。",
+    dataNotRunning: "実行中のバージョンには含まれていません",
+    stopsTitle: "停止するもの",
+    stopsDataNote: "保存されたデータは残ります。",
+    restoreCopyHint: "最新のバックアップを使ってこの環境のコピーを作成し、データを確認できます。コピーは削除するまで残ります。",
   },
   "zh-Hans": {
     openProject: ({ project }) => `打开 ${project}`,
@@ -1476,6 +1520,10 @@ export const deploymentOverviewTranslations = {
     dataDescription: "此环境使用的数据库。在这里添加；应用通过变量连接它。",
     dataFromCompose: ({ service }: { service: string }) => `${service} · 来自你的 Compose 文件。备份时会停止它并复制其卷。`,
     dataComposePending: "部署应用后，Compose 文件中的数据库会显示在这里。",
+    dataNotRunning: "不属于正在运行的版本",
+    stopsTitle: "将停止的内容",
+    stopsDataNote: "已保存的数据会保留。",
+    restoreCopyHint: "使用最新备份创建此环境的副本，供你检查数据。副本会保留，直到你将其删除。",
   },
   "zh-Hant": {
     openProject: ({ project }) => `開啟 ${project}`,
@@ -1598,5 +1646,9 @@ export const deploymentOverviewTranslations = {
     dataDescription: "此環境使用的資料庫。在這裡新增；應用透過變數連線它。",
     dataFromCompose: ({ service }: { service: string }) => `${service} · 來自你的 Compose 檔案。備份時會停止它並複製其磁碟區。`,
     dataComposePending: "部署應用後，Compose 檔案中的資料庫會顯示在這裡。",
+    dataNotRunning: "不屬於正在執行的版本",
+    stopsTitle: "將停止的內容",
+    stopsDataNote: "已儲存的資料會保留。",
+    restoreCopyHint: "使用最新備份建立此環境的副本，供你檢查資料。副本會保留，直到你將其刪除。",
   },
 } satisfies Record<SupportedLanguage, DeploymentOverviewTranslations>;

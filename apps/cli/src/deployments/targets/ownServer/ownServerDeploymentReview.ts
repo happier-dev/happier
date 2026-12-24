@@ -15,6 +15,8 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
     inputBasis: OwnServerDeploymentInputBasisV1;
     servingReceipt: import('./ownServerDeploymentTarget').OwnServerDeploymentReceipt | null;
     nativeReview: NativeComposeRuntimeReview;
+    /** Set when only some services were chosen: Compose leaves the others running. */
+    selectedServices?: readonly string[];
     deferredTelemetryCollectorMachineId?: DeploymentMachineReviewV1['deferredTelemetryCollectorMachineId'];
     referenceAddresses?: readonly DeploymentReferenceAddressV1[];
     storage?: Readonly<{ warnings: readonly Readonly<NonNullable<DeploymentMachineReviewV1['storage']>['warnings'][number]>[] }>;
@@ -55,6 +57,9 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
             && !usedNames.has(binding.name) ? [binding.name] : []))] : []).map(name => ({ kind: 'unusedBinding' as const, name })),
         ...readNames.withoutDefault.filter(name => !boundNames.has(name)).map(name => ({ kind: 'unboundVariable' as const, name })),
     ];
+    // A whole deploy or rollback removes the services its Compose project no longer has.
+    const stoppedServices = input.selectedServices ? []
+        : (servingReceipt?.content.ownServer?.approvedInputBasis.services ?? []).filter(service => !inputBasis.services.includes(service));
     const preMigrationBackup = environmentContent.ownServer?.migration
         ? resolveOwnServerPreMigrationBackupReview({
             environmentId: environment.environment.id,
@@ -75,6 +80,7 @@ export function projectOwnServerDeploymentReview(input: Readonly<{
         replaces: servingReceipt ? { deploymentId: servingReceipt.deployment.id,
             revision: projectDeploymentReviewRevisionV1(servingReceipt.content.sourceIntent, servingReceipt.content.commitSubject) } : null,
         secretBindingNames,
+        ...(stoppedServices.length ? { stoppedServices } : {}),
         ...(railpack === undefined ? {} : { buildStrategy: { kind: 'railpack', overrides: railpack,
             bindingPhases: railpackBindings!.map(({ name, phase }) => ({ name, phase })),
             ...(input.railpackUnavailable ? { unavailable: input.railpackUnavailable } : {}) } }),

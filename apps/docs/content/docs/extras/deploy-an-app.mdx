@@ -408,7 +408,9 @@ In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
 version you’re returning to, the version it replaces, and where it will run
 before confirming. A code rollback keeps current data. If you select a
 pre-migration backup on your own server, the review tells you that confirming
-will replace the current data with that backup.
+will replace the current data with that backup. If the running version has
+services the chosen one doesn't, **What stops** names them; their saved data
+stays. A deploy that drops a service says the same.
 
 For a stored Compose deployment with a captured registry image, the receipt's
 **Images** section shows the resolved digest and the original tag when recorded.

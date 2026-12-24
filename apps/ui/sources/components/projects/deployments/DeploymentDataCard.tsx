@@ -89,7 +89,8 @@ export function DeploymentDataCard(props: Readonly<{
       {databases?.map(data => <Item key={data.service} title={databaseEngineTitle(data)}
         subtitle={[data.port === undefined ? data.service
           : t('projects.deployments.dataService', { service: data.service, port: data.port }),
-          ...(props.place && props.deployedServices?.includes(data.service) ? [props.place] : [])].join(' · ')}
+          ...(props.deployedServices?.length && !props.deployedServices.includes(data.service) ? [t('projects.deployments.overviewStatus.dataNotRunning')]
+            : props.place && props.deployedServices?.length ? [props.place] : [])].join(' · ')}
         {...(props.onOpen && props.deployedServices?.includes(data.service) !== false ? { testID: `${id}.database.${data.service}`, onPress: () => props.onOpen?.(data.service) } : { mode: 'info' as const })} />)}
       {/* Facts only: Happier's database page needs the connection a template saves. Its service row opens under What runs. */}
       {fromCompose?.map(data => <Item key={`compose:${data.service}`} title={databaseEngineTitle(data)} mode="info"

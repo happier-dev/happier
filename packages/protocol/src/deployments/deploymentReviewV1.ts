@@ -124,6 +124,8 @@ const machineReview = {
   rollbackStorage: z.optional(z.strictObject({ keepPreviousDeployments: DeploymentRetainPreviousDeploymentsV1Schema })),
   inspection: z.enum(['complete', 'unknown']),
   services: z.array(DeploymentReviewServiceV1Schema),
+  /** Services the serving version runs and this one doesn't: they stop, and their volumes stay. Absent when there are none. */
+  stoppedServices: z.optional(z.array(z.string())),
   risks: z.array(
     z.strictObject({
       kind: DeploymentReviewRiskKindV1Schema,

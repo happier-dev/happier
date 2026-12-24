@@ -166,11 +166,18 @@ it('keeps the native Database address unless a known roster excludes it', async 
   const screen = await renderScreen(page(['web']));
   const database = 'project-deployments.environment.data.database.postgres';
   try {
+    const notRunning = t('projects.deployments.overviewStatus.dataNotRunning');
     expect(screen.findByTestId(database)).toBeNull();
+    expect(screen.getTextContent()).toContain(notRunning);
+    // Nothing deployed yet: there is no running version to compare with.
+    await act(async () => screen.update(page([])));
+    expect(screen.getTextContent()).not.toContain(notRunning);
     // Unknown is independent of a known absence.
     await act(async () => screen.update(page()));
+    expect(screen.getTextContent()).not.toContain(notRunning);
     expect(screen.findByTestId(database)).not.toBeNull();
     await act(async () => screen.update(page(['web', 'postgres'])));
+    expect(screen.getTextContent()).not.toContain(notRunning);
     await screen.pressByTestIdAsync(database);
     expect(onOpen).toHaveBeenCalledWith('postgres');
   } finally { await screen.unmount(); }

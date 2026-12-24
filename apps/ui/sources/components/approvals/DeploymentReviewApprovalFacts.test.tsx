@@ -344,7 +344,7 @@ describe('DeploymentReviewApprovalFacts', () => {
       replaces: { deploymentId: 'serving', revision: { kind: 'repository', sha: 'b'.repeat(40) } },
     };
     const deploymentReview = target === 'own-server'
-      ? { ...machineReview, ...facts, rollbackData: 'restoreBackup' }
+      ? { ...machineReview, ...facts, rollbackData: 'restoreBackup', stoppedServices: ['database-2'] }
       : { platformRollback: { ...facts, platformName: 'Vercel', providerResourceId: 'production-project', providerEnvironment: 'production',
           data: 'keep' }, providerReview: { sourceMethod: 'gitIntegration' } };
     const approval = readDeploymentReviewApproval({ preview: { deploymentReview } });
@@ -358,6 +358,10 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(displayed).toContain(target === 'own-server' ? 'projects.deployments.review.engineNative' : 'production-project');
     expect(displayed).toContain(target === 'own-server'
       ? 'projects.deployments.review.rollbackDataRestored' : 'projects.deployments.review.rollbackDataKept');
+    // A version with fewer services stops the rest; the review names them and says their data stays.
+    const stops = /overviewStatus\.stopsTitle\s*database-2\s*projects\.deployments\.overviewStatus\.stopsDataNote/;
+    if (target === 'own-server') expect(displayed).toMatch(stops);
+    else expect(displayed).not.toContain('stopsTitle');
   });
   it.each(['own-server', 'platform'] as const)('names the selected %s Destination before the version', async target => {
     const environment = { id: 'destination', name: 'Production website' };

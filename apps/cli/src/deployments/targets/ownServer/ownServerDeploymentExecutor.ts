@@ -1282,7 +1282,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 onFailure: content.onFailure,
                 ...(commitSubject === undefined ? {} : { commitSubject }),
                 ...(railpack?.ok === false ? { railpackUnavailable: railpack.errorCode } : {}),
-                nativeReview: native.review, ...(native.storage ? { storage: native.storage } : {}),
+                nativeReview: native.review, ...(services ? { selectedServices: services } : {}), ...(native.storage ? { storage: native.storage } : {}),
                 ...(receivingImageStagingDisk ? { receivingImageStagingDisk } : {}),
                 target: { engine: native.engine.kind, ...presentMachineAuthorityV1({ engine: native.engine.kind }).deployment },
             })) };
