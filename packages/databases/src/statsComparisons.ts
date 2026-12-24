@@ -18,9 +18,13 @@ export function compareDatabaseStatsCountersV1(previous: DatabaseStatsCounterSam
     const after = current.intervalBasis;
     if (previous.engineId !== current.engineId || previous.observedAtMs >= current.observedAtMs
         || before.bindingKey !== after.bindingKey || before.databaseIdentity !== after.databaseIdentity
-        || before.selectionKey !== after.selectionKey || before.engineStartedAt !== after.engineStartedAt
-        || before.statsResetAt !== after.statsResetAt || before.extensionVersion !== after.extensionVersion
-        || before.deallocated !== after.deallocated) return { status: 'unavailable', reason: 'comparison_unavailable' };
+        || before.selectionKey !== after.selectionKey || before.extensionVersion !== after.extensionVersion) {
+        return { status: 'unavailable', reason: 'comparison_unavailable' };
+    }
+    if (before.statsResetAt !== after.statsResetAt) return { status: 'unavailable', reason: 'counter_reset' };
+    if (before.engineStartedAt !== after.engineStartedAt || before.deallocated !== after.deallocated) {
+        return { status: 'unavailable', reason: 'comparison_unavailable' };
+    }
     const prior = new Map(previous.rows.map(row => [row.key, row]));
     const rows: Extract<DatabaseStatsCounterComparisonV1, { status: 'available' }>['rows'][number][] = [];
     for (const row of current.rows) {

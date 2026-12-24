@@ -49,7 +49,7 @@ describe('device-local database last look', () => {
         expect(createDatabaseStatsLastLook(scope, target).observe(observation('30', 3000), ['shown']).comparison).toMatchObject({ status: 'available', fromMs: 1000 });
         const reset = observation('2', 4000);
         reset.intervalBasis.statsResetAt = 'new-reset';
-        expect(createDatabaseStatsLastLook(scope, target).observe(reset, ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'comparison_unavailable' });
+        expect(createDatabaseStatsLastLook(scope, target).observe(reset, ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'counter_reset' });
         expect(createDatabaseStatsLastLook({ ...scope, accountId: 'other' }, target).observe(observation('50', 5000), ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });
         expect(createDatabaseStatsLastLook({ ...scope, serverId: 'other' }, target).observe(observation('50', 5000), ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });
         expect(createDatabaseStatsLastLook(scope, { ...target, database: 'another' }).observe(observation('50', 5000), ['shown']).comparison).toEqual({ status: 'unavailable', reason: 'previous_sample_required' });

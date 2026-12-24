@@ -52,7 +52,7 @@ export function decodePostgresqlSetupV1(native: PostgresqlNativeResult): Postgre
 export function postgresqlStatsExecutionOptions(setup: PostgresqlSetupFactsV1, input: DatabaseStatsOperationInputV1,
     transport: Readonly<{ holdsSession?: true }> = {}): PostgresqlExecutionOptions {
     const databaseIdentity = JSON.stringify({ database: setup.database, databaseOid: setup.databaseOid,
-        serverAddress: setup.serverAddress, serverPort: setup.serverPort, engineStartedAt: setup.engineStartedAt });
+        serverAddress: setup.serverAddress, serverPort: setup.serverPort });
     return { stats: {
         database: setup.database, pgStatStatements: setup.pgStatStatements, serverVersion: setup.serverVersion,
         ...transport,
