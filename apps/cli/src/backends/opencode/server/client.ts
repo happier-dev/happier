@@ -1,6 +1,6 @@
 import { logger } from '@/ui/logger';
 import { normalizeOpenCodeCliGeneration } from '@happier-dev/agents';
-import { normalizeOpenCodeAppSkills } from '@happier-dev/protocol';
+import { normalizeOpenCodeAppSkills, readNonBlankOpaqueIdentifier } from '@happier-dev/protocol';
 import { ProviderPromptSubmissionRejectedBeforeEffectError } from '@/agent/runtime/providerPromptSubmission';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
@@ -359,7 +359,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
     config?: Record<string, unknown>;
     delivery?: 'steer' | 'queue';
     beforePost?: () => void;
-  }) => Promise<void>;
+  }) => Promise<string | void>;
   sessionCommand: (opts: {
     sessionId: string;
     command: string;
@@ -1492,7 +1492,7 @@ async function createOpenCodeServerRuntimeClientUnderLock(
       // prompt_async is effectful. Once its POST is attempted, transport loss is ambiguous and
       // must surface to the canonical Pending owner; replaying it can duplicate provider work.
       beforePost?.();
-      await fetchJson<void>({
+      const response = await fetchJson<unknown>({
         url: buildUrl(baseUrl, `${api.kind === 'v2' ? '/api' : ''}/session/${encodeURIComponent(sessionId)}/${api.kind === 'v2' ? 'prompt' : 'prompt_async'}`, api.kind === 'v2' ? undefined : { directory: resolveDirectory() }),
         method: 'POST',
         headers,
@@ -1511,6 +1511,12 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         },
         timeoutMs: httpTimeoutMs,
       });
+      if (api.kind !== 'v2') return;
+      const data = readWrappedOpenCodeV2Data(response);
+      if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+      const receipt = data as Record<string, unknown>;
+      if (receipt.type !== 'user' || receipt.sessionID !== sessionId) return;
+      return readNonBlankOpaqueIdentifier(receipt.id) ?? undefined;
     },
     sessionCommand: async ({ sessionId, command, arguments: commandArguments, messageId, parts, agent, model, variant, delivery, beforePost }) => {
       const api = await ensureApiGeneration();

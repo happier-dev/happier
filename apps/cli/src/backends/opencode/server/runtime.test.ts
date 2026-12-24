@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import type { Metadata } from '@/api/types';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import {
   ProviderPromptSubmissionRejectedBeforeEffectError,
@@ -27,6 +28,7 @@ import {
   OPENCODE_CONNECTED_AUTH_NOT_MATERIALIZED_CODE,
 } from './runtime';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter';
+import { resolveOpenCodeUserMessageIdFromMetadata } from './openCodeUserMessageIds';
 import { projectOpenCodeSessionMcpServers } from './openCodeMcpToolNames';
 import { isTerminalOpenCodeToolPartStatus } from './runtime/createOpenCodeForegroundToolTracker';
 import { OPENCODE_SERVER_RESTARTED_DURING_TURN_ISSUE_CODE } from './runtime/createOpenCodeManagedServerTurnInterruptionSupervisor';
@@ -182,7 +184,7 @@ function createFakeClient(opts: Readonly<{
     sessionAbort: vi.fn(async (_input?: unknown) => {}),
     sessionFork: vi.fn(async () => ({ id: 'ses_fork' })),
     sessionTodo: vi.fn(async () => ([] as unknown[])),
-    sessionStatusList: vi.fn(async (): Promise<Record<string, { type: string }>> => ({ ses_1: { type: statusType } })),
+    sessionStatusList: vi.fn(async (_signal?: AbortSignal): Promise<Record<string, { type: string }>> => ({ ses_1: { type: statusType } })),
     setDirectoryOverride: vi.fn((next: string) => {
       const changed = directoryOverride !== null && directoryOverride !== next;
       directoryOverride = next;
@@ -4231,22 +4233,30 @@ describe('createOpenCodeServerRuntime', () => {
     expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.['resume-local-1']).toBe('msg_vendor_user_1');
   });
 
-  it('backfills the first resumed sendPrompt call so native diff collection can resolve the resumed user message id', async () => {
+  it.each([false, true])('backfills the first resumed user id for native diff (late inventory: %s)', async (lateInventory) => {
     const client = createFakeClient();
     const session = createFakeSession();
     session.__getMetadata().opencodeSessionId = 'ses_remote';
 
     let promptSent = false;
+    let userVisible = !lateInventory;
+    let publishUserAfterNextRead = false;
     client.sessionPromptAsync = vi.fn(async () => {
       promptSent = true;
     });
     client.sessionMessagesList = vi.fn(async () => {
-      if (!promptSent) {
+      const includeUser = promptSent && userVisible;
+      if (publishUserAfterNextRead) userVisible = true;
+      if (!includeUser) {
         return [
           {
             info: { id: 'msg_existing_1', role: 'assistant', time: { created: 1 } },
             parts: [{ type: 'text', text: 'existing' }],
           },
+          ...(publishUserAfterNextRead ? [{
+            info: { id: 'msg_external_user', role: 'user', time: { created: 3 } },
+            parts: [{ type: 'text', text: 'unrelated OpenCode input' }],
+          }] : []),
         ];
       }
       return [
@@ -4269,6 +4279,7 @@ describe('createOpenCodeServerRuntime', () => {
 
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
       session,
       messageBuffer: new MessageBuffer(),
       mcpServers: {},
@@ -4294,6 +4305,11 @@ describe('createOpenCodeServerRuntime', () => {
       directory: '/tmp',
       payload: { type: 'message.part.delta', properties: { sessionID: 'ses_remote', messageID: 'msg_asst_resume_1', partID: 'part_resume_1', delta: 'hi' } },
     });
+    if (lateInventory) {
+      await expect.poll(() => client.sessionMessagesList.mock.calls.filter(([input]) => input.sessionId === 'ses_remote').length)
+        .toBeGreaterThanOrEqual(3);
+      publishUserAfterNextRead = true;
+    }
     await emitTerminalAssistantAndIdle(client, { sessionId: 'ses_remote', messageId: 'msg_asst_resume_1' });
 
     await expect(promptPromise).resolves.toBeUndefined();
@@ -4326,6 +4342,114 @@ describe('createOpenCodeServerRuntime', () => {
     expect(persistedLocalIds).toHaveLength(1);
     expect(session.__getMetadata()?.opencodeUserMessageIdMapV1?.byLocalId?.[persistedLocalIds[0] ?? '']).toBe('msg_vendor_user_1');
   });
+
+  it.each(['idle', 'failure-before-receipt', 'held identity write', 'failed identity write'] as const)(
+    'uses the V2 admission identity for resumed history after the pre-prompt read fails (%s)',
+    async (outcome) => {
+      const client = createFakeClient();
+      const session = createFakeSession();
+      session.__getMetadata().opencodeSessionId = 'ses_remote';
+      const runtime = createOpenCodeServerRuntime({
+        directory: '/tmp',
+        env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+        session,
+        messageBuffer: new MessageBuffer(),
+        mcpServers: {},
+        permissionHandler: createFakePermissionHandler() as unknown as ProviderEnforcedPermissionHandler,
+        onThinkingChange: vi.fn(),
+      }, { createClient: async () => client as unknown as OpenCodeServerRuntimeClient });
+
+      await runtime.startOrLoad({ resumeId: 'ses_remote' });
+      const writeMayFinish = createDeferred<void>();
+      const writeIdentity = session.updateMetadata.getMockImplementation();
+      let identityWrites = 0;
+      if (outcome === 'held identity write' || outcome === 'failed identity write') {
+        session.updateMetadata.mockImplementation(async (updater: (value: Metadata) => Metadata) => {
+          const next = updater(session.__getMetadata());
+          if (resolveOpenCodeUserMessageIdFromMetadata(next, 'resumed') && ++identityWrites === 1) {
+            if (outcome === 'failed identity write') throw new Error('Temporary identity write failure');
+            await writeMayFinish.promise;
+          }
+          await writeIdentity(updater);
+        });
+      }
+      client.sessionMessagesList.mockRejectedValueOnce(new Error('Pre-prompt inventory unavailable'));
+      const admission = createDeferred<string>();
+      client.sessionPromptAsync.mockReturnValueOnce(admission.promise);
+      if (outcome !== 'failure-before-receipt') admission.resolve('msg_acknowledged_user');
+      runtime.beginTurn();
+      if (!runtime.sendPromptWithMeta) throw new Error('See OpenCode prompt runtime contract');
+      const prompt = runtime.sendPromptWithMeta({ text: 'first after resume', localId: 'resumed' });
+      void prompt.catch(() => undefined);
+      try {
+        await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(1);
+        const readsBeforeIdle = client.sessionMessagesList.mock.calls.length;
+        client.sessionMessagesList.mockResolvedValue([
+          {
+            info: { id: 'msg_other_user', role: 'user', sessionID: 'ses_remote' },
+            parts: [{ type: 'text', text: 'first after resume' }],
+          },
+          {
+            info: { id: 'msg_other_idle', role: 'idle', sessionID: 'ses_remote', outcome: 'succeeded' },
+            parts: [],
+          },
+          {
+            info: { id: 'msg_acknowledged_user', role: 'user', sessionID: 'ses_remote' },
+            parts: [{ type: 'text', text: 'first after resume' }],
+          },
+          {
+            info: {
+              id: 'msg_recovered_assistant', role: 'assistant', parentID: 'msg_acknowledged_user',
+              sessionID: 'ses_remote', finish: 'stop', time: { created: 3, completed: 4 },
+            },
+            parts: [{ type: 'text', text: 'recovered response' }],
+          },
+          {
+            info: {
+              id: 'msg_owned_idle', role: 'idle', sessionID: 'ses_remote',
+              ...(outcome !== 'failure-before-receipt' ? { outcome: 'succeeded' } : {
+                outcome: 'failed', error: { type: 'output-limit', message: 'Output still truncated' },
+              }),
+            },
+            parts: [],
+          },
+        ]);
+        if (outcome !== 'failure-before-receipt') {
+          await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_remote' } } });
+          await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+          expect(client.sessionDiff).toHaveBeenCalledWith({ sessionId: 'ses_remote', messageId: 'msg_acknowledged_user' });
+          const result = observePromiseSettlement(prompt);
+          await expect.poll(() => result.status, { timeout: 500 }).toBe('resolved');
+          await expect(prompt).resolves.toBeUndefined();
+          writeMayFinish.resolve();
+        } else {
+          const failed = normalizeOpenCodeV2Event('session.execution.failed', {
+            sessionID: 'ses_remote',
+            error: { type: 'output-limit', message: 'Output still truncated' },
+          });
+          await client.__emit({ directory: '/tmp', payload: { type: failed.type, properties: failed.properties } });
+          await flushTranscriptCommitMicrotasks();
+          admission.resolve('msg_acknowledged_user');
+          const result = observePromiseSettlement(prompt);
+          await expect.poll(() => result.status).toBe('rejected');
+          await expect(prompt).rejects.toThrow('Output still truncated');
+          expect(client.sessionDiff).not.toHaveBeenCalled();
+        }
+        expect(client.sessionMessagesList.mock.calls.length - readsBeforeIdle).toBe(1);
+        await expect.poll(() => resolveOpenCodeUserMessageIdFromMetadata(session.__getMetadata(), 'resumed'), {
+          timeout: 500,
+        }).toBe('msg_acknowledged_user');
+        if (outcome === 'held identity write') expect(identityWrites).toBe(1);
+        if (outcome === 'failed identity write') expect(identityWrites).toBe(2);
+      } finally {
+        writeMayFinish.resolve();
+        admission.resolve('msg_acknowledged_user');
+        await runtime.cancel();
+        await prompt.catch(() => undefined);
+        await runtime.reset();
+      }
+    },
+  );
 
   it('keeps non-resume sendPrompt calls without synthetic local identity', async () => {
     const client = createFakeClient() as any;
@@ -7082,13 +7206,18 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('fails closed when two exact-parent terminal completions are ambiguous', async () => {
+  it.each([
+    { generation: 'v2', firstFinish: 'stop', streamed: false },
+    { generation: 'v2', firstFinish: 'stop', streamed: true },
+    { generation: 'v1', firstFinish: 'length', streamed: false },
+  ] as const)('fails closed on ambiguous $generation terminal completions (streamed: $streamed)', async ({ generation, firstFinish, streamed }) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(1_000));
     let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
     let promptPromise: Promise<void> | null = null;
     try {
       const client = createFakeClient();
+      client.getApiGeneration.mockResolvedValue(generation);
       let promptUserMessageId = '';
       let promptSubmitted = false;
       client.sessionPromptAsync = vi.fn(async (input) => {
@@ -7099,7 +7228,7 @@ describe('createOpenCodeServerRuntime', () => {
         ? buildExactParentAssistantInventory({
             promptMessageId: promptUserMessageId,
             assistants: [
-              { id: 'msg_ambiguous_terminal_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'stop', text: 'FIRST' },
+              { id: 'msg_ambiguous_terminal_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: firstFinish, text: 'FIRST' },
               { id: 'msg_ambiguous_terminal_second', createdAtMs: 1_030, completedAtMs: 1_040, finish: 'stop', text: 'SECOND' },
             ],
           })
@@ -7120,6 +7249,18 @@ describe('createOpenCodeServerRuntime', () => {
       promptPromise = started.promptPromise;
       const outcome = observePromiseSettlement(promptPromise);
 
+      if (streamed) {
+        const messageId = 'msg_ambiguous_terminal_first';
+        await emitAssistantMessageUpdated(client, {
+          messageId, finish: 'stop', completed: 1_020, extraInfo: { parentID: promptUserMessageId },
+        });
+        await client.__emit({
+          directory: '/tmp',
+          payload: { type: 'message.part.updated', properties: { part: {
+            id: 'part_streamed_terminal', type: 'text', sessionID: 'ses_1', messageID: messageId, text: 'FIRST',
+          } } },
+        });
+      }
       await started.client.__emit({
         directory: '/tmp',
         payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
@@ -7135,6 +7276,263 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime?.cancel().catch(() => {});
       await promptPromise?.catch(() => undefined);
       await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([2, 20])('settles output-limit continuations with one history read and %i prior messages', async (priorMessageCount) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
+    let promptPromise: Promise<void> | null = null;
+    try {
+      const client = createFakeClient();
+      let promptUserMessageId = '';
+      let promptSubmitted = false;
+      client.sessionPromptAsync = vi.fn(async (input) => {
+        promptUserMessageId = input.messageId ?? '';
+        promptSubmitted = true;
+      });
+      const priorMessages = Array.from({ length: priorMessageCount }, (_, index) => ({
+        info: { id: `msg_prior_${index}`, role: 'user', sessionID: 'ses_1', time: { created: index } },
+        parts: [],
+      }));
+      client.sessionMessagesList = vi.fn(async () => (promptSubmitted
+        ? [
+            ...priorMessages,
+            ...buildExactParentAssistantInventory({
+              promptMessageId: promptUserMessageId,
+              assistants: [
+                { id: 'msg_truncated_first', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'PARTIAL_1' },
+                { id: 'msg_truncated_second', createdAtMs: 1_025, completedAtMs: 1_030, finish: 'length', text: 'PARTIAL_2' },
+                { id: 'msg_final_after_length', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'stop', text: 'FINAL_AFTER_LENGTH' },
+              ],
+            }),
+            {
+              info: { id: 'msg_idle_succeeded', role: 'idle', sessionID: 'ses_1', outcome: 'succeeded', time: { created: 1_055 } },
+              parts: [],
+            },
+          ]
+        : priorMessages));
+
+      const started = await beginOpenCodePromptForTest({
+        client,
+        session: mirrorLifecycleMarkersForTest(createFakeSession()),
+        localId: 'local-post-length-terminal-reconciliation',
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      runtime = started.runtime;
+      promptPromise = started.promptPromise;
+      const outcome = observePromiseSettlement(promptPromise);
+      const historyReadsBeforeIdle = client.sessionMessagesList.mock.calls.length;
+
+      await started.client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await advanceTimersAndFlush(60);
+
+      expect(outcome.status).toBe('resolved');
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
+      expect(started.session.sessionTurnLifecycle.failTurn).not.toHaveBeenCalled();
+      expect(client.sessionMessagesList.mock.calls.length - historyReadsBeforeIdle).toBe(1);
+      expect(JSON.stringify(getCommittedTranscriptRows(started.session, { type: 'message', sidechainId: null })))
+        .toContain('FINAL_AFTER_LENGTH');
+    } finally {
+      await runtime?.cancel().catch(() => {});
+      await promptPromise?.catch(() => undefined);
+      await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['ordinary', 'steered', 'transient history failure'] as const)('surfaces V2 output-limit failure across the provider execution (%s)', async (scenario) => {
+    const steered = scenario === 'steered';
+    const retriesHistory = scenario === 'transient history failure';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let runtime: ReturnType<typeof createOpenCodeServerRuntime> | null = null;
+    let promptPromise: Promise<void> | null = null;
+    try {
+      const client = createFakeClient();
+      let promptUserMessageId = '';
+      let steeredUserMessageId = '';
+      let promptSubmitted = false;
+      let executionFinished = false;
+      client.sessionPromptAsync = vi.fn(async (input) => {
+        if (input.delivery === 'steer') {
+          steeredUserMessageId = input.messageId ?? '';
+        } else {
+          promptUserMessageId = input.messageId ?? '';
+          promptSubmitted = true;
+        }
+      });
+      client.sessionMessagesList = vi.fn(async () => (promptSubmitted
+        ? [
+            ...buildExactParentAssistantInventory({
+              promptMessageId: promptUserMessageId,
+              assistants: [
+                { id: 'msg_exhausted_1', createdAtMs: 1_010, completedAtMs: 1_020, finish: 'length', text: 'TRUNC_1' },
+              ],
+            }),
+            ...(executionFinished ? buildExactParentAssistantInventory({
+              promptMessageId: steeredUserMessageId || promptUserMessageId,
+              assistants: [
+                { id: 'msg_exhausted_2', createdAtMs: 1_025, completedAtMs: 1_035, finish: 'length', text: 'TRUNC_2' },
+                { id: 'msg_exhausted_3', createdAtMs: 1_040, completedAtMs: 1_050, finish: 'length', text: 'TRUNC_3' },
+              ],
+            }).slice(steeredUserMessageId ? 0 : 1) : []),
+            ...(executionFinished ? [{
+              info: {
+                id: 'msg_idle_output_limit_failed',
+                role: 'idle',
+                sessionID: 'ses_1',
+                outcome: 'failed',
+                error: { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' },
+                time: { created: 1_055 },
+              },
+              parts: [],
+            }] : []),
+          ]
+        : []));
+
+      const started = await beginOpenCodePromptForTest({
+        client,
+        session: mirrorLifecycleMarkersForTest(createFakeSession()),
+        localId: 'local-output-limit-idle-failure',
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_CONTROL_POLL_INTERVAL_MS: '25',
+          HAPPIER_OPENCODE_SERVER_ACTIVE_CONTROL_POLL_INTERVAL_MS: '25',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      runtime = started.runtime;
+      promptPromise = started.promptPromise;
+      const outcome = observePromiseSettlement(promptPromise);
+      const messageId = 'msg_exhausted_1';
+      await emitAssistantMessageUpdated(client, {
+        messageId, finish: 'length', completed: 1_020, extraInfo: { parentID: promptUserMessageId },
+      });
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'message.part.updated', properties: { part: {
+          id: 'part_exhausted_1', type: 'text', sessionID: 'ses_1', messageID: messageId, text: 'TRUNC_1',
+        } } },
+      });
+      if (steered) client.sessionMessagesList.mockRejectedValueOnce(new Error('Settlement history temporarily unavailable'));
+      await client.__emit({
+        directory: '/tmp',
+        payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } },
+      });
+      await advanceTimersAndFlush(5);
+      expect(outcome.status).toBe('pending');
+      expect(started.onThinkingChange.mock.lastCall).toEqual([true]);
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+
+      if (steered) {
+        await runtime.steerPrompt('adjust course', { localId: 'steered-output-limit' });
+        expect(steeredUserMessageId).not.toBe('');
+      }
+      executionFinished = true;
+
+      const readsBeforeFailure = client.sessionMessagesList.mock.calls.length;
+      if (retriesHistory) client.sessionMessagesList.mockRejectedValueOnce(new Error('Settlement history temporarily unavailable'));
+
+      const normalizedFailed = normalizeOpenCodeV2Event('session.execution.failed', {
+        sessionID: 'ses_1',
+        error: { type: 'output-limit', message: 'Response still truncated after two output token limit continuations' },
+      });
+      await started.client.__emit({
+        directory: '/tmp',
+        payload: { type: normalizedFailed.type, properties: normalizedFailed.properties },
+      });
+      if (retriesHistory) {
+        await advanceTimersAndFlush(5);
+        expect(outcome.status).toBe('pending');
+        expect(client.sessionMessagesList.mock.calls.length - readsBeforeFailure).toBe(1);
+      }
+      await advanceTimersAndFlush(25);
+
+      expect(outcome.status).toBe('rejected');
+      await expect(promptPromise).rejects.toThrow('Response still truncated after two output token limit continuations');
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).not.toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'opencode_idle_without_terminal_assistant' }),
+      ]));
+      expect(started.session.sessionTurnLifecycle.failTurn).toHaveBeenCalledTimes(1);
+      expect(client.sessionMessagesList.mock.calls.length - readsBeforeFailure).toBe(retriesHistory ? 2 : 1);
+      expect(client.sessionStatusList).not.toHaveBeenCalled();
+    } finally {
+      await runtime?.cancel().catch(() => {});
+      await promptPromise?.catch(() => undefined);
+      await runtime?.reset().catch(() => {});
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['no prior idle', 'prior idle', 'idle superseded by busy'] as const)('scopes an uncorrelated V2 failure (%s)', async (status) => {
+    const priorIdle = status !== 'no prior idle';
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(1_000));
+    let started: Awaited<ReturnType<typeof beginOpenCodePromptForTest>> | undefined;
+    try {
+      const client = createFakeClient();
+      started = await beginOpenCodePromptForTest({
+        client,
+        env: {
+          ...process.env,
+          HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+          HAPPIER_OPENCODE_SERVER_IDLE_WITHOUT_TERMINAL_ASSISTANT_TIMEOUT_MS: '50',
+          HAPPIER_OPENCODE_SERVER_TURN_INACTIVITY_TIMEOUT_MS: '10000',
+        },
+      });
+      const outcome = observePromiseSettlement(started.promptPromise);
+      const pendingIdleInventory = createDeferred<unknown[]>();
+      if (priorIdle) {
+        client.sessionMessagesList.mockReturnValueOnce(pendingIdleInventory.promise);
+        await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      }
+      const oldFailure = normalizeOpenCodeV2Event('session.execution.failed', {
+        sessionID: 'ses_1',
+        error: { type: 'output-limit', message: 'Previous execution failed' },
+      });
+      await client.__emit({ directory: '/tmp', payload: { type: oldFailure.type, properties: oldFailure.properties } });
+      if (status === 'idle superseded by busy') {
+        const busy = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: busy.type, properties: busy.properties } });
+      }
+      if (priorIdle) {
+        pendingIdleInventory.resolve([]);
+        if (status === 'idle superseded by busy') {
+          await advanceTimersAndFlush(5);
+          expect(outcome.status).toBe('pending');
+          expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(0);
+          await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+        }
+      } else {
+        await advanceTimersAndFlush(100);
+        expect(outcome.status).toBe('pending');
+        await emitTerminalAssistantAndIdle(client, { messageId: 'msg_own_terminal_after_old_failure' });
+      }
+      await advanceTimersAndFlush(5);
+      expect(outcome.status).toBe('resolved');
+      expect(sentAgentMessagesOfType(started.session, 'turn_failed')).toHaveLength(0);
+      await expect(started.promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(started.session, 'task_complete')).toHaveLength(1);
+    } finally {
+      await started?.runtime.cancel();
+      await started?.promptPromise.catch(() => undefined);
+      await started?.runtime.reset();
       vi.useRealTimers();
     }
   });
@@ -10437,6 +10835,347 @@ describe('createOpenCodeServerRuntime', () => {
     );
   });
 
+  it.each(['push', 'watchdog'] as const)('ignores an idle poll superseded by a busy %s observation', async (source) => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    client.__setStatusType('busy');
+    client.sessionStatusList.mockReturnValueOnce(status.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      if (source === 'push') {
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      } else {
+        expect((await runtime.probeTurnLiveness()).active).toBe(true);
+        expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
+      }
+      status.resolve({ ses_1: { type: 'idle' } });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await emitAssistantMessageUpdated(client, { messageId: 'msg_before_new_execution', finish: 'stop' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      status.resolve({ ses_1: { type: 'busy' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it.each([
+    { source: 'poll', foreignSessions: 2 },
+    { source: 'poll', foreignSessions: 20 },
+    { source: 'watchdog', foreignSessions: 2 },
+    { source: 'watchdog', foreignSessions: 20 },
+  ])('settles from $source while $foreignSessions other OpenCode sessions stream', async ({ source, foreignSessions }) => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockReturnValueOnce(status.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: source === 'poll' ? '1' : '0' },
+    });
+    try {
+      const probe = source === 'watchdog' ? runtime.probeTurnLiveness() : undefined;
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      const userMessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+      const history = [
+        { info: { id: userMessageId, role: 'user', sessionID: 'ses_1', time: { created: 10 } }, parts: [] },
+        {
+          info: {
+            id: 'terminal-assistant', role: 'assistant', parentID: userMessageId,
+            sessionID: 'ses_1', finish: 'stop', time: { created: 11, completed: 12 },
+          },
+          parts: [{ id: 'assistant-text', type: 'text', text: 'finished' }],
+        },
+        { info: { id: 'terminal-idle', role: 'idle', sessionID: 'ses_1', outcome: 'succeeded', time: { created: 13 } }, parts: [] },
+      ];
+      client.sessionMessagesListRaw.mockClear();
+      client.sessionMessagesListRaw.mockResolvedValue(history);
+      for (let index = 0; index < foreignSessions; index++) {
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: `other-${index}` });
+        await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      }
+      status.resolve({ ses_1: { type: 'idle' } });
+      await probe;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(1);
+      expect(client.sessionMessagesListRaw).toHaveBeenCalledTimes(1);
+    } finally {
+      status.resolve({ ses_1: { type: 'idle' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it.each(['settles', 'resumes', 'cancels'] as const)('handles a newer idle watchdog observation when the execution %s', async (outcome) => {
+    const client = createFakeClient();
+    const olderStatus = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockReturnValueOnce(olderStatus.promise);
+    const pausedHistory = createDeferred<unknown[]>();
+    const historyReadStarted = createDeferred<void>();
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      const userMessageId = readOpenCodePromptAsyncCall(client, 0).messageId;
+      if (!userMessageId) throw new Error('Expected the admitted provider user message ID');
+      const history = [
+        {
+          info: { id: userMessageId, role: 'user', sessionID: 'ses_1', time: { created: 10 } },
+          parts: [{ id: 'user-text', type: 'text', text: 'hello' }],
+        },
+        {
+          info: {
+            id: 'terminal-assistant', role: 'assistant', parentID: userMessageId,
+            sessionID: 'ses_1', finish: 'stop', time: { created: 11, completed: 12 },
+          },
+          parts: [{ id: 'assistant-text', type: 'text', text: 'finished' }],
+        },
+        {
+          info: { id: 'terminal-idle', role: 'idle', sessionID: 'ses_1', outcome: 'succeeded', time: { created: 13 } },
+          parts: [],
+        },
+      ];
+      client.sessionMessagesListRaw.mockResolvedValue(history);
+      if (outcome !== 'settles') {
+        client.sessionMessagesListRaw.mockImplementationOnce(() => {
+          historyReadStarted.resolve();
+          return pausedHistory.promise;
+        });
+      }
+      const probe = runtime.probeTurnLiveness();
+      if (outcome === 'cancels') {
+        const probeOutcome = observePromiseSettlement(probe);
+        await historyReadStarted.promise;
+        await runtime.cancel();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(probeOutcome.status).toBe('resolved');
+        expect((await probe).active).toBe(false);
+        pausedHistory.resolve(history);
+      } else if (outcome === 'resumes') {
+        await historyReadStarted.promise;
+        const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+        await client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+        await new Promise<void>(resolve => setImmediate(resolve));
+        pausedHistory.resolve(history);
+        expect((await probe).active).toBe(true);
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+        await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      } else {
+        expect((await probe).active).toBe(false);
+        expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      }
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(2);
+      olderStatus.resolve({ ses_1: { type: 'idle' } });
+      if (outcome === 'cancels') await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+      else await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(outcome === 'cancels' ? 0 : 1);
+    } finally {
+      pausedHistory.resolve([]);
+      olderStatus.resolve({ ses_1: { type: 'idle' } });
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('settles a cancelled submission and aborts its pending control-plane status read', async () => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockImplementationOnce(signal => {
+      signal?.addEventListener('abort', () => status.reject(signal.reason), { once: true });
+      return status.promise;
+    });
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '1' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcome.status).toBe('rejected');
+      expect(client.sessionStatusList.mock.calls[0]?.[0]?.aborted).toBe(true);
+      await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+    } finally {
+      status.resolve({ ses_1: { type: 'idle' } });
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('releases a watchdog status read when the turn ends during shared transport recovery', async () => {
+    const client = createFakeClient();
+    const recovery = createDeferred<{ ses_1: { type: string } }>();
+    client.sessionStatusList.mockReturnValueOnce(recovery.promise);
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const probe = runtime.probeTurnLiveness();
+      const outcome = observePromiseSettlement(probe);
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(outcome.status).toBe('resolved');
+      expect((await probe).active).toBe(false);
+      expect((await runtime.probeTurnLiveness()).active).toBe(false);
+      expect(client.sessionStatusList).toHaveBeenCalledTimes(1);
+    } finally {
+      recovery.resolve({ ses_1: { type: 'busy' } });
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('reports an inactive watchdog after a terminal usage-limit retry', async () => {
+    const client = createFakeClient();
+    const { runtime, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const status = { type: 'retry', attempt: 10, message: 'The usage limit has been reached', next: Date.now() + 60_000 };
+      client.sessionStatusList.mockResolvedValueOnce({ ses_1: status });
+      expect((await runtime.probeTurnLiveness()).active).toBe(false);
+      await expect(promptPromise).rejects.toThrow('The usage limit has been reached');
+    } finally {
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('ignores a watchdog status response that predates a newer idle event', async () => {
+    const client = createFakeClient();
+    const status = createDeferred<{ ses_1: { type: string } }>();
+    const diff = createDeferred<unknown[]>();
+    client.sessionStatusList.mockReturnValueOnce(status.promise);
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    try {
+      const probe = runtime.probeTurnLiveness();
+      await expect.poll(() => client.sessionStatusList.mock.calls.length).toBe(1);
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_after_watchdog_read' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      status.resolve({ ses_1: { type: 'busy' } });
+      await probe;
+      diff.resolve([]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      await expect(promptPromise).resolves.toBeUndefined();
+    } finally {
+      status.resolve({ ses_1: { type: 'idle' } });
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it.each(['handled', 'queued'])('restarts pending idle settlement on a %s busy event during the diff read', async (delivery) => {
+    const client = createFakeClient();
+    const diff = createDeferred<unknown[]>();
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const providers = createDeferred<Awaited<ReturnType<typeof client.providersList>>>();
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      env: { ...process.env, HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0' },
+    });
+    const outcome = observePromiseSettlement(promptPromise);
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_before_new_execution' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      if (delivery === 'queued') {
+        const previousProviderReads = client.providersList.mock.calls.length;
+        client.providersList.mockReturnValueOnce(providers.promise);
+        void client.__emit({ directory: '/tmp', payload: { type: 'provider.updated', properties: {} } });
+        await expect.poll(() => client.providersList.mock.calls.length).toBe(previousProviderReads + 1);
+      }
+      const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_1' });
+      const eventDelivery = client.__emit({ directory: '/tmp', payload: { type: started.type, properties: started.properties } });
+      if (delivery === 'handled') await eventDelivery;
+      diff.resolve([]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      providers.resolve([]);
+      await eventDelivery;
+      await client.__emit({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      await expect(promptPromise).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      providers.resolve([]);
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await runtime.reset();
+    }
+  });
+
+  it('does not publish a cancelled turn diff or complete a replacement prompt', async () => {
+    const client = createFakeClient();
+    const diff = createDeferred<unknown[]>();
+    client.sessionDiff.mockReturnValueOnce(diff.promise);
+    const { runtime, session, promptPromise } = await beginOpenCodePromptForTest({
+      client,
+      localId: 'native-diff-cancelled-prompt',
+      env: {
+        ...process.env,
+        HAPPIER_OPENCODE_SERVER_STATUS_POLL_ENABLED: '0',
+      },
+    });
+    let replacement: Promise<void> | undefined;
+    try {
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_cancelled_diff_reply' });
+      await expect.poll(() => client.sessionDiff.mock.calls.length).toBe(1);
+      await runtime.cancel();
+      await expect(promptPromise).rejects.toThrow('OpenCode session aborted');
+
+      runtime.beginTurn();
+      replacement = runtime.sendPromptWithMeta({ text: 'replacement', localId: 'native-diff-replacement-prompt' });
+      const outcome = observePromiseSettlement(replacement);
+      await expect.poll(() => client.sessionPromptAsync.mock.calls.length).toBe(2);
+
+      diff.resolve([
+        { path: 'src/cancelled.ts', before: 'old', after: 'new' },
+      ]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome.status).toBe('pending');
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(0);
+      expect(sentAgentMessagesOfType(session, 'tool-call')).not.toContainEqual(expect.objectContaining({ name: 'Diff' }));
+
+      await emitTerminalAssistantAndIdle(client, { messageId: 'msg_replacement_diff_reply' });
+      await expect(replacement).resolves.toBeUndefined();
+      expect(sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+    } finally {
+      diff.resolve([]);
+      await runtime.cancel();
+      await promptPromise.catch(() => undefined);
+      await replacement?.catch(() => undefined);
+    }
+  });
+
   it('keeps a cancelled turn’s late diff and completion out of the next turn', async () => {
     const client = createFakeClient();
     let finishDiff: ((diff: unknown[]) => void) | undefined;
@@ -11189,12 +11928,16 @@ describe('createOpenCodeServerRuntime', () => {
     const started = normalizeOpenCodeV2Event('session.execution.started', { sessionID: 'ses_child' });
     await client.__emitAndWait({ directory: '/tmp', payload: started });
     const parentSettlement = observePromiseSettlement(promptPromise);
+    if (outcome === 'failed') {
+      await emitAssistantMessageUpdated(client, { sessionId: 'ses_child', messageId: 'truncated-child', finish: 'length' });
+      expect(sentAgentMessagesOfType(session, 'tool-result')).toMatchObject([
+        { callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+      ]);
+    }
     const normalized = normalizeOpenCodeV2Event(`session.execution.${outcome}`, {
       sessionID: 'ses_child', reason: 'user', error: { name: 'ProviderError', message: 'Child failed' },
     });
-    await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
-    await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result').some((value) =>
-      (value as { callId?: string }).callId === 'background-task')).toBe(true);
+    await client.__emitAndWait({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
     expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
       expect.objectContaining({ callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } }),
       expect.objectContaining({
@@ -11856,6 +12599,16 @@ describe('createOpenCodeServerRuntime', () => {
       if (parentOutcome === 'completes') {
         await emitTerminalAssistantAndIdle(client, { messageId: 'parent-complete' });
         await promptPromise;
+        client.sessionMessagesList.mockImplementation(async ({ sessionId }) => sessionId === 'ses_child' ? [{
+          info: { id: 'child-truncated', role: 'assistant', sessionID: 'ses_child', finish: 'length', time: { created: 1_010, completed: 1_020 } },
+          parts: [{ id: 'child-truncated-text', type: 'text', text: 'Recovered child truncation' }],
+        }] : []);
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'server.connected', properties: {} } });
+        await expect.poll(() => getCommittedTranscriptRows(session, { sidechainId: 'ses_child' })
+          .some((row) => row.body.message === 'Recovered child truncation')).toBe(true);
+        expect(sentAgentMessagesOfType(session, 'tool-result')).toMatchObject([
+          { callId: 'background-task', output: { status: 'async_launched', sidechainId: 'ses_child' } },
+        ]);
       } else {
         const assertCancelled = expect(promptPromise).rejects.toThrow('OpenCode session aborted');
         if (parentOutcome === 'is cancelled') await runtime.cancel();
@@ -11863,11 +12616,12 @@ describe('createOpenCodeServerRuntime', () => {
         await assertCancelled;
       }
       const parentStarts = sentAgentMessagesOfType(session, 'task_started').length;
+      const existingChildText = getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' });
       await client.__emit({ directory: '/tmp', payload: { type: 'message.part.delta', properties: {
         sessionID: 'ses_child', messageID: 'child-message', partID: 'child-text', delta: 'Late child output',
       } } });
       await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.status', properties: { sessionID: 'ses_1', status: { type: 'idle' } } } });
-      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual([]);
+      expect(getCommittedTranscriptRows(session, { sidechainId: 'ses_child', type: 'message' })).toEqual(existingChildText);
       await client.__emit({ directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
         id: 'child-tool', type: 'tool', sessionID: 'ses_child', messageID: 'child-tool-message',
         callID: 'child-tool-call', tool: 'bash', state: { status: 'running', input: { command: 'echo child' } },
