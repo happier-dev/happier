@@ -58,6 +58,8 @@ export type ManagedIdentityProviderSaveResult =
 
 export type ManagedIdentityProviderSaveCallbacks = Readonly<{
     onApprovalFailed: (code: string) => void;
+    /** Leaves the saved editor. Everything is stored, so the page does not ask about unsaved changes. */
+    leave: (navigate: () => void) => void;
 }>;
 
 export { ManagedOidcProviderFields } from './ManagedOidcProviderFields';
@@ -71,7 +73,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
     refreshFailure?: Readonly<{ code: string; retryable: boolean }> | null;
     mutationsAvailable: boolean;
     onRefreshRequested?: () => void;
-    onSaved: (provider: ManagedIdentityProviderV1, callbacks?: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
+    onSaved: (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => Promise<ManagedIdentityProviderSaveResult> | ManagedIdentityProviderSaveResult;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
     additionalDirty?: boolean;
     additionalFields?: React.ReactNode;
@@ -200,7 +202,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         (title, message, buttons) => Modal.alert(title, message, buttons),
         {
             title: t('common.discardChanges'),
-            message: t('identityAdministration.subtitle'),
+            message: t('common.unsavedChangesWarning'),
             discardText: t('common.discard'),
             saveText: t('common.save'),
             keepEditingText: t('common.keepEditing'),
@@ -313,6 +315,11 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         }
     }, [applyValidationSuccess, client, draftOrigin, owner, provider, providerDirty, reportApprovalPending, reportError, reportValidationFailure, revisionConflict]);
 
+    const leave = React.useCallback((navigate: () => void) => {
+        ignoreRef.current = true;
+        navigate();
+    }, []);
+
     const finishSavedProvider = React.useCallback(async (current: ManagedIdentityProviderV1): Promise<boolean> => {
         if (!mountedRef.current) return false;
         setCreatedProvider(current);
@@ -321,7 +328,7 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setDraftOrigin({ resourceId: current.id, revision: current.revision });
         let result: ManagedIdentityProviderSaveResult;
         try {
-            result = await props.onSaved(current, { onApprovalFailed: reportSaveApprovalFailure });
+            result = await props.onSaved(current, { onApprovalFailed: reportSaveApprovalFailure, leave });
         } catch {
             setCommitPending(false);
             reportError(t('identityAdministration.error'));
@@ -343,9 +350,8 @@ export const ManagedOidcProviderEditorContent = React.memo(function ManagedOidcP
         setRevisionConflict(false);
         setCommitPending(false);
         setCreatedProvider(null);
-        ignoreRef.current = true;
         return true;
-    }, [draft, mountedRef, props.onSaved, reportError, reportFailure, reportSaveApprovalFailure]);
+    }, [draft, leave, mountedRef, props.onSaved, reportError, reportFailure, reportSaveApprovalFailure]);
 
     const continueAfterProviderUpdate = React.useCallback(async (updated: ManagedIdentityProviderV1): Promise<boolean> => {
         if (!mountedRef.current) return false;
@@ -563,8 +569,8 @@ const HomeManagedOidcProviderEditorAdapter = React.memo(function HomeManagedOidc
 }>) {
     const router = useRouter();
     const providers = useManagedIdentityProviders(props.context.scope, { kind: 'home' }, props.context.requestApproval, props.providerId);
-    const onSaved = React.useCallback((saved: ManagedIdentityProviderV1) => {
-        router.replace(homeAdministrationIdentityProviderPath(props.context.scope.serverId, saved.id));
+    const onSaved = React.useCallback((saved: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
+        callbacks.leave(() => router.replace(homeAdministrationIdentityProviderPath(props.context.scope.serverId, saved.id)));
         return { kind: 'completed' } as const;
     }, [props.context.scope.serverId, router]);
     const provider = props.providerId && providers.state.kind === 'ready'

@@ -23,6 +23,7 @@ const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 const { TeamIdentityProviderSetupScreen, TeamManagedIdentityProviderEditorScreen } = await import('./TeamIdentityProviderSetupScreen');
 const { Modal } = await import('@/modal');
+const { getActiveUnsavedChangesGuard, runUnsavedChangesGuard } = await import('@/utils/navigation/runGuardedNavigation');
 const { resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
 const { resetTeamsDirectoryEngineForTests } = await import('@/sync/engine/teams/teamsDirectoryEngine');
 const { resetTeamActionClientForTests } = await import('@/sync/ops/teams/teamActionClient');
@@ -222,13 +223,34 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
         expect(routerReplaceMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1`);
     });
 
+    it.each([
+        ['at once', () => undefined],
+        ['after an Ask', () => harness.requireUiApproval(serverId, 'teams.identity.connections.create')],
+    ] as const)('opens the saved connection %s without asking about unsaved changes', async (_when, prepare) => {
+        await prepare();
+        const opened = vi.fn();
+        // The workspace router asks the page's own unsaved-changes guard before it leaves.
+        routerReplaceMock.mockImplementation((href: string) => {
+            const guard = getActiveUnsavedChangesGuard();
+            if (guard) void runUnsavedChangesGuard(guard, () => opened(href)); else opened(href);
+        });
+        vi.mocked(Modal.alert).mockClear();
+        const screen = await renderSetup();
+        await fillOidc(screen);
+        expect(getActiveUnsavedChangesGuard()?.isDirtyRef.current).toBe(true);
+        await screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(opened).toHaveBeenCalled());
+        expect(opened).toHaveBeenCalledExactlyOnceWith(`/settings/teams/${serverId}/team-1/authentication/connection-1`);
+        expect(Modal.alert).not.toHaveBeenCalled();
+    });
+
     it('finishes Team attachment after its native Ask confirmation without an Inbox approval', async () => {
         await harness.requireUiApproval(serverId, 'teams.identity.connections.create');
         const screen = await renderSetup();
         await fillOidc(screen);
         await screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledTimes(1));
         expect(Modal.confirm).toHaveBeenCalledOnce();
-        expect(routerReplaceMock).toHaveBeenCalledTimes(1);
         expect(routerReplaceMock).toHaveBeenCalledWith(`/settings/teams/${serverId}/team-1/authentication/connection-1`);
         expect(harness.artifacts(serverId).list()).toHaveLength(0);
     });
@@ -239,13 +261,13 @@ describe('TeamIdentityProviderSetupScreen through its real Action clients', () =
         const screen = await renderSetup();
         await fillOidc(screen);
         await screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId('team-oidc-create')?.props.disabled)).toBe(false));
         expect(harness.requestsFor(connectionCreatePath)).toHaveLength(0);
-        expect(Boolean(screen.findByTestId('team-oidc-create')?.props.disabled)).toBe(false);
         expect(routerReplaceMock).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('team-oidc-create');
+        await waitForHomeGovernance(() => expect(routerReplaceMock).toHaveBeenCalledOnce());
         expect(harness.requestsFor(providerCreatePath)).toHaveLength(1);
         expect(harness.requestsFor(connectionCreatePath)).toHaveLength(1);
-        expect(routerReplaceMock).toHaveBeenCalledOnce();
     });
 
     it('starts Team attachment once when the held provider response settles', async () => {

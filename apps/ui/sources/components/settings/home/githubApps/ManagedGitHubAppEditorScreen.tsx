@@ -318,7 +318,7 @@ export const ManagedGitHubAppEditorContent = React.memo(function ManagedGitHubAp
         (title, message, buttons) => Modal.alert(title, message, buttons),
         {
             title: t('common.discardChanges'),
-            message: t('identityAdministration.subtitle'),
+            message: t('common.unsavedChangesWarning'),
             discardText: t('common.discard'),
             saveText: t('common.save'),
             keepEditingText: t('common.keepEditing'),

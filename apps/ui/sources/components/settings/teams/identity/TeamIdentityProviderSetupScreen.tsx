@@ -53,10 +53,10 @@ const OidcSetupContent = React.memo(function OidcSetupContent(props: Readonly<{
         setConnectionSettings((current) => ({ ...current, [key]: value }));
         setConnectionSettingsDirty(true);
     }, []);
-    const finishConnectionCreation = React.useCallback((connectionId: string) => {
-        router.replace(teamIdentityConnectionPath(props.address, connectionId));
-    }, [props.address, router]);
-    const onSaved = React.useCallback(async (provider: ManagedIdentityProviderV1, callbacks?: ManagedIdentityProviderSaveCallbacks) => {
+    const onSaved = React.useCallback(async (provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
+        const openConnection = (connectionId: string) => callbacks.leave(
+            () => router.replace(teamIdentityConnectionPath(props.address, connectionId)),
+        );
         const connection = await identityClient.execute('teams.identity.connections.create', {
             v: 1,
             teamId: props.address.teamId,
@@ -64,17 +64,17 @@ const OidcSetupContent = React.memo(function OidcSetupContent(props: Readonly<{
             externalReference: { v: 1, kind: 'oidc' },
             settings: connectionSettingsFromDraft(connectionSettings),
         }, {
-            onApprovalSucceeded: (value) => finishConnectionCreation(value.connection.id),
-            onApprovalFailed: callbacks?.onApprovalFailed,
+            onApprovalSucceeded: (value) => openConnection(value.connection.id),
+            onApprovalFailed: callbacks.onApprovalFailed,
         });
         if (!connection.ok) {
             return 'approvalPending' in connection
                 ? { kind: 'approval_pending' } as const
                 : { kind: 'failed', code: connection.failure.code } as const;
         }
-        finishConnectionCreation(connection.value.connection.id);
+        openConnection(connection.value.connection.id);
         return { kind: 'completed' } as const;
-    }, [connectionSettings, finishConnectionCreation, identityClient, props.address.teamId]);
+    }, [connectionSettings, identityClient, props.address, router]);
 
     return <>
         <ManagedOidcProviderEditorContent
@@ -145,8 +145,8 @@ const TeamManagedOidcProviderEditorAdapter = React.memo(function TeamManagedOidc
     const provider = providers.state.kind === 'ready'
         ? providers.state.items.find((item) => item.id === props.providerId) ?? null
         : null;
-    const onSaved = React.useCallback(() => {
-        router.replace(teamIdentityConnectionPath(props.address, props.connectionId));
+    const onSaved = React.useCallback((_provider: ManagedIdentityProviderV1, callbacks: ManagedIdentityProviderSaveCallbacks) => {
+        callbacks.leave(() => router.replace(teamIdentityConnectionPath(props.address, props.connectionId)));
         return { kind: 'completed' } as const;
     }, [props.address.serverId, props.address.teamId, props.connectionId, router]);
     if (providers.state.kind === 'unavailable') {
