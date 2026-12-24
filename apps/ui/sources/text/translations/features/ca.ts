@@ -9912,6 +9912,7 @@ const ca: typeof en = {
         runningFailed: 'No s’han pogut carregar els ordinadors en marxa',
         starting: 'S’està iniciant',
         stopping: 'S’està aturant',
+        deleting: 'S’està suprimint',
         since: ({ time }: { time: string }) => `En marxa des de fa ${time}`,
         stop: 'Atura',
         stopTitle: ({ name }: { name: string }) => `Vols aturar l’ordinador de ${name}?`,

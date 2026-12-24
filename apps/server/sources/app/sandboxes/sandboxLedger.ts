@@ -299,6 +299,12 @@ export async function beginHostedSandboxLeaseInTx(tx: Tx, input: Readonly<{
     return await tx.hostedSandboxLease.findUniqueOrThrow({ where: { id: input.leaseId } });
 }
 
+/** Gives back the hours held for a computer nobody got. It stays an active one until its provider has deleted it. */
+export async function releaseHostedSandboxHold(managedMachineId: string): Promise<void> {
+    await db.hostedSandboxLease.updateMany({ where: { managedMachineId, status: 'reserved', reservedCredits: { gt: 0 } },
+        data: { reservedCredits: 0, includedReservedCredits: 0 } });
+}
+
 /** Record an acquired resource before bootstrap, so failed-start cleanup can find it. */
 export async function recordHostedSandboxResourceInTx(tx: Tx, input: Readonly<{
     leaseId: string;

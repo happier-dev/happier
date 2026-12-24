@@ -239,12 +239,13 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
             orderBy: { id: 'desc' }, take: limit + 1, select: { id: true, managedMachineId: true, accountId: true, provider: true, resourceTier: true,
                 status: true, startedAt: true, createdAt: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const page = rows.slice(0, limit);
-        const stopping = new Set((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) },
-            desired: { in: ['stop', 'delete'] } }, select: { id: true } })).map(row => row.id));
+        const ending = new Map((await tx.managedMachine.findMany({ where: { id: { in: page.map(row => row.managedMachineId) },
+            desired: { in: ['stop', 'delete'] } }, select: { id: true, desired: true } }))
+            .map(row => [row.id, row.desired === 'delete' ? 'deleting' as const : 'stopping' as const]));
         const showsSupporters = page.some(row => row.account.supporterRing === true) && await isServerFeatureEnabledForHome('supporter', { tx });
         return { ok: true, result: { items: page.map(row => ({ managedId: row.managedMachineId, accountId: row.accountId,
             profile: projectAccountDisplayProfileV1(row.account, showsSupporters), providerId: row.provider, size: hostedComputeSizeForTier(row.resourceTier),
-            status: stopping.has(row.managedMachineId) ? 'stopping' as const : row.status === 'reserved' ? 'starting' as const : 'running' as const,
+            status: ending.get(row.managedMachineId) ?? (row.status === 'reserved' ? 'starting' as const : 'running' as const),
             since: (row.startedAt ?? row.createdAt).getTime() })),
         nextCursor: rows.length > limit ? encodeKeysetCursorV1({ queryKey: MACHINES_QUERY, parts: [page.at(-1)!.id] }) : null } };
     });

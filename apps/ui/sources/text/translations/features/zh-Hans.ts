@@ -9809,6 +9809,7 @@ const zhHans: typeof en = {
         runningFailed: '无法加载正在运行的电脑',
         starting: '正在启动',
         stopping: '正在停止',
+        deleting: '正在删除',
         since: ({ time }: { time: string }) => `已运行 ${time}`,
         stop: '停止',
         stopTitle: ({ name }: { name: string }) => `停止 ${name} 的电脑？`,

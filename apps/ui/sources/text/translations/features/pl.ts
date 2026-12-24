@@ -9940,6 +9940,7 @@ const pl: typeof en = {
         runningFailed: 'Nie udało się wczytać działających komputerów',
         starting: 'Uruchamianie',
         stopping: 'Zatrzymywanie',
+        deleting: 'Usuwanie',
         since: ({ time }: { time: string }) => `Działa od ${time}`,
         stop: 'Zatrzymaj',
         stopTitle: ({ name }: { name: string }) => `Zatrzymać komputer: ${name}?`,

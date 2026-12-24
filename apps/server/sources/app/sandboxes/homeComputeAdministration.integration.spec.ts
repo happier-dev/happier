@@ -235,7 +235,7 @@ it('keeps a computer in the list whose provider has not deleted it yet', async (
     expect(await listed()).toEqual([]);
     home.web.state.failsWhileDeleting = true;
     expect(await control('delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
-    expect(await listed()).toMatchObject([{ managedId, accountId: home.owner.id, status: 'stopping' }]);
+    expect(await listed()).toMatchObject([{ managedId, accountId: home.owner.id, status: 'deleting' }]);
     home.web.state.failsWhileDeleting = false;
     await isAt('settled');
     expect(await listed()).toEqual([]);

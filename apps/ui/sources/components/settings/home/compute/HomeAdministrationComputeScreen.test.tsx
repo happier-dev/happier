@@ -210,6 +210,17 @@ describe('Cloud computers', () => {
         expect(sent('machines/stop')).toEqual([{ managedId: 'm1' }]);
     });
 
+    it('says that a computer is being deleted, with nothing left to stop', async () => {
+        const home = await openHome({ read: { providers: twoProviders() }, machines: [{ managedId: 'm1', accountId: 'mia', profile: accountDisplayProfileFixture('Mia Chen'),
+            providerId: 'first', size: 'large', status: 'deleting', since: Date.now() - 2 * 3_600_000 }] });
+        const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);
+        await appears(page, 'home-compute-tab:running');
+        await page.pressByTestIdAsync('home-compute-tab:running');
+        await appears(page, 'home-compute-machine:m1');
+        expect(page.getTextContent()).toContain('homeGovernance.compute.deleting');
+        expect(page.findByTestId('home-compute-stop:m1')).toBeNull();
+    });
+
     it('saves who may start computers and what each person gets', async () => {
         const home = await openHome({ read: { providers: twoProviders() } });
         const page = await renderScreen(<HomeAdministrationComputeScreen serverId={home.serverId} />);

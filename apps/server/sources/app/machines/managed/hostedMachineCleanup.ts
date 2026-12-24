@@ -218,7 +218,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const deleteDeadlineMs = admitted.hostedLifecycle?.deleteAt
         ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
     // The Home pays for the one it provides until it is gone, so nobody else takes that over.
-    const cleanupTerminalDue = !io.accountErasure && !(isHomeProvidedMachine(row) && row.enrolledMachineId !== null) && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
+    const cleanupTerminalDue = !io.accountErasure && !isHomeProvidedMachine(row) && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
     const retireUnreachableCleanup = async (expectedIntentRevision: number): Promise<boolean> => {
         await admitManagedControl({
             actorAccountId: row.custodianAccountId,

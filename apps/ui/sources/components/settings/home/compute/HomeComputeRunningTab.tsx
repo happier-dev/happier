@@ -110,6 +110,7 @@ const MachineRow = React.memo(function MachineRow(props: Readonly<{
   const person = resolveAccountDisplayName({ profile: machine.profile, accountId: machine.accountId, viewerAccountId: props.viewerAccountId });
   const state = machine.status === 'starting' ? t('homeGovernance.compute.starting')
     : machine.status === 'stopping' ? t('homeGovernance.compute.stopping')
+    : machine.status === 'deleting' ? t('homeGovernance.compute.deleting')
       : t('homeGovernance.compute.since', { time: formatMachineDuration(props.readAt - machine.since) });
   return (
     <Item
@@ -122,7 +123,7 @@ const MachineRow = React.memo(function MachineRow(props: Readonly<{
       subtitleAccessory={<Text variant="meta" style={styles.quiet}>{state}</Text>}
       subtitleLines={2}
       showChevron={false}
-      rightElement={machine.status === 'stopping' ? undefined : (
+      rightElement={machine.status === 'stopping' || machine.status === 'deleting' ? undefined : (
         <View>
           <RoundButton testID={`home-compute-stop:${machine.managedId}`} size="small" display="secondary" title={t('homeGovernance.compute.stop')}
             accessibilityLabel={`${t('homeGovernance.compute.stop')}: ${person.name}`} loading={props.isStopping}

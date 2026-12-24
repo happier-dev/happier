@@ -9869,6 +9869,7 @@ const ja: typeof en = {
         runningFailed: '実行中のコンピューターを読み込めませんでした',
         starting: '起動中',
         stopping: '停止処理中',
+        deleting: '削除処理中',
         since: ({ time }: { time: string }) => `${time} 稼働中`,
         stop: '停止',
         stopTitle: ({ name }: { name: string }) => `${name} のコンピューターを停止しますか？`,

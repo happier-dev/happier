@@ -1143,6 +1143,7 @@ export const en = {
         runningFailed: 'Couldn’t load the running computers',
         starting: 'Starting',
         stopping: 'Stopping',
+        deleting: 'Deleting',
         since: ({ time }: { time: string }) => `On for ${time}`,
         stop: 'Stop',
         stopTitle: ({ name }: { name: string }) => `Stop ${name}’s computer?`,

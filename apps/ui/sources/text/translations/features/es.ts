@@ -9807,6 +9807,7 @@ const es: typeof en = {
         runningFailed: 'No se pudieron cargar los ordenadores en marcha',
         starting: 'Iniciando',
         stopping: 'Deteniendo',
+        deleting: 'Eliminando',
         since: ({ time }: { time: string }) => `En marcha desde hace ${time}`,
         stop: 'Detener',
         stopTitle: ({ name }: { name: string }) => `¿Detener el ordenador de ${name}?`,

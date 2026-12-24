@@ -9829,6 +9829,7 @@ const zhHant: typeof en = {
         runningFailed: '無法載入正在執行的電腦',
         starting: '正在啟動',
         stopping: '正在停止',
+        deleting: '正在刪除',
         since: ({ time }: { time: string }) => `已執行 ${time}`,
         stop: '停止',
         stopTitle: ({ name }: { name: string }) => `停止 ${name} 的電腦？`,

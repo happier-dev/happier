@@ -25,6 +25,7 @@ import { readErasingAccounts } from '@/app/account/erasure/accountErasureIntent'
 import { readAccountsPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
 import {
     beginHostedSandboxLeaseInTx,
+    releaseHostedSandboxHold,
     extendHostedSandboxLeaseInTx,
     extractHostedSandboxProviderResourceId,
     readPendingHostedSandboxReservation,
@@ -291,13 +292,20 @@ function readHostedCreationRefusalCode(error: unknown): string | undefined {
                 && DETERMINISTIC_HOSTED_PRESET_MANAGED_REFUSAL_CODES.has(error.code)) ? error.code : undefined;
 }
 
-/** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. */
+/** When to ask again for a delete that didn't happen. Past the day its files go, a provider that still refuses gets as long as it has refused already. */
+function nextDeleteTryAt(row: Pick<StoredManagedMachine, 'admittedInput' | 'launch'>, leaseExpiresAt: Date | undefined, leaseNow: number, retryDelayMs: number): number {
+    const deleteFrom = isHomeProvidedMachine(row)
+        ? readManagedAdmissionState(row.admittedInput).hostedLifecycle?.deleteAt ?? leaseExpiresAt?.getTime() : undefined;
+    return Date.now() + Math.max(retryDelayMs, deleteFrom === undefined ? 0 : leaseNow - deleteFrom);
+}
+
+/** Reap a bound or unresolved allocation whose admission has ended without enrolling a guest. Answers when to ask again for what is left. */
 async function reapHostedPresetOrphans(input: Readonly<{
-    homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch;
+    homeId: string; managedId?: string; signal: AbortSignal; fetch: typeof fetch; retryDelayMs: number;
     destroyHostedMachine?: (row: StoredManagedMachine, io: Readonly<{ signal: AbortSignal; fetch: typeof fetch }>) => Promise<boolean>;
     now?: () => Date;
-}>, onError: (error: unknown) => void): Promise<boolean> {
-    let retry = false;
+}>, onError: (error: unknown) => void): Promise<number | undefined> {
+    let nextTryAt: number | undefined;
     let after: string | undefined;
     const destroyMachine = input.destroyHostedMachine ?? destroyHostedPresetMachine;
     const endedAt = () => (input.now ?? (() => new Date()))();
@@ -308,7 +316,7 @@ async function reapHostedPresetOrphans(input: Readonly<{
                 ...(input.managedId ? { id: input.managedId } : after ? { id: { gt: after } } : {}) },
             orderBy: { id: 'asc' }, take: hostedLifecyclePageSize,
         });
-        if (rows.length === 0) return retry;
+        if (rows.length === 0) return nextTryAt;
         const erasing = await readErasingAccounts(db, rows.map(row => row.custodianAccountId));
         const eligible = rows.filter(row => !erasing.has(row.custodianAccountId));
         const runs: Array<{ id: string; accountId: string; state: string }> = [];
@@ -327,8 +335,9 @@ async function reapHostedPresetOrphans(input: Readonly<{
         }
         await Promise.all(eligible.map(async row => {
             if (input.signal.aborted || ended.get(row.admittedActionRequestId) !== row.custodianAccountId) return;
+            let reaped = false;
             try {
-                const reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
+                reaped = row.allocation === 'may-exist' && !readManagedAdmissionState(row.admittedInput).privateProvisionBroker
                     ? await reconcileMayExistHostedPresetOrphan(row, input)
                     : await destroyMachine(row, input);
                 if (reaped) {
@@ -337,17 +346,20 @@ async function reapHostedPresetOrphans(input: Readonly<{
                             managedMachineId: row.id, endedAt: endedAt(), activeStatus: 'settled',
                         }));
                     }
-                } else {
-                    retry = true;
                 }
             } catch (error) {
                 onError(error);
-                retry = true;
+                reaped = false;
             }
+            if (reaped) return;
+            await releaseHostedSandboxHold(row.id).catch(onError);
+            const lease = await db.hostedSandboxLease.findUnique({ where: { managedMachineId: row.id }, select: { expiresAt: true } });
+            const tryAt = nextDeleteTryAt(row, lease?.expiresAt, endedAt().getTime(), input.retryDelayMs);
+            nextTryAt = Math.min(nextTryAt ?? tryAt, tryAt);
         }));
         after = rows.length === hostedLifecyclePageSize ? rows.at(-1)?.id : undefined;
     } while (after && !input.signal.aborted);
-    return retry;
+    return nextTryAt;
 }
 
 /** The one running-state commit for a hosted Machine woken by Home: an owner Start, or a Run reusing a stopped Machine. */
@@ -898,12 +910,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
         };
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt }) => {
             if (input.signal.aborted) return;
-            const considerRetry = () => {
-                // Past the day its files go, a provider that still refuses is asked again after as long as it has refused already.
-                const deleteFrom = decision.kind === 'delete' && isHomeProvidedMachine(row)
-                    ? readManagedAdmissionState(row.admittedInput).hostedLifecycle?.deleteAt ?? leaseByManagedId?.get(row.id)?.expiresAt.getTime() : undefined;
-                consider(Date.now() + Math.max(input.retryDelayMs, deleteFrom === undefined ? 0 : leaseNow - deleteFrom));
-            };
+            const considerRetry = () => consider(decision.kind === 'delete'
+                ? nextDeleteTryAt(row, leaseByManagedId?.get(row.id)?.expiresAt, leaseNow, input.retryDelayMs) : Date.now() + input.retryDelayMs);
             try {
                 // A Start or Delete asked for while it is being stopped doesn't wait for a system that ignores its shutdown.
                 // The Stop is still watched: when the computer does go off, the Start comes next.
@@ -1927,8 +1935,8 @@ export function startHostedPresetWorker(options: Readonly<{
                         now: new Date(),
                     })).changed);
                     if (failed && managedId && await reapHostedPresetOrphans({ homeId, managedId,
-                        signal: controller.signal, fetch: options.fetch ?? fetch,
-                        destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError)) {
+                        signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs,
+                        destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) !== undefined) {
                         retryPending = true;
                         scheduleRecovery();
                     }
@@ -1966,8 +1974,8 @@ export function startHostedPresetWorker(options: Readonly<{
                     await settleManagedHomeCreationInTx(tx, managedId, reason);
                     return true;
                 });
-                if (!await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch,
-                    destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError)) return;
+                if (await reapHostedPresetOrphans({ homeId, managedId, signal: controller.signal, fetch: options.fetch ?? fetch, retryDelayMs: recoveryDelayMs,
+                    destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) === undefined) return;
             } catch (settlementError) { onError(settlementError); }
             retryPending = true;
             scheduleRecovery();
@@ -2034,9 +2042,10 @@ export function startHostedPresetWorker(options: Readonly<{
             if (nextAt !== undefined && (lifecycleNextAt === undefined || nextAt < lifecycleNextAt)) lifecycleNextAt = nextAt;
         };
         if (scanLifecycle) {
-            retryPending = await reapHostedPresetOrphans({ homeId, signal: controller.signal,
-                fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError) || retryPending;
+            const deleteTryAt = await reapHostedPresetOrphans({ homeId, signal: controller.signal, retryDelayMs: recoveryDelayMs,
+                fetch: options.fetch ?? fetch, destroyHostedMachine: options.destroyHostedMachine, now: clockNow }, onError);
             lifecycleNextAt = await sweep();
+            considerLifecycleAt(deleteTryAt);
         } else if (machineIds.length > 0) {
             considerLifecycleAt(await sweep(machineIds));
         }

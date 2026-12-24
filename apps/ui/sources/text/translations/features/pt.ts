@@ -9906,6 +9906,7 @@ const pt: typeof en = {
         runningFailed: 'Não foi possível carregar os computadores em execução',
         starting: 'A iniciar',
         stopping: 'A parar',
+        deleting: 'A eliminar',
         since: ({ time }: { time: string }) => `Em execução há ${time}`,
         stop: 'Parar',
         stopTitle: ({ name }: { name: string }) => `Parar o computador de ${name}?`,

@@ -9920,6 +9920,7 @@ const it: typeof en = {
         runningFailed: 'Impossibile caricare i computer in funzione',
         starting: 'In avvio',
         stopping: 'In arresto',
+        deleting: 'In eliminazione',
         since: ({ time }: { time: string }) => `In funzione da ${time}`,
         stop: 'Ferma',
         stopTitle: ({ name }: { name: string }) => `Fermare il computer di ${name}?`,

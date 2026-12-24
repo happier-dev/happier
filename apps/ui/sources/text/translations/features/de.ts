@@ -9921,6 +9921,7 @@ const de: typeof en = {
         runningFailed: 'Die laufenden Computer konnten nicht geladen werden',
         starting: 'Startet',
         stopping: 'Stoppt',
+        deleting: 'Wird gelöscht',
         since: ({ time }: { time: string }) => `Läuft seit ${time}`,
         stop: 'Stoppen',
         stopTitle: ({ name }: { name: string }) => `Computer von ${name} stoppen?`,

@@ -7,11 +7,14 @@ import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { auth } from '@/app/auth/auth';
 import { readManagedAdmissionState } from '@/app/machines/managed/managedRows';
+import { listHomeComputeMachines } from '@/app/sandboxes/homeComputeAdministration';
 import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { createBoatWeb } from '@/app/workers/hostedBoatWeb.testkit';
 import { createE2bWeb, homeGuestCliEnv } from '@/app/workers/hostedE2bWeb.testkit';
+import { readSandboxWalletInTx } from '@/app/sandboxes/sandboxLedger';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
@@ -188,6 +191,45 @@ it('keeps the files of a computer that went quiet by itself, with no wake but it
         expect(Date.now(), said()).toBeGreaterThanOrEqual(deleteAt);
         expect(resumes() - before).toBeGreaterThanOrEqual(2);
         expect(web.calls.filter(call => call.startsWith('DELETE '))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+}, 120_000);
+
+it('goes on deleting a computer that never signed in for as long as its provider refuses, and shows it to the operator', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+    try {
+        const { web, net, clock, press, post, lease, row, account, onError } = await openHomeWith([entry('first')], () => createE2bWeb(homeId), undefined, 'all');
+        const operator = await db.account.create({ data: { encryptionMode: 'plain', homeRole: 'owner' } });
+        net.before = path => { if (path === '/process.Process/Start') throw new TypeError('fetch failed'); };
+        const { body: { machine: { id } } } = await press();
+        const said = () => onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n');
+        await vi.waitFor(async () => { expect(await row(id), said()).toMatchObject({ allocation: 'bound', enrolledMachineId: null }); }, { timeout: 20_000 });
+        const [made] = [...web.sandboxes];
+        const asked: number[] = [];
+        net.answer = (_path, init) => {
+            if (init?.method !== 'DELETE') return undefined;
+            asked.push(Date.now());
+            web.sandboxes.set(...made!);
+            return new Response(null, { status: 503 });
+        };
+        expect(await post(managedMachineActionEndpointPathV1('machines.managed.cancel'),
+            { homeId, managedId: id, expectedIntentRevision: (await row(id)).intentRevision })).toMatchObject({ status: 200 });
+        const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await worker.settled(); };
+        for (let steps = 0; steps < 20 && asked.length < 2; steps++) await pass(5_000);
+        expect(asked.length, said()).toBeGreaterThanOrEqual(2);
+        // Nobody ever got it, so nothing of the person's hours stays held for it.
+        expect(await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, { kind: 'limited', value: 5 }))).toMatchObject({ availableIncluded: 5_000 });
+        clock.ahead = 35 * day;
+        const before = asked.length;
+        emitHostedPresetWake({ kind: 'lifecycle' });
+        await pass(60_000);
+        expect(await row(id), said()).toMatchObject({ desired: 'delete', allocation: 'bound', archivedAt: null });
+        expect(asked.length - before).toBe(1);
+        expect(await listHomeComputeMachines({ actorAccountId: operator.id })).toMatchObject({ ok: true, result: { items: [{ managedId: id, status: 'deleting' }] } });
+        net.answer = undefined;
+        for (let hours = 0; hours < 40 * 24 && (await row(id)).allocation === 'bound'; hours++) await pass(60 * 60_000);
+        expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+        expect((await lease(id)).status).not.toMatch(/reserved|running|hibernated/);
+        expect(web.sandboxes.size).toBe(0);
     } finally { vi.useRealTimers(); }
 }, 120_000);
 

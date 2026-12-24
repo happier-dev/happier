@@ -9945,6 +9945,7 @@ const fr: typeof en = {
         runningFailed: 'Impossible de charger les ordinateurs en marche',
         starting: 'Démarrage',
         stopping: 'Arrêt en cours',
+        deleting: 'Suppression en cours',
         since: ({ time }: { time: string }) => `En marche depuis ${time}`,
         stop: 'Arrêter',
         stopTitle: ({ name }: { name: string }) => `Arrêter l’ordinateur de ${name} ?`,

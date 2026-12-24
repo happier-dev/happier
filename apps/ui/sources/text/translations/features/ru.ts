@@ -9949,6 +9949,7 @@ const ru: typeof en = {
         runningFailed: 'Не удалось загрузить работающие компьютеры',
         starting: 'Запускается',
         stopping: 'Останавливается',
+        deleting: 'Удаляется',
         since: ({ time }: { time: string }) => `Работает ${time}`,
         stop: 'Остановить',
         stopTitle: ({ name }: { name: string }) => `Остановить компьютер: ${name}?`,
