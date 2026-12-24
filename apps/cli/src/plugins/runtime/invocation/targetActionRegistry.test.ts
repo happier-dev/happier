@@ -648,7 +648,7 @@ describe('target action invocation registry', () => {
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             listContributedActionDefinitions: () => targetDeclarations
                 .map(({ pluginId, declaration }) => ActionDefinitionSummaryV1Schema.parse({
-                    id: `${pluginId}/actions/${declaration.id}`, title: declaration.title,
+                    id: `${pluginId}/actions/${declaration.id}`, title: typeof declaration.title === 'string' ? declaration.title : declaration.title.fallback,
                     description: declaration.description ?? null, safety: 'danger', sideEffectClass: 'write',
                     placements: [], slash: null, bindings: null, examples: null, inputHints: null,
                     sessionTarget: declaration.sessionTarget,
