@@ -44,7 +44,7 @@ import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
 import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { UsagePlanDisclosure, formatPlanResetPhrase } from './plans/UsagePlanParts';
-import { accountKeyOf, useUsagePlans } from './plans/useUsagePlans';
+import { accountKeyOf, useUsagePlans, useUsagePlansNowMs } from './plans/useUsagePlans';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { UsageCoachSettingsGroup } from '../UsageCoachSettingsGroup';
 import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
@@ -375,7 +375,10 @@ export function UsageCoachWidget(props: UsageBodyProps) {
     <Text style={[styles.quiet, prose]}>{t('usage.board.coach.checksDescription')}</Text>
     <UsageCoachSettingsGroup serverId={props.serverId} testID={`${props.testID}.preferences`} />
   </UsagePlanDisclosure>;
-  const nowMs = Date.now();
+  // Snoozed advice comes back on the open page the moment its snooze ends.
+  const snoozeEnds = React.useMemo(() => (coach?.findings ?? []).flatMap(({ state }) =>
+    state.snoozedUntilMs === null ? [] : [{ atMs: state.snoozedUntilMs, countdown: false }]), [coach?.findings]);
+  const nowMs = useUsagePlansNowMs(snoozeEnds);
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(
     coach && !failed ? t('usage.board.coach.caption', { checks: coach.evaluations.filter(row => row.status !== 'disabled').length }) : null,

@@ -1772,6 +1772,17 @@ describe('Work and Coach widget bodies', () => {
     expect(texts).toContain(`300 ${t('usage.board.coach.metric_composed_tokens')}`);
     expect(texts).not.toContain(`0 ${t('usage.board.coach.metric_composed_tokens')}`);
   });
+  it('brings snoozed advice back on an open page when its snooze ends', async () => {
+    const evaluation = evaluateUsageCoach({ queryKey: key, period: { startMs: 0, endMs: 1000 }, asOfMs: 1000,
+      currentness: 'current', detail: coachDetail }, bundledUsageModelPriceCatalog);
+    const { evidenceKey, detectorId } = evaluation.findings[0]!;
+    const untilMs = Date.now() + 1_500;
+    const coach = applyUsageCoachPreferences(evaluation, { suppressions: [{ kind: 'snoozed', evidenceKey, untilMs }] }, Date.now());
+    const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...slice, coach }} id="usage_coach" testID="snoozed-coach" />);
+    expect(screen.findByTestId(`snoozed-coach.finding.${detectorId}`)).toBeNull();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, untilMs - Date.now() + 200)); });
+    expect(screen.findByTestId(`snoozed-coach.finding.${detectorId}`)).not.toBeNull();
+  });
   it('draws a finding\'s measured samples as its mini chart on the Coach view, never a single sample as a trend', async () => {
     const rows = [1000, 2000, 3001, 2000, 0].map((input, index) => {
       const categories = { input, cacheRead: 0, cacheWrite: 0, output: 10, reasoning: 0, total: input + 10 };
