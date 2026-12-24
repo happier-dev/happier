@@ -25594,6 +25594,68 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('lets the running guest process finish after the Machine owner removed access, and admits nothing new', async () => {
+            const { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT } =
+                await import('@happier-dev/protocol/sessions/runtime/activity/transport');
+            const { app, fixture, guestBearer, sessionId, sibling, ownersSession, installedBearer, runtimeProof, detailProof, connectGuestSocket } =
+                await startGuestSession();
+            const machineId = fixture.machine.id;
+            await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilitiesRevision: 1,
+                operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] } } } });
+            const read = (id: string, proofFor = id) => app.inject({ method: 'GET', url: `/v2/sessions/${id}/pending`,
+                headers: { authorization: `Bearer ${installedBearer}`, ...runtimeProof(proofFor) } });
+            const detail = (id: string, proofFor = id) => app.inject({ method: 'GET', url: `/v2/sessions/${id}`,
+                headers: { authorization: `Bearer ${installedBearer}`, ...currentAccountStoredContentCompatibilityHeaders, ...detailProof(proofFor) } });
+            const write = (text: string) => app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                headers: { authorization: `Bearer ${guestBearer}`, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { localId: crypto.randomUUID(), content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } } });
+            const running = await connectGuestSocket();
+            try {
+                expect(await running.timeout(5000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                    sessionId, mutationId: crypto.randomUUID(), snapshot: { state: 'active', activeCount: 1 },
+                })).toMatchObject({ status: 'applied' });
+                const accepted = await write('while shared');
+                expect(accepted.statusCode, accepted.body).toBe(200);
+
+                expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: fixture.account.id, machineId,
+                    principal: { kind: 'team', teamId: fixture.team.id } }))).toMatchObject({ kind: 'removed' });
+
+                // An encrypted Session's process reads the Session itself before it stores what an answer changed.
+                for (const encryptionMode of ['e2ee', 'plain'] as const) {
+                    await db.session.update({ where: { id: sessionId }, data: { encryptionMode } });
+                    for (const own of [await read(sessionId), await detail(sessionId)]) {
+                        expect(own.statusCode, `${encryptionMode}: ${own.body}`).toBe(200);
+                    }
+                }
+                for (const refused of [await read(sibling.id), await read(sibling.id, sessionId), await read(ownersSession.id),
+                    await detail(sibling.id), await detail(sessionId, sibling.id), await detail(ownersSession.id)]) {
+                    expect(refused.statusCode, refused.body).toBe(403);
+                }
+                const late = await write('after removal');
+                expect(late.statusCode, late.body).toBeGreaterThanOrEqual(400);
+                // A process that starts now registers as a new one, and that asks for current access.
+                await expect(connectGuestSocket()).rejects.toThrow();
+
+                // The same Machine row on another installation is another computer.
+                await db.machine.update({ where: { id: machineId }, data: { installationId: crypto.randomUUID() } });
+                expect((await read(sessionId)).statusCode).toBeGreaterThanOrEqual(400);
+                await db.machine.update({ where: { id: machineId }, data: { installationId: fixture.machine.installationId } });
+                await db.machine.update({ where: { id: machineId }, data: { revokedAt: new Date() } });
+                expect((await read(sessionId)).statusCode, 'a revoked computer').toBeGreaterThanOrEqual(400);
+                expect((await detail(sessionId)).statusCode, 'a revoked computer').toBeGreaterThanOrEqual(400);
+                await db.machine.update({ where: { id: machineId }, data: { revokedAt: null } });
+                expect((await read(sessionId)).statusCode).toBe(200);
+
+                expect(await running.timeout(5000).emitWithAck(SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, { sessionId }))
+                    .toMatchObject({ status: 'closed' });
+                expect((await read(sessionId)).statusCode).toBe(403);
+                expect((await detail(sessionId)).statusCode).toBe(403);
+            } finally {
+                running.close();
+                await app.close();
+            }
+        });
+
         it('records the guest process\'s usage for the guest, never the Machine owner, and only for its own Session', async () => {
             const { app, fixture, guest, sessionId, sibling, connectGuestSocket } = await startGuestSession();
             const client = await connectGuestSocket();

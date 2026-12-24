@@ -109,7 +109,9 @@ export function createUiManagedMachineWakeReads(account: LazyActionAccountContex
                 account.assertCurrent();
                 let managedMachineRef = machine?.managedMachineRef;
                 if (managedMachineRef === undefined) {
-                    const { row } = await readActionMachineAtHome(account, machineId, context.signal);
+                    const { row, notFound } = await readActionMachineAtHome(account, machineId, context.signal);
+                    // A Machine that left this Account's list has nothing to wake; the Home decides the Action itself.
+                    if (notFound) return { reachable: false, managedMachineRef: null };
                     if (!row) return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
                     managedMachineRef = row.managedMachineRef;
                 }

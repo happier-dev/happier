@@ -36,7 +36,7 @@ import { db } from "@/storage/db";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { workflowRunIdentityWhere } from "@/app/workflows/workflowRunService";
 import { readSessionMachineBindingStateInTx, readSessionMachineEnvelopeInTx } from "@/app/accessKeys/sessionMachineAccessKeyMutations";
-import { readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
+import { isCurrentSessionInputMachineTargetInTx, readRetainedSessionMachineBinding } from "@/app/session/messages/sessionInputAdmission";
 import { bindRestrictedSessionSocketSigningPathV1, deriveRestrictedSpawnSessionCreationTagV1, readRestrictedSessionRuntimeCallV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { MANAGED_SESSION_BIRTH_HEADER_V1, readSessionLaunchHeaderV1,
     SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -154,7 +154,7 @@ export async function admitRestrictedMachineActionRoute(
         const call = readRestrictedSessionRuntimeCallV1(request.method ?? "", request.routeOptions?.url ?? "");
         if (!call || call.bodyMode !== undefined && body?.mode !== call.bodyMode) return false;
         const scope = { accountId: binding.accountId, homeId: binding.serverIdentityId, machineId, installationId, tag };
-        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId))
+        return await inReadSnapshot(tx => readRunningRestrictedMachineSessionInTx(tx, scope, sessionId, { admittedWork: true }))
             ? { kind: sessionRoute, ...scope } : false;
     }
     if (sessionRoute === "envelope") {
@@ -344,7 +344,7 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
     const sessionId = readRecord(request.params)?.sessionId;
     if (!scope || typeof sessionId !== "string") return undefined;
 
-    const session = await readRetainedRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+    const session = await readRetainedRestrictedMachineSessionPlacementInTx(tx, scope, sessionId, signed ? { admittedWork: true } : undefined);
     if (session && session.archivedAt !== null) return signed ? "session_archived" : undefined;
     if (!session || (!signed && session.publisherGeneration === 0n)) return undefined;
 
@@ -356,8 +356,9 @@ export async function resolveRestrictedMachineSessionDetailAdmissionInTx(
 }
 
 /** The Session one start created, still placed on that installation and, when encrypted, with its key delivered there. */
-export async function readRunningRestrictedMachineSessionInTx(tx: Tx, scope: RestrictedMachineSessionPlacement, sessionId: string) {
-    const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId);
+export async function readRunningRestrictedMachineSessionInTx(tx: Tx, scope: RestrictedMachineSessionPlacement, sessionId: string,
+    options?: Readonly<{ admittedWork: true }>) {
+    const session = await readRestrictedMachineSessionPlacementInTx(tx, scope, sessionId, options);
     return session && (session.encryptionMode === "plain" || await readSessionMachineEnvelopeInTx(tx, {
         accountId: scope.accountId, machineId: scope.machineId, sessionId,
     })) ? session : undefined;
@@ -373,16 +374,22 @@ async function readRetainedRestrictedMachineSessionPlacementInTx(
     tx: Tx,
     scope: RestrictedMachineSessionPlacement | NonNullable<VerifiedAuthToken["restrictedMachine"]>,
     sessionId: string,
+    options?: Readonly<{ admittedWork: true }>,
 ) {
     const session = await tx.session.findUnique({
         where: { id: sessionId, ...("tag" in scope ? { accountId: scope.accountId, tag: scope.tag } : {}) },
-        select: { id: true, accountId: true, archivedAt: true, runtimeMachineTarget: true,
+        select: { id: true, accountId: true, active: true, archivedAt: true, runtimeMachineTarget: true,
             publisherGeneration: true, encryptionMode: true },
     });
     if (!session) return undefined;
     const target = readRetainedSessionMachineBinding(session);
     if (!target || target.homeId !== scope.homeId || target.machineId !== scope.machineId
         || target.installationId !== scope.installationId) return undefined;
+    // The running process was admitted when it registered, so removed access lets it finish. A stopped
+    // Session, a new connection and a restarted process ask for current access.
+    if (options?.admittedWork && session.active) {
+        return await isCurrentSessionInputMachineTargetInTx(tx, target, options) ? session : undefined;
+    }
     const bindingState = await readSessionMachineBindingStateInTx(tx, {
         accountId: session.accountId,
         machineId: scope.machineId,

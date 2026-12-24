@@ -12,7 +12,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { publishDisplayTitleToMetadata } from '@/sync/state/displayTitlePublish';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { createRpcCallError, isRpcMethodNotAvailableError, readRpcErrorCode as readSessionRpcErrorCode } from '../runtime/rpcErrors';
-import { isRpcError } from '@happier-dev/protocol/rpcErrors';
+import { isRpcError, readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertRpcResponseWithSuccess } from '../runtime/assertRpcResponseWithSuccess';
@@ -1032,6 +1032,8 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
             throw createRpcCallError({ error: result.errorCode, errorCode: result.errorCode });
         }
     }
+    const failed = readMachineRpcFailureReply(result);
+    if (failed) throw failed;
     throw createRpcCallError({
         error: 'Invalid Session interaction response',
         errorCode: 'session_interaction_response_invalid',

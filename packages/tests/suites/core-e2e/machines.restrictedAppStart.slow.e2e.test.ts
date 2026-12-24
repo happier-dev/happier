@@ -16,6 +16,7 @@ import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64'
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { MachineAccessGrantsListResponseV1Schema, MachineAccessMutationResultV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
+import { MachineProcessesAnswerV1Schema, type MachineProcessesAnswerV1 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -345,6 +346,79 @@ it.each(['plain', 'encrypted'] as const)('approves and resumes a Full-share Sess
     expect(new Set(agentLog.filter(({ type, mode: kind }) => type === 'invocation' && kind === 'sdk').map(({ invocationId }) => invocationId))).toEqual(seen);
     expect(JSON.stringify(agentLog)).not.toContain('open_request');
   });
+});
+
+it.each(['plain', 'encrypted'] as const)('lets a guest\'s running work finish after the owner removed their access (%s)', async (mode) => {
+  const { accept, accountIdOf, fixture, machine, member, owner, permissionPath, shareFull, start } =
+    await shareMachineWithMember(undefined, { plain: mode === 'plain', permissionPrompt: true });
+  await shareFull();
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
+  if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
+  const { sessionId } = started;
+  const readSession = () => fetchSessionV2(fixture.server.baseUrl, member.auth.token, sessionId);
+  printSessionOnFailure({ machine, readSession, sessionId });
+  // One process holds one signed-in App, so the two people use theirs one after the other.
+  await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'Write the agreed file', reply: 'none' }), 'Message while shared');
+  const ask = await waitForWriteAsk(member, sessionId);
+  expect(existsSync(permissionPath)).toBe(false);
+  await accept(owner.executeAsPerson('machines.access.grant.remove', { ...machine.target,
+    principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
+
+  await member.withPersonActionClient(async execute => {
+    expect(await accept(execute('session.permission.respond', { sessionId, ...ask, decision: 'allow' }), 'Allow after removal'))
+      .toMatchObject({ ok: true });
+    await waitFor(() => existsSync(permissionPath), { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'approved Write reaches the Agent' });
+    // The runner settles the answered Ask and ends its turn at the Home.
+    await waitForSettledAsk(member, sessionId, ask.requestId);
+    await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the running turn ends at the Home' });
+
+    const late = await execute('session.message.send', { sessionId, message: 'New work after removal', reply: 'none' });
+    expect(late, JSON.stringify(late)).toMatchObject({ ok: false });
+  });
+  // Without access the Session waits for nothing more, so it ends with its turn.
+  await waitFor(async () => !(await readSession()).active,
+    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the guest Session ends by itself after its turn' });
+});
+
+it('lets the guest and the owner of the computer stop work that still runs after the access was removed', async () => {
+  const { accept, accountIdOf, fixture, machine, member, owner, permissionPath, shareFull, start } =
+    await shareMachineWithMember(undefined, { permissionPrompt: true });
+  await shareFull();
+  const startWaitingWork = async () => {
+    const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
+    if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
+    const { sessionId } = started;
+    const readSession = () => fetchSessionV2(fixture.server.baseUrl, member.auth.token, sessionId);
+    printSessionOnFailure({ machine, readSession, sessionId });
+    await accept(member.executeAsPerson('session.message.send', { sessionId, message: 'Write the agreed file', reply: 'none' }), 'Message while shared');
+    await waitForWriteAsk(member, sessionId);
+    return { sessionId, ended: (context: string) => waitFor(async () => !(await readSession()).active,
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context }) };
+  };
+  const stoppedByGuest = await startWaitingWork();
+  const stoppedByOwner = await startWaitingWork();
+  await accept(owner.executeAsPerson('machines.access.grant.remove', { ...machine.target,
+    principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
+
+  await accept(member.executeAsPerson('session.stop', { sessionId: stoppedByGuest.sessionId }), 'Guest Stop after removal');
+  await stoppedByGuest.ended('the guest stops their Session after the removal');
+
+  const seen: { answer?: MachineProcessesAnswerV1 } = {};
+  const readWork = () => seen.answer?.owners.find(({ owner: of }) => of.kind === 'session' && of.sessionId === stoppedByOwner.sessionId);
+  // That computer first counts its processes after it was asked.
+  await waitFor(async () => {
+    seen.answer = MachineProcessesAnswerV1Schema.parse(await accept(
+      owner.executeAsPerson('machines.processes.list', { ...machine.target, scope: 'happier', view: 'tree' }), 'Processes of that computer'));
+    return Boolean(readWork()?.root);
+  }, { context: 'the owner of the computer sees the guest Session\'s process' });
+  const work = readWork();
+  if (!work?.root) throw new Error('The guest Session has no process on its computer');
+  expect(await accept(owner.executeAsPerson('machines.processes.stop', { ...machine.target,
+    targets: [{ ref: work.root.ref, expect: { level: work.root.level, owner: work.owner } }] }), 'Stop by the owner of the computer'))
+    .toMatchObject({ status: 'ended' });
+  await stoppedByOwner.ended('the owner of the computer stops the guest Session');
+  expect(existsSync(permissionPath)).toBe(false);
 });
 
 /** Prints what the Home and that computer's daemon knew about a Session when its case fails, before the fixture stops them. */

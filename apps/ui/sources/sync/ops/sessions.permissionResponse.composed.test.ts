@@ -84,6 +84,17 @@ describe('permission response admission through real Home and Account owners', (
         },
     );
 
+    it('keeps the reason a runner gives when it could not take the answer', async () => {
+        const { network, storage, home, session, sessionRespondToPermission } = await arrangePermission();
+        const failureCause = { phase: 'rpc.handler', errorClass: 'HttpStatusError', errorCode: null, httpStatus: 403 };
+        network.setRpcResponder(async () => ({ error: 'credential_scope_denied', failureCause }));
+        const before = storage.getState().sessions[session.id];
+        await expect(sessionRespondToPermission(session.id, {
+            id: 'request', approved: false, decision: 'denied', turnId: 'turn-a',
+        }, { serverId: home.id })).rejects.toMatchObject({ message: 'credential_scope_denied', failureCause });
+        expect(storage.getState().sessions[session.id]).toBe(before);
+    });
+
     it('preserves a newer same-ID turn after a delayed accepted deny', async () => {
         const { network, storage, home, session, sessionRespondToPermission } = await arrangePermission();
         const entered = createDeferred<void>();
