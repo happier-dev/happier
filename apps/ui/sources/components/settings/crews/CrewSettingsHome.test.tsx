@@ -15,6 +15,7 @@ import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixt
 import { Modal } from '@/modal';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createArtifactStoreBoundary, projectArtifactBoundaryReadRow } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { t } from '@/text';
 
@@ -49,6 +50,12 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
         body: encodePlainArtifactStoredContent({ body: JSON.stringify(crew) }), headerVersion: 1, bodyVersion: 1,
         seq: index + 1, createdAt: index + 1, updatedAt: index + 1,
     }));
+    const promptLibrary = createPromptLibraryCatalogBoundary();
+    // While `held`, the Home does not answer a list of documents: the App only knows what it read or wrote before.
+    let release = () => {};
+    const lists: { held: Promise<void> | null } = { held: null };
+    const holdLists = () => { lists.held = new Promise(resolve => { release = resolve; }); };
+    onTestFinished(() => release());
     for (const { id, access } of rows) if (access !== 'owner') store.seedAccountGrant(id, 'account', access);
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: 'https://crews-home.test', accountId: 'account', currentAccount: true,
@@ -56,6 +63,9 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
                 approvalWaivedSurfaces: { [CREW_CREATE_ACTION_ID_V1]: ['ui'] },
             }) } } : {}) }],
         route: async request => {
+            if (lists.held && request.method === 'GET' && request.path === '/v1/artifacts') await lists.held;
+            // Role overrides, without which no Role is known.
+            if (request.path.startsWith('/v1/account/entity-rows/prompt-library')) return await promptLibrary.handle(request.path) ?? undefined;
             if (teams && request.path === '/v1/features') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: { teams: { enabled: true } } }));
             }
@@ -78,7 +88,7 @@ async function openCrews(rows: readonly Readonly<{ id: string; access: 'owner' |
     onTestFinished(served.dispose);
     const serverId = served.homes.home!.id;
     const screen = await renderScreen(<Crews serverId={serverId}><CrewSettingsHome /><CrewCollectionRail selectedId={null} onOpen={() => {}} onNew={onNew} /></Crews>);
-    return { screen, serverId, store, requests: served.requests };
+    return { screen, serverId, store, requests: served.requests, holdLists };
 }
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
@@ -189,7 +199,7 @@ it('shows six of your crews, and the rest when you ask for them', async () => {
 });
 
 it('opens a starter as an unsaved crew of your own, and writes its Roles and the crew only on Create', async () => {
-    const { screen, serverId, store, requests } = await openCrews([]);
+    const { screen, serverId, store, requests, holdLists } = await openCrews([]);
     const starter = 'settings.crews.starter.';
     const makeOwn = () => screen.findAll(node => typeof node.props.testID === 'string'
         && node.props.testID.startsWith(starter) && node.props.testID.endsWith('/dev-crew.own'))[0];
@@ -211,6 +221,8 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
     const rows = draft.findAllByType(CrewRosterRow);
     expect(rows.map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
     expect(rows.map(row => row.props.roleProblem)).toEqual([null, null, null]);
+    await vi.waitFor(() => expect(draft.findAllByType(CrewRosterRow)[0]!.props.rolesStatus).toBe('ready'));
+    holdLists();
     act(() => { void draft.findByTestId('crew.create')!.props.onPress(); });
     // Three Roles and the crew itself, all the person's own.
     await vi.waitFor(() => expect(writes()).toBe(before + 4), { timeout: 20_000 });
@@ -222,4 +234,10 @@ it('opens a starter as an unsaved crew of your own, and writes its Roles and the
         return decodeURIComponent(id!);
     });
     expect(JSON.parse(store.readPlainBody(crewId)!)).toMatchObject({ name: 'Dev crew', members: [{ as: 'session' }, { as: 'session' }] });
+    // The saved crew's page knows the Roles that were created with it, before the next Role list has answered.
+    await draft.unmount();
+    const page = await renderScreen(<CrewDetailScreen serverId={serverId} crewId={crewId} />);
+    await vi.waitFor(() => expect(page.findAllByType(CrewRosterRow)).toHaveLength(3));
+    expect(page.findAllByType(CrewRosterRow).map(row => row.props.roleProblem)).toEqual([null, null, null]);
+    expect(page.findAllByType(CrewRosterRow).map(row => row.props.role?.role.name)).toEqual(['Orchestrator', 'Builder', 'Reviewer']);
 });

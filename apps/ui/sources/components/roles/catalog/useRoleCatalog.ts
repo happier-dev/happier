@@ -89,6 +89,18 @@ export function invalidateRoleCatalog(scopeKey?: string): void {
     if (scopeKey === undefined || scopeKey === target.key) void loader.invalidate(target);
 }
 
+/** Roles this device just created join the last-read list at once, and the list is read again behind them. */
+export function addCreatedRoles(scope: ServerAccountScope, roles: ReadonlyArray<Pick<RolesListItem, 'roleId' | 'role'>>): void {
+    const target = targetFor(scope);
+    const cell = lastKnownByScope.get(target.key);
+    if (cell?.snapshot.items) {
+        const known = new Set(cell.snapshot.items.map(item => item.roleId));
+        publish(cell, { ...cell.snapshot, items: [...cell.snapshot.items, ...roles.filter(({ roleId }) => !known.has(roleId))
+            .map(({ roleId, role }) => ({ roleId, role, shared: false, viewOnly: false, migratedFromV0_2: false }))] });
+    }
+    void loader.invalidate(target);
+}
+
 /**
  * Every role the reader can use: the documents `roles.list` returns (built-in, plugin, own and
  * shared), each resolved with the reader's current catalog override by the one resolver. Mount it only in

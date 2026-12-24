@@ -4,10 +4,11 @@ import { getTempData } from '@/utils/sessions/tempDataStore';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { Modal } from '@/modal';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { invalidateRoleCatalog, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { addCreatedRoles, useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { roleRoute } from '@/components/settings/roles/roleCollectionRoutes';
 import { collectCrewTeamReferencesV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { CrewArtifactV1Schema } from '@happier-dev/protocol/sessions';
 import { prepareTeamArtifactDraft } from '@/components/artifacts/owner/prepareTeamArtifactDraft';
 import { teamSharedKindPath } from '@/components/settings/teams/teamsRoutes';
@@ -95,7 +96,9 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
         rolesStatus={roles.status}
         {...engines} SetupControl={SetupControl} createRole={async role => {
             const result = await roleActions.create(role, execute);
-            if (result.ok) invalidateRoleCatalog();
+            if (result.ok && scope) {
+                addCreatedRoles(scope, [{ roleId: RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId, role }]);
+            }
             return result;
         }} onStart={onStart} onCopy={scope ? (crew, intent) => showArtifactCopyDestinationSheet({
             scope, copy: async (owner, action) => {
@@ -122,7 +125,6 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
         storeUpdate={storeUpdate}
         usedBy={crewId !== null ? <CrewUsedBy crewId={crewId} scope={scope} /> : undefined}
         onCreated={createdId => {
-            if (seed?.roles?.length) invalidateRoleCatalog();
             router.replace(crewSettingsHref(crewRoute(createdId), serverId));
         }} onClose={close} />;
     const failure = opened && !opened.ok ? presentActionExecutionFailure(opened, t('crews.loadFailed')) : null;

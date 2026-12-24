@@ -7,6 +7,7 @@ import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/r
 import { CREW_CREATE_ACTION_ID_V1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 import type { CrewRowV1, CrewStoreCopyV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 
+import { addCreatedRoles } from '@/components/roles/catalog/useRoleCatalog';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -66,6 +67,8 @@ export function preparePortableCrewDraft(
             if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== id) return failure('invalid_action_output');
             rolesToSave.delete(id);
         }
+        const created = roles.filter(({ roleId }) => roleIds.has(roleId));
+        if (created.length) addCreatedRoles(scope, created);
         for (const id of presetIds) {
             const profile = presetsById.get(id);
             if (!profile || savedPresetIds.has(id)) continue;
