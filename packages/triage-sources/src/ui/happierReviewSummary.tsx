@@ -15,6 +15,7 @@ import {
 } from '@happier-dev/plugin-ui/components';
 import { useTriagePageRefresh } from './activityAgent.js';
 import {
+  usePublishTriageDetailReviewShown,
   useTriageDetailReviewAnyway,
   useTriageReviewPublicationOpenerV1,
   useTriageReviewPublicationReportV1,
@@ -59,6 +60,7 @@ function AdmittedReviewSummary({ reviewId, roundOrdinal, observedHead, publish }
   const summary = React.useRef<HappierReviewSummaryHandle>(null);
   const refresh = React.useCallback(async () => { await summary.current?.refresh(); }, []);
   useTriagePageRefresh(refresh);
+  usePublishTriageDetailReviewShown(reviewId);
   const text = usePluginTranslation();
   const openPublish = useTriageReviewPublicationOpenerV1(publish?.panel ?? '');
   const published = useTriageReviewPublicationReportV1();

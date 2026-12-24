@@ -132,11 +132,12 @@ function SourceDetailInstance(props: Readonly<{
   const overview = panel === 'overview';
   const pageScroll = props.pageScroll === true;
   const ownsScroller = !pageScroll && triageDetailPanelOwnsScrollerV1(scrollOwner);
-  const navigation = React.useMemo(() => ({ ...props.navigation,
+  const [reviewShown, publishReviewShown] = React.useState<string | null>(null);
+  const navigation = React.useMemo(() => ({ ...props.navigation, reviewShown, publishReviewShown,
     publishVisiblePanels: props.publishVisiblePanels, publishFilesCount: props.publishFilesCount,
     ...(props.reviewAnyway === undefined ? {} : { reviewAnyway: props.reviewAnyway }),
     ...(props.publication === undefined ? {} : { publication: props.publication }) }),
-    [props.navigation, props.publishVisiblePanels, props.publishFilesCount, props.reviewAnyway, props.publication]);
+    [props.navigation, reviewShown, props.publishVisiblePanels, props.publishFilesCount, props.reviewAnyway, props.publication]);
   // The source declares whether its List owns scrolling. Keep ancestry stable across ownership changes so
   // retained panels keep their state and viewport while the frame only bounds source-owned Lists (QB-55/81).
   // A parked source withdraws its shared scroller so the retained tab can save its offset before hiding.

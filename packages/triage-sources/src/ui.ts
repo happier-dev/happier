@@ -92,6 +92,7 @@ export {
   useTriageDetailFixPullRequestNavigation,
   useTriageDetailFixPullRequestsEmpty,
   useTriageDetailReviewAnyway,
+  useTriageDetailReviewShown,
   useTriageReviewPublicationOpenV1,
   type TriageDetailFixPullRequestNavigationV1,
   type TriageDetailPanelNavigationV1,

@@ -6,7 +6,8 @@ import {
   createPluginUiTestkit,
   createSurfaceContextFixture,
 } from '@happier-dev/plugin-sdk/testing';
-import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitOptions } from '@happier-dev/plugin-sdk/testing';
+import type { ReviewCommentV1 } from '@happier-dev/plugin-sdk/reviews';
 import type { RenderContext, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
@@ -26,8 +27,8 @@ import {
   type TriageDetailSurfaceInputV1,
 } from '@happier-dev/triage-protocol/v1';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
-import { TriageChangedFilesList, TriageDetailPanel, TriageEvidenceDisclosureProvider, useTriageDetailFilesCount, useTriageDetailPanelOpener, useTriageDetailFixPullRequestNavigation, useTriageEvidenceDisclosure, type TriageDetailFixPullRequestNavigationV1, type TriageEvidenceDisclosureV1 } from '@happier-dev/triage-sources/ui';
-import { afterEach, describe, expect, it } from 'vitest';
+import { TriageChangedFilesList, TriageDetailPanel, TriageHappierReviewSummary, TriageEvidenceDisclosureProvider, useTriageDetailFilesCount, useTriageDetailPanelOpener, useTriageDetailFixPullRequestNavigation, useTriageEvidenceDisclosure, type TriageDetailFixPullRequestNavigationV1, type TriageEvidenceDisclosureV1 } from '@happier-dev/triage-sources/ui';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1 } from '../../../../scm-github/src/triage/contribution.js';
 import { TriageDetailPageLeadProvider, TriageDetailTabbedBody } from './body.js';
@@ -54,6 +55,8 @@ const SOURCE_PLUGIN = 'happier.example.source';
 const RENDERER = 'example-detail';
 const PANEL_BODY = 'The source files panel';
 const FALLBACK = 'Panel not admitted';
+const PULL_REQUEST_URL = 'https://example.test/pull/1';
+const FINDING = 'The discount raises the total.';
 const PROTOCOL = Object.freeze({
   id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
   version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
@@ -182,6 +185,7 @@ let pageLead: React.ReactNode = null;
 let fixMount: React.ComponentProps<typeof TriageDetailTabbedBody>['fixPullRequest'] = null;
 let disclosure: TriageEvidenceDisclosureV1 | null = null;
 let renderAdmitted: ((launchInput: unknown) => React.ReactNode) | null = null;
+let admittedReviewId: string | undefined;
 const renderBody = defineUiSurface(function Body(
   _context: RenderContext,
 ): React.ReactElement {
@@ -201,7 +205,8 @@ const renderBody = defineUiSurface(function Body(
           ]}
           hasMore={false}
           live={{ status: 'ready', state: LIVE_SESSION }}
-          reviewEntry={{ kind: 'pullRequest' }}
+          reviewEntry={{ kind: 'pullRequest', ...(admittedReviewId === undefined ? {} : { url: PULL_REQUEST_URL }) }}
+          reviewId={admittedReviewId}
         />
       }
       fallback={<EmptyState title={FALLBACK} />}
@@ -218,7 +223,36 @@ afterEach(async () => {
   fixMount = null;
   disclosure = null;
   renderAdmitted = null;
+  admittedReviewId = undefined;
 });
+
+/** The Home's answers for one completed Review with one open finding. */
+function reviewReads(reviewId: string): Pick<NonNullable<PluginUiTestkitOptions<unknown>['handlers']>, 'readResource' | 'watchResource'> {
+  const digest = `sha256:${'1'.repeat(64)}` as const;
+  const comment: ReviewCommentV1 = {
+    v: 1, id: 'finding-a', accountId: 'account-a', projectId: 'project-a', sessionId: 'session-a',
+    anchor: { kind: 'file', filePath: 'src/totals.ts' },
+    snapshot: { kind: 'text', selectedLines: ['value'], beforeContext: [], afterContext: [],
+      selectedLinesHash: 'selected', contextWindowHash: 'context', capturedAt: 1, fileLength: 1,
+      source: 'committed', isUncommitted: false, isUntracked: false, truncated: false,
+      hasBidiControls: false, likelyMinified: false },
+    body: FINDING, bodyVersion: 1, edits: [],
+    author: { kind: 'plugin', pluginId: 'happier.triage', engineRunId: 'run-a' },
+    state: 'proposed', flags: {}, dispositions: {}, threadId: 'finding-a', transitions: [],
+    linkedRefs: [{ kind: 'pullRequest', url: PULL_REQUEST_URL }],
+    createdAt: 1, updatedAt: 1, serverRevision: 1,
+  };
+  return {
+    readResource: async ({ resource }) => {
+      const value = typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'review.get' ? {
+        review: { reviewId, state: 'completed', counts: { total: 1, needsDecision: 1 } },
+        human: { needsYou: { needsYou: false, requestedVerdict: false, pendingDecisions: false } },
+      } : { status: 'loaded', cursor: null, pending: {}, comments: [comment], unavailableFindings: [], rows: [] };
+      return { contentType: 'application/json', digest, bytes: new TextEncoder().encode(JSON.stringify(value)) };
+    },
+    watchResource: async () => ({ digest }),
+  };
+}
 
 async function mountBody(
   nextTabs: readonly TriageDetailTabV1[],
@@ -256,6 +290,7 @@ async function mountBody(
     handlers: {
       executeAction: async () => ({}),
       readSession: () => LIVE_SESSION,
+      ...(admittedReviewId === undefined ? {} : reviewReads(admittedReviewId)),
     },
   });
   mounted.push(fixture);
@@ -312,6 +347,23 @@ describe('the tabbed detail body (r0.42)', () => {
     await act(async () => { await body.press(await body.getByRole('button', { name: 'Restore trace' })); });
     await expect(body.getByRole('tab', { name: 'Stack trace' })).resolves.toBeDefined();
     expect({ mounts, retires }).toEqual({ mounts: 1, retires: 0 });
+  });
+  it('leaves the findings to the Review card its source draws, and lists them itself where there is none', async () => {
+    if (PR_TABS.kind !== 'tabs') throw new Error('Expected tabs');
+    const reviewId = '1cc48915-fe5f-45b8-b630-d62bf77754ea';
+    admittedReviewId = reviewId;
+    const step = () => document.querySelector('[data-testid="triage-story-agent"]')!;
+
+    const uncarded = await mountBody(PR_TABS.tabs, <Text value="The ask" />);
+    await vi.waitFor(() => { expect(step().textContent).toContain(FINDING); });
+    await uncarded.dispose();
+
+    const carded = await mountBody(PR_TABS.tabs, <TriageHappierReviewSummary admittedReview={{ reviewId, roundOrdinal: 1 }} />);
+    await carded.findByRole('button', { name: 'Open review' });
+    expect(step().textContent).not.toContain(FINDING);
+    expect(step().textContent).not.toContain('1 finding');
+    // What the Agent did stays: its Session.
+    expect(step().textContent).toContain('Fix rounding');
   });
   it('offers no fix navigation when the frame has no admitted primary', async () => {
     if (PR_TABS.kind !== 'tabs') throw new Error('Expected tab composition');

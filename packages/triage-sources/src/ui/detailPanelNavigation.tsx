@@ -46,6 +46,9 @@ export type TriageDetailPanelNavigationV1 = Readonly<{
   publishVisiblePanels?(panels: readonly string[] | null): void;
   /** Already-read file total, published by the source's file-read owner. */
   publishFilesCount?(count: number | null): void;
+  /** The admitted Review whose card, findings included, the mounted source draws; the frame then lists none itself. */
+  reviewShown?: string | null;
+  publishReviewShown?(reviewId: string): void;
   fixPullRequest?: TriageDetailFixPullRequestNavigationV1;
   /** The fix owner answered with no primary association; navigation readiness is independent. */
   fixPullRequestsEmpty?: boolean;
@@ -73,6 +76,17 @@ export function useTriageDetailFilesCount(state: Pick<TriagePagedPanelStateV1<un
     ? state.rows.length + state.omittedRowCount : null;
   React.useEffect(() => { publish?.(count); }, [publish, count]);
   React.useEffect(() => () => { publish?.(null); }, [publish]);
+}
+
+/** The component that draws an admitted Review's card says so to the frame around it. */
+export function usePublishTriageDetailReviewShown(reviewId: string): void {
+  const publish = React.useContext(TriageDetailPanelNavigationContext)?.publishReviewShown;
+  React.useEffect(() => { publish?.(reviewId); }, [publish, reviewId]);
+}
+
+/** The admitted Review whose card this entry's source draws, or `null` where it draws none. */
+export function useTriageDetailReviewShown(): string | null {
+  return React.useContext(TriageDetailPanelNavigationContext)?.reviewShown ?? null;
 }
 
 /** Publish presentation through the existing frame seam; retirement withdraws this source's answer. */

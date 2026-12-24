@@ -24,7 +24,7 @@ import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-source
 import type { PluginUiActionControlController, SessionPendingPermissionV1, SessionPermissionAnswerV1, SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
 import type { TriageLinkedSessionProjectionV1 } from '@happier-dev/triage-protocol/v1';
 
-import { TriageStoryLoadingLines } from '@happier-dev/triage-sources/ui';
+import { TriageStoryLoadingLines, useTriageDetailReviewShown } from '@happier-dev/triage-sources/ui';
 import { FINDING_SEVERITY_LABEL, findingSeverityKey } from '../../reviews/findingSeverity.js';
 import { useTriagePluralCount } from '../pluralCount.js';
 
@@ -103,6 +103,9 @@ export function TriageAgentStep(props: Readonly<{
     linkedSessionIds,
     entry: props.reviewEntry,
   });
+  // The source's Review card on this Overview already lists these findings: the step keeps to what the agent did.
+  const reviewShown = useTriageDetailReviewShown();
+  const findingsAbove = props.variant !== 'card' && props.reviewId !== undefined && reviewShown === props.reviewId;
   const opener = useLinkedSessionOpen();
   if (props.sessions.length === 0) {
     if (props.entry === undefined || props.entry === null || props.variant === 'card') return null;
@@ -127,7 +130,7 @@ export function TriageAgentStep(props: Readonly<{
   }
   const status = props.live.state === null ? null : describeTriageAgentStatusV1(props.live.state);
   const whereLabel = readTriageSessionWhereV1(props.live.state);
-  const shown = findings.proposals.slice(0, SHOWN_FINDINGS);
+  const shown = findingsAbove ? [] : findings.proposals.slice(0, SHOWN_FINDINGS);
   // Reviews may be read in Review or linked-Session scope. Scoped rows may omit that optional
   // field; in that case use the story's current linked Session destination.
   const omittedFinding = findings.proposals[SHOWN_FINDINGS];
