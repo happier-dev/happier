@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   QUIET_SESSION_PERSONAL_ATTENTION_V1,
   type SessionPersonalAttentionInputV1,
+  isOthersMessageWaitingForOwnerV1,
   resolveSessionPersonalAttentionV1,
 } from './attention.js';
 
@@ -25,6 +26,16 @@ const TRACKED_CAUGHT_UP: SessionPersonalAttentionInputV1 = {
   attentionStanding: 'none',
   reminderDue: false,
 };
+
+it("waits for the owner only while a closed Session holds somebody else's message and no start is on its way", () => {
+  const waiting = { active: false, archivedAt: null, pendingFromOthersCount: 1, pendingActivationStatus: null };
+  expect(isOthersMessageWaitingForOwnerV1(waiting)).toBe(true);
+  // A start that failed is over: the message waits again.
+  expect(isOthersMessageWaitingForOwnerV1({ ...waiting, pendingActivationStatus: 'failed' })).toBe(true);
+  for (const quiet of [{ active: true }, { archivedAt: 1 }, { pendingActivationStatus: 'waiting' }, { pendingFromOthersCount: 0 }, { pendingFromOthersCount: undefined }]) {
+    expect(isOthersMessageWaitingForOwnerV1({ ...waiting, ...quiet }), JSON.stringify(quiet)).toBe(false);
+  }
+});
 
 describe('resolveSessionPersonalAttentionV1', () => {
   it('keeps only the accepted one-shot source in attention without ongoing tracking', () => {

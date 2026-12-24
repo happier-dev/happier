@@ -3097,6 +3097,7 @@ export const pt: TranslationStructure = {
     resolvedReceipt: "Resolvido · removido da sua Inbox",
     nextItem: "Próximo item",
     stoppedResumeToAnswer: 'Parada — retome para responder',
+    messageWaitingResume: 'Mensagem em espera — retome para entregar',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Pronta para revisão: ${session}`,
     // Inbox screen
     emptyTitle: "Tudo em dia",

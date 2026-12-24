@@ -2897,6 +2897,7 @@ export const ru: TranslationStructure = {
     resolvedReceipt: "Решено · убрано из Inbox",
     nextItem: "Следующий элемент",
     stoppedResumeToAnswer: 'Остановлена — возобновите, чтобы ответить',
+    messageWaitingResume: 'Сообщение ждёт — возобновите, чтобы доставить',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Готово к проверке: ${session}`,
     // Inbox screen
     emptyTitle: "Вы в курсе всего",

@@ -1774,6 +1774,7 @@ const enInbox = {
   ...actionOperationInboxTranslations,
   openSession: ({ session }: { session: string }) => `Open session: ${session}`,
   stoppedResumeToAnswer: 'Stopped — resume to answer',
+  messageWaitingResume: 'Message waiting — resume to deliver',
   readySessionAccessibilityLabel: ({ session }: { session: string }) =>
     `Ready for review: ${session}`,
   // Inbox screen

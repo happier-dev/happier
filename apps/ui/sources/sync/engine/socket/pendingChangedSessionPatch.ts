@@ -3,18 +3,22 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '@happie
 import type { PendingMessage, Session } from '@/sync/domains/state/storageTypes';
 
 export type PendingChangedSessionPatch = Pick<Session, 'pendingCount' | 'pendingVersion'>
-    & Pick<Partial<Session>, 'pendingBlockedCount' | 'meaningfulActivityAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>;
+    & Pick<Partial<Session>, 'pendingBlockedCount' | 'pendingFromOthersCount' | 'meaningfulActivityAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>;
 
 export function buildPendingChangedSessionPatch(body: Readonly<{
     pendingCount: number;
     pendingVersion: number;
     pendingBlockedCount?: unknown;
+    pendingFromOthersCount?: unknown;
     meaningfulActivityAt?: unknown;
     pendingActivationAuthorization?: Session['pendingActivationAuthorization'];
     pendingActivationFailureDetails?: Session['pendingActivationFailureDetails'];
 }>): PendingChangedSessionPatch {
     const pendingBlockedCount = typeof body.pendingBlockedCount === 'number' && Number.isFinite(body.pendingBlockedCount)
         ? Math.max(0, Math.trunc(body.pendingBlockedCount))
+        : undefined;
+    const pendingFromOthersCount = typeof body.pendingFromOthersCount === 'number' && Number.isFinite(body.pendingFromOthersCount)
+        ? Math.max(0, Math.trunc(body.pendingFromOthersCount))
         : undefined;
     const meaningfulActivityAt = typeof body.meaningfulActivityAt === 'number' && Number.isFinite(body.meaningfulActivityAt)
         ? body.meaningfulActivityAt
@@ -23,6 +27,7 @@ export function buildPendingChangedSessionPatch(body: Readonly<{
         pendingCount: body.pendingCount,
         pendingVersion: body.pendingVersion,
         ...(pendingBlockedCount === undefined ? {} : { pendingBlockedCount }),
+        ...(pendingFromOthersCount === undefined ? {} : { pendingFromOthersCount }),
         ...(meaningfulActivityAt === undefined ? {} : { meaningfulActivityAt }),
         ...(Object.prototype.hasOwnProperty.call(body, 'pendingActivationAuthorization')
             ? { pendingActivationAuthorization: body.pendingActivationAuthorization ?? null }

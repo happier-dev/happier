@@ -138,6 +138,7 @@ function areSessionListCacheEntriesEqual(
         && areCacheJsonValuesEqual(nextEntry.viewer, previousEntry.viewer)
         && nextEntry.pendingCount === previousEntry.pendingCount
         && nextEntry.pendingBlockedCount === previousEntry.pendingBlockedCount
+        && nextEntry.pendingFromOthersCount === previousEntry.pendingFromOthersCount
         && nextEntry.pendingVersion === previousEntry.pendingVersion
         && areCacheJsonValuesEqual(nextEntry.pendingActivationAuthorization ?? null, previousEntry.pendingActivationAuthorization ?? null)
         && areCacheJsonValuesEqual(nextEntry.pendingActivationFailureDetails ?? null, previousEntry.pendingActivationFailureDetails ?? null)
@@ -244,6 +245,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         archivedAt: entry.archivedAt,
         pendingCount: entry.pendingCount,
         pendingBlockedCount: entry.pendingBlockedCount,
+        pendingFromOthersCount: entry.pendingFromOthersCount,
         pendingVersion: entry.pendingVersion,
         pendingActivationAuthorization: entry.pendingActivationAuthorization ?? null,
         pendingActivationFailureDetails: entry.pendingActivationFailureDetails ?? null,
@@ -426,6 +428,7 @@ export function buildSessionListCacheEntryFromRenderable(
             : normalizeNonNegativeInteger(session.lastViewedSessionSeq),
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
+        pendingFromOthersCount: session.pendingFromOthersCount,
         pendingVersion: session.pendingVersion,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,

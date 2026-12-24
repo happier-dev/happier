@@ -20,6 +20,7 @@ import {
     type SessionPersonalDiscussionFacts,
 } from "./discussionFacts";
 import {
+    attachSessionPendingFromOthersInTx,
     createSessionPersonalAttentionProjectionSelectForAccounts,
     createSessionPersonalAttentionProjectionSelect,
     doesSessionViewerNeedAttention,
@@ -58,7 +59,8 @@ export async function filterSessionPersonalAttentionRowsInTx<Row extends Session
         sessionIds: params.rows.map((row) => row.id),
     });
     const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, params.rows);
-    const admittedRows = params.rows.filter((row) => doesSessionViewerNeedAttention({
+    const rows = await attachSessionPendingFromOthersInTx(tx, params.rows, [params.accountId]);
+    const admittedRows = rows.filter((row) => doesSessionViewerNeedAttention({
         row,
         latestFailureSeq: failureSequences.get(row.id) ?? null,
         viewerAccountId: params.accountId,
@@ -210,7 +212,7 @@ export async function countAccountPersonalAttentionRowsForAccountsInTx(
                     ...(getDbProviderFromEnv(process.env, "postgres") === "postgres" ? { relationLoadStrategy: "query" as const } : {}),
                     where: { id: { in: candidates.map(row => row.id) }, OR: accountCandidateWhere },
                     select: withSessionContentSelect(createSessionPersonalAttentionProjectionSelectForAccounts(accountIds)),
-                }).then(decodeSessionStoredContent);
+                }).then(decodeSessionStoredContent).then(selected => attachSessionPendingFromOthersInTx(tx, selected, accountIds));
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, rows);
                 const discussionByAccount = await loadDiscussionAttentionForAccountsInTx(tx, {
                     accountIds,

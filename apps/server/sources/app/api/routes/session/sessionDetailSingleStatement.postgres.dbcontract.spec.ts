@@ -173,6 +173,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                     status: 'queued',
                 },
             });
+            await db.sessionPendingMessage.createMany({ data: [viewer.id, owner.id, null].map((authorAccountId, index) => ({
+                sessionId: e2eeSession.id, localId: `main-pending-${index}`, position: index + 1, messageRole: 'user', authorAccountId,
+                content: { t: 'encrypted', c: 'ciphertext' }, requestedAction: { v: 1, kind: 'enqueue' }, status: 'queued' })) });
+            await db.session.update({ where: { id: e2eeSession.id }, data: { pendingCount: 4 } });
 
             const plainSession = await db.session.create({
                 data: {
@@ -227,6 +231,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                             metadataLayoutVersion: 1,
                             agentState: 'opaque-agent-state',
                             pendingExecutionRunIds: ['run_single_stmt_1'],
+                            pendingFromOthersCount: 1,
                             rollbackEligibleTurnStarts: [1],
                             hasOtherNamedCollaborator: true,
                             responsibleAccountId: viewer.id,
@@ -266,6 +271,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')(
                         },
                     });
                     expect(viewerRes.json().session).not.toHaveProperty('ownerMetadata');
+                    expect(viewerRes.json().session).not.toHaveProperty('pendingFromOthersCount');
                     expect(viewerSql?.txCount).toBe(0);
                     expect(viewerSql?.sqlCount).toBe(1);
                     expect(viewerSql?.ormCount).toBe(1);

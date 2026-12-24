@@ -44,7 +44,7 @@ import { readProjectAccountWorkspaceRefs, useProjectAccountRows, type ProjectAcc
 import { sessionCoordinatorActions } from '@/sync/ops/sessions/sessionCoordinatorActions';
 import { t } from '@/text';
 import { inferProjectTitleFromPath } from '@/utils/path/browseSegments';
-import { getSessionName, useSessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionName, shouldShowAbortButtonForSessionState, useSessionStatus } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { MakeCoordinatorRoleHeld } from './MakeCoordinatorRoleHeld';
@@ -275,7 +275,7 @@ type RoleHeld = Readonly<{ title: string; message: string; endingTurnClearsIt: b
 function RoleHeldNotice(props: Readonly<{ sessionId: string; serverId: string; held: RoleHeld }>) {
     const session = useSession(props.sessionId, props.serverId);
     const status = useSessionStatus(session ?? null, { subscribeToTranscript: false });
-    const turnRunning = status?.state === 'thinking' || status?.state === 'permission_required' || status?.state === 'action_required';
+    const turnRunning = status !== null && shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason);
     const [stopping, setStopping] = React.useState(false);
     const stopTurn = () => {
         setStopping(true);

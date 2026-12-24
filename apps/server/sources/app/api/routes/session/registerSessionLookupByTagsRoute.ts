@@ -12,7 +12,7 @@ import {
     readSessionResponsibilitySupporterDecision,
 } from "@/app/session/listing/rows";
 import { readSessionListViewerDiscussionFacts } from "@/app/session/listing/page";
-import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
+import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx } from "@/app/session/personal/readState";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import {
@@ -95,13 +95,14 @@ export function registerSessionLookupByTagsRoute(app: Fastify) {
                     )
                     : undefined;
                 const discussionFacts = await readSessionListViewerDiscussionFacts(sessions, userId, tx);
+                const ownerRows = await attachSessionPendingFromOthersInTx(tx, sessions, [userId]);
                 const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, sessions);
                 const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, { accountId: userId,
                     authentication: readSessionAccessAuthenticationFromRequest(request), rows: sessions });
                 const matchedTags = matchExternalIdentity ? new Set(uniqueTags) : null;
                 const supporterEnabled = await readSessionResponsibilitySupporterDecision(sessions, { tx, request });
                 return reply.serializer(JSON.stringify).send(parseProjectedSessionLookupResponse({
-                    sessions: sessions.map((session) =>
+                    sessions: ownerRows.map((session) =>
                         mapV2SessionOwnerRow(session, {
                             ownerAccountMode,
                             discussionFacts,

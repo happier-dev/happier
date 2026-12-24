@@ -53,6 +53,8 @@ type V2SessionListInitialPageParams = Readonly<{
     readOtherNamedCollaboratorFacts?: (
         rows: ReadonlyArray<Readonly<{ id: string; accountId: string }>>,
     ) => Promise<ReadonlyMap<string, boolean>>;
+    /** The owner's queued messages by other Accounts, one grouped read for the whole page. */
+    attachPendingFromOthers?: (rows: ReadonlyArray<V2SessionListRowCompat>) => Promise<V2SessionListRowCompat[]>;
     readLatestFailureSequences: (
         rows: ReadonlyArray<V2SessionListRowCompat>,
     ) => Promise<ReadonlyMap<string, number>>;
@@ -247,13 +249,14 @@ export async function createV2SessionListInitialPage(params: V2SessionListInitia
         limit: params.limit,
     }));
     const pageRows = params.pageRows.slice(0, params.limit);
-    const mergedRows = measurePage(() => mergeInitialRows({
+    const selectedRows = measurePage(() => mergeInitialRows({
         pinnedSessionIds,
         pinnedRows,
         attentionRows: attentionPage.rows,
         activeRows,
         pageRows,
     }));
+    const mergedRows = await params.attachPendingFromOthers?.(selectedRows) ?? selectedRows;
 
     const ownerAccountModes = await params.readOwnerAccountModes(
         mergedRows

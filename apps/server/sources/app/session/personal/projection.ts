@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { isSessionPersonallyTrackedV1 } from '@happier-dev/protocol/sessions/personal/tracking';
 import { projectViewerReadStateV1, resolveSessionPersonalRelevanceV1 } from '@happier-dev/protocol/sessions';
 import { resolveSessionEffectiveNotificationV1 } from '@happier-dev/protocol/sessions/personal/eventEligibility';
-import { resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { isOthersMessageWaitingForOwnerV1, resolveSessionPersonalAttentionV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { projectSessionFollowDefaultRelationshipsV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 
@@ -48,6 +48,7 @@ export function createSessionProjectionWithoutViewerSelect(accountId: string, co
         latestTurnStatus: true,
         runtimeActivityScheduledWake: true,
         lastRuntimeIssue: true,
+        pendingCount: true,
         pendingBlockedCount: true,
         pendingActivationRequestId: true,
         pendingActivationRequestedAt: true,
@@ -96,6 +97,7 @@ export function createSessionPersonalAttentionProjectionSelectForAccounts(accoun
         latestTurnStatus: true,
         runtimeActivityScheduledWake: true,
         lastRuntimeIssue: true,
+        pendingCount: true,
         pendingBlockedCount: true,
         pendingActivationRequestId: true,
         pendingActivationRequestedAt: true,
@@ -125,13 +127,40 @@ type SelectedSessionPersonalAttentionProjectionRow = Prisma.SessionGetPayload<{
 }>;
 // Legacy list projections omit activation columns; the activation mapper already
 // treats their absence as no retained activation, just as responsibility is optional.
-type OptionalPersonalProjectionField = "responsibleAccountId"
+type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount"
     | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
 
 export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>>;
+    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
 export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>>;
+    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
+
+/** Queued Session messages whose author is another Account than the owner. Read by the owner's projections only. */
+export type SessionPendingFromOthersFact = Readonly<{ pendingFromOthersCount?: number }>;
+
+/**
+ * Attach that count to the given owners' rows with one grouped read; rows without a queued message cost nothing.
+ * A message queued by the owner, their Automation or Agent carries the owner or no author and is not counted.
+ */
+export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact>(
+    tx: Pick<Tx, "sessionPendingMessage">, rows: readonly Row[], ownerAccountIds: readonly string[],
+): Promise<Row[]> {
+    const owners = new Map(rows.flatMap(row => (row.pendingCount ?? 0) > 0 && row.pendingFromOthersCount === undefined
+        && ownerAccountIds.includes(row.accountId) ? [[row.id, row.accountId] as const] : []));
+    if (owners.size === 0) return [...rows];
+    const counts = new Map<string, number>();
+    for (const chunk of portableQueryChunks({ values: [...owners.keys()], bindingsPerValue: 1, fixedBindings: 1 })) {
+        const authors = await tx.sessionPendingMessage.groupBy({
+            by: ["sessionId", "authorAccountId"],
+            where: { sessionId: { in: [...chunk] }, status: "queued", targetExecutionRunId: null, authorAccountId: { not: null } },
+            _count: { _all: true },
+        });
+        for (const author of authors) if (author.authorAccountId !== owners.get(author.sessionId)) {
+            counts.set(author.sessionId, (counts.get(author.sessionId) ?? 0) + author._count._all);
+        }
+    }
+    return rows.map(row => owners.has(row.id) ? { ...row, pendingFromOthersCount: counts.get(row.id) ?? 0 } : row);
+}
 
 /** Exact current failed turns only, shared by row, badge and coordinator batches. */
 export async function loadSessionLatestFailureSequencesInTx(
@@ -242,7 +271,8 @@ function projectSessionViewerAttentionState(params: Readonly<{
         // A definite activation failure blocks delivery even while its original
         // input remains queued. The activation owner clears this fact on recovery.
         pendingBlockedCount: live ? row.pendingBlockedCount
-            + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0) : 0,
+            + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0)
+            + (ownedByMe && isOthersMessageWaitingForOwnerV1(row) ? 1 : 0) : 0,
         pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount : 0),
         pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {
@@ -341,11 +371,12 @@ export async function loadSessionViewerProjection(params: Readonly<{ accountId: 
         const projectionContext = accessResolution.collectiveAccessSnapshot
             ? { collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot }
             : await readSessionAccessProjectionContextInTx(tx, [params.accountId]);
-        const row = await tx.session.findFirst({
+        const selected = await tx.session.findFirst({
             where: { AND: [{ id: params.sessionId }, accessResolution.where] },
             select: withSessionContentSelect(createSessionPersonalProjectionSelect(params.accountId, projectionContext)),
         }).then(decodeSessionStoredContent);
-        if (!row) return null;
+        if (!selected) return null;
+        const row = (await attachSessionPendingFromOthersInTx(tx, [selected], [params.accountId]))[0]!;
         const failureSequences = await loadSessionLatestFailureSequencesInTx(tx, [row]);
         const ruleReadStates = await loadSessionRuleReadStatesInTx(tx, {
             ...params, rows: [row], collectiveAccessSnapshot: accessResolution.collectiveAccessSnapshot,

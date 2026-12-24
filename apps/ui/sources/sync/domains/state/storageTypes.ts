@@ -79,6 +79,8 @@ export interface Session {
     pendingVersion?: number,
     pendingCount?: number,
     pendingBlockedCount?: number,
+    /** The owner's own Session only: queued messages by other Accounts. Absent on Homes that don't count them. */
+    pendingFromOthersCount?: number,
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null,
     pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null,
     lastViewedSessionSeq?: number | null,

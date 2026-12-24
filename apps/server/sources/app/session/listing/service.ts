@@ -28,7 +28,7 @@ import {
     createSessionListScopeWhere,
 } from "@/app/session/personal/queries";
 import type { SessionPersonalDiscussionFacts } from "@/app/session/personal/discussionFacts";
-import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
+import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx } from "@/app/session/personal/readState";
 import {
     readSessionMetadataOwnerAccountModes,
@@ -353,9 +353,9 @@ async function listSessionRowsForAccount(params: Readonly<{
         : { authentication: params.authentication };
 
     if (params.activeOnly) {
-        const rows = await timing.measureAsync("query", () => findV2SessionListRows({
+        const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, await timing.measureAsync("query", () => findV2SessionListRows({
             userId, where, ...readAdmission, orderBy: V2_ACTIVE_SESSION_LIST_ORDER_BY, take: limit,
-        }));
+        })), [userId]);
         const ownerAccountModes = await readSessionListOwnerAccountModes(rows, metadataReader);
         const discussionFacts = await readSessionListViewerDiscussionFacts(
             rows,
@@ -413,9 +413,10 @@ async function listSessionRowsForAccount(params: Readonly<{
         const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
             { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
         const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
+        const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
         return {
             ...mapV2SessionListRows({
-                rows: page.rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+                rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
                 qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
                 accessMode: params.readSource?.accessMode,
                 now: params.now,
@@ -470,6 +471,7 @@ async function listSessionRowsForAccount(params: Readonly<{
                 params.observedAttentionDiscussionFacts,
             ),
             readOtherNamedCollaboratorFacts: (pageRows) => readSessionListOtherNamedCollaboratorFacts(pageRows, userId, params.readSource?.discussionReader),
+            attachPendingFromOthers: (pageRows) => attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, pageRows, [userId]),
             readLatestFailureSequences: (pageRows) => loadSessionLatestFailureSequencesInTx(params.readSource?.discussionReader ?? db, pageRows, params.observedAttentionFailureSequences),
             readRuleReadStates: (pageRows) => loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
                 { accountId: userId, authentication: params.authentication, rows: pageRows, ruleRows: params.readSource?.ruleRows }),
@@ -500,9 +502,10 @@ async function listSessionRowsForAccount(params: Readonly<{
     const ruleReadStates = await loadSessionRuleReadStatesInTx(params.readSource?.discussionReader ?? db,
         { accountId: userId, authentication: params.authentication, rows: page.rows, ruleRows: params.readSource?.ruleRows });
     const supporterEnabled = await readSessionResponsibilitySupporterDecision(page.rows, { tx: params.readSource?.discussionReader, env: params.retentionEnv });
+    const rows = await attachSessionPendingFromOthersInTx(params.readSource?.discussionReader ?? db, page.rows, [userId]);
     return timing.measure("page", () => ({
         ...mapV2SessionListRows({
-            rows: page.rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
+            rows, userId, supporterEnabled, ownerAccountModes, discussionFacts, otherNamedCollaboratorFacts, latestFailureSequences, ruleReadStates,
             qualifiedTeamIds: params.readSource?.qualifiedTeamIds,
             accessMode: params.readSource?.accessMode,
             now: params.now,

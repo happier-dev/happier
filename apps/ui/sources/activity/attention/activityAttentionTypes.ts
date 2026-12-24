@@ -10,6 +10,7 @@ import type { SessionPresentationRecord, SessionListPresentationSource } from '@
 import type { SessionAttentionOptions } from '@/sync/domains/session/attention/sessionAttention';
 import type { SessionAwarenessPresentationStateV1, SessionStatusLabelKeyV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import type { UiSessionAwarenessProjection } from '@/sync/domains/session/awareness/sessionAwareness';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionContextPresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -25,7 +26,7 @@ export type SessionActivityAttention = Pick<LocalActivityItemForm, 'executionRun
     session: SessionPresentationRecord;
     presentationSource?: SessionListPresentationSource;
     meaningfulActivityAt?: number;
-    awareness: SessionAwarenessProjectionV1;
+    awareness: SessionAwarenessProjectionV1 & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting'>;
     sessionId: string;
     address?: SessionAddress | null;
     context?: SessionContextPresentation | null;

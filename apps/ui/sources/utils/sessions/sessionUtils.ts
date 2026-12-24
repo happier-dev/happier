@@ -58,6 +58,7 @@ import { isSessionContentReadable, isSessionContentUnsettled, readSessionContent
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { formatSessionPath, readSessionPathName } from './formatPathRelativeToHome';
 import { useUnistyles } from 'react-native-unistyles';
+import { withOthersMessageAttention } from '@/sync/domains/session/readState/sessionViewerAttention';
 export { formatPathRelativeToHome } from './formatPathRelativeToHome';
 
 /**
@@ -75,7 +76,8 @@ export type SessionAwarenessPresentationV1 = Readonly<{
     quiet: boolean;
 }>;
 
-type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts;
+type UiSessionAwareness = SessionAwarenessPresentationFactsV1 & UiSessionManagedWakeFacts & UiSessionAwarenessContentFacts
+    & Pick<UiSessionAwarenessProjection, 'othersMessageWaiting'>;
 
 export function presentSessionGoalLabelV1(title: string): string {
     return t('session.workState.badge.goal', { title });
@@ -364,6 +366,7 @@ export function presentSessionAwarenessV1(
         turnRetry?: UiSessionAwareness['turnRetry'];
         quietManualStanding?: true;
         staleSinceObservationAtMs?: UiSessionAwareness['staleSinceObservationAtMs'];
+        othersMessageWaiting?: boolean;
     }>,
 ): SessionAwarenessPresentationV1 {
     const status = readUiSessionAwarenessWorkStatus({ awareness });
@@ -372,6 +375,7 @@ export function presentSessionAwarenessV1(
         contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
+        othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
     });
     return status.actionRequiredReason ? { ...presented, actionRequiredReason: status.actionRequiredReason } : presented;
 }
@@ -425,6 +429,7 @@ export function presentSessionAwarenessStateV1(
         case 'action_required':
         case 'permission_required':
         case 'ready':
+            if (options?.othersMessageWaiting) return { state, statusText: t('inbox.messageWaitingResume'), quiet: false };
             return presentSessionStatusLabel(state, labels[state]);
         case 'thinking':
             if (options?.turnRetry) return { state, statusText: t('status.tryingAgain'),
@@ -467,7 +472,8 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         || Boolean(source?.baseSession && 'archiving' in source.baseSession && source.baseSession.archiving === true));
     const contentReadable = isSessionAwarenessContentReadableV1(awareness.encryption);
     const canAnimate = awareness.freshness === 'live' && contentReadable;
-    const facts = { ...awareness, viewer: session.viewer, archiving };
+    const attention = session.viewer && withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
+    const facts = { ...awareness, viewer: !attention || attention === session.viewer?.attention ? session.viewer : { ...session.viewer, attention }, archiving };
     const status = readUiSessionAwarenessWorkStatus({ awareness: facts });
     const presented = presentSessionAwarenessStateV1(status.state, {
         freshness: awareness.freshness,
@@ -475,6 +481,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
         contentReadFailure: awareness.contentReadFailure,
         quietManualStanding: status.quietManualStanding,
         staleSinceObservationAtMs: awareness.staleSinceObservationAtMs,
+        othersMessageWaiting: status.actionRequiredReason === 'blocked_input' && awareness.othersMessageWaiting,
         lastSeenAtMs: source ? readSessionRuntimeObservation(readSessionListPresentationRuntime(source)).activeAt : session.activeAt,
         disconnectedTextMode: resolvedOptions.disconnectedTextMode,
     });

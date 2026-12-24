@@ -2890,6 +2890,7 @@ export const fr: TranslationStructure = {
     resolvedReceipt: "Résolu · retiré de votre Inbox",
     nextItem: "Élément suivant",
     stoppedResumeToAnswer: 'Arrêtée — reprendre pour répondre',
+    messageWaitingResume: 'Message en attente — reprendre pour le remettre',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Prêt à vérifier : ${session}`,
     // Inbox screen
     emptyTitle: "Tu es à jour",

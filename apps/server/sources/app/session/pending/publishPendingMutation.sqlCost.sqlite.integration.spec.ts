@@ -127,4 +127,27 @@ describe('emitPendingChanged SQL & transaction cost contract (SQLite)', () => {
         expect(emitted[0]).toMatchObject({ payload: { body: { pendingVersion: 1 } } });
         expect(emitted[0]).not.toHaveProperty('payload.body.hasPendingResetStartDemand');
     });
+
+    it('tells only the owner how many queued messages come from other people, in the same single read', async () => {
+        const [owner, guest] = await Promise.all([0, 1].map(() => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+        const session = await db.session.create({ data: { accountId: owner!.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', pendingVersion: 4,
+            pendingMessages: { create: ([[guest!.id, 'queued', null], [guest!.id, 'queued', 'run_target_1'], [guest!.id, 'discarded', null],
+                [owner!.id, 'queued', null], [null, 'queued', null]] as const).map(([authorAccountId, status, targetExecutionRunId], position) => ({
+                localId: randomUUID(), position, status, targetExecutionRunId, messageRole: 'user', authorAccountId,
+                content: { t: 'plain', v: 'hello' }, requestedAction: { v: 1, kind: 'enqueue' } })) } } });
+        const bodies = new Map<string, unknown>();
+        vi.spyOn(eventRouter, 'emitUpdate').mockImplementation(input => { bodies.set(input.userId, input.payload.body); });
+        const emit = (pendingVersion: number) => emitPendingChanged({ sessionId: session.id, changedByAccountId: guest!.id, pendingCount: 4, pendingVersion,
+            recipientCursors: [{ accountId: owner!.id, cursor: pendingVersion }, { accountId: guest!.id, cursor: pendingVersion }] });
+        await emit(4);
+        const { summary } = await captureSqlTelemetry(() => emit(5));
+        expect(bodies.get(owner!.id)).toMatchObject({ t: 'pending-changed', pendingFromOthersCount: 1, pendingExecutionRunIds: ['run_target_1'] });
+        expect(bodies.get(guest!.id)).toMatchObject({ t: 'pending-changed', pendingCount: 4 });
+        expect(bodies.get(guest!.id)).not.toHaveProperty('pendingFromOthersCount');
+        expect(summary).toMatchObject({ txCount: 0, ormCount: 1 });
+
+        await db.sessionPendingMessage.deleteMany({ where: { sessionId: session.id, authorAccountId: guest!.id } });
+        await emit(6);
+        expect(bodies.get(owner!.id)).toMatchObject({ pendingFromOthersCount: 0 });
+    });
 });

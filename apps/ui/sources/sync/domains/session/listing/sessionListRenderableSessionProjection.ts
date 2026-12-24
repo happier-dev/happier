@@ -291,7 +291,7 @@ export function createSessionListPresentationSource(
             : row.hasUnreadMessages === true ? Math.max(1, seq) : row.latestReadyEventSeq,
         latestReadyEventAt: row.latestReadyEventAt,
         pendingVersion: row.pendingVersion, pendingCount: row.pendingCount,
-        pendingBlockedCount: row.pendingBlockedCount, pendingActivationAuthorization: row.pendingActivationAuthorization,
+        pendingBlockedCount: row.pendingBlockedCount, pendingFromOthersCount: row.pendingFromOthersCount, pendingActivationAuthorization: row.pendingActivationAuthorization,
         pendingActivationFailureDetails: row.pendingActivationFailureDetails,
         runtimeActivityState: row.runtimeActivityState, runtimeActivityActiveCount: row.runtimeActivityActiveCount,
         runtimeActivityScheduledWake: row.runtimeActivityScheduledWake,
@@ -464,6 +464,7 @@ export function buildSessionFromListRenderable(
         pendingVersion: renderable.pendingVersion,
         pendingCount: renderable.pendingCount,
         pendingBlockedCount: renderable.pendingBlockedCount,
+        pendingFromOthersCount: renderable.pendingFromOthersCount,
         pendingActivationAuthorization: renderable.pendingActivationAuthorization ?? null,
         pendingActivationFailureDetails: renderable.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: renderable.viewer !== undefined

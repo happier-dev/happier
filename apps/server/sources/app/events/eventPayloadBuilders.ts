@@ -436,6 +436,8 @@ export function buildPendingChangedUpdate(
         pendingCount: number;
         pendingBlockedCount?: number;
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+        /** Queued Session messages by other Accounts; owner recipient only. */
+        pendingFromOthersCount?: number;
         /** The owner's queued Execution Run targets (the feed hint's projection); owner recipient only. */
         pendingExecutionRunIds?: readonly string[];
         hasPendingResetStartDemand?: boolean;
@@ -460,6 +462,7 @@ export function buildPendingChangedUpdate(
         pendingCount: data.pendingCount,
     };
     if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
+    if (typeof data.pendingFromOthersCount === "number") body.pendingFromOthersCount = data.pendingFromOthersCount;
     if (data.recipient) body.recipient = data.recipient;
     if (data.pendingExecutionRunIds?.length) body.pendingExecutionRunIds = [...data.pendingExecutionRunIds];
     if (typeof data.hasPendingResetStartDemand === "boolean") body.hasPendingResetStartDemand = data.hasPendingResetStartDemand;

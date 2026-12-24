@@ -2899,6 +2899,7 @@ export const ca: TranslationStructure = {
         resolvedReceipt: "Resolt · tret de la teva Inbox",
         nextItem: "Element següent",
         stoppedResumeToAnswer: 'Aturada — reprèn-la per respondre',
+        messageWaitingResume: 'Missatge en espera — reprèn-la per lliurar-lo',
         readySessionAccessibilityLabel: ({ session }: { session: string }) => `A punt per revisar: ${session}`,
         // Inbox screen
         emptyTitle: 'Tot al dia',

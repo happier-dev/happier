@@ -94,6 +94,7 @@ export function areStoredSessionsEqual(
         && areSessionValueEqual(previous.pendingActivationAuthorization ?? null, next.pendingActivationAuthorization ?? null)
         && areSessionValueEqual(previous.pendingActivationFailureDetails ?? null, next.pendingActivationFailureDetails ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
+        && previous.pendingFromOthersCount === next.pendingFromOthersCount
         && (previous.lastViewedSessionSeq ?? null) === (next.lastViewedSessionSeq ?? null)
         && (previous.unreadSince ?? null) === (next.unreadSince ?? null)
         && areSessionValueEqual(previous.viewer, next.viewer)

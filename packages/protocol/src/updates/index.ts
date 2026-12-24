@@ -132,6 +132,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     pendingVersion: z.number().check(z.int(), z.minimum(0)),
     pendingCount: z.number().check(z.int(), z.minimum(0)),
     pendingBlockedCount: z.optional(z.number().check(z.int(), z.minimum(0))),
+    /** Owner recipient only: queued Session messages by other Accounts. */
+    pendingFromOthersCount: z.optional(z.number().check(z.int(), z.minimum(0))),
     recipient: z.optional(ParticipantExecutionRunRecipientRoutingIdentityV1Schema),
     /** The Session owner's queued Execution Run targets (owner recipient only; same as the feed hint). */
     pendingExecutionRunIds: z.optional(z.array(ExecutionRunIdSchema)),

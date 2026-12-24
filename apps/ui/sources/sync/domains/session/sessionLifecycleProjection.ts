@@ -7,7 +7,7 @@ export const sessionLifecycleProjectionFields = [
     'serverId', 'seq', 'updatedAt', 'meaningfulActivityAt', 'lastTurnCompletedAt',
     'active', 'activeAt', 'thinking', 'thinkingAt',
     'latestTurnId', 'latestTurnStatus', 'latestTurnStatusObservedAt', 'lifecycleStateReason',
-    'pendingVersion', 'pendingCount', 'pendingBlockedCount', 'pendingActivationAuthorization', 'pendingActivationFailureDetails',
+    'pendingVersion', 'pendingCount', 'pendingBlockedCount', 'pendingFromOthersCount', 'pendingActivationAuthorization', 'pendingActivationFailureDetails',
     'latestReadyEventSeq', 'latestReadyEventAt',
     'runtimeActivityState', 'runtimeActivityActiveCount', 'runtimeActivityScheduledWake', 'runtimeActivityObservedAt', 'runtimeActivityRevision',
 ] as const satisfies readonly (keyof Session)[];
@@ -126,6 +126,7 @@ export function reconcileSessionLifecycleProjection<T extends SessionLifecyclePr
     if (isOlder(incoming.pendingVersion, previous.pendingVersion)) {
         applyPatch({ pendingVersion: previous.pendingVersion, pendingCount: previous.pendingCount,
             pendingBlockedCount: previous.pendingBlockedCount,
+            pendingFromOthersCount: previous.pendingFromOthersCount,
             pendingActivationAuthorization: previous.pendingActivationAuthorization,
             pendingActivationFailureDetails: previous.pendingActivationFailureDetails });
     }

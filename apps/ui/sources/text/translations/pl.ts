@@ -2896,6 +2896,7 @@ export const pl: TranslationStructure = {
     resolvedReceipt: "Rozwiązano · usunięto z Inbox",
     nextItem: "Następny element",
     stoppedResumeToAnswer: 'Zatrzymana — wznów, aby odpowiedzieć',
+    messageWaitingResume: 'Wiadomość czeka — wznów, aby ją dostarczyć',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `Gotowe do przejrzenia: ${session}`,
     // Inbox screen
     emptyTitle: "Wszystko jest na bieżąco",

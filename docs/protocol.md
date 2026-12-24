@@ -239,6 +239,11 @@ corpus decisions (parity: `personal/listMembershipParity.sqlite.integration.spec
 Native approval and user-input summaries contribute to viewer attention while
 the Session runtime is running. Shared Action confirmations can still require
 attention after the runtime detaches and clear when the confirmation settles.
+A closed Session that holds queued input by an Account other than its owner adds
+`pending_blocked` to the owner's attention until that input is delivered, taken
+back, or the Session is archived. The owner's optional `pendingFromOthersCount`
+on Session records and `pending-changed` lets the App name the waiting message;
+other recipients get neither, and an absent count means the Home doesn't report it.
 Lists that select only scope (`my_work` or `all_accessible`), storage, attention
 and liveness insert, move or remove the row by `meaningfulActivityAt` then id,
 descending. A row older than every loaded row stays with an unread page. A Space

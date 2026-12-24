@@ -93,6 +93,10 @@ export async function readSessionAttentionSignalPageInTx(tx: Tx, input: Readonly
     const nativePressure = sql.sql`
         (s.${name('pendingBlockedCount')} > 0 OR s.${name('pendingActivationStatus')} = 'failed'
             OR s.${name('pendingSharedActionConfirmationCount')} > 0
+            OR (s.active = false AND s.${name('pendingCount')} > 0 AND EXISTS (
+                SELECT 1 FROM ${name('SessionPendingMessage')} pm
+                WHERE pm.${name('sessionId')} = s.id AND pm.status = 'queued' AND pm.${name('targetExecutionRunId')} IS NULL
+                    AND pm.${name('authorAccountId')} <> s.${name('accountId')}))
             OR (s.active = true AND (s.${name('pendingPermissionRequestCount')} > 0
                 OR s.${name('pendingUserActionRequestCount')} > 0)))`;
     // Start each signal at its Account-keyed source instead of probing every

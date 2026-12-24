@@ -15,6 +15,7 @@ import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import { readSessionListRenderableSourceMetadata, type SessionListRenderableSession } from '../listing/sessionListRenderable';
 import { deriveLatestPendingRequestObservedAtFromSession, derivePendingRequestFlagsFromSession } from '../pending/listPendingSessionRequests';
 import { readSessionOwnerMetadataView } from '../readSessionOwnerMetadataView';
+import { isOnlyOthersMessageWaiting } from '../readState/sessionViewerAttention';
 import { toAwarenessRuntimeInput } from '../attention/runtimePresentation';
 import { readSessionContentAvailability, type SessionContentAvailability, type SessionContentAvailabilitySubject } from '../encryptedContentAvailability';
 import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -163,7 +164,9 @@ export function createUiSessionAwarenessInput(
 }
 
 export type UiSessionAwarenessProjection = SessionAwarenessProjectionV1 & UiSessionManagedWakeFacts
-    & UiSessionAwarenessContentFacts & Readonly<{ asksTopic?: string }>;
+    & UiSessionAwarenessContentFacts & Readonly<{ asksTopic?: string;
+        /** Only somebody else's message is held, for the owner's Resume: its words, not a failure's. */
+        othersMessageWaiting?: true }>;
 
 function projectSessionAwarenessWithInput(
     session: Session | SessionListRenderableSession,
@@ -202,10 +205,12 @@ export function projectUiSessionAwareness(
     const row = options?.presentationSource?.row ?? (!('agentState' in session) ? session : undefined);
     const asksTopic = isSessionAwarenessContentReadableV1(awareness.encryption) && awareness.operational.reasons.includes('action_required')
         ? row?.asksTopic : undefined;
-    if (!input.contentReadFailure && !asksTopic && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
+    const othersMessageWaiting = isOnlyOthersMessageWaiting(options?.presentationSource?.lifecycle ?? session, session.archivedAt);
+    if (!input.contentReadFailure && !asksTopic && !othersMessageWaiting && !options?.managedWakeProjection && !options?.managedWakeMachine) return awareness;
     return { ...awareness,
         ...(input.contentReadFailure ? { contentReadFailure: input.contentReadFailure } : {}),
         ...(asksTopic ? { asksTopic } : {}),
+        ...(othersMessageWaiting ? { othersMessageWaiting } : {}),
         ...(options?.managedWakeProjection || options?.managedWakeMachine ? {
             managedWakeProjection: options.managedWakeProjection, managedWakeMachine: options.managedWakeMachine,
         } : {}),

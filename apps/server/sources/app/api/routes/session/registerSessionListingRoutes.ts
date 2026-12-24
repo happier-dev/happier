@@ -65,7 +65,7 @@ import {
 } from "@/app/session/listing/page";
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { listSessionsForAccount, SessionListInvalidCursorError } from "@/app/session/listing/service";
-import { loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
+import { attachSessionPendingFromOthersInTx, loadSessionLatestFailureSequencesInTx } from "@/app/session/personal/projection";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadBoundary } from "@/app/session/personal/readState";
 import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from "@/app/session/follow/accountFollowRuleService";
 import { createV2SessionListServerTiming } from "@/app/session/listing/timing";
@@ -419,6 +419,7 @@ type PostgresSessionDetailRawRow = Readonly<{
     latest_failed_turn_anchors: string | null;
     rollback_turns: readonly PostgresSessionDetailRollbackTurnJson[] | string | null;
     pending_run_ids: readonly (string | null)[] | string | null;
+    pending_from_others: number | bigint;
     all_turns: readonly PostgresSessionDetailTurnJson[] | string | null;
 }>;
 
@@ -585,6 +586,7 @@ const POSTGRES_SESSION_DETAIL_BATCH_SQL = `SELECT
     ) AS "latest_failed_turn_anchors",
     rt_agg."rollback_turns",
     pm_agg."pending_run_ids",
+    pm_agg."pending_from_others",
     st_agg."all_turns"
 FROM "public"."Session" s
 INNER JOIN "Account" owner_acc ON owner_acc."id" = s."accountId"
@@ -632,13 +634,14 @@ LEFT JOIN LATERAL (
     ) rt
 ) rt_agg ON TRUE
 LEFT JOIN LATERAL (
-    SELECT COALESCE(jsonb_agg(pm."targetExecutionRunId" ORDER BY pm."position" ASC), '[]'::jsonb) AS "pending_run_ids"
+    SELECT COALESCE(jsonb_agg(pm."targetExecutionRunId" ORDER BY pm."position" ASC)
+            FILTER (WHERE pm."targetExecutionRunId" IS NOT NULL), '[]'::jsonb) AS "pending_run_ids",
+        COUNT(*) FILTER (WHERE pm."targetExecutionRunId" IS NULL AND pm."authorAccountId" <> s."accountId") AS "pending_from_others"
     FROM "SessionPendingMessage" pm
     WHERE s."accountId" = $2
       AND (s."pendingVersion" > 0 OR s."pendingCount" > 0)
       AND pm."sessionId" = s."id"
       AND pm."status" = 'queued'
-      AND pm."targetExecutionRunId" IS NOT NULL
 ) pm_agg ON TRUE
 LEFT JOIN LATERAL (
     SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -1048,7 +1051,7 @@ async function tryReadSessionDetailsBatchPostgres(params: Readonly<{
             const hasOtherNamedCollaborator = (raw.owner_status === 'active' && raw.accountId !== userId)
                 || (isSessionTranscriptShareable(session) && raw.has_other_direct_share);
             const mapped = mapV2SessionListRow({
-                row: session,
+                row: { ...session, pendingFromOthersCount: Number(raw.pending_from_others) },
                 supporterEnabled,
                 userId,
                 ownerAccountMode: ownerModes.get(session.accountId),
@@ -1290,6 +1293,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                     const documents = await readUsageDetailDocumentsInTx(tx, candidates.map(session => session.id));
                     candidates = candidates.map(session => ({ ...session, ...documents.get(session.id) }));
                 }
+                if (!omitViewer) candidates = await attachSessionPendingFromOthersInTx(tx, candidates, [userId]);
                 const discussionFacts = omitViewer ? undefined : await readSessionListViewerDiscussionFacts(candidates, userId, tx);
                 const latestFailureSequences = omitViewer ? undefined : await loadSessionLatestFailureSequencesInTx(tx, candidates);
                 const ruleReadStates = omitViewer || input.includePrivateRuleProjection === false ? undefined

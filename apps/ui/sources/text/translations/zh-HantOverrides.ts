@@ -3130,6 +3130,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         resolvedReceipt: "已解決 · 已從 Inbox 中清除",
         nextItem: "下一項",
         stoppedResumeToAnswer: '已停止 — 恢復後即可回覆',
+        messageWaitingResume: '訊息等待中 — 恢復後即可送達',
         readySessionAccessibilityLabel: ({ session }: { session: string }) => `待檢視：${session}`,
         // Inbox screen
         emptyTitle: '都處理完了',

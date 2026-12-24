@@ -2983,6 +2983,7 @@ describe('socket update handling: plaintext update-session', () => {
                 t: 'pending-changed',
                 sid: 's_cached_pending',
                 pendingCount: 4,
+                pendingFromOthersCount: 2,
                 pendingVersion: 8,
                 meaningfulActivityAt: 1_235,
             },
@@ -2997,6 +2998,7 @@ describe('socket update handling: plaintext update-session', () => {
             expect.objectContaining({
                 pendingCount: 4,
                 pendingBlockedCount: 1,
+                pendingFromOthersCount: 2,
                 pendingVersion: 8,
                 meaningfulActivityAt: 1_235,
             }),

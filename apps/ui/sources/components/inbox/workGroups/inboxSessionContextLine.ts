@@ -82,7 +82,8 @@ export function buildInboxSessionReasonLine(
       const issue = candidate.presentationSource ? readSessionListPresentationRuntime(candidate.presentationSource).lastRuntimeIssue : candidate.session.lastRuntimeIssue;
       reason = presentSessionRuntimeIssue(issue, { sessionRestart: readSessionRestart(candidate.session) }).summary;
     }
-    if (!reason && candidate.reasons.hasBlockedPendingDelivery) reason = t('session.pendingMessages.deliveryBlockedReasons.unknown');
+    if (!reason && candidate.reasons.hasBlockedPendingDelivery) reason = t(candidate.awareness.othersMessageWaiting
+      ? 'inbox.messageWaitingResume' : 'session.pendingMessages.deliveryBlockedReasons.unknown');
     const { state } = candidate.workStatus;
     if (!options.underReadyHeading || (state !== 'finished_unseen' && state !== 'unread')) reason ??= readInboxSessionNeed(candidate);
   }

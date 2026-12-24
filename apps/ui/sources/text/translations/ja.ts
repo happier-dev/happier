@@ -3042,6 +3042,7 @@ export const ja: TranslationStructure = {
     resolvedReceipt: "解決済み · Inbox から削除しました",
     nextItem: "次の項目",
     stoppedResumeToAnswer: '停止中 — 再開して回答',
+    messageWaitingResume: 'メッセージ待機中 — 再開して配信',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `確認の準備完了: ${session}`,
     // Inbox screen
     emptyTitle: "すべて完了です",

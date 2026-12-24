@@ -2,6 +2,7 @@ import {
     QUIET_SESSION_PERSONAL_ATTENTION_V1,
     resolveSessionPersonalAttentionV1,
     addSessionPersonalAttentionReasonV1,
+    isOthersMessageWaitingForOwnerV1,
     isPendingRequestAnswerableV1,
     resolvePendingRequestAttentionReasonV1,
     SessionPersonalAttentionReasonV1Schema,
@@ -53,6 +54,33 @@ function formatRuleReadStatesSignature(
             : `${entry.ruleId.length}:${entry.ruleId}:${entry.ruleVersion}:${rs.state}`;
     }
     return out;
+}
+
+type OthersMessageFacts = Readonly<Pick<Session, 'active' | 'pendingBlockedCount' | 'pendingFromOthersCount' | 'pendingActivationAuthorization'>>;
+
+function hasFailedPendingDelivery(facts: OthersMessageFacts): boolean {
+    return (facts.pendingBlockedCount ?? 0) > 0 || facts.pendingActivationAuthorization?.status === 'failed';
+}
+
+/** The only thing held here is somebody else's message, which the owner's Resume delivers: nothing has failed. */
+export function isOnlyOthersMessageWaiting(facts: OthersMessageFacts, archivedAt: Session['archivedAt']): boolean {
+    return !hasFailedPendingDelivery(facts) && isOthersMessageWaitingForOwnerV1({
+        active: facts.active, archivedAt, pendingFromOthersCount: facts.pendingFromOthersCount,
+        pendingActivationStatus: facts.pendingActivationAuthorization?.status });
+}
+
+/**
+ * Home's personal facts with the live count of other people's waiting messages: a push changes the count
+ * before the Home's projection is read again. A Home that doesn't count them leaves its facts as they are.
+ */
+export function withOthersMessageAttention(
+    attention: SessionPersonalAttentionProjectionV1, facts: OthersMessageFacts, archivedAt: Session['archivedAt'],
+): SessionPersonalAttentionProjectionV1 {
+    if (facts.pendingFromOthersCount === undefined) return attention;
+    if (isOnlyOthersMessageWaiting(facts, archivedAt)) return addSessionPersonalAttentionReasonV1(attention, 'pending_blocked');
+    if (hasFailedPendingDelivery(facts) || !attention.reasons.includes('pending_blocked')) return attention;
+    const reasons = attention.reasons.filter(reason => reason !== 'pending_blocked');
+    return { ...attention, reasons, needsAttention: reasons.length > 0, primary: reasons[0] ?? null };
 }
 
 /** Only consumed admission/attention facts invalidate Activity and Inbox projections. */
@@ -234,7 +262,7 @@ export function resolveSessionPersonalAttentionForViewer(
         const delivery = session.viewer.follow.onceDelivery;
         const current = delivery?.event === 'permission_required' || delivery?.event === 'user_action_required'
             ? readCurrentPersonalFollowOnceOccurrenceForViewer(session, messages, source, statesCache) : null;
-        const attention = session.viewer.attention;
+        const attention = withOthersMessageAttention(session.viewer.attention, source?.lifecycle ?? session, session.archivedAt);
         const pending = attention.reasons.includes('user_action_required') ? source ? readSessionListPresentationPendingFlags(source, messages)
             : derivePendingRequestFlagsFromSession(session as Session, messages, statesCache) : null;
         const reasons = pending && !pending.hasPendingUserActionRequests

@@ -10,7 +10,8 @@ import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, p
 import { parseDecryptedSessionMetadata } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
-import { getSessionStatus } from '@/utils/sessions/sessionUtils';
+import { getSessionStatus, shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
+import { addSessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 
 import { resolveWorkStatusTone } from './resolveWorkStatusTone';
 import { readSessionWorkStalled, readSessionWorkStatusFacts, sessionWorkStatusFactsFromStatus, withOutstandingReports } from './sessionWorkStatusFacts';
@@ -105,6 +106,39 @@ describe('readSessionWorkStatusFacts', () => {
         const recipient = { ...source, access: createSessionAccessFixture('view'), accessLevel: 'view' as const };
         for (const session of [recipient, buildSessionListRenderableFromSession(recipient)]) {
             expect(readSessionWorkStatusFacts(session, NOW).word).toBe('status.offline');
+        }
+    });
+
+    it("asks the owner to resume a closed Session that holds somebody else's message, without calling it failed", () => {
+        const viewer = createSessionViewerFixture();
+        const closed = createSessionFixture({ active: false, activeAt: NOW - 3_600_000, presence: undefined, viewer,
+            pendingCount: 1, pendingBlockedCount: 0, pendingFromOthersCount: 1,
+            metadata: { path: '/repo', host: 'devbox', lifecycleState: 'stopped', lifecycleStateSince: NOW - 1_000 } });
+        const forms = (session: typeof closed) => {
+            const row = buildSessionListRenderableFromSession(session);
+            return [session, row, buildSessionFromListRenderable(row)];
+        };
+        for (const session of forms(closed)) {
+            const status = getSessionStatus(session, NOW);
+            expect(status).toMatchObject({ bucket: 'needs_you', actionRequiredReason: 'blocked_input', statusText: 'inbox.messageWaitingResume' });
+            expect(shouldShowAbortButtonForSessionState(status.state, status.actionRequiredReason)).toBe(false);
+        }
+        // Something that really failed keeps its own words.
+        for (const failed of [{ pendingBlockedCount: 1 }, { pendingActivationAuthorization: { v: 1 as const, requestId: 'own', requestedAt: NOW,
+            status: 'failed' as const, failureCode: 'managed_start_failed' as const } }]) {
+            const attention = addSessionPersonalAttentionReasonV1(viewer.attention, 'pending_blocked');
+            for (const session of forms({ ...closed, ...failed, viewer: { ...viewer, attention } })) {
+                const status = getSessionStatus(session, NOW);
+                expect(status.bucket).toBe('needs_you');
+                expect(status.statusText).not.toBe('inbox.messageWaitingResume');
+            }
+        }
+        // A push that says the message is gone ends the mark before the Home's facts are read again; an older Home never sets it.
+        const stale = { ...viewer, attention: addSessionPersonalAttentionReasonV1(viewer.attention, 'pending_blocked') };
+        for (const quiet of [...forms({ ...closed, pendingCount: 0, pendingFromOthersCount: 0, viewer: stale }), ...forms({ ...closed, pendingFromOthersCount: undefined }),
+            ...forms({ ...closed, archivedAt: NOW })]) {
+            expect(getSessionStatus(quiet, NOW).statusText).not.toBe('inbox.messageWaitingResume');
+            expect(getSessionStatus(quiet, NOW).bucket).not.toBe('needs_you');
         }
     });
 

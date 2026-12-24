@@ -31,7 +31,7 @@ import {
     QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
     type SessionPersonalDiscussionFacts,
 } from "@/app/session/personal/discussionFacts";
-import { createSessionPersonalProjectionSelect, createSessionProjectionWithoutViewerSelect, projectSessionViewer } from "@/app/session/personal/projection";
+import { createSessionPersonalProjectionSelect, createSessionProjectionWithoutViewerSelect, projectSessionViewer, type SessionPendingFromOthersFact } from "@/app/session/personal/projection";
 import type { SessionRuleReadStates } from "@/app/session/personal/readState";
 import type { AccountRecipientEnvelopeReadinessReadScope } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
@@ -206,7 +206,7 @@ type V2SessionListLegacyRow = Prisma.SessionGetPayload<{
     select: ReturnType<typeof createV2SessionListLegacyRowSelect>;
 }>;
 
-export type V2SessionListRowCompat = V2SessionListRow | V2SessionListLegacyRow;
+export type V2SessionListRowCompat = (V2SessionListRow | V2SessionListLegacyRow) & SessionPendingFromOthersFact;
 export type V2SessionCompactListRow = Prisma.SessionGetPayload<{
     select: ReturnType<typeof createV2SessionCompactListRowSelect>;
 }>;
@@ -214,7 +214,7 @@ type V2SessionDetailWithoutViewer = Prisma.SessionGetPayload<{
     select: Omit<ReturnType<typeof createV2SessionDetailWithoutViewerSelect>, SessionListProjectionFallbackColumn>;
 }>;
 type V2SessionDetailRow = V2SessionListRowCompat | V2SessionOwnerRow | V2SessionDetailWithoutViewer;
-type V2SessionRowCompat = V2SessionDetailRow | V2SessionCompactListRow;
+type V2SessionRowCompat = (V2SessionDetailRow | V2SessionCompactListRow) & SessionPendingFromOthersFact;
 
 export function createV2SessionDetailWithoutViewerSelect(params: Readonly<{ userId: string }> & SessionAccessProjectionContext) {
     return {
@@ -565,6 +565,8 @@ function mapV2SessionRow<TProjection>(params: SessionRowMappingParams,
                 thinkingAt,
                 pendingCount: row.pendingCount,
                 pendingBlockedCount: row.pendingBlockedCount,
+                ...(row.accountId === userId && !params.omitViewer && (row.pendingCount === 0 || row.pendingFromOthersCount !== undefined)
+                    ? { pendingFromOthersCount: row.pendingFromOthersCount ?? 0 } : {}),
                 pendingVersion: row.pendingVersion,
                 ...(pendingActivationAuthorization
                     ? { pendingActivationAuthorization, pendingActivationFailureDetails: mapPendingActivationFailureDetails(row) }

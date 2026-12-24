@@ -115,6 +115,21 @@ function count(value: number): number {
 }
 
 /**
+ * Somebody else's queued message waits for the owner's Resume: the Session is closed and no start is on its way.
+ * It counts toward `pendingBlockedCount` for the Session owner only; delivery itself has not failed.
+ */
+export function isOthersMessageWaitingForOwnerV1(input: Readonly<{
+  active: boolean;
+  archivedAt?: unknown;
+  /** Queued messages by Accounts other than the owner; absent on Homes that don't count them. */
+  pendingFromOthersCount?: number | null;
+  pendingActivationStatus?: string | null;
+}>): boolean {
+  return !input.active && input.archivedAt == null && count(input.pendingFromOthersCount ?? 0) > 0
+    && input.pendingActivationStatus !== 'waiting';
+}
+
+/**
  * The one viewer-aware attention derivation shared by list confirmation,
  * awareness composition, badge counting, Activity, Inbox and event admission
  * (L09B-R5). Operational Session state stays visible through the 09A projection

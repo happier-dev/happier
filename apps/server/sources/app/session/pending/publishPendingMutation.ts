@@ -130,9 +130,9 @@ export async function emitPendingChanged(params: {
             pendingActivationFailureCode: true,
             pendingActivationManagedTarget: true,
             pendingMessages: {
-                where: { status: 'queued', targetExecutionRunId: { not: null } },
+                where: { status: 'queued', OR: [{ targetExecutionRunId: { not: null } }, { authorAccountId: { not: null } }] },
                 orderBy: [{ position: 'asc' }],
-                select: { targetExecutionRunId: true },
+                select: { targetExecutionRunId: true, authorAccountId: true },
             },
         }),
     }).then(decodeSessionStoredContent), {
@@ -148,7 +148,9 @@ export async function emitPendingChanged(params: {
     const pendingActivationAuthorization = activationState.publication;
     const seenRunIds = new Set<string>();
     const pendingExecutionRunIds: string[] = [];
+    let pendingFromOthersCount = 0;
     for (const row of session.pendingMessages ?? []) {
+        if (row.targetExecutionRunId === null && row.authorAccountId !== null && row.authorAccountId !== session.accountId) pendingFromOthersCount += 1;
         const parsed = ExecutionRunIdSchema.safeParse(row.targetExecutionRunId);
         if (!parsed.success || seenRunIds.has(parsed.data)) continue;
         seenRunIds.add(parsed.data);
@@ -170,6 +172,7 @@ export async function emitPendingChanged(params: {
             userId: accountId,
             payload: buildPendingChangedUpdate(
                 { sessionId: params.sessionId, ...projection.value,
+                    ...(accountId === session.accountId ? { pendingFromOthersCount } : {}),
                     ...(accountId === session.accountId && pendingExecutionRunIds.length > 0 ? { pendingExecutionRunIds } : {}) },
                 cursor,
                 randomKeyNaked(12),

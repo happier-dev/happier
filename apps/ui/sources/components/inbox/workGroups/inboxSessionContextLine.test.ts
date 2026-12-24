@@ -8,7 +8,7 @@ import {
 } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { t } from '@/text';
 
-import { buildInboxSessionContextLine } from './inboxSessionContextLine';
+import { buildInboxSessionContextLine, buildInboxSessionReasonLine } from './inboxSessionContextLine';
 
 const HOME = 'happier-agent-qa-orc.localhost:3022';
 
@@ -106,6 +106,19 @@ describe('Inbox session row line', () => {
     const need = t('workStatus.buckets.finished');
     expect(line.startsWith(need.charAt(0).toLocaleUpperCase() + need.slice(1))).toBe(true);
     expect(line).toContain('0.3');
+  });
+
+  it("says that somebody else's message waits for a resume, and keeps the failure's words when delivery failed", () => {
+    const { session } = readyCandidate();
+    const closed = { ...session, active: false, latestTurnStatus: undefined, pendingCount: 1, pendingFromOthersCount: 1,
+      viewer: createSessionViewerFixture() };
+    const build = (candidate: typeof closed) => buildSessionActivityAttention({ session: candidate, nowMs: 1000 });
+    expect(build(closed)).toMatchObject({ hasAttention: true, workStatus: { bucket: 'needs_you', word: t('inbox.messageWaitingResume') } });
+    expect(buildInboxSessionReasonLine(build(closed))).toBe(t('inbox.messageWaitingResume'));
+    const failed = { ...closed, pendingBlockedCount: 1, viewer: createSessionViewerFixture({ attention: {
+      needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }) };
+    expect(buildInboxSessionReasonLine(build(failed))).toBe(t('session.pendingMessages.deliveryBlockedReasons.unknown'));
+    expect(build(failed).workStatus.word).not.toBe(t('inbox.messageWaitingResume'));
   });
 
   it('never states a failure on the line: the row says its one status through the work-status owner', () => {

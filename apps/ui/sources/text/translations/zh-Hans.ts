@@ -2876,6 +2876,7 @@ export const zhHans: TranslationStructure = {
     resolvedReceipt: "已解决 · 已从 Inbox 中清除",
     nextItem: "下一项",
     stoppedResumeToAnswer: '已停止 — 恢复后即可答复',
+    messageWaitingResume: '消息等待中 — 恢复后即可送达',
     readySessionAccessibilityLabel: ({ session }: { session: string }) => `待审阅：${session}`,
     // Inbox screen
     emptyTitle: "已全部处理完",

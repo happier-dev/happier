@@ -226,6 +226,7 @@ export interface SessionListRenderableSession {
     pendingVersion?: number;
     pendingCount?: number;
     pendingBlockedCount?: number;
+    pendingFromOthersCount?: number;
     pendingActivationAuthorization?: PendingActivationAuthorizationV1 | null;
     pendingActivationFailureDetails?: PendingActivationFailureDetailsV1 | null;
     lastViewedSessionSeq?: number | null;
@@ -913,6 +914,7 @@ export function buildSessionListRenderableFromSession(
         pendingVersion: session.pendingVersion,
         pendingCount: session.pendingCount,
         pendingBlockedCount: session.pendingBlockedCount,
+        pendingFromOthersCount: session.pendingFromOthersCount,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: normalizeLastViewedSessionSeq(session.lastViewedSessionSeq),
@@ -1290,6 +1292,7 @@ export function areSessionListRenderablesEqual(
         && (previous.pendingVersion ?? null) === (next.pendingVersion ?? null)
         && (previous.pendingCount ?? null) === (next.pendingCount ?? null)
         && (previous.pendingBlockedCount ?? null) === (next.pendingBlockedCount ?? null)
+        && previous.pendingFromOthersCount === next.pendingFromOthersCount
         && sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)
         && sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)
         && (previous.lastViewedSessionSeq ?? null) === (next.lastViewedSessionSeq ?? null)
@@ -1490,6 +1493,7 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     if (previous.currentStorageState !== next.currentStorageState) return true;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return true;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return true;
+    if (previous.pendingFromOthersCount !== next.pendingFromOthersCount) return true;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return true;
     if (!sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)) return true;
     if (!sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)) return true;
@@ -1556,6 +1560,7 @@ export function isSessionListRenderableWarmCacheProgressOnlyChange(
     if (previous.currentStorageState !== next.currentStorageState || previous.cloudCopyLeavesAt !== next.cloudCopyLeavesAt) return false;
     if ((previous.pendingCount ?? null) !== (next.pendingCount ?? null)) return false;
     if ((previous.pendingBlockedCount ?? null) !== (next.pendingBlockedCount ?? null)) return false;
+    if (previous.pendingFromOthersCount !== next.pendingFromOthersCount) return false;
     if ((previous.pendingVersion ?? null) !== (next.pendingVersion ?? null)) return false;
     if (!sameNullableJsonValue(previous.pendingActivationAuthorization, next.pendingActivationAuthorization)) return false;
     if (!sameNullableJsonValue(previous.pendingActivationFailureDetails, next.pendingActivationFailureDetails)) return false;

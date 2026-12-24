@@ -26,7 +26,7 @@ import { parseStoredSessionLatestTurnStatus, readLatestTurnStatusObservedAt } fr
 import { AUTOMATION_RUN_TERMINAL_STATES } from '@/app/automations/automationTypes';
 import { readAccountFollowRuleReceiverCountsInTx } from '@/app/session/follow/accountFollowRuleService';
 import { hasSessionFollowSessionSource } from '@/app/session/follow/sessionFollowSourceIdentity';
-import { createSessionPersonalAttentionProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewerAttention } from '@/app/session/personal/projection';
+import { attachSessionPendingFromOthersInTx, createSessionPersonalAttentionProjectionSelect, loadSessionLatestFailureSequencesInTx, projectSessionViewerAttention } from '@/app/session/personal/projection';
 import { QUIET_SESSION_PERSONAL_DISCUSSION_FACTS } from '@/app/session/personal/discussionFacts';
 import { readStoredPolicy } from '@/app/session/follow/storedSessionFollowPolicy';
 
@@ -371,9 +371,11 @@ export async function projectSessionManagerForRowsInTx<T extends SessionManagerP
     const admittedEdges = sessionEdges.filter(edge => readable.has(edge.sourceSessionId) && readable.has(edge.destinationSessionId));
     const latestFailureSequences = await loadSessionLatestFailureSequencesInTx(tx,
         admittedEdges.map(edge => readable.get(edge.sourceSessionId)!));
+    const children = new Map((await attachSessionPendingFromOthersInTx(tx,
+        admittedEdges.map(edge => readable.get(edge.sourceSessionId)!), [input.accountId])).map(child => [child.id, child]));
     const contributions: SessionManagerContribution[] = [];
     for (const edge of admittedEdges) {
-        const child = readable.get(edge.sourceSessionId)!;
+        const child = children.get(edge.sourceSessionId)!;
         const { status, stalled, finished, needsYou } = projectReportWorkStatus(child, {
             accountId: input.accountId, nowMs: input.nowMs, latestFailureSeq: latestFailureSequences.get(child.id) ?? null,
             qualifiedTeamIds: input.collectiveAccessSnapshot?.qualifiedTeamIds,
