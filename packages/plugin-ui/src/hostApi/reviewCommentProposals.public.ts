@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isReviewPublicationCommentForEntryV1, type ReviewPublicationCommentV1 } from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
+import { isReviewPublicationCommentForEntryV1, REVIEW_PUBLICATION_COMMENT_STATES_V1, type ReviewPublicationCommentV1 } from '@happier-dev/protocol/reviews/reviewPublicationPreviewV1';
 
 import { usePluginHostApi } from './context.js';
 import { useLivePluginResourceProjection } from './index.public.js';
@@ -35,7 +35,7 @@ export type ReviewCommentProposalQueryV1 = Readonly<{
 }>;
 
 /**
- * Reads proposed canonical Review comments linked to one exact provider entry.
+ * Reads the still publishable canonical Review comments linked to one exact provider entry.
  *
  * Review-scoped reads observe the canonical host Resource, sharing its window and continuation.
  * Legacy Session reads use the Reviews Action: this hook requests
@@ -104,7 +104,7 @@ export function useReviewCommentProposalsForEntry(
           batch.map(async ([scopeId, cursor]) => {
             const page = await host.executeAction('reviews.comments.list', {
               sessionId: scopeId,
-              states: ['proposed'],
+              states: [...REVIEW_PUBLICATION_COMMENT_STATES_V1],
               taxonomyIds: [],
               includeHistory: false,
               // The canonical Reviews request schema admits at most 200 rows per page.

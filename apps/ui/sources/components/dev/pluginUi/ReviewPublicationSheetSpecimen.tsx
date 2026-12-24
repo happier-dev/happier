@@ -114,10 +114,8 @@ export function ReviewPublicationSheetSpecimen() {
           reviewId: 'specimen-review',
           walkthrough: includeWalkthrough ? WALKTHROUGH : undefined,
         });
-  const publish = reviewPublicationPublish(text, {
-    proposalCount: PROPOSALS.length,
-    entryCount: selected.length,
-  });
+  const publish = reviewPublicationPublish(text, { entryCount: selected.length });
+  const summaryMissing = verdict !== 'approve' && selected.length === 0 && summary.trim() === '';
   const [open, setOpen] = React.useState(true);
   if (!open) {
     return <ReviewPublicationEntry forgeName="GitHub" proposalCount={PROPOSALS.length}
@@ -127,7 +125,7 @@ export function ReviewPublicationSheetSpecimen() {
     <ReviewPublicationSheet
       forgeName="GitHub"
       testID="review-publication-sheet-specimen"
-      blocked={publish.blocked ? 'noFindingChecked' : null}
+      blocked={summaryMissing ? 'summaryMissing' : null}
       onCancel={() => setOpen(false)}
       verdict={{
         options: [
@@ -156,7 +154,7 @@ export function ReviewPublicationSheetSpecimen() {
         <Button
           title={publish.title}
           variant="primary"
-          disabled={publish.blocked || preview === null}
+          disabled={summaryMissing || preview === null}
           onPress={() => {}}
         />
       }

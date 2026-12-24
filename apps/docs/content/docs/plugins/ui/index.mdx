@@ -1226,8 +1226,8 @@ mounted `respondToSessionPermission` method.
 
 A Session publishes its review findings as Review comments. To read them for a
 linked Session, call the `reviews.comments.list` host Action with that
-`sessionId`, or use `useReviewCommentProposalsForEntry` for proposed comments
-linked to one entry. This reader fetches one candidate page per linked Session;
+`sessionId`, or use `useReviewCommentProposalsForEntry` for the comments
+linked to one entry that can still be published (not ignored or resolved). This reader fetches one candidate page per linked Session;
 render its optional `loadMore` callback as an explicit continuation (or retry
 after `status: 'failed'`). A page can contain no matching proposals and still
 offer continuation. Tests can install `readSession`, `watchSession` and

@@ -55,6 +55,8 @@ describe('useReviewCommentProposalsForEntry', () => {
           bytes: new TextEncoder().encode(JSON.stringify({ status: 'loaded', cursor: null, comments: [
             { ...PROPOSAL, id: 'selected-finding' },
             { ...PROPOSAL, id: 'already-open', state: 'open' },
+            { ...PROPOSAL, id: 'ignored', state: 'dismissed' },
+            { ...PROPOSAL, id: 'resolved', state: 'resolved' },
             { ...PROPOSAL, id: 'empty-body', body: '  ' },
             { ...PROPOSAL, id: 'missing-snapshot', snapshot: null },
             { ...PROPOSAL, id: 'another-entry', linkedRefs: [{ kind: 'pullRequest', url: 'https://example.com/other' }] },
@@ -74,7 +76,7 @@ describe('useReviewCommentProposalsForEntry', () => {
     });
     try {
       await vi.waitFor(() => expect(reads.at(-1)).toMatchObject({ status: 'ready' }));
-      expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['selected-finding']);
+      expect(reads.at(-1)?.proposals.map(proposal => proposal.id)).toEqual(['selected-finding', 'already-open']);
       expect(requests).toEqual([{ hostRead: 'reviews.comments.list', input: { reviewId: 'selected-review' } }]);
     } finally {
       act(() => tree?.unmount());

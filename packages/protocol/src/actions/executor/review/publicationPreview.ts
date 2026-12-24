@@ -3,8 +3,8 @@ import { ReviewCommentListResponseV1Schema, buildReviewPublicationSummaryV1 } fr
 import { projectReviewRoundQualityV1, readReviewRoundRangeV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundQualityV1 } from '../../../reviews/reviewArtifactV1.js';
 import { ReviewQualityAggregationV1Schema } from '../../../reviews/reviewQualityAggregationV1.js';
 import {
-  isReviewPublicationCommentForEntryV1, readReviewPublicationVerdictKindsV1, ReviewPublicationPreviewInputV1Schema,
-  selectReviewPublicationRoundV1,
+  isReviewPublicationCommentForEntryV1, readReviewPublicationVerdictKindsV1, REVIEW_PUBLICATION_COMMENT_STATES_V1,
+  ReviewPublicationPreviewInputV1Schema, selectReviewPublicationRoundV1,
 } from '../../../reviews/reviewPublicationPreviewV1.js';
 import {
   matchesScmDiffSummarySavedComparison, readScmDiffSummaryCapturedWalkthrough,
@@ -65,7 +65,7 @@ export async function dispatchReviewPublicationPreviewV1(inv: Readonly<{
 
   const commentIds = [...new Set(input.commentIds)];
   const listed = commentIds.length ? await executeHostChild('reviews.comments.list', {
-    reviewId: input.reviewId, commentIds, allPages: true, states: ['proposed'],
+    reviewId: input.reviewId, commentIds, allPages: true, states: [...REVIEW_PUBLICATION_COMMENT_STATES_V1],
   }, ctx) : undefined;
   if (listed && !listed.ok) return listed;
   const comments = listed ? ReviewCommentListResponseV1Schema.parse(listed.result).items : [];

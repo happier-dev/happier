@@ -83,19 +83,14 @@ export type ReviewPublicationBlockedCause =
   | 'planRejected';
 
 /**
- * The Publish control's title and whether it may publish, from the plan the forge built: "Publish 2 comments"
- * counts the plan's entries. With findings proposed and none checked there is nothing to publish; a review with no
- * proposed findings still publishes its verdict and summary alone ("Publish review").
+ * The Publish control's title, from the plan the forge built: "Publish 2 comments" counts the plan's entries. With none
+ * checked the review still publishes its verdict and summary alone ("Publish review").
  */
 export function reviewPublicationPublish(
   text: PluginTranslate,
-  plan: Readonly<{ proposalCount: number; entryCount: number }>,
-): Readonly<{ title: string; blocked: boolean }> {
-  if (plan.proposalCount === 0)
-    return {
-      title: text('happier.plugin-ui.reviewPublication.publishReview', 'Publish review'),
-      blocked: false,
-    };
+  plan: Readonly<{ entryCount: number }>,
+): Readonly<{ title: string }> {
+  if (plan.entryCount === 0) return { title: text('happier.plugin-ui.reviewPublication.publishReview', 'Publish review') };
   return {
     title:
       plan.entryCount === 1
@@ -103,7 +98,6 @@ export function reviewPublicationPublish(
         : text('happier.plugin-ui.reviewPublication.publishMany', 'Publish {count} comments', {
             count: plan.entryCount,
           }),
-    blocked: plan.entryCount === 0,
   };
 }
 
@@ -157,9 +151,9 @@ export function ReviewPublicationEntry(props: Readonly<{
   );
 }
 
-/** A proposal the person has not chosen yet starts checked unless it is a nit. */
+/** A proposal the person has not chosen yet starts checked unless it is a nit; one they already accepted is offered unchecked. */
 function includedByDefault(proposal: ReviewCommentProposalWithBodyV1): boolean {
-  return proposal.finding?.severity !== 'nit';
+  return proposal.state === 'proposed' && proposal.finding?.severity !== 'nit';
 }
 
 const INITIAL_SELECTION: Readonly<{ choices: ReadonlyMap<string, boolean>; cleared: boolean }> = {

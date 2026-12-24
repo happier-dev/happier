@@ -206,15 +206,14 @@ export function useTriageReviewPublicationFormV1({
     const content = open && selected.length === 1 ? contentWith(null) : null;
     return content === null ? null : buildSingleComment?.(input, content) ?? null;
   }, [buildSingleComment, input, open, revision, selected]);
-  const publish = reviewPublicationPublish(text, { proposalCount: proposals.length, entryCount: selected.length });
+  const publish = reviewPublicationPublish(text, { entryCount: selected.length });
   const blocked: ReviewPublicationBlockedCause | null = reviewBlocked
     ?? (read.status === 'loading' ? 'proposalsLoading'
       : read.status === 'failed' ? 'proposalsFailed'
         : revision === undefined ? 'revisionUnknown'
-          : publish.blocked ? 'noFindingChecked'
-            : summaryMissing ? 'summaryMissing'
-              : nothingChosen ? 'nothingToPublish'
-                : planAccepted ? null : 'planRejected');
+          : summaryMissing ? 'summaryMissing'
+            : nothingChosen ? (proposals.length > 0 ? 'noFindingChecked' : 'nothingToPublish')
+              : planAccepted ? null : 'planRejected');
 
   return {
     open,

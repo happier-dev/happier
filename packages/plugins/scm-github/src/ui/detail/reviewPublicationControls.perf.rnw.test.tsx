@@ -70,6 +70,7 @@ const PROPOSALS: ReviewCommentProposalReadV1 = {
   status: 'ready',
   proposals: Array.from({ length: 20 }, (_, index) => ({
     id: `review-comment-${index + 1}`,
+    state: 'proposed' as const,
     body: `Finding body ${index + 1}`,
     serverRevision: 1,
     anchor: { kind: 'line' as const, filePath: `src/file-${index + 1}.ts`, line: index + 1, side: 'after' as const },

@@ -65,11 +65,17 @@ export type ReviewPublicationCommentV1 = Omit<ReviewCommentV1, 'body' | 'snapsho
 
 type PublicationEntry = Readonly<{ kind: 'pullRequest'; url?: string }> | Readonly<{ kind: 'issue'; id: string }>;
 
-/** Only canonical proposed comments with readable content can appear in the addressed entry's preview. */
+/** What a person can still publish: every finding they neither ignored nor resolved. Only `proposed` ones start checked. */
+export const REVIEW_PUBLICATION_COMMENT_STATES_V1 = [
+  'proposed', 'open', 'delegated', 'pending_review',
+] as const satisfies readonly ReviewCommentV1['state'][];
+const PUBLISHABLE_STATES: ReadonlySet<ReviewCommentV1['state']> = new Set(REVIEW_PUBLICATION_COMMENT_STATES_V1);
+
+/** Only canonical comments that are still publishable, with readable content, can appear in the addressed entry's preview. */
 export function isReviewPublicationCommentForEntryV1(
   comment: ReviewCommentV1, entry: PublicationEntry,
 ): comment is ReviewPublicationCommentV1 {
-  return comment.state === 'proposed' && typeof comment.body === 'string' && comment.body.trim().length > 0
+  return PUBLISHABLE_STATES.has(comment.state) && typeof comment.body === 'string' && comment.body.trim().length > 0
     && typeof comment.snapshot === 'object' && comment.snapshot !== null && 'kind' in comment.snapshot
     && Boolean(comment.linkedRefs?.some(ref => entry.kind === 'pullRequest'
       ? ref.kind === 'pullRequest' && ref.url === entry.url

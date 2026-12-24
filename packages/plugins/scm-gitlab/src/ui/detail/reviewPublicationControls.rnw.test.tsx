@@ -89,6 +89,7 @@ const INPUT = {
 
 const PROPOSAL = {
   id: 'review-comment-1',
+  state: 'proposed',
   body: 'Keep this normalization at the canonical owner.',
   serverRevision: 3,
   anchor: { kind: 'line', filePath: 'src/index.ts', line: 12, side: 'after' },
@@ -692,8 +693,19 @@ describe('mounted GitLab Review publication controls', () => {
         await act(async () => detail.press(await detail.getByRole('checkbox', { name })));
       }
       await expect(detail.getByText('0 of 3 · ignored ones are never posted')).resolves.toBeDefined();
-      expect(detail.controls.presentation('Publish 0 comments')?.disabled).toBe(true);
+      expect(detail.controls.presentation('Publish review')?.disabled).toBe(true);
       expect(recorded).toHaveLength(0);
+    });
+
+    it('offers an accepted finding unchecked, and publishes a verdict without it', async () => {
+      const accepted = { ...finding('review-comment-5', 'blocker', 'Reconnect loses the lease', 12), state: 'open' } as typeof PROPOSAL;
+      const detail = await mountControl('merge-request', { input: INPUT, proposals: { status: 'ready', proposals: [accepted] } });
+      await expect(detail.getByRole('checkbox', { name: 'Reconnect loses the lease' })).resolves.toMatchObject({ state: { checked: false } });
+      await act(async () => detail.press(await detail.getByRole('radio', { name: 'Approve' })));
+      await expect.poll(() => detail.controls.presentation('Publish review')?.disabled).toBe(false);
+      await act(async () => detail.press(await detail.getByRole('checkbox', { name: 'Reconnect loses the lease' })));
+      await act(async () => detail.controls.press('Publish 1 comment'));
+      expect(entryIds()).toEqual(['review-comment-5']);
     });
 
     it('keeps every finding unchecked when the next page of proposals loads', async () => {
@@ -711,7 +723,7 @@ describe('mounted GitLab Review publication controls', () => {
       for (const name of [PROPOSAL.body, 'Timer survives a manual reconnect', 'A delayed reconnect drops the active timer']) {
         await expect(detail.getByRole('checkbox', { name })).resolves.toMatchObject({ state: { checked: false } });
       }
-      expect(detail.controls.presentation('Publish 0 comments')?.disabled).toBe(true);
+      expect(detail.controls.presentation('Publish review')?.disabled).toBe(true);
       expect(recorded).toHaveLength(0);
     });
   });

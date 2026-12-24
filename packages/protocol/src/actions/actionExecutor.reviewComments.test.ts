@@ -7,7 +7,7 @@ import { bindContextualActionToolInput } from './actionToolContext.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ApprovalRequestSchema, type ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { createBlockingApprovalCoordinator } from './blockingApprovalCoordinator.js';
-import { ReviewCommentV1Schema } from '../reviews/comments/v1.js';
+import { ReviewCommentV1Schema, type ReviewCommentStateV1 } from '../reviews/comments/v1.js';
 import { deriveReviewCommentStructuralMutationV1 } from '../reviews/comments/mutation.js';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, openStoredReviewCommentV1 } from '../reviews/comments/content.js';
 import { executeReviewCommentTransportV1 } from '../reviews/comments/transport.js';
@@ -70,10 +70,13 @@ describe('createActionExecutor (review comments)', () => {
       anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
       author: { kind: 'user', userId: 'person' }, linkedRefs: [{ kind: 'pullRequest', url: pullRequestUrl }],
     });
+    let commentState: ReviewCommentStateV1 = 'proposed';
     const executor = createActionExecutor(createDeps({ reviewRecords: () => records,
       reviewCommentAction: async ({ input }) => {
         const request = ReviewCommentActionInputSchemasV1['reviews.comments.list'].parse(input);
-        return { items: request.reviewId === reviewId && request.commentIds?.includes(proposed.id) ? [proposed] : [], cursor: null };
+        const comment = { ...proposed, state: commentState };
+        return { items: request.reviewId === reviewId && request.commentIds?.includes(proposed.id)
+          && (!request.states?.length || request.states.includes(comment.state)) ? [comment] : [], cursor: null };
       },
     }));
     const id = ActionIdSchema.safeParse('review.publication.preview');
@@ -92,6 +95,13 @@ describe('createActionExecutor (review comments)', () => {
       .resolves.toMatchObject({ ok: true, result: { status: 'current', commentIds: [proposed.id] } });
     await expect(executor.execute(id.data, { ...input, pullRequestUrl: 'https://github.com/example/repo/pull/43' }, context))
       .resolves.toMatchObject({ ok: false, errorCode: 'review_publication_selection_unavailable' });
+    // A finding the person accepted can still be published; an ignored or resolved one can't.
+    for (const [state, published] of [['open', true], ['delegated', true], ['dismissed', false], ['resolved', false]] as const) {
+      commentState = state;
+      await expect(executor.execute(id.data, input, context), state).resolves.toMatchObject(published
+        ? { ok: true, result: { commentIds: [proposed.id] } }
+        : { ok: false, errorCode: 'review_publication_selection_unavailable' });
+    }
     expect(records.readTransportCounts()).toMatchObject({ creates: before.creates, updates: before.updates });
   });
 
