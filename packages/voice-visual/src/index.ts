@@ -12,6 +12,7 @@ import { readBrowserVoiceActionBindingV1 } from '@happier-dev/protocol/actions/a
 import { COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_QUERY_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserAutomationActionResultV1Schema } from '@happier-dev/protocol/browser/automation/v1';
+import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { mountVoiceBrowserPicker } from './browserPicker.js';
@@ -37,6 +38,8 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
         | { kind: 'computer'; binding: VoiceVisualComputerBinding; release(): void }
     > | null;
     let selected: Selection = null;
+    /** The Machine refused input against this picture, so only a new one helps, whatever is marked on it. */
+    let outdatedPictureId: string | null = null;
     const shareListeners = new Set<() => void>();
     const readComputerShare = () => selected?.kind === 'computer' ? selected.binding : null;
     function setSelected(next: Selection): void {
@@ -140,8 +143,9 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                     if (!held) return;
                     const concealment = readComputerPictureConcealment(held.person);
                     if (actionId === COMPUTER_QUERY_ACTION_ID && concealment) return refuse('access_denied');
-                    if (actionId === COMPUTER_CAPTURE_ACTION_ID && (concealment || (!refreshPicture && (held.person.marks.length || held.voice.marks.length)))) {
-                        if (refreshPicture) return refuse('access_denied');
+                    const needsNewPicture = refreshPicture || held.picture.id === outdatedPictureId;
+                    if (actionId === COMPUTER_CAPTURE_ACTION_ID && (concealment || (!needsNewPicture && (held.person.marks.length || held.voice.marks.length)))) {
+                        if (needsNewPicture) return refuse('access_denied');
                         return held.picture.geometry
                             ? { ok: true, result: computerCaptureReceipt(held.picture.id, held.picture.geometry) }
                             : refuse('target_unavailable');
@@ -155,7 +159,12 @@ export function createVoiceVisualFeature(host: VoiceVisualFeatureHost): VoiceVis
                 const result = await dispatch({ ...request, ...share.source, sourceId: share.sourceId }, {
                     account: share.accountScope, machineId: share.source.machineId, signal: lifetime.signal,
                 });
-                if (actionId === COMPUTER_INPUT_ACTION_ID) return result;
+                if (actionId === COMPUTER_INPUT_ACTION_ID) {
+                    const action = result.ok ? ComputerActionResultV1Schema.safeParse(result.result).data : null;
+                    const code = !result.ok ? result.errorCode : action?.status === 'failed' ? action.code : null;
+                    if (code === 'observation_required' || code === 'stale_capture') outdatedPictureId = share.marks.read()?.picture.id ?? null;
+                    return result;
+                }
                 if (lifetime.signal.aborted) return refuse('tool_cancelled');
                 return readHeldResult() ?? (actionId === COMPUTER_CAPTURE_ACTION_ID ? presentComputerCapture(share, result) : result);
             } catch (error) {

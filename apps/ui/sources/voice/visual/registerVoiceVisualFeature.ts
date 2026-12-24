@@ -619,8 +619,9 @@ export async function registerVoiceVisualFeature(
             const input = computer.access === 'use'
                 ? ' Use computer.input through action_execute for requested input against the current capture.'
                 : ' You can only look at it. When asked to click or type there, say that the person can share it again with See and use.';
+            const draw = ' To point something out or draw on the picture, call media.annotation.apply through action_execute, never a mouse drag: {"target":{"kind":"capture","captureRef":"<captureId>"},"operations":[{"kind":"mark.add","mark":{"id":"1","kind":"arrow","from":{"x":500,"y":500},"to":{"x":640,"y":900},"color":"blue","size":"m"}}]}, or kind ellipse with rect {x,y,width,height}. Positions are 0..1000 of the picture.';
             const record = ' When asked to record, use computer.recording.start through action_execute, with durationMs only for a requested length, and computer.recording.stop to stop it.';
-            return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${record} Handle requests about this source here without delegating to a coding session.`;
+            return `A ${source} is shared in ${computer.access} mode. ${observe}${input}${draw}${record} Handle requests about this source here without delegating to a coding session.`;
         },
         readAccountScope: attempt.readAccountScope,
         recordComputerPoint: (binding, pictureKey, point) => binding === registered.readComputerShare()

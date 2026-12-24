@@ -233,6 +233,19 @@ export function resolveVoiceToolExecution(toolName: string, parameters?: unknown
   return { effectClass: classifyVoiceEffect(spec?.sideEffectClass), browser: typeof spec?.id === 'string' && isBrowserVoiceActionIdV1(spec.id) };
 }
 
+/** Stopped, declined, or a call Voice can correct from the named fields. */
+const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters']);
+
+/** What the person hears when a press or typing was refused: a bare code was told as done. */
+function formatVoiceComputerInputRefusal(code: string, access: 'see' | 'use' | undefined): string {
+  if (access === 'see') {
+    return `I didn't press or type anything, because I can only look at this. To let me use it, stop sharing and share it with Voice again with "${t('computerUse.picker.accessValue')}" on.`;
+  }
+  if (code === 'human_interrupted') return "I didn't press or type anything, because you have control. Say \"continue\" to hand it back to me.";
+  if (code === 'observation_required' || code === 'stale_capture') return "I haven't pressed or typed anything yet. The window may have changed, so I need a new picture of it first.";
+  return "That didn't work. I can't say that anything was pressed or typed.";
+}
+
 export function createVoiceToolHandlers(
   deps: Readonly<{
     /**
@@ -519,9 +532,12 @@ export function createVoiceToolHandlers(
         if (settlement?.success) feature.publishComputerControlResult(held.computer, { ok: true, value: settlement.data });
         else if (!result.ok) feature.publishComputerControlResult(held.computer, { ok: false, code: result.errorCode, actionFailure: result });
       }
-      if (!result.ok && result.errorCode === 'access_denied' && actionId === COMPUTER_INPUT_ACTION_ID && share?.access === 'see') {
-        return format({ ...result, details: {
-          explanation: `I didn't press or type anything, because I can only look at this. To let me use it, stop sharing and share it with Voice again with "${t('computerUse.picker.accessValue')}" on.`,
+      const refusedInput = actionId !== COMPUTER_INPUT_ACTION_ID ? null
+        : !result.ok ? result.errorCode : settlement?.success && settlement.data.status === 'failed' ? settlement.data.code : null;
+      if (refusedInput && !COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS.has(refusedInput)) {
+        return format({ ok: false, errorCode: refusedInput, error: refusedInput, ...(result.ok ? {} : result), details: {
+          ...(result.ok ? {} : asPlainObject(result.details)),
+          explanation: formatVoiceComputerInputRefusal(refusedInput, share?.access),
         } });
       }
       if (!result.ok || !held.computer) return format(result);

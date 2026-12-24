@@ -1,4 +1,4 @@
-import { applyImageMarksOperations, hasBlur, type ImageMarksDocumentV1, type ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
+import { applyImageMarksOperations, hasBlur, NORMALIZED_IMAGE_SIZE_V1, resizeImageMark, type ImageMarksDocumentV1, type ImagePointV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { ComputerCaptureResponseV1Schema, computerTargetKeyV1, type ComputerCaptureGeometryV1 } from '@happier-dev/protocol/computer/v1';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MediaAnnotationActionRequestV1, MediaAnnotationReadResultV1, MediaAnnotationApplyResultV1 } from '@happier-dev/protocol/actions/mediaAnnotationAction';
@@ -87,9 +87,14 @@ export function executeComputerAnnotation(
         if (readComputerPictureConcealment(current.person)) {
             return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
         }
-        return { document: current.person, image: current.picture.image, hasBlur: hasBlur(current.person) };
+        const image = { ...NORMALIZED_IMAGE_SIZE_V1, scale: 1 };
+        return { document: { v: 1, image, marks: current.person.marks.map(mark => resizeImageMark(mark, current.picture.image, image)) },
+            image, hasBlur: hasBlur(current.person) };
     }
-    const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }] : request.input.operations!);
+    // Voice counts in thousandths of the picture, here as in its clicks.
+    const next = applyImageMarksOperations(current.voice, request.input.reset ? [{ kind: 'reset' }]
+        : request.input.operations!.map(operation => 'mark' in operation
+            ? { ...operation, mark: resizeImageMark(operation.mark, NORMALIZED_IMAGE_SIZE_V1, current.picture.image) } : operation));
     if (next.crop) return { status: 'unavailable', reason: 'annotation.targetUnavailable' };
     marks?.update(current.picture, 'voice', next.marks);
     return { status: request.input.reset ? 'reverted' : 'replaced' };

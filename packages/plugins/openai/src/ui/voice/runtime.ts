@@ -9,6 +9,7 @@ import type {
 } from '@happier-dev/plugin-sdk/voice/client';
 import type { VoiceMediaImagePart } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 import { COMPUTER_NORMALIZED_COORDINATE_SPACE_V1 } from '@happier-dev/protocol/computer/v1';
+import { NORMALIZED_IMAGE_SIZE_V1, resizeImageMark } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '@happier-dev/plugin-sdk/voice';
 
 import { OpenAiRealtimeSettingsV1Schema } from '../../protocol/voice/settings.js';
@@ -440,23 +441,8 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
 
 /** Hosted Voice addresses pictures in 0..1000 per side, for what it reads and for what it clicks. */
 function encodeHostedImageMarks({ image, marks }: NonNullable<VoiceMediaImagePart['marks']>) {
-  const scale = (value: number, size: number) => Math.min(1000, Math.max(0, Math.round(value * 1000 / Math.max(1, size - 1))));
-  const at = <T extends { x: number; y: number }>(point: T) => ({ ...point, x: scale(point.x, image.width), y: scale(point.y, image.height) });
-  return {
-    coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
-    marks: marks.map((mark) => {
-      switch (mark.kind) {
-        case 'arrow': return { ...mark, from: at(mark.from), to: at(mark.to) };
-        case 'freehand':
-        case 'highlighter': return { ...mark, points: mark.points.map(at) };
-        case 'text':
-        case 'step': return { ...mark, at: at(mark.at) };
-        default: return { ...mark, rect: {
-          ...at(mark.rect), width: scale(mark.rect.width, image.width), height: scale(mark.rect.height, image.height),
-        } };
-      }
-    }),
-  };
+  return { coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+    marks: marks.map(mark => resizeImageMark(mark, image, NORMALIZED_IMAGE_SIZE_V1)) };
 }
 
 type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;

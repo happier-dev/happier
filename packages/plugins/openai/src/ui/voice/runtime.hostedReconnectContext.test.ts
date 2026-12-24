@@ -164,8 +164,8 @@ it('carries completed Hosted turns, not earlier Actions, across a same-lease rec
   })));
   // Clicks on this route are 0..1000 per side, so the marks must point there in the same numbers.
   const marksText = JSON.stringify(modelRequests[2]).match(/\[Marks on preceding image\](.*?)\}\]\}/)?.[0].replaceAll('\\', '') ?? '';
-  expect(marksText).toContain('"rect":{"x":566,"y":901,"width":150,"height":85}');
-  expect(marksText).toContain('"from":{"x":0,"y":0},"to":{"x":640,"y":944}');
+  expect(marksText).toContain('"rect":{"x":565,"y":900,"width":150,"height":85}');
+  expect(marksText).toContain('"from":{"x":0,"y":0},"to":{"x":640,"y":942}');
   expect(marksText).not.toContain('860');
   await vi.waitFor(() => expect(first.controls).toContainEqual(expect.objectContaining({
     type: 'response.output_text.done', text: 'Noted.',

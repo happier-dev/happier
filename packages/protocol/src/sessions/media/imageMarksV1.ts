@@ -86,6 +86,25 @@ export function formatStepNotes(document: ImageMarksDocumentV1, options: Readonl
   return lines.length > 0 ? [`${options.label ?? 'Numbered marks'}:`, ...lines].join('\n') : null;
 }
 
+type ImageSize = Readonly<{ width: number; height: number }>;
+/** The side Voice's model counts on every picture: positions are thousandths of its width and height. */
+export const NORMALIZED_IMAGE_SIZE_V1: ImageSize = { width: 1000, height: 1000 };
+
+/** The same mark on the same picture, counted at another size, in whole numbers. */
+export function resizeImageMark(mark: ImageMarkV1, from: ImageSize, to: ImageSize): ImageMarkV1 {
+  const x = (value: number) => Math.round(value * to.width / from.width);
+  const y = (value: number) => Math.round(value * to.height / from.height);
+  const point = (value: ImagePointV1): ImagePointV1 => ({ x: x(value.x), y: y(value.y) });
+  switch (mark.kind) {
+    case 'arrow': return { ...mark, from: point(mark.from), to: point(mark.to) };
+    case 'freehand':
+    case 'highlighter': return { ...mark, points: mark.points.map(point) };
+    case 'text':
+    case 'step': return { ...mark, at: point(mark.at) };
+    default: return { ...mark, rect: { ...point(mark.rect), width: Math.max(1, x(mark.rect.width)), height: Math.max(1, y(mark.rect.height)) } };
+  }
+}
+
 /** Admitted operations share one owner between interactive edits and headless Actions. */
 export function applyImageMarksOperations(document: ImageMarksDocumentV1, operations: readonly ImageMarksOperationV1[]): ImageMarksDocumentV1 {
   let next = document;

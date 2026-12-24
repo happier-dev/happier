@@ -200,7 +200,8 @@ describe('Voice Action reference catalog', () => {
         check: expect.stringMatching(/could not see/i) } });
       expect(input.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ ...identity, captureId: 'fresh' }));
       inputDenied = true;
-      expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture' });
+      expect(await call('third', 'fresh')).toMatchObject({ ok: false, errorCode: 'stale_capture',
+        details: { explanation: expect.stringMatching(/^I haven't pressed or typed anything yet/) } });
       expect(feature.readComputerControlResult(share)).toMatchObject({ ok: true, value: { status: 'failed', code: 'stale_capture' } });
       expect(capture).toHaveBeenCalledTimes(2);
       expect(attachImage).toHaveBeenCalledTimes(1);

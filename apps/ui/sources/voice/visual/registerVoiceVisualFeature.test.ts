@@ -188,9 +188,11 @@ it.runIf(packagePresent)('binds Computer marks and automation to the explicitly 
     admitted.marks.update(picture, 'person', [personMark]);
     const input = { scope, target: { kind: 'capture' as const, captureRef: picture.id } };
     expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.read', input }))
-        .toMatchObject({ document: { marks: [personMark] } });
+        .toMatchObject({ document: { image: { width: 1000, height: 1000 },
+            marks: [{ id: 'question', rect: { x: 100, y: 167, width: 225, height: 233 } }] } });
     expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply',
-        input: { ...input, operations: [{ kind: 'mark.add', mark: voiceMark }] } })).toEqual({ status: 'replaced' });
+        input: { ...input, operations: [{ kind: 'mark.add', mark: { ...voiceMark, from: { x: 700, y: 467 }, to: { x: 300, y: 333 } } }] } }))
+        .toEqual({ status: 'replaced' });
     expect(admitted.marks.read()).toMatchObject({ person: { marks: [personMark] }, voice: { marks: [voiceMark] } });
     await expect(feature.executeComputerAction('computer.capture', {}, scope, dispatch)).resolves.toEqual(result);
     expect(dispatch).toHaveBeenCalledTimes(1);
@@ -258,6 +260,38 @@ it.runIf(packagePresent)('lets a See-only share observe a Machine source while r
             .resolves.toMatchObject({ ok: false, errorCode: 'access_denied' });
         expect(dispatch).not.toHaveBeenCalled();
         await expect(feature.executeComputerAction('computer.query', {}, scope, dispatch)).resolves.toEqual(boundaryResult);
+    } finally {
+        attempt.abort();
+    }
+});
+
+it.runIf(packagePresent)('takes a new picture once the Machine refused input against the marked one', async () => {
+    const scope = { serverId: 'home', accountId: 'requester' };
+    const attempt = new AbortController();
+    try {
+        const feature = await registerVoiceVisualFeature({ attemptId: 'after-hand-back', signal: attempt.signal, readAccountScope: () => scope });
+        if (!feature.available) throw new Error('Expected the installed visual feature');
+        const target = { kind: 'display', displayId: 'main' } as const;
+        const binding = await feature.reviewComputerShare({ source: { machineId: 'remote', provider: 'cua', target }, access: 'use',
+            processingDestination: 'Voice' }, { sourceId: 'machine-source', signal: attempt.signal,
+            accountLifetime: { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) } }).share();
+        if (!('marks' in binding)) throw new Error('Expected a shared Computer source');
+        const geometry = { captureWidth: 40, captureHeight: 30, nativeWidth: 40, nativeHeight: 30,
+            originX: 0, originY: 0, scaleX: 1, scaleY: 1, crop: { x: 0, y: 0, width: 40, height: 30 } };
+        let shot = 0;
+        const capture = () => feature.executeComputerAction('computer.capture', {}, scope, async () => ({ ok: true, result: {
+            status: 'captured', sourceId: 'machine-source', provider: 'cua', target, geometry, captureId: `picture-${shot += 1}`,
+            frame: { mimeType: 'image/png', base64: 'cGljdHVyZQ==' } } }));
+        await capture();
+        binding.marks.update(binding.marks.read()!.picture, 'person', [
+            { id: 'circle', kind: 'ellipse', color: 'red', size: 'm', rect: { x: 4, y: 5, width: 9, height: 7 } }]);
+        // The picture with the person's marks stays while it still counts.
+        expect(await capture()).toMatchObject({ result: { captureId: 'picture-1' } });
+        // Control went to the person and back: the Machine takes no input until it was looked at again.
+        await feature.executeComputerAction('computer.input', { captureId: 'picture-1' }, scope,
+            async () => ({ ok: false, errorCode: 'observation_required', error: 'observation_required' }));
+        expect(await capture()).toMatchObject({ result: { captureId: 'picture-2' } });
+        expect(binding.marks.read()?.person.marks).toEqual([]);
     } finally {
         attempt.abort();
     }
