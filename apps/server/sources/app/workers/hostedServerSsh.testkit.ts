@@ -64,6 +64,7 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         onCommand: undefined as undefined | ((step: string) => Promise<void> | void),
     };
     const steps: string[] = [];
+    const commands: string[] = [];
     const guestOf = (id: number) => {
         const known = guests.get(id);
         if (known) return known;
@@ -75,6 +76,7 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         const step = ['effect-internal', 'installation-public-key', 'enroll-remote', 'useradd', 'os-release', 'uname -s'].find(name => command.includes(name))
             ?? (/service.*install/.test(command) ? 'service' : command.includes('mktemp -d') ? 'stage' : command.includes('id -u happier\'') ? 'uid' : 'other');
         steps.push(step);
+        commands.push(command);
         await state.onCommand?.(step);
         const guest = guestOf(id);
         if (step === 'useradd') return state.unsupported ? { status: 1, stdout: 'dedicated_identity_unsupported\n' } : { status: 0 };
@@ -106,8 +108,8 @@ export async function createHostedSshServers(homeId: string, find: (address: str
         const trusted = files.some(file => file.includes(presented.split(' ')[1]!));
         if (!trusted) return { status: 255, stderr: 'Host key verification failed.' };
         if (!mayLogIn) return { status: 255, stderr: 'Permission denied (publickey).' };
-        if (program === 'scp') { steps.push('scp'); return { status: 0 }; }
+        if (program === 'scp') { steps.push('scp'); commands.push('scp'); return { status: 0 }; }
         return await runCommand(server.id, args.at(-1)!, stdin);
     });
-    return { state, steps, guests, directory: programs.directory, readCloudInit, close: programs.close };
+    return { state, steps, commands, guests, directory: programs.directory, readCloudInit, close: programs.close };
 }

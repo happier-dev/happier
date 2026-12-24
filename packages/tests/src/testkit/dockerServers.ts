@@ -64,7 +64,14 @@ systemctl restart ssh || true
     async onPower({ id, power }) { await docker(power === 'off' ? 'stop' : 'start', container(id)); },
   });
   const deleteServer = web.servers.delete.bind(web.servers);
-  web.servers.delete = id => { void docker('rm', '-f', container(id)).catch(() => {}); return deleteServer(id); };
+  // A Run that ends deletes its server, so what it said last is kept first.
+  let last = 'no server';
+  const evidence = (id: number) => docker('exec', container(id), 'sh', '-c',
+    'cat /tmp/journey-failed-*; systemctl --failed --no-pager; journalctl --no-pager -n 150; tail -n 60 /home/happier/.happier*/logs/*').catch(error => String(error));
+  web.servers.delete = id => {
+    void evidence(id).then(text => { last = text; return docker('rm', '-f', container(id)); }).catch(() => {});
+    return deleteServer(id);
+  };
 
   const server = createServer((request, response) => void (async () => {
     const chunks: Buffer[] = [];
@@ -86,7 +93,12 @@ systemctl restart ssh || true
       await writeFile(join(payload, 'happier'), `#!/bin/sh
 export NODE_EXTRA_CA_CERTS=/opt/journey/home-ca.pem HAPPIER_CLAUDE_PATH="${fakeClaudeFixturePath()}" HAPPIER_NO_BROWSER_OPEN=1 TSX_TSCONFIG_PATH="${root}/apps/cli/tsconfig.json"
 cd "${root}/apps/cli"
-exec node --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"
+cli() { node --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@"; }
+case " $* " in *" start-sync "*) exec node --conditions=happier-source --import "${root}/packages/cli-common/registerSourceRuntime.mjs" src/index.ts "$@";; esac
+errors=$(mktemp); status=0; cli "$@" 2>"$errors" || status=$?
+cat "$errors" >&2
+[ "$status" = 0 ] || { echo "exit $status: $*"; cat "$errors"; } >> "/tmp/journey-failed-$(id -un)"
+rm -f "$errors"; exit "$status"
 `, { mode: 0o755 });
       await writeFile(join(payload, 'package.json'), JSON.stringify({ name: '@happier-dev/cli', version: '0.3.0' }));
       const archivePath = join(scratch, 'package', 'happier.tar.gz');
@@ -98,6 +110,11 @@ exec node --conditions=happier-source --import "${root}/packages/cli-common/regi
         NODE_OPTIONS: `--import=${new URL('./sandboxProvider.preload.mjs', import.meta.url).href}` };
     },
     web,
+    /** What the server there is, or the last one there was, has to say about a failure. */
+    async diagnose() {
+      const [id] = [...web.servers.keys()];
+      return id === undefined ? last : await evidence(id);
+    },
     /** Runs a command as root on the one server there is. */
     async inside(command: string) {
       const [id] = [...web.servers.keys()];

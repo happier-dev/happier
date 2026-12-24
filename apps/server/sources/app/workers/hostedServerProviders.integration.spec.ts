@@ -253,6 +253,10 @@ it.each(names)('makes a %s server for a Run, signs it in and uses it again for t
         expect(computer).toMatchObject({ enrolledMachineId: machineId, allocation: 'bound' });
         // Happier runs as a service of its own user, so a reboot brings it back without anybody.
         expect(ssh.steps.filter(step => step !== 'other').slice(-3)).toEqual(['installation-public-key', 'enroll-remote', 'service']);
+        // The server gets the release of this Home, not the stable one: its folder and its commands name the same channel.
+        const service = ssh.commands[ssh.steps.lastIndexOf('service')]!;
+        expect(service).toContain('HAPPIER_PUBLIC_RELEASE_CHANNEL');
+        expect(service).toContain('/cli-dev/');
         const connections = ssh.steps.length;
 
         const [server] = [...web.servers.values()];

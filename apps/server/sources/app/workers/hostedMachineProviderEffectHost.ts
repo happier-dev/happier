@@ -7,6 +7,7 @@ import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { inTx } from '@/storage/inTx';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { resolvePublicReleaseRingLabelForId } from '@happier-dev/release-runtime/releaseRings';
 import { openHostedManagedSsh } from './hostedManagedSshEnrollment';
 import type { HostedServerSshKeys } from './hostedServerSshKeys';
 import type { DefinedPluginContributes, PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
@@ -379,7 +380,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     const { signal } = input;
     const { keys, credentialRef, correlation, enrolledMachineId, homeTarget } = server;
     const { guestCli } = guest;
-    const { channel } = guestCli;
+    const channel = resolvePublicReleaseRingLabelForId(guestCli.channel);
     const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
     let close: (() => Promise<void>) | undefined;
     try {
@@ -476,6 +477,6 @@ export async function runManagedMachineProviderSandboxProvision(input: SandboxPr
 export async function runHostedGuestBootstrap({ service, ...params }: Parameters<typeof runManagedBootstrapRegistration>[0] & Readonly<{ service?: boolean }>): Promise<void> {
     const { executor, signal } = params;
     await runManagedBootstrapRegistration(params);
-    if (service) await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).installDaemonService();
+    if (service) await createEnrollMachineFlowExecutorFromHappierJsonExecutor({ executor }).installDaemonService!();
     else await executor.runHappierJson(['daemon', 'start', '--json'], { signal, includeStdoutInError: false });
 }

@@ -85,7 +85,7 @@ it('makes a plain Account\'s own server on schedule, and uses it again after it 
   });
 
   const diagnose = async () => [
-    await servers.inside('systemctl --failed --no-pager; journalctl --no-pager -n 150; tail -n 60 /home/happier/.happier/logs/*'),
+    await servers.diagnose(),
     ...await Promise.all((await readdir(scratch.path)).filter(name => /^server\..*\.log$/.test(name))
       .map(async name => `${name}\n${(await readFile(join(scratch.path, name), 'utf8')).slice(-12_000)}`)),
   ].join('\n');
