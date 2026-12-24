@@ -3,7 +3,7 @@ title: What ships in the box
 description: Every plugin Happier bundles — agents, model providers, voice engines, source control and channels — generated from their projected manifests.
 ---
 
-The 0.3 development source bundles 105 plugins. Each declares
+The 0.3 development source bundles 108 plugins. Each declares
 its contributions in a manifest that Happier can read for catalogs before
 loading plugin code.
 
@@ -100,7 +100,7 @@ Pull requests, issues and repository events, per forge.
 | **Azure DevOps SCM hosting provider** | `happier.scm.forge.azure-devops` | Detects Azure DevOps remotes, provides Azure Repos operations, and brings its pull requests into PRs & Issues. |
 | **Bitbucket SCM hosting provider** | `happier.scm.forge.bitbucket` | Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues. |
 | **GitHub SCM hosting provider** | `happier.scm.forge.github` | Detects GitHub remotes and provides GitHub repository operations. |
-| **GitLab SCM hosting provider** | `happier.scm.forge.gitlab` | Detects GitLab remotes and provides GitLab repository operations. |
+| **GitLab** | `happier.scm.forge.gitlab` | Detects GitLab remotes and provides GitLab repository operations. |
 
 ### Conversation channels
 
@@ -168,6 +168,14 @@ Deploy targets, managed databases and deployment templates in the 0.3 developmen
 | **Supabase deployments** | `happier.deploy.supabase` | — |
 | **Vercel deployments** | `happier.deploy.vercel` | — |
 
+### DNS
+
+Add and check the records for your app’s domain where its DNS is hosted, in the 0.3 development source.
+
+| Plugin | Id | What it does |
+| --- | --- | --- |
+| **Amazon Route 53** | `happier.dns.route53` | Add and check the DNS records your apps need in Amazon Route 53. |
+
 ### Backups
 
 Backup destinations in the 0.3 development source.
@@ -198,7 +206,7 @@ Site crawling, technical SEO and Search Console reporting, plus optional keyword
 
 In Keywords, choose **New list** to name a reusable list and enter one keyword per line. You can save the list without a Machine or Search Console account. **Build a list with agent** opens a Session for assisted research.
 
-In the 0.3 development source, open a site’s **More site actions** menu and choose **Search sources** to connect Search Console or Bing Webmaster in the account picker. For Search Console, confirm the property to read. Each source is read once when you connect it. To read it again, choose **Sync Search Console now** or **Sync Bing Webmaster now** in the same menu. Search Console can also sync daily; Bing cannot.
+On a site’s Keywords tab, attached terms show clicks, impressions and position from retained Search Console and Bing Webmaster data. Search Console compares the current and prior finalized windows when both contain the term. The tab identifies missing observations and shows competing pages when retained Audit evidence links queries to pages.
 
 For a Cloud-placed site, daily Search Console sync can run from Home while your Machines are offline. Select a Home-managed Saved Secret with hosted sync permission so Home can use it for the scheduled run.
 
@@ -284,10 +292,10 @@ Single-purpose plugins that do not belong to a family.
 
 | Plugin | Id | What it does |
 | --- | --- | --- |
-| **Analytics Views** | `happier.analytics-views` | Read saved queries and place results on existing work boards. |
 | **App context** | `happier.app-context` | Attach captured app context and transcript annotations to an Agent message. |
 | **Bot templates** | `happier.bot.templates` | Ready-made Bots from Happier. |
 | **Channels** | `happier.channels` | Connects external conversations to Happier sessions and workflows. |
+| **Data Views** | `happier.analytics-views` | Read saved queries and place results on existing work boards. |
 | **Jira** | `happier.jira` | Jira Cloud issues, native workflows and linked work in PRs, Issues & Tasks. |
 | **Linear** | `happier.linear` | Live Linear team issues in PRs, Issues & Tasks. |
 | **Outbound notifications** | `happier.outbound-notify` | Send notifications to ntfy, Teams Workflows, Mattermost, Gotify and Pushover. |
@@ -305,15 +313,15 @@ useful to know before you build on it.
 
 | Family | Plugins |
 | --- | --- |
-| `mcp` | 105 |
-| `ui` | 105 |
-| `resources` | 86 |
-| `actions` | 56 |
-| `connectedAccountDescriptors` | 52 |
-| `systemTools` | 33 |
+| `mcp` | 108 |
+| `ui` | 108 |
+| `resources` | 90 |
+| `actions` | 57 |
+| `connectedAccountDescriptors` | 53 |
+| `systemTools` | 32 |
 | `agents` | 25 |
 | `machineProvisioners` | 22 |
-| `settings` | 19 |
+| `settings` | 21 |
 | `events` | 15 |
 | `managedDependencies` | 15 |
 | `targetedPluginContributions` | 15 |
@@ -337,6 +345,7 @@ useful to know before you build on it.
 | `languageServers` | 3 |
 | `openableContentViewers` | 3 |
 | `registrySources` | 3 |
+| `secretSources` | 3 |
 | `skills` | 3 |
 | `subjectKinds` | 3 |
 | `composerControls` | 2 |
@@ -349,13 +358,13 @@ useful to know before you build on it.
 | `backupDestinations` | 1 |
 | `botTemplates` | 1 |
 | `composerRegions` | 1 |
+| `crews` | 1 |
 | `dragSources` | 1 |
 | `dropTargets` | 1 |
 | `machineSetupPresets` | 1 |
 | `mediaSource` | 1 |
 | `projectNativeAdapters` | 1 |
 | `searchProviders` | 1 |
-| `secretSources` | 1 |
 | `sessionHeaderActions` | 1 |
 | `sessionInfoSections` | 1 |
 | `transcriptActivities` | 1 |

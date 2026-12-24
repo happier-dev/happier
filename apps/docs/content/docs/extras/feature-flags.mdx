@@ -18,12 +18,12 @@ clear answer about whether a feature is available, it treats it as unavailable.
 That is why a feature can seem to vanish when a server is unreachable, and why
 a misconfigured self-hosted server hides features rather than half-enabling them.
 
-There are 161 features in the catalog. 30 of them have a switch you can
-reach; the other 131 are decided before you get there.
+There are 164 features in the catalog. 30 of them have a switch you can
+reach; the other 134 are decided before you get there.
 
 ## Features you can turn on yourself
 
-These appear in **Settings → Features**. 4 of the 30 are marked experimental.
+These appear in **Settings → Features**. 3 of the 30 are marked experimental.
 
 | Feature | Id | Kind | Default |
 | --- | --- | --- | --- |
@@ -81,6 +81,7 @@ behaviour but still needs the server to advertise the capability.
 | Id | What it gates | Owned by | Depends on | Environment variable |
 | --- | --- | --- | --- | --- |
 | `account.publicProfiles` | Opt-in public Account profiles and usage sharing. | server | — | `HAPPIER_FEATURE_ACCOUNT_PUBLIC_PROFILES__ENABLED` |
+| `account.signInsChangeFeed` | Committed Account change delivery for Devices sign-in membership and eligibility. | server | — | — |
 | `actions.approvals` | ActionSpec-driven approval request queue and inbox UI surfaces. | client | `inbox.global` | — |
 | `agents.claude.unifiedTerminal` | Claude unified terminal runtime capability. | client | `sessions.direct` | — |
 | `agents.claude.unifiedTerminal.tuiRuntimeControl` | Claude unified terminal TUI runtime-control controller (live model/effort/permission-mode controls). Falls back to restart/unsupported outcomes when disabled. | client | `agents.claude.unifiedTerminal` | — |
@@ -128,9 +129,9 @@ behaviour but still needs the server to advertise the capability.
 | `e2ee.keylessAccounts` | Keyless account support (accounts may omit E2EE signing keys). | server | — | — |
 | `encryption.accountOptOut` | Per-account encryption opt-out toggle support. | server | `encryption.plaintextStorage` | — |
 | `encryption.plaintextStorage` | Plaintext session storage support (no E2EE at rest). | server | — | — |
-| `happierCloud.builtInContentServices` | Offer built-in online sources for GIFs, photos, and icons. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED` |
-| `happierCloud.hostLinks` | Offer encrypted link hosting on Happier Cloud from this Home. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` |
-| `happierCloud.publishToCommunity` | Offer publishing to the Happier Community from this Home. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED` |
+| `happierCloud.builtInContentServices` | Offer GIFs from KLIPY, images from Unsplash, Pexels and Pixabay, and icons from Iconify. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_BUILT_IN_CONTENT_SERVICES__ENABLED` |
+| `happierCloud.hostLinks` | Happier Cloud stores an encrypted copy for each link, counted against the publisher’s Cloud storage. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_HOST_LINKS__ENABLED` |
+| `happierCloud.publishToCommunity` | People publish to the Happier Community with their own Happier Cloud account. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_PUBLISH_TO_COMMUNITY__ENABLED` |
 | `happierCloud.recommendSignIn` | Show an available Happier Cloud method first among sign-in choices. | server | — | `HAPPIER_FEATURE_HAPPIER_CLOUD_RECOMMEND_SIGN_IN__ENABLED` |
 | `inbox.global` | Global inbox aggregation surfaces (approvals, permissions, social, updates). | client | — | — |
 | `localServices` | Local service inventory, preview, and exposure product surfaces. | server | — | `HAPPIER_FEATURE_LOCAL_SERVICES__ENABLED` |
@@ -151,6 +152,7 @@ behaviour but still needs the server to advertise the capability.
 | `machines.peerMediation` | Peer mediation substrate for machine tunnels, live streams, grants, and relay-owned flows. | client | `machines` | — |
 | `machines.peerMediation.observability` | Scoped peer mediation flow observability for tunnels, streams, preview requests, and relay diagnostics. | server | `machines.peerMediation` | `HAPPIER_FEATURE_MACHINES_PEER_MEDIATION_OBSERVABILITY__ENABLED` |
 | `machines.pools` | Personal Machine Pool administration and exact target selection. | server | `machines` | `HAPPIER_FEATURE_MACHINES_POOLS__ENABLED` |
+| `machines.restrictedChoice` | Offer Restricted as a selectable Machine access class (choice only). | server | `machines` | — |
 | `machines.rpc` | Machine RPC direct-route control plane. | client | `machines` | — |
 | `machines.rpc.directPeer` | Direct peer machine RPC capability. | server | `machines.rpc` | `HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED` |
 | `machines.transfer` | Same-account machine transfer control plane. | client | `machines` | — |

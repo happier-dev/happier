@@ -172,7 +172,7 @@ Grouped by feature family.
 | --- | --- | --- | --- | --- | --- | --- |
 | `HAPPIER_FEATURE_LOCAL_SERVICES__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Local service inventory, preview, and exposure product surfaces. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Governed local service actions for copy, preview, forget, and managed controls. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Dangerous terminate action for eligible detected local service processes. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_ACTIONS_TERMINATE__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Dangerous terminate action for eligible detected local service processes. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_INVENTORY__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Passive local service inventory and machine-scoped port provenance. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_LAUNCHER__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Local service launchpad suggestions and preview discovery surfaces. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_MANAGED__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Managed local service launch, naming, health, and lifecycle surfaces. |
@@ -181,17 +181,17 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__TOKEN_TTL_MS` | Setting | int ≥ 1 | `300000` | Restart | Home settings or env | Lifetime of a private preview token, in milliseconds. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_AUDIT_SINK` | Setting | boolean | `false` | Restart | Home settings or env | Development only: accept the in-memory test audit sink (ignored in production). |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER` | Setting | boolean | `false` | Restart | Home settings or env | Development only: accept the in-memory test rate-limit checker (ignored in production). |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES` | Setting | list | — | Restart | Home settings or env | Public exposure modes the server allows (comma or space separated). |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_LOG_PATH` | Setting | string | — | Restart | Home settings or env | File the `jsonl_file` audit sink appends to. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK` | Setting | string | — | Restart | Home settings or env | Durable audit sink for public previews: `jsonl_file`. Public previews need one. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES` | Setting | list | `people,secret_link` | Restart | Home settings or env | Public exposure modes the server allows (comma or space separated). |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_LOG_PATH` | Setting | string | — | Restart | Home settings or env | File the `jsonl_file` audit sink appends to. Unset uses `public-preview-audit.jsonl` in the Home data folder. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK` | Setting | string | — | Restart | Home settings or env | Durable audit sink for public previews: `jsonl_file`, also when unset. Any other value turns public previews off. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED` | Setting | boolean | `true` | Restart | Home settings or env | Require an isolated secure preview origin. HTTPS is required except for HTTP on localhost names, including subdomains. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` | Switch | boolean | `false` | Live | Home settings or env | Explicit public exposure for selected local service previews. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED` | Switch | boolean | `true` | Live | Home settings or env | Explicit public exposure for selected local service previews. |
 | `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_CONCURRENT_EXPOSURES` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most public previews exposed at once. Unset leaves the protocol limit. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. Temporary previews default to a 24-hour maximum when unset. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER` | Setting | string | — | Restart | Home settings or env | Rate-limit checker for public previews: `fixed_window`. Public previews need one. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Requests the `fixed_window` checker allows per window. |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS` | Setting | list | — | Restart | Home settings or env | Rate-limit profiles public previews may use (comma or space separated). |
-| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Window of the `fixed_window` checker, in milliseconds. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS` | Setting | int ≥ 1 | `86400000` | Restart | Home settings or env | Longest a public preview stays exposed, in milliseconds. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER` | Setting | string | — | Restart | Home settings or env | Rate-limit checker for public previews: `fixed_window`, also when unset. Any other value turns public previews off. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS` | Setting | int ≥ 1 | `6000` | Restart | Home settings or env | Requests the `fixed_window` checker allows each visitor of a share per window. |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS` | Setting | list | `default` | Restart | Home settings or env | Rate-limit profiles public previews may use (comma or space separated). |
+| `HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS` | Setting | int ≥ 1 | `60000` | Restart | Home settings or env | Window of the `fixed_window` checker, in milliseconds. |
 
 ### Machines
 
@@ -216,7 +216,7 @@ Grouped by feature family.
 | `HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__MAX_BYTES` | Setting | int 1–8589934592 | `2147483648` | Restart | Home settings or env | Largest file a server-routed transfer carries, in bytes (capped at the protocol hard maximum). |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS` | Setting | list | — | Restart | Home settings or env | Ports tunnels may reach (comma or space separated); unset allows none beyond the defaults. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_DIRECT_PEER__ENABLED` | Switch | boolean | `true` | Restart | Home settings or env | Direct peer machine TCP tunnel capability. |
-| `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` | Switch | boolean | `false` | Restart | Home settings or env | Server-routed machine TCP tunnel fallback capability. |
+| `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED` | Switch | boolean | `true` | Restart | Home settings or env | Server-routed machine TCP tunnel fallback capability. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_ACTIVE_TUNNELS_PER_SOCKET` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most server-routed tunnels one socket may hold open. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_BINARY_HEADER_BYTES` | Setting | int 1–8388608 | `16384` | Restart | Home settings or env | Largest binary frame header, in bytes. |
 | `HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__MAX_CONCURRENT_SUBSTREAMS` | Setting | int ≥ 1 | — | Restart | Home settings or env | Most substreams one tunnel runs at once. |
