@@ -85,6 +85,8 @@ export type SessionListConditionChoices = Readonly<{
   tags: readonly SessionListFilterTagOption[];
   projects: readonly SessionListFilterProjectOption[];
   agents?: readonly SessionListFilterAgentOption[];
+  /** The Agent choices are read only once their list opens; until they answer the property is still offered. */
+  agentsLoading?: boolean;
   sections?: readonly SessionListFilterSectionOption[];
   audiences: readonly SessionListFilterAudienceOption[];
   /** Names of the machines the filter holds, from the machine display-name owner; an unnamed one reads as its id. */
@@ -154,6 +156,7 @@ export function buildSessionListConditionBindings(
       label: string;
       icon?: HappierIconName;
       valueOptions?: CollectionConditionField['valueOptions'];
+      valuesLoading?: boolean;
     }
   > = {
     [whose.id]: whose,
@@ -170,6 +173,7 @@ export function buildSessionListConditionBindings(
       label: label('agents'),
       icon: 'run',
       valueOptions: (input.agents ?? []).map(agent => ({ value: agent.agentTargetKey, label: agent.label, disabled: agent.disabled })),
+      ...(input.agentsLoading === true ? { valuesLoading: true } : {}),
     },
     sections: {
       label: label('sections'),

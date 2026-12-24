@@ -63,6 +63,8 @@ export function useSessionListFilterLocalOptions(homes: readonly SessionListFilt
     prepareSectionOptions: boolean, folderTree = false,
     organization: Readonly<Record<string, SessionOrganizationProjection>> = EMPTY_ORGANIZATION_PROJECTIONS): Readonly<{
     agents: readonly SessionListFilterAgentOption[];
+    /** No Agent choice has been read yet: the menu offers the property, and opening it reads them. */
+    agentsLoading: boolean;
     sections: readonly SessionListFilterSectionOption[];
 }> {
     const rowServerIds = React.useMemo(() => openedFieldId === 'agents' ? homes.map(home => home.serverId) : [], [homes, openedFieldId]);
@@ -72,6 +74,7 @@ export function useSessionListFilterLocalOptions(homes: readonly SessionListFilt
     return React.useMemo(() => {
         const agents = agentKeys.map(key => ({ agentTargetKey: key, label: readSessionListFilterAgentLabel(key) }));
         const sections = sectionOrganization ? buildSessionListFilterSectionOptions(homes, sectionOrganization, folderTree) : [];
-        return { agents: agents.sort((left, right) => left.label.localeCompare(right.label)), sections };
+        return { agents: agents.sort((left, right) => left.label.localeCompare(right.label)),
+            agentsLoading: homes.length > 0 && agentKeys.length === 0, sections };
     }, [agentKeys, homes, sectionOrganization, folderTree]);
 }

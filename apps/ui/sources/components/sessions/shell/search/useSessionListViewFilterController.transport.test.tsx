@@ -266,8 +266,10 @@ describe('saved Session spaces through the mounted query transport', () => {
                 }
                 expect.soft(screen.findByTestId('session-list-space-missing-homes')).not.toBeNull();
                 expect.soft(screen.findByTestId('session-list-space-missing-homes-edit')).not.toBeNull();
-                expect.soft(screen.findByTestId('session-list-search-primary-controls')
-                    ?.findAllByProps({ testID: 'session-list-space-missing-homes' })).toHaveLength(0);
+                // The notice stands under the column's band, never inside the title that anchors the space's forms.
+                const title = screen.findByTestId('session-list-head-anchor');
+                expect(title).not.toBeNull();
+                expect.soft(title!.findAllByProps({ testID: 'session-list-space-missing-homes' })).toHaveLength(0);
             } finally { await screen.unmount(); }
         } finally { await boundary.dispose(); }
     });
@@ -678,8 +680,12 @@ describe('saved Session spaces through the mounted query transport', () => {
             boundary.http.answer(home, `/v2/sessions/${session.id}`, { body: { session: page.sessions[0] } });
             await sync.refreshSessions({ awaitSessionListHydration: true });
             const agent = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+            // A compact row names its Agent once an open Agent list has asked for it.
+            const seededHomes = [{ serverId: home, label: 'Home' }];
+            const seed = await renderHook(() => useSessionListFilterLocalOptions(seededHomes, 'agents', false));
             await vi.waitFor(() => expect(Object.values(storage.getState().sessionListRowsByServerId)
                 .flatMap(rows => Object.values(rows)).find(row => row.id === session.id)?.agentTargetKey).toBe(agent));
+            await seed.unmount();
             storage.getState().applySessionOrganizationSnapshot(home, { schemaVersion: 1, version: 10, pins: [], tags: [],
                 tagAssignments: [], orderEntries: [], labels: [], folderAssignments: [{ sessionId: 'matching-session', folderId: 'section-a' }],
                 folders: [{ ...SessionOrganizationFolderSchema.parse({ folderId: 'section-a', folderKey: 'section-a', parentFolderId: null,

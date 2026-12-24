@@ -542,7 +542,7 @@ export function useSessionListFilter(props: SessionListFilterEditorProps, menuOp
     const sections = props.filters.sections;
     const hasSelectedSections = (sections?.include.length ?? 0) + (sections?.exclude.length ?? 0) > 0;
     // The menu exposes Folder when it has choices. Selected folders also need their labels after it closes.
-    const prepareSectionOptions = hasSelectedSections || (library && menuOpen);
+    const prepareSectionOptions = hasSelectedSections || menuOpen;
     const localOptions = useSessionListFilterLocalOptions(
         props.homes, openedFieldId, prepareSectionOptions, library, props.organizationProjectionsByServerId,
     );
