@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import type { HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
 import { finalizeMtlsKeyedEnrollment } from '@/auth/flows/finalizeMtlsKeyedEnrollment';
 import { completeHomeCredentialAuthentication } from '@/components/account/auth/completeHomeCredentialAuthentication';
 import { homeTransportFields } from '@/sync/runtime/homeCarrier';
@@ -184,6 +185,49 @@ async function startTeamAdmissionConnect(input: Readonly<{
         await TokenStorage.clearPendingExternalConnect().catch(() => false);
         if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
     }
+}
+
+/** A saved Home's return is stored under its own address; its requests still go to the one the person kept. */
+function homeOAuthCallbackTarget(
+    target: HomeTargetInput,
+    resolvedTarget: NonNullable<ReturnType<typeof resolveHomeAuthenticationTarget>>,
+): Readonly<{ serverId: string; serverUrl: string }> {
+    return {
+        serverId: resolvedTarget.serverIdentityId,
+        serverUrl: (target.kind === 'saved_profile' ? resolvedTarget.addressAnchorUrl : resolvedTarget.endpointUrl).replace(/\/+$/, ''),
+    };
+}
+
+/**
+ * The signed-in Account proves one of its Team's own sign-ins and comes back to `returnTo`. It only ever adds that
+ * proof to the Account this device already holds for the Home; without one it reports the failure.
+ */
+export async function proveCurrentAccountTeamSignIn(input: Readonly<{
+    target: HomeTargetInput;
+    teamId: string;
+    providerId: string;
+    presentation: WelcomeAuthenticationMethod['method']['presentation'];
+    returnTo: string;
+}>): Promise<SignInFailure | void> {
+    const resolvedTarget = resolveHomeAuthenticationTarget(input.target);
+    const credentialTarget = resolvedTarget
+        ? { serverUrl: resolvedTarget.canonicalServerUrl, serverId: resolvedTarget.serverId }
+        : null;
+    const credentials = credentialTarget
+        ? await TokenStorage.getCredentialsForServerUrl(credentialTarget.serverUrl, { serverId: credentialTarget.serverId }).catch(() => null)
+        : null;
+    if (!resolvedTarget || !credentialTarget || !credentials) {
+        return { kind: 'sign_in_failed', ...describeSignInError(new Error('This Home has no signed-in Account')) };
+    }
+    return await startTeamAdmissionConnect({
+        providerId: input.providerId,
+        presentation: input.presentation,
+        credentials,
+        teamAdmission: { teamId: input.teamId },
+        callbackTarget: homeOAuthCallbackTarget(input.target, resolvedTarget),
+        credentialTarget,
+        returnTo: input.returnTo,
+    });
 }
 
 function parseMtlsBrowserStart(value: unknown): Readonly<{ startUrl: string; admissionReference: string }> | null {
@@ -417,11 +461,7 @@ async function runExecutableHomeAuthentication(
         serverUrl: resolvedTarget.endpointUrl.replace(/\/+$/, ''),
     };
     if (request.execution.kind === 'oauth') {
-        // A saved Home's return is stored under its own address; its requests still go to the one the person kept.
-        const callbackTarget = {
-            serverId: resolvedTarget.serverIdentityId,
-            serverUrl: (request.authority.target.kind === 'saved_profile' ? resolvedTarget.addressAnchorUrl : resolvedTarget.endpointUrl).replace(/\/+$/, ''),
-        };
+        const callbackTarget = homeOAuthCallbackTarget(request.authority.target, resolvedTarget);
         const providerId = request.execution.providerId;
         if (options.teamAdmission && options.teamAdmission.accountSelection !== 'another') {
             const existing = await TokenStorage.getCredentialsForServerUrl(

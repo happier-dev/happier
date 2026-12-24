@@ -11,6 +11,10 @@ import {
     type TeamIdentityConnectionV1,
 } from '@happier-dev/protocol/teams';
 
+import { useUnistyles } from 'react-native-unistyles';
+
+import { proveCurrentAccountTeamSignIn } from '@/auth/flows/executeHomeAuthentication';
+import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -23,6 +27,7 @@ import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionCli
 import { t } from '@/text';
 
 import type { TeamSectionContext } from '../teamSectionContext';
+import { teamAuthenticationPath } from '../teamsRoutes';
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import { teamAdmissionModeSegmentLabel, teamAdmissionModeConsequence } from '../teamPolicyPresentation';
 import { identityConnectionDiscriminator } from './identityAdministrationPresentation';
@@ -110,6 +115,18 @@ function policyFailureLabel(failure: Readonly<{ code: string | null; details?: u
     return null;
 }
 
+/** Whether an accepted sign-in is in the set, visible on the row itself. */
+function AcceptedMark(props: Readonly<{ checked: boolean }>) {
+    const { theme } = useUnistyles();
+    return (
+        <Icon
+            name={props.checked ? 'check-circle' : 'circle'}
+            size={20}
+            color={props.checked ? theme.colors.status.connected : theme.colors.text.secondary}
+        />
+    );
+}
+
 /**
  * Admission and accepted sign-in for one exact Team, written through the single
  * revision-guarded `teams.policy.set` owner.
@@ -164,6 +181,9 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
     const [basisKey, setBasisKey] = React.useState<string | null>(null);
     const [saving, setSaving] = React.useState(false);
     const [error, setError] = React.useState<string | null>(null);
+    // The Home wants the administrator to have used an accepted sign-in themselves before it applies the rule.
+    const [proofRequired, setProofRequired] = React.useState(false);
+    const [provingId, setProvingId] = React.useState<string | null>(null);
     const [admissionPending, setAdmissionPending] = React.useState<TeamAdmissionModeV1 | null>(null);
     const [admissionNotice, setAdmissionNotice] = React.useState<string | null>(null);
     // The shell owns the shared-approval artifact and releases it on execution,
@@ -233,6 +253,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
         }
         setDraft(next);
         setError(null);
+        setProofRequired(false);
     }, [observedBasis, observedBasisKey]);
 
     // Abandoning the edit is a local decision only: the Home is never told, and
@@ -242,6 +263,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
         setBasisKey(null);
         setDraft(null);
         setError(null);
+        setProofRequired(false);
     }, []);
 
     const acknowledgeCurrentBasis = React.useCallback(() => {
@@ -281,6 +303,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
         operationInFlightRef.current = operationIdentity;
         setSaving(true);
         setError(null);
+        setProofRequired(false);
         try {
             const outcome = await setTeamPolicy({
                 scope: context.scope,
@@ -299,6 +322,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                 context.refresh();
                 return;
             }
+            setProofRequired(outcome.failure.code === 'team_authentication_required');
             setError(policyFailureLabel(outcome.failure) ?? teamMutationFailureLabel(outcome.failure, 'authentication_policy'));
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) {
@@ -356,6 +380,23 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
             }
         }
     }, [admissionEditable, admissionModeApplicability, context, policy.admissionMode]);
+
+    const provableConnections = proofRequired
+        ? connections.filter((connection) => connection.enabled && acceptedKeys.has(`team_connection:${connection.id}`))
+        : [];
+    const proveSignIn = async (connection: (typeof connections)[number]) => {
+        if (provingId !== null) return;
+        setProvingId(connection.id);
+        const failure = await proveCurrentAccountTeamSignIn({
+            target: { kind: 'saved_profile', profileRef: context.address.serverId },
+            teamId: context.address.teamId,
+            providerId: connection.provider.id,
+            presentation: { displayName: connection.provider.displayName, providerKind: connection.provider.kind },
+            returnTo: teamAuthenticationPath(context.address),
+        });
+        setProvingId(null);
+        if (failure) setError([failure.title, failure.body].filter(Boolean).join(' '));
+    };
 
     const restrictedWithoutReferences = selectedMode === 'restricted' && accepted.length === 0;
     const canApply = editable
@@ -501,6 +542,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                                     : `${connection.provider.displayName}, ${owner}`}
                                 accessibilityRole="checkbox"
                                 webRole="checkbox"
+                                rightElement={<AcceptedMark checked={checked} />}
                                 selected={checked}
                                 accessibilityChecked={checked}
                                 disabled={!editable || (!connection.enabled && !checked)}
@@ -523,6 +565,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                                 accessibilityLabel={`${method.displayName}, ${owner}`}
                                 accessibilityRole="checkbox"
                                 webRole="checkbox"
+                                rightElement={<AcceptedMark checked={checked} />}
                                 selected={checked}
                                 accessibilityChecked={checked}
                                 disabled={!editable || !homeMethodsCurrent}
@@ -553,6 +596,7 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                             accessibilityLabel={`${t('teams.authentication.policy.connectionOwnerHome')}, ${reference.methodId}, ${t('teams.authentication.policy.homeMethodRetained')}`}
                             accessibilityRole="checkbox"
                             webRole="checkbox"
+                            rightElement={<AcceptedMark checked />}
                             selected
                             accessibilityChecked
                             disabled={!editable}
@@ -608,6 +652,18 @@ export const TeamAuthenticationPolicySections = React.memo(function TeamAuthenti
                             disabled={saving}
                             onPress={cancelDraft}
                         />
+                        {provableConnections.map((connection) => (
+                            <RoundButton
+                                key={connection.id}
+                                testID={`team-authentication-policy-prove:${connection.id}`}
+                                size="small"
+                                display="inverted"
+                                title={t('teams.entry.continueWith', { method: connection.provider.displayName })}
+                                loading={provingId === connection.id}
+                                disabled={saving || provingId !== null}
+                                onPress={() => { void proveSignIn(connection); }}
+                            />
+                        ))}
                     </SectionButtonRow>
                 </ItemGroup>
             ) : null}

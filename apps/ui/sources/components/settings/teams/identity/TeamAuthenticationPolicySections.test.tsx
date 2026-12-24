@@ -11,6 +11,8 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { teamCapabilitiesFixture, teamPolicyFixture, teamSummaryFixture, teamIdentityConnectionFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { installSettingsViewCommonModuleMocks } from '../../settingsViewTestHelpers';
@@ -132,13 +134,14 @@ async function renderAuthentication(serverId: string) {
 
 async function addHomeWithTeam(
     team: ReturnType<typeof teamSummaryFixture>,
-    options: Readonly<{ requireUiApproval?: boolean }> = {},
+    options: Readonly<{ requireUiApproval?: boolean; serverIdentityId?: string }> = {},
 ): Promise<string> {
     const serverId = await harness.addHome({
         name: 'Home A',
         serverUrl: 'https://home-a.example',
         accountId: 'account-ada',
         teamsEnabled: true,
+        ...(options.serverIdentityId ? { serverIdentityId: options.serverIdentityId } : {}),
     });
     await harness.selectHomes([serverId]);
     harness.answer(serverId, TEAM_GET_PATH, { body: team });
@@ -231,6 +234,44 @@ describe('TeamAuthenticationPolicySections', () => {
         expect(screen.getTextContent()).not.toContain('teams.errors.forbidden');
         expect(screen.findByTestId('team-authentication-policy-save')).not.toBeNull();
     });
+
+    it('lets the administrator use the sign-in the Team is about to require, then come back to the same page', async () => {
+        const assign = vi.fn();
+        vi.stubGlobal('window', { location: { origin: 'https://app.example', assign } });
+        const storage = installLocalStorageMock();
+        const locks = installWebLockManagerMock();
+        try {
+            const team = teamSummaryFixture({
+                capabilities: teamCapabilitiesFixture({ manageAuthentication: true }),
+                policy: teamPolicyFixture({ authenticationPolicy: null, authenticationPolicyStatus: 'available' }),
+            });
+            const serverId = await addHomeWithTeam(team, { serverIdentityId: 'srv_home_a' });
+            harness.answer(serverId, TEAM_POLICY_PATH, { status: 403, body: { error: 'team_authentication_required' } });
+            const connectPath = '/v1/connect/external/provider-okta/params';
+            harness.answer(serverId, connectPath, { body: {
+                url: 'https://acme.example/authorize', purpose: 'team_admission', teamId: 'team-1', admissionReference: 'attempt-1',
+            } });
+            const screen = await renderAuthentication(serverId);
+            await waitForPressable(screen, 'team-authentication-policy-mode:restricted');
+            await screen.pressByTestIdAsync('team-authentication-policy-mode:restricted');
+            await waitForTestId(screen, 'team-authentication-policy-save');
+            expect(screen.findByTestId('team-authentication-policy-prove:connection-okta')).toBeNull();
+            await screen.pressByTestIdAsync('team-authentication-policy-save');
+            await waitForPressable(screen, 'team-authentication-policy-prove:connection-okta');
+            await screen.pressByTestIdAsync('team-authentication-policy-prove:connection-okta');
+            await vi.waitFor(() => expect(assign).toHaveBeenCalledWith('https://acme.example/authorize'));
+            expect(await TokenStorage.getPendingExternalConnect()).toMatchObject({
+                provider: 'provider-okta',
+                presentation: { displayName: 'Okta' },
+                returnTo: '/settings/teams/srv_home_a/team-1/authentication',
+            });
+        } finally {
+            locks.restore();
+            storage.restore();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('writes admission through the exact Team policy owner', async () => {
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageAuthentication: true }),
