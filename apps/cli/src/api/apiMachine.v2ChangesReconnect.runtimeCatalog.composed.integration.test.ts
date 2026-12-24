@@ -3732,14 +3732,13 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                         mutateCredential: async () => { throw new Error('Status must not replace credentials'); },
                     },
                 };
-                await new ConnectedServiceRefreshCoordinator(coordinatorParams).tickOnce();
-                expect(healthPatches).toHaveBeenCalledOnce();
                 const checkpoint = (await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq;
+                await new ConnectedServiceRefreshCoordinator(coordinatorParams).tickOnce();
                 for (let interval = 0; interval < 2; interval++) {
                     clock += 300_000;
                     await new ConnectedServiceRefreshCoordinator(coordinatorParams).tickOnce();
                 }
-                expect(healthPatches).toHaveBeenCalledOnce();
+                expect(healthPatches).not.toHaveBeenCalled();
                 expect(await db.accountChange.count({ where: { accountId: account.id, cursor: { gt: checkpoint } } })).toBe(0);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).seq).toBe(checkpoint);
             } finally {

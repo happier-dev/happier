@@ -391,7 +391,10 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
         expect(resourceCalls).toBe(refreshed ? 2 : 1);
         expect(harness.acquireRefreshLease).toHaveBeenCalledTimes(scenario === 'resource_forbidden' ? 0 : 1);
         expect(harness.mutateCredential).toHaveBeenCalledTimes(refreshed ? 1 : 0);
-        expect((await harness.readCredential()).health).toMatchObject({
+        const { health } = await harness.readCredential();
+        // Without an exchange the account stays healthy, so nothing is stored for it.
+        if (noExchange) expect(health).toBeUndefined();
+        else expect(health).toMatchObject({
           status: scenario === 'refresh_reused' ? 'needs_reauth'
             : scenario === 'refresh_unknown' ? 'refresh_failed_retryable' : 'connected',
           reconnectRequired: scenario === 'refresh_reused',
@@ -415,10 +418,10 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
             leaseCredentialRevision: harness.firstRevision,
           });
         }
-        if (scenario === 'refresh_reused' || scenario === 'resource_forbidden') {
+        if (scenario === 'refresh_reused') {
           expect(debug).toHaveBeenCalledWith('[ConnectedServiceRefreshCoordinator] credential health write', expect.objectContaining({
             account: harness.account, credentialRevision: harness.firstRevision, configurationRevision: null,
-            afterStatus: scenario === 'refresh_reused' ? 'needs_reauth' : 'connected',
+            afterStatus: 'needs_reauth',
           }));
         }
       } finally {
@@ -1433,6 +1436,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     let metadata: QualifiedConnectedAccountCredentialSnapshotV4['metadata'] = {
       displayName: 'Novel account', scopes: [], kind: 'oauth',
     };
+    let storedHealth: QualifiedConnectedAccountCredentialSnapshotV4['health'];
     const readCredential = vi.fn(async () => ({
       ref: novelAccount,
       authenticationModeId: 'manual',
@@ -1441,6 +1445,7 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
       configurationRevision: null,
       content,
       metadata,
+      ...(storedHealth ? { health: storedHealth } : {}),
     }));
     const establishedRuntimeOwner =
       createQualifiedConnectedAccountEstablishedRuntimeOwner({
@@ -1825,11 +1830,13 @@ describe('ConnectedServiceRefreshCoordinator qualified refresh integration', () 
     })).resolves.toMatchObject({ status: 'ready', profile: { ref: novelAccount, credentialRevision: revision } });
     expect(revision).toBe(revisionBeforeFreshReplacement);
     mutateCredentialHealth.mockClear();
+    storedHealth = { v: 1, status: 'refresh_failed_retryable', reconnectRequired: false };
     await expect(coordinator.refreshQualifiedConnectedAccountCredentialForSpawnPreflight({ profile: currentProfile }))
       .resolves.toMatchObject({ status: 'ready', profile: { ref: novelAccount, credentialRevision: revision } });
     expect(mutateCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({ patch: expect.objectContaining({
       health: { v: 1, status: 'connected', reconnectRequired: false },
     }) }));
+    storedHealth = undefined;
 
     content = sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'plain',
       payload: { v: 1, values: { token: 'rejected-test-token' } }, randomBytes: length => new Uint8Array(length) });

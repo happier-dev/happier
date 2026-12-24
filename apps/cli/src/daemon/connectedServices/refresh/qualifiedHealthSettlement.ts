@@ -96,8 +96,11 @@ export async function settleQualifiedHealth(input: QualifiedHealthSettlementInpu
         settledCredentialRevision = settled.credentialRevision;
     }
     const expectedCredentialRevision = settledCredentialRevision ?? input.basis.credentialRevision;
+    // Without stored health the Home shows the account as connected and stores no "connected" for it.
+    const storedFacts = credentialHealthStatusFacts(input.basis.credentialHealth)
+        ?? { v: 1, status: 'connected', reconnectRequired: false };
     if (input.healthWritePath === 'status' && settledCredentialRevision === undefined
-        && isDeepStrictEqual(credentialHealthStatusFacts(input.basis.credentialHealth), input.health)) return;
+        && isDeepStrictEqual(storedFacts, input.health)) return;
     recordCredentialHealthWrite({ path: input.healthWritePath ?? 'result', account: input.account,
         credentialRevision: expectedCredentialRevision, configurationRevision: expectedConfigurationRevision,
         before: input.basis.credentialHealth, after: input.health });

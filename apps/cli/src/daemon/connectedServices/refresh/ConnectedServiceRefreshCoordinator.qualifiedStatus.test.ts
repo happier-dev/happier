@@ -480,31 +480,31 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
         beforeStatus: 'refresh_failed_retryable', afterStatus: 'connected', substantiveChanged: true,
       })]]);
   });
-  it('does not repeat health PATCHes across coordinator recovery at two settled status intervals', async () => {
+  it('writes no health for a healthy account without stored health, however often its status is read', async () => {
     let clock = now;
     const harness = await createHarness({ clock: () => clock, profile: () => ({ kind: 'oauth', expiresAt: null }) });
     await harness.coordinator.tickOnce();
-    expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
     for (let interval = 0; interval < 2; interval++) {
       clock += 300_000;
       await harness.createCoordinator().tickOnce();
     }
-    expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
+    expect(harness.readQualifiedCredential.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('writes only changed status facts and records payload-free diagnostics (timestamp-only=%s)', async timestampOnly => {
     const diagnostic = vi.spyOn(logger, 'debug');
-    const harness = await createHarness(timestampOnly ? { health: {
-      v: 1, status: 'connected', reconnectRequired: false, lastRefreshAttemptAt: 1,
-      lastRefreshSuccessAt: 1, lastRuntimeAuthFailureAt: 1,
-    } } : {});
+    const harness = await createHarness({ health: {
+      v: 1, status: timestampOnly ? 'connected' : 'refresh_failed_retryable', reconnectRequired: false,
+      lastRefreshAttemptAt: 1, lastRefreshSuccessAt: 1, lastRuntimeAuthFailureAt: 1,
+    } });
     await harness.coordinator.tickOnce();
     expect(harness.mutateCredentialHealth).toHaveBeenCalledTimes(timestampOnly ? 0 : 1);
     expect(diagnostic.mock.calls.filter(([event]) => event === '[ConnectedServiceRefreshCoordinator] credential health write'))
       .toEqual(timestampOnly ? [] : [['[ConnectedServiceRefreshCoordinator] credential health write', {
-        path: 'status', serviceKind: 'openai', beforeStatus: timestampOnly ? 'connected' : null, afterStatus: 'connected',
+        path: 'status', serviceKind: 'openai', beforeStatus: 'refresh_failed_retryable', afterStatus: 'connected',
         account: { service: openAiService, accountId: 'work' }, credentialRevision, configurationRevision: null,
-        substantiveChanged: !timestampOnly,
+        substantiveChanged: true,
       }]]);
   });
   it('publishes recovery from a committed retryable health failure and then keeps it settled', async () => {
@@ -538,7 +538,7 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     revision = 'csr_bcdefghijklmnopqrstuvw';
     expect(await harness.coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: null });
     expect(harness.readQualifiedCredential.mock.calls.length).toBeGreaterThan(reads);
-    expect(harness.mutateCredentialHealth).toHaveBeenCalledTimes(2);
+    expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
   });
 
   it('schedules the real OAuth refresh window rather than a health polling interval', async () => {
@@ -550,7 +550,7 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     expect(await harness.coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 300_000 });
     clock += 299_999;
     expect(await harness.coordinator.tickOnce()).toEqual({ nextAutomaticRunAfterMs: 1 });
-    expect(harness.mutateCredentialHealth).toHaveBeenCalledOnce();
+    expect(harness.mutateCredentialHealth).not.toHaveBeenCalled();
   });
 
   it('returns the existing OAuth recovery deadline when a null-expiry account is unavailable', async () => {
@@ -592,7 +592,7 @@ describe('ConnectedServiceRefreshCoordinator qualified status integration', () =
     expect(harness.readQualifiedCredential.mock.calls.length).toBeGreaterThan(reads);
   });
   it('runs a real current plugin status leaf from the existing scheduled trigger and settles exact-revision health', async () => {
-    const harness = await createHarness({});
+    const harness = await createHarness({ health: { v: 1, status: 'refresh_failed_retryable', reconnectRequired: false } });
     harness.coordinator.registerSpawnTarget({
       pid: 123,
       agentId: 'codex',

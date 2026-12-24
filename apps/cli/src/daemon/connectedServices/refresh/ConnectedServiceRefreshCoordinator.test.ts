@@ -3223,10 +3223,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     });
     expect(result.diagnostic.category).toBeUndefined();
     expect(api.listConnectedServiceProfiles).not.toHaveBeenCalled();
-    expect(api.updateConnectedServiceCredentialHealth).toHaveBeenCalledWith(expect.objectContaining({
-      expectedCredentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa',
-      health: expect.objectContaining({ status: 'connected', reconnectRequired: false }),
-    }));
+    expect(api.updateConnectedServiceCredentialHealth).not.toHaveBeenCalled();
     expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
