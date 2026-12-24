@@ -1419,12 +1419,13 @@ async function readRequesterSessionCredentialBinding(
               : observe('session', () => fetchSessionById({ reason: 'requester-binding', token: input.credentials.token, serverUrl: input.serverHttpBaseUrl, sessionId: input.sessionId,
                 ...(input.signal ? { signal: input.signal } : {}) })),
           ]);
-          // The signed recovery admits this exact credential for its own finite read.
+          // Recovery reads its own protected record, so it holds this exact credential's observation for its own
+          // finite read. The start that saved the record may end meanwhile.
           const [, current] = await Promise.all([
             correspondenceRead,
             observe('encryption', () => readRequesterAccountEncryptionCurrentness({ accountId: input.attribution.accountId,
               token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl,
-              retainCredentialReference: before === true ? undefined : true,
+              retainCredentialReference: before === true && caller !== 'custody_recovery' ? undefined : true,
               ...(input.signal ? { signal: input.signal } : {}) }, async (currentness): Promise<RequesterCredentialBindingResult> => {
               const [accountId, session] = await correspondenceRead;
               // Another person's custody holds no key here; a Plain Account never holds one.

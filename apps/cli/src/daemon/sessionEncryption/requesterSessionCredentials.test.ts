@@ -1842,6 +1842,40 @@ describe('requester Session lifecycle custody', () => {
     } finally { await peer.dispose(); }
   });
 
+  it('checks saved Workflow custody while the start that saved it ends', async () => {
+    await home();
+    const { acquireWorkflowRequesterCredentials, retainWorkflowRequesterCredentials } = await import('../workflows/requesterCustody');
+    const binding = { happyHomeDir: directory!, scopeId: 'guest-run', attribution };
+    await retainWorkflowRequesterCredentials({ ...binding, credentials });
+    // The signed start holds the guest's Account observation for its own lifetime.
+    const start = acquireRequesterAccountEncryptionCurrentness({ accountId: attribution.accountId, serverBaseUrl: origin,
+      token: credentials.token });
+    await start.read();
+    const entered = createDeferred();
+    const release = createDeferred();
+    const get = axios.get.bind(axios);
+    const read = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (String(url).includes('/v1/account/profile')) {
+        entered.resolve();
+        await release.promise;
+      }
+      return get(url, config);
+    });
+    const pending = acquireWorkflowRequesterCredentials({ ...attribution, ...binding, serverHttpBaseUrl: origin });
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error('The check ended before its profile read'); })]);
+      await start.dispose();
+      release.resolve();
+      const requester = await pending;
+      expect(requester?.attribution).toEqual(attribution);
+    } finally {
+      release.resolve();
+      read.mockRestore();
+      await start.dispose();
+      await pending.then(requester => requester?.release(), () => {});
+    }
+  });
+
   it.each([
     { localAccountId: 'bob', refused: true },
     { localAccountId: 'owner', refused: false },
