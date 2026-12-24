@@ -4847,6 +4847,7 @@ const artifactsBrowserTranslations = { de: {
             noComments: 'Noch keine Kommentare',
             noCommentsHint: 'Wähle Text zum Kommentieren aus oder erwähne einen Agenten, damit er antwortet oder eine Änderung vorschlägt.',
             commentsUnavailable: 'Kommentare sind gerade nicht verfügbar.',
+            commentsLocked: 'Einige ältere Kommentare sind hier noch nicht lesbar. Sie öffnen sich, sobald jemand, der sie lesen kann, dieses Dokument öffnet.',
             threadsTitle: 'Unterhaltungen',
             refineFailed: 'Diese Auswahl ließ sich nicht zuordnen. Wähle die Wörter erneut aus.',
             threadReplies: ({ n }) => `${n} ${n === 1 ? 'Antwort' : 'Antworten'}`,

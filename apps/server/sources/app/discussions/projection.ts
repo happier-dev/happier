@@ -248,6 +248,8 @@ export function projectDiscussionCapabilitiesV1(params: Readonly<{
     discussionArchived: boolean;
     keyReadiness?: boolean;
     inheritedAudience?: boolean;
+    /** Reads the comments of an item they can open; leaving the thread alone would change nothing. */
+    throughItem?: boolean;
 }>): DiscussionCapabilitiesV1 {
     const canSubmit = params.access.level !== 'view' && params.keyReadiness !== false;
     const canManage = params.access.level === 'owner' || params.access.level === 'admin';
@@ -259,7 +261,7 @@ export function projectDiscussionCapabilitiesV1(params: Readonly<{
         askAgent: canSubmit && !params.discussionArchived,
         sendToSession: canSubmit && !params.discussionArchived,
         manageAccess: canManage && !params.inheritedAudience,
-        leave: params.access.level !== 'owner' && !params.inheritedAudience,
+        leave: params.access.level !== 'owner' && !params.inheritedAudience && !params.throughItem,
     };
 }
 

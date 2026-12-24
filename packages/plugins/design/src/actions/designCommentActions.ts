@@ -138,6 +138,8 @@ export async function readDesignCanvasDiscussions(
     if (result.serverId !== ref.serverId) return undefined;
     return {
         next: result.nextCursor,
+        // Older comments whose key hasn't reached this reader yet. The list never says what they are about.
+        locked: result.discussions.some(thread => !thread.keyReadiness),
         threads: result.discussions.flatMap(thread => {
             const canvas = thread.anchor?.kind === 'canvas' ? thread.anchor.canvas : null;
             return canvas?.ref.serverId === ref.serverId && canvas.ref.artifactId === ref.artifactId && thread.firstMessage

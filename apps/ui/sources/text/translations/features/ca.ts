@@ -4835,6 +4835,7 @@ const artifactsBrowserTranslations = { ca: {
             noComments: 'Encara no hi ha comentaris',
             noCommentsHint: 'Selecciona text per comentar, o menciona un agent perquè respongui o proposi una edició.',
             commentsUnavailable: 'Els comentaris no estan disponibles ara.',
+            commentsLocked: 'Alguns comentaris anteriors encara no es poden llegir aquí. S’obriran quan algú que els pugui llegir obri aquest document.',
             threadsTitle: 'Converses',
             refineFailed: 'No s’ha pogut situar la selecció. Torna a seleccionar les paraules.',
             threadReplies: ({ n }) => `${n} ${n === 1 ? 'resposta' : 'respostes'}`,

@@ -390,6 +390,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   let initialProposal: DiscussionOpenedMessageV1['messageRef'] | undefined;
   const cursors: Record<'active' | 'archived', string | null> = { active: null, archived: null };
   const discussionErrors: Partial<Record<'active' | 'archived', string>> = {};
+  /** Some comments in this list can't be read here yet. */
+  const lockedDiscussions = { active: false, archived: false };
   let discussionState: 'active' | 'archived' = 'active';
   let loadingPage = false;
   const emptyProjection = { comments: [] as NonNullable<Parameters<typeof DesignCanvasEditor>[0]['comments']>,
@@ -431,6 +433,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         selectState: selectDiscussionState,
         loading: loadingPage,
         error: discussionErrors[discussionState],
+        locked: lockedDiscussions[discussionState],
         retry: loadMoreDiscussions,
         ...(!input.readOnly ? { reopenThread: reopenDiscussion } : {}),
         readPeople,
@@ -477,11 +480,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     loadingPage = true;
     const state = discussionState;
     delete discussionErrors[state];
+    const firstPage = cursors[state] == null;
     render();
     try {
       const page = await (initial ?? readDesignCanvasDiscussions(input.executeAction, ref, { state, cursor: cursors[state] }, observationSignal));
       if (!root || input.signal.aborted || !page) return;
       for (const thread of page.threads) adoptListedDiscussion(thread);
+      lockedDiscussions[state] = page.locked || (!firstPage && lockedDiscussions[state]);
       cursors[state] = page.next;
     } catch (error) {
       if (root && !input.signal.aborted) {
@@ -520,6 +525,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       const page = await readDesignCanvasDiscussions(input.executeAction, artifact.ref, { state: 'active', cursor: null }, observationSignal);
       if (!root || observationSignal.aborted || !page) return;
       for (const thread of page.threads) adoptListedDiscussion(thread);
+      lockedDiscussions.active = page.locked;
       render();
     } catch {
       // The next change, or opening Comments, reads them again.

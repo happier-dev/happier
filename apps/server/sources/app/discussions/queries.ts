@@ -7,7 +7,7 @@ import { admitDiscussionQuoteSourcesInTx, discussionQuoteSourceKey, resolveDiscu
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussionCandidateWhere, discussionCandidateSql,
-    isDiscussionRecipientKeyPreparationRequiredInTx, isDiscussionCredentialCurrentInTx, readDiscussionTeamScopedIdsInTx, type DiscussionContext } from './access';
+    readDiscussionsRequiringRecipientKeyPreparationInTx, isDiscussionCredentialCurrentInTx, readDiscussionTeamScopedIdsInTx, type DiscussionContext } from './access';
 import { buildDiscussionListCursorPredicate, decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import type { DiscussionCursorRow } from './projection';
@@ -164,7 +164,8 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             recipientKeyPreparationRequired: input.recipientKeyPreparationRequiredByDiscussionId?.get(discussion.id),
             ...(ownsReview(discussion) ? { publicReviewLink: reviewLinks.get(discussion.id) ?? null } : {}),
             capabilities: projectDiscussionCapabilitiesV1({ access: context.access, keyReadiness: context.keyReadiness,
-                discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id) }) });
+                discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id),
+                throughItem: context.throughItem }) });
         return input.artifactAnchor === undefined ? summary : { ...summary, firstMessage: firstMessages.get(discussion.id)! };
     }));
 }
@@ -544,12 +545,12 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                     SELECT d.${name('id')} AS id, d.${name('lastMessageAt')} AS ${name('lastMessageAt')} FROM ${name('Discussion')} d
                     WHERE ${candidateIds ? sql.sql`d.${name('id')} IN (${sql.join([...candidateIds])})`
                         : input.creationLocalId ? sql.sql`d.${name('createdByAccountId')} = ${input.actorAccountId}`
+                            : artifactAnchor ? sql.sql`d.${name('anchorArtifactId')} = ${artifactAnchor.artifactId}`
                             : discussionCandidateSql(input.actorAccountId, input.anchorKinds?.includes('task') === true, directOnly)}
                         AND d.${name('archivedAt')} ${state === 'archived' ? sql.sql`IS NOT NULL` : sql.sql`IS NULL`}
                         AND d.${name('messageSeq')} > 0
                         ${kindPredicate}
-                        ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}
-                            AND ${discussionJsonText(sql.sql`d.${name('anchorV1')}`, [artifactAnchor.kind, 'ref', 'artifactId'])} = ${artifactAnchor.artifactId}`}
+                        ${artifactAnchor === undefined ? sql.empty : sql.sql`AND ${anchorKind} = ${artifactAnchor.kind}`}
                         ${runProducerPredicate}
                         ${input.anchorSessionId ? sql.sql`AND d.${name('anchorSessionId')} = ${input.anchorSessionId}` : sql.empty}
                         ${input.publicReviewArtifactId ? sql.sql`AND d.${name('ownerAccountId')} = ${input.actorAccountId} AND d.${name('publicReviewArtifactId')} = ${input.publicReviewArtifactId}` : sql.empty}
@@ -615,7 +616,10 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
                 });
                 const selected = admitted.slice(0, take - discussions.length);
                 if (selected.length > 0) {
+                    // An item's readers change without its comments being opened one by one, so the list asks for their keys.
+                    const requiringKeys = artifactAnchor ? await readDiscussionsRequiringRecipientKeyPreparationInTx(tx, contexts) : undefined;
                     const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions: selected, docSourceAdmissions,
+                        ...(requiringKeys ? { recipientKeyPreparationRequiredByDiscussionId: new Map([...requiringKeys].map(id => [id, true])) } : {}),
                         viewerAccountId: input.actorAccountId, authentication: input.authentication, artifactAnchor });
                     if (!projected.ok) return projected;
                     discussions.push(...projected.value.map(row => scope?.ok
@@ -674,7 +678,7 @@ export async function getDiscussion(input: Reader & Readonly<{ discussionId: str
         const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
         const recipientKeyPreparationRequired = context.storageMode === 'e2ee' && context.keyReadiness
-            ? await isDiscussionRecipientKeyPreparationRequiredInTx(tx, { discussionId: discussion.id, context })
+            ? (await readDiscussionsRequiringRecipientKeyPreparationInTx(tx, contexts)).has(discussion.id)
             : undefined;
         const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
             viewerAccountId: input.actorAccountId, authentication: input.authentication });

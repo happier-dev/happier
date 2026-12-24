@@ -1,4 +1,4 @@
-import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { DiscussionReplyTargetV1Schema, type DiscussionAnchorV1, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { DiscussionMessageContentV1StoredSchema } from '@happier-dev/protocol/discussions/content';
@@ -230,10 +230,18 @@ export function validateDiscussionDocContentSource(input: Readonly<{
         && passage.revision.bodyVersion === input.source.revision.bodyVersion);
 }
 
+/** A comment's item. An anchor alone is only a link: the first message has to be about that same item. */
+export function discussionCommentedArtifactId(anchor: DiscussionAnchorV1 | undefined, source: DiscussionArtifactSource | null): string | null {
+    const ref = anchor?.kind === 'doc' ? anchor.doc.ref : anchor?.kind === 'canvas' ? anchor.canvas.ref : null;
+    return ref !== null && ref.artifactId === source?.ref.artifactId ? ref.artifactId : null;
+}
+
 /** Quote writes and executable reads both reuse G's current source→destination policy. */
 export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication: SessionAccessAuthentication;
     source: DiscussionArtifactSource | null; destination?: ContextDisclosureResource; requireEdit?: boolean;
+    /** The item the destination comments on. Its readers are the destination's, so quoting it there reaches nobody new. */
+    commentedArtifactId?: string | null;
 }>): Promise<DiscussionResult<void>> {
     if (!input.source) return discussionSuccess(undefined);
     const read = await readArtifactForCallerInTx(tx, { actorAccountId: input.actorAccountId, artifactId: input.source.ref.artifactId });
@@ -245,7 +253,7 @@ export async function admitDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
         && read.artifact.kindHint !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
         return discussionFailure('discussion_invalid_reply_target');
     }
-    if (input.destination) {
+    if (input.destination && input.commentedArtifactId !== input.source.ref.artifactId) {
         const disclosure = await mayInjectResourceContextInTx(tx, { configuringAccountId: input.actorAccountId,
             authentication: input.authentication,
             source: { kind: 'resource', resourceId: input.source.ref.artifactId, adapter: artifactContextStorageAdapter },

@@ -187,6 +187,8 @@ export const DesignDiscussionDemand = createContext<Readonly<{
     state?: 'active' | 'archived';
     loading?: boolean;
     error?: string;
+    /** Some comments in this list can't be read here yet. */
+    locked?: boolean;
     retry?: () => void;
     selectState?: (state: 'active' | 'archived') => void;
     reopenThread?: (threadId: string) => Promise<void>;
@@ -250,9 +252,10 @@ export function DesignCommentsList(props: { threads: readonly DesignCommentThrea
                 <button type="button" aria-pressed={resolved} onClick={() => demand.selectState?.('archived')}>Resolved</button>
             </div> : null}
             {demand?.loading ? <div role="status" className="dce-empty">Loading discussions…</div> : demand?.error ? <div role="alert" className="dce-empty">{demand.error}<button type="button" className="dce-btn ghost" aria-label="Retry discussions" onClick={demand.retry}>Retry</button></div> : null}
-            {!demand?.loading && !demand?.error && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
+            {!demand?.loading && !demand?.error && !demand?.locked && !open.length && !earlier.length && !demand?.loadMore && !hasPreviousReviews
                 ? <div className="dce-empty">{resolved ? 'No resolved discussions.' : 'No comments yet. Press C and click a layer to leave one.'}</div> : null}
             {open.map((thread) => row(thread, thread.unpinned || resolved ? null : ++pinned))}
+            {demand?.locked && !demand.loading ? <div className="dce-empty">Some earlier comments can’t be read here yet. They open once someone who can read them opens this design.</div> : null}
             {demand?.loadMore ? <button type="button" className="dce-btn ghost" onClick={demand.loadMore}>Load more comments</button> : null}
             {earlier.length ? <div className="dce-cmh" role="presentation">On an earlier version</div> : null}
             {earlier.map((thread) => row(thread, null))}

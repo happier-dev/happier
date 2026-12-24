@@ -783,7 +783,8 @@ export function createDiscussionRepository(options: Readonly<{
                     || root.messageRef.discussion.discussionId !== row.id || root.messageRef.discussion.serverId !== options.scope.serverId));
         })) return { kind: 'failed', errorCode: 'discussion_invalid_content' };
         for (const row of outcome.value.discussions) {
-            if (row.firstMessage === null) purgeDiscussion(row.id, 'discussion_content_unavailable', { docAdmissionKnown: true });
+            // Without its key a comment stays listed as unread here; with one, no root means it was withdrawn.
+            if (row.firstMessage === null && row.keyReadiness) purgeDiscussion(row.id, 'discussion_content_unavailable', { docAdmissionKnown: true });
             else applySummary(row);
         }
         return { kind: 'succeeded', value: { ...outcome.value,

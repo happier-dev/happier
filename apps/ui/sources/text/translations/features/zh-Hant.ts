@@ -4760,6 +4760,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
             noComments: '尚無評論',
             noCommentsHint: '選取文字即可評論，或提及代理讓它回覆或提出修改建議。',
             commentsUnavailable: '評論暫時無法使用。',
+            commentsLocked: '部分較早的評論暫時無法在此閱讀。當可閱讀的人開啟此文件後，它們就會顯示。',
             threadsTitle: '對話',
             refineFailed: '無法定位所選內容。請重新選取文字。',
             threadReplies: ({ n }) => `${n} 則回覆`,

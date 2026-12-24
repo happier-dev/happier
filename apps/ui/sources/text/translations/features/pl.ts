@@ -4848,6 +4848,7 @@ const artifactsBrowserTranslations = { pl: {
             noComments: 'Brak komentarzy',
             noCommentsHint: 'Zaznacz tekst, aby skomentować, lub wspomnij agenta, aby odpowiedział albo zaproponował zmianę.',
             commentsUnavailable: 'Komentarze są teraz niedostępne.',
+            commentsLocked: 'Niektórych wcześniejszych komentarzy nie można tu jeszcze odczytać. Pojawią się, gdy ktoś, kto może je czytać, otworzy ten dokument.',
             threadsTitle: 'Rozmowy',
             refineFailed: 'Nie udało się umiejscowić zaznaczenia. Zaznacz słowa ponownie.',
             threadReplies: ({ n }) => `odpowiedzi: ${n}`,

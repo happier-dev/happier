@@ -511,10 +511,10 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 ]);
                 if (titleContent.status !== 'ready' || messageContent.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 const replyTarget = args.firstMessage.replyTarget;
-                if (key.mode === 'e2ee' && !retained && !taskKey && replyTarget?.kind === 'doc_passage'
+                if (key.mode === 'e2ee' && !retained && !taskKey && (replyTarget?.kind === 'doc_passage' || replyTarget?.kind === 'canvas_node')
                     && (context.surface === 'ui' || context.surface === 'plugin') && context.actionCaller?.kind !== 'session') {
                     // Home admits the same source audience at create, and writes these envelopes with the root.
-                    const artifactId = replyTarget.doc.ref.artifactId;
+                    const { artifactId } = (replyTarget.kind === 'doc_passage' ? replyTarget.doc : replyTarget.canvas).ref;
                     const census = await options.readSourceArtifactRecipients?.(artifactId, signal);
                     if (census?.artifactId !== artifactId) return failure('discussion_content_unavailable');
                     sourceRecipientKeyEnvelopes = await sealResourceRecipientKeyEnvelopesV1({

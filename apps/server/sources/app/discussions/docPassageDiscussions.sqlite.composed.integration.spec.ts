@@ -357,6 +357,76 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(linkedOnly).toMatchObject({ ok: true, value: { discussion: { anchor } } });
     });
 
+    it('lets whoever can open the Doc read its comments, and nobody who cannot', async () => {
+        const { owner, reader, doc, passage } = await fixture();
+        const late = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const share = (accountId: string) => db.artifactGrant.create({ data: { principalKind: 'account' as const, artifactId: doc.ref.artifactId,
+            accountId, accessLevel: 'view', createdByAccountId: owner.id } });
+        const unshare = (accountId: string) => db.artifactGrant.delete({ where: { principalKind: 'account',
+            artifactId_accountId: { artifactId: doc.ref.artifactId, accountId } } });
+        const comment = async (actorAccountId: string, content: string) => {
+            const prepared = prepareDocDiscussionMutationV1('doc.comment.reply', { target: passage, localId: randomUUID(), content: text(content) }, doc.ref.serverId);
+            if (prepared.actionId !== 'discussion.create') throw new Error('Expected the canonical root creator');
+            const { firstMessage, title, creationLocalId, anchor } = prepared.input;
+            const created = await createDiscussion({ authentication, actorAccountId, request: DiscussionCreateRequestV1Schema.parse({
+                creationLocalId, anchor, titleContent: { t: 'plain', v: { v: 1, title } },
+                firstMessage: { localId: firstMessage.localId, content: { t: 'plain', v: firstMessage.content },
+                    mentionedAccountIds: [], replyTarget: firstMessage.replyTarget } }) });
+            if (!created.ok) throw new Error(created.error);
+            return { discussionId: created.value.discussion.id, messageId: created.value.firstMessage.id };
+        };
+        const reply = (actorAccountId: string, thread: Awaited<ReturnType<typeof comment>>, content: string, mentionedAccountIds: string[] = [], quoting = true) =>
+            postDiscussionMessage({ authentication, actorAccountId, discussionId: thread.discussionId, request: {
+                localId: randomUUID(), content: { t: 'plain', v: text(content) }, mentionedAccountIds,
+                ...(quoting ? { replyTarget: { kind: 'message' as const, messageId: thread.messageId } } : {}) } });
+        const listed = async (actorAccountId: string) => {
+            const result = await listDiscussions({ authentication, actorAccountId, anchorDocArtifactId: doc.ref.artifactId });
+            if (!result.ok) throw new Error(result.error);
+            return result.value.discussions.map(row => row.id).sort();
+        };
+        const attention = async (actorAccountId: string) => {
+            const result = await readDiscussionAttention({ authentication, actorAccountId });
+            if (!result.ok) throw new Error(result.error);
+            return result.value.discussions.map(row => row.discussion.id);
+        };
+
+        await share(reader.id);
+        const byReader = await comment(reader.id, 'Written before the third person came');
+        const elsewhere = await createDiscussion({ authentication, actorAccountId: owner.id, request: DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Between two' } }, participants: [{ kind: 'account', accountId: reader.id }],
+            firstMessage: { localId: randomUUID(), content: { t: 'plain', v: text('Private') }, mentionedAccountIds: [] } }) });
+        if (!elsewhere.ok) throw new Error(elsewhere.error);
+        expect(await listed(late.id)).toEqual([]);
+
+        await share(late.id);
+        expect(await listed(late.id)).toEqual([byReader.discussionId]);
+        expect(await readDiscussionMessages({ authentication, actorAccountId: late.id, discussionId: byReader.discussionId }))
+            .toMatchObject({ ok: true, value: { messages: [{ seq: 1, content: { v: { content: text('Written before the third person came') } } }] } });
+        // There is no seat of their own to leave: the Doc lets them read.
+        expect(await getDiscussion({ authentication, actorAccountId: late.id, discussionId: byReader.discussionId }))
+            .toMatchObject({ ok: true, value: { discussion: { capabilities: { postMessages: true, leave: false } } } });
+        expect(await getDiscussion({ authentication, actorAccountId: late.id, discussionId: elsewhere.value.discussion.id })).toMatchObject({ ok: false });
+        expect(await attention(late.id)).toEqual([]);
+        expect(await reply(owner.id, byReader, 'For the newcomer too', [late.id])).toMatchObject({ ok: true });
+        expect(await attention(late.id)).toEqual([byReader.discussionId]);
+        expect(await reply(late.id, byReader, 'Thanks')).toMatchObject({ ok: true });
+
+        await unshare(reader.id);
+        expect(await listed(owner.id)).toEqual([byReader.discussionId]);
+        // The person who started the thread left; the others keep talking and they hear nothing of it.
+        expect(await reply(owner.id, byReader, 'Between those who stay')).toMatchObject({ ok: true });
+        expect(await reply(owner.id, byReader, 'And without quoting anything', [], false)).toMatchObject({ ok: true });
+        expect(await readDiscussionMessages({ authentication, actorAccountId: reader.id, discussionId: byReader.discussionId })).toMatchObject({ ok: false });
+        expect(await getDiscussion({ authentication, actorAccountId: reader.id, discussionId: byReader.discussionId })).toMatchObject({ ok: false });
+        expect(await listed(reader.id)).toEqual([]);
+        expect(await reply(reader.id, byReader, 'Too late')).toMatchObject({ ok: false });
+        expect(await reply(reader.id, byReader, 'Too late, quoting nothing', [], false)).toMatchObject({ ok: false });
+        await unshare(late.id);
+        expect(await listed(late.id)).toEqual([]);
+        expect(await attention(late.id)).toEqual([]);
+        expect(await getDiscussion({ authentication, actorAccountId: late.id, discussionId: byReader.discussionId })).toMatchObject({ ok: false });
+    });
+
     it('rejoins a retained Doc create when the canonical producer adds its derived source anchor', async () => {
         const { owner, passage, request } = await fixture();
         const prepared = prepareDocDiscussionMutationV1('doc.comment.reply', { target: passage,
@@ -683,7 +753,7 @@ describe('Doc passage Discussions through the canonical writer and client codec 
         expect(await getDiscussion({ authentication, actorAccountId: owner.id, discussionId }))
             .toMatchObject({ ok: true, value: { discussion: { recipientKeyPreparationRequired: true } } });
         const scopedOwner = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId });
-        expect(scopedOwner).toMatchObject({ ok: true, value: { discussions: [{ firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
+        expect(scopedOwner).toMatchObject({ ok: true, value: { discussions: [{ recipientKeyPreparationRequired: true, firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
         if (!scopedOwner.ok || !scopedOwner.value.discussions[0]?.firstMessage) throw new Error('Expected the admitted sealed root');
         expect(DiscussionMessageContentV1StoredSchema.parse(openSessionStoredContent({ ...crypto,
             content: scopedOwner.value.discussions[0].firstMessage.content }))).toEqual(content);
@@ -696,6 +766,8 @@ describe('Doc passage Discussions through the canonical writer and client codec 
             recipientContentPublicKeyFingerprint: recipientDiscussionKey.recipientContentPublicKeyFingerprint } });
         expect(await listDiscussions(scopedRecipient)).toMatchObject({ ok: true,
             value: { discussions: [{ keyReadiness: true, firstMessage: { id: created.value.firstMessage.id, seq: 1 } }] } });
+        const prepared = await listDiscussions({ authentication, actorAccountId: owner.id, anchorDocArtifactId: doc.ref.artifactId });
+        expect(prepared.ok && prepared.value.discussions[0]?.recipientKeyPreparationRequired).toBeUndefined();
         const reopened = await readDiscussionMessages({ authentication, actorAccountId: owner.id, discussionId });
         if (!reopened.ok) throw new Error(reopened.error);
         expect(DiscussionMessageContentV1StoredSchema.parse(openSessionStoredContent({ ...crypto, content: reopened.value.messages[0]!.content }))).toEqual(content);

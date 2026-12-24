@@ -24,7 +24,7 @@ import { admitTeamMemberInTx } from "@/app/teams/memberships/membershipService";
 import {
     acquireDiscussionMutationAccountsInTx,
     filterDiscussionsWithCurrentReadAccessInTx,
-    isDiscussionRecipientKeyPreparationRequiredInTx,
+    readDiscussionsRequiringRecipientKeyPreparationInTx,
     readDiscussionTeamScopedIdsInTx,
 } from "@/app/discussions/access";
 import {
@@ -252,12 +252,10 @@ describe("W94-TX1: interactive transaction serialization across discussions, rev
         expect(mTeamScope.totalTxOps).toBeGreaterThanOrEqual(2);
         expect(mTeamScope.maxConcurrentTxOps, mTeamScope.overlaps.join("\n")).toBe(1);
 
-        // 3. access.ts: isDiscussionRecipientKeyPreparationRequiredInTx
+        // 3. access.ts: readDiscussionsRequiringRecipientKeyPreparationInTx
         const mKeyPrep = await measureTxConcurrency("discussions.keyPrepRequired", () =>
             inReadSnapshot((tx) =>
-                isDiscussionRecipientKeyPreparationRequiredInTx(tx, {
-                    discussionId: discussion.id,
-                    context: {
+                readDiscussionsRequiringRecipientKeyPreparationInTx(tx, new Map([[discussion.id, {
                         discussionId: discussion.id,
                         ownerAccountId: owner.id,
                         storageMode: "e2ee",
@@ -265,11 +263,10 @@ describe("W94-TX1: interactive transaction serialization across discussions, rev
                         keyReadiness: true,
                         dataEncryptionKey: privacyKit.encodeBase64(ownerEnvelope),
                         audienceAccountIds: [owner.id, peer.id],
-                    },
-                }),
+                    }]])),
             ),
         );
-        expect(typeof mKeyPrep.result).toBe("boolean");
+        expect(mKeyPrep.result).toBeInstanceOf(Set);
         expect(mKeyPrep.totalTxOps).toBeGreaterThanOrEqual(3);
         expect(mKeyPrep.maxConcurrentTxOps, mKeyPrep.overlaps.join("\n")).toBe(1);
 

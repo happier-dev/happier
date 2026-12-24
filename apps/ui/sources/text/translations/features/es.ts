@@ -4730,6 +4730,7 @@ const artifactsBrowserTranslations = { es: {
             noComments: 'Aún no hay comentarios',
             noCommentsHint: 'Selecciona texto para comentar, o menciona a un agente para que responda o proponga una edición.',
             commentsUnavailable: 'Los comentarios no están disponibles ahora.',
+            commentsLocked: 'Algunos comentarios anteriores aún no se pueden leer aquí. Se abrirán cuando alguien que pueda leerlos abra este documento.',
             threadsTitle: 'Conversaciones',
             refineFailed: 'No se pudo situar la selección. Vuelve a seleccionar las palabras.',
             threadReplies: ({ n }) => `${n} ${n === 1 ? 'respuesta' : 'respuestas'}`,

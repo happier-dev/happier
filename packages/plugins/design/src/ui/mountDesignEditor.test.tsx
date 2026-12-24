@@ -216,6 +216,37 @@ describe('hosted Design editor mounted observation', () => {
         await vi.waitFor(() => expect(review()?.textContent).toContain('Review'));
     });
 
+    it('says that older comments can’t be read here yet instead of showing none', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const element = document.createElement('main');
+        document.body.append(element);
+        const lifetime = new AbortController();
+        const fixture = await createDesignMixFixture({ team: true });
+        let detach: (() => void) | undefined;
+        onTestFinished(async () => {
+            await act(async () => detach?.());
+            lifetime.abort(); element.remove(); vi.unstubAllGlobals(); await fixture.dispose();
+        });
+        const { ref, revision } = selection.destination;
+        const proposed = await fixture.invoke(DESIGN_ACTION_IDS.mixApply, { ...selection, proposal: { localId: 'locked-comment' } });
+        if (typeof proposed !== 'object' || proposed === null || !('result' in proposed)) throw new Error('Expected the Mix proposal receipt');
+        const { discussion } = DesignProposalDiscussionReceiptSchema.parse(proposed.result);
+        await act(async () => { detach = mountDesignEditor({
+            element, signal: lifetime.signal, serverId: ref.serverId, chrome: 'studio',
+            opened: { artifactId: ref.artifactId, revision, title: 'Plans', work: fixture.rows.get(ref.artifactId)! }, canEdit: false,
+            onStatus: vi.fn(),
+            async executeAction(id) {
+                if (id === 'discussion.list') return { ...emptyDiscussions, incomplete: true, discussions: [{ ...discussion, encryptionMode: 'e2ee',
+                    keyReadiness: false, dataEncryptionKey: null, title: null, latestMessage: { ...discussion.latestMessage, content: null } }] };
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                throw new Error(id);
+            },
+        }); });
+        await act(async () => [...element.querySelectorAll('button')].find(button => (button.getAttribute('aria-label') ?? button.textContent)?.includes('Comments'))!.click());
+        await vi.waitFor(() => expect(element.textContent).toContain('Some earlier comments can’t be read here yet.'));
+        expect(element.textContent).not.toContain('No comments yet');
+    });
+
     it('keeps a decided proposal-only thread readable after opening the Work', async () => {
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const element = document.createElement('main');

@@ -22,7 +22,7 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { acquireDiscussionMutationAccountsInTx, prepareDiscussionMutationAccounts, isDiscussionCredentialCurrentInTx, resolveDiscussionContextInTx, filterAccountsWithCurrentDiscussionReadAccessInTx, discussionContextStorageAdapter, newDiscussionContextStorageAdapter, type DiscussionContext } from './access';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
-import { admitDiscussionDocSourceInTx, discussionArtifactSource, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
+import { admitDiscussionDocSourceInTx, discussionArtifactSource, discussionCommentedArtifactId, readDiscussionDocSourceAuthorityAccountIdsInTx, resolveDiscussionDocSourcesInTx, resolveDiscussionReplyTargetInTx, validateDiscussionDocContentSource } from './docPassages';
 import { admitDiscussionSecondOpinionSourceInTx } from './secondOpinion';
 import { validateInitialDiscussionGrantsInTx, applyInitialDiscussionGrantsInTx, bindDiscussionExecutableParticipantInTx } from './accessService';
 import { captureDiscussionReaderPublicationInTx, scheduleDiscussionBadgeRefreshInTx } from './changes';
@@ -386,11 +386,12 @@ export async function createDiscussionInTx(
         if (!admitted.ok) return admitted;
         const sources = await resolveDiscussionDocSourcesInTx(tx, { discussionId: existing.id, admittedMessages: [admitted.value] });
         if (!sources.ok) return sources;
-        const source = await admitDiscussionDocSourceInTx(tx, { ...input, authentication: creatorAuthentication, source: sources.value.get(first.id) ?? null,
-            destination: { kind: 'resource', resourceId: existing.id, adapter: discussionContextStorageAdapter } });
-        if (!source.ok) return source;
         const discussion = await readDiscussionRowInTx(tx, { discussionId: existing.id });
         if (!discussion) return discussionFailure('discussion_not_found');
+        const source = await admitDiscussionDocSourceInTx(tx, { ...input, authentication: creatorAuthentication, source: sources.value.get(first.id) ?? null,
+            commentedArtifactId: discussion.anchorArtifactId,
+            destination: { kind: 'resource', resourceId: existing.id, adapter: discussionContextStorageAdapter } });
+        if (!source.ok) return source;
         const sourceQuote = await admitDiscussionSecondOpinionSourceInTx(tx, { ...input, authentication: creatorAuthentication,
             anchor: discussion.anchorV1, destination: { kind: 'resource', resourceId: existing.id, adapter: discussionContextStorageAdapter } });
         if (!sourceQuote.ok) return sourceQuote;
@@ -444,12 +445,13 @@ export async function createDiscussionInTx(
         }
     }
     if (task && (request.dataEncryptionKey || request.recipientKeyEnvelopes)) return discussionFailure('discussion_invalid_recipient_envelope');
+    const commentedArtifactId = discussionCommentedArtifactId(anchor, discussionArtifactSource(request.firstMessage.replyTarget));
     const initial = task ? discussionSuccess({ storageMode: task.access.encryptionMode,
         dataEncryptionKey: task.access.encryptionMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
             : new TextEncoder().encode(request.taskKey?.wrappedDiscussionKey ?? ''),
-        participantAccountIds: [], recipientKeyEnvelopes: [],
+        participantAccountIds: [], grantAccountIds: [], recipientKeyEnvelopes: [],
     }) : await validateInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId,
-        authentication: creatorAuthentication, request, sourceAudienceAccountIds: creationAdmission.sourceAudienceAccountIds });
+        authentication: creatorAuthentication, request, sourceAudienceAccountIds: creationAdmission.sourceAudienceAccountIds, commentsOnSource: commentedArtifactId !== null });
     if (!initial.ok) return initial;
     const mode = initial.value.storageMode;
     const intent = messageIntent(mode, request.firstMessage);
@@ -521,7 +523,8 @@ export async function createDiscussionInTx(
         titleContent: request.titleContent, messageSeq: 0, lastMessageAt: now,
         openCommentCount: request.anchor?.kind === 'doc' && source?.ref.artifactId === request.anchor.doc.ref.artifactId ? 1 : 0,
         ...(anchor ? { anchorV1: anchor,
-            ...(anchor.kind === 'session' ? { anchorSessionId: anchor.sessionId } : {}) } : {}),
+            ...(anchor.kind === 'session' ? { anchorSessionId: anchor.sessionId } : {}),
+            ...(commentedArtifactId === null ? {} : { anchorArtifactId: commentedArtifactId }) } : {}),
     }, select: { id: true } });
     await applyInitialDiscussionGrantsInTx(tx, { actorAccountId: input.actorAccountId, discussionId: row.id, initial: initial.value });
     // For a generated id, only the initial Account grants contribute to the
@@ -808,6 +811,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         return discussionFailure('discussion_invalid_reply_target');
     }
     const sourceAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source, requireEdit: intent.docEditProposal,
+        commentedArtifactId: discussion.anchorArtifactId,
         destination: { kind: 'resource', resourceId: discussion.id, adapter: discussionContextStorageAdapter } });
     if (!sourceAdmission.ok) return sourceAdmission;
     if (existing) {
@@ -824,6 +828,7 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         const storedSources = await resolveDiscussionDocSourcesInTx(tx, { discussionId: discussion.id, admittedMessages: [admitted.value] });
         if (!storedSources.ok) return storedSources;
         const storedAdmission = await admitDiscussionDocSourceInTx(tx, { ...input, authentication, source: storedSources.value.get(existing.id) ?? null,
+            commentedArtifactId: discussion.anchorArtifactId,
             destination: { kind: 'resource', resourceId: discussion.id, adapter: discussionContextStorageAdapter } });
         if (!storedAdmission.ok) return storedAdmission;
         const actors = await projectDiscussionAccountActorsInTx(tx, [admitted.value]);
@@ -868,6 +873,10 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         ...(newDocRoot ? { openCommentCount: { increment: 1 } } : {}) }, select: { messageSeq: true } });
     if (isManagedTaskDiscussionId(discussion.id) && intent.mentionedAccountIds.length > 0) {
         await initializeDiscussionReadBaselinesInTx(tx, { discussionId: discussion.id, accountIds: intent.mentionedAccountIds,
+            lastReadSeq: allocated.messageSeq - 1 });
+    } else if (discussion.anchorArtifactId !== null) {
+        // People who reached the item after this comment started hear about it from here on.
+        await initializeDiscussionReadBaselinesInTx(tx, { discussionId: discussion.id, accountIds: context.audienceAccountIds ?? [],
             lastReadSeq: allocated.messageSeq - 1 });
     }
     const message = await insertMessageInTx(tx, { discussionId: discussion.id, actorAccountId: input.actorAccountId, seq: allocated.messageSeq, intent, producer, at, ...addressed.value });

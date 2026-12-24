@@ -381,6 +381,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
         noComments: string;
         noCommentsHint: string;
         commentsUnavailable: string;
+        commentsLocked: string;
         threadsTitle: string;
         refineFailed: string;
         threadReplies: (params: Readonly<{ n: number }>) => string;
@@ -813,6 +814,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             noComments: 'No comments yet',
             noCommentsHint: 'Select text to comment, or mention an agent to have it answer or propose an edit.',
             commentsUnavailable: 'Comments aren’t available right now.',
+            commentsLocked: 'Some earlier comments can’t be read here yet. They open once someone who can read them opens this document.',
             threadsTitle: 'Conversations',
             refineFailed: 'Couldn’t place that selection. Select the words again.',
             threadReplies: ({ n }) => `${n} ${n === 1 ? 'reply' : 'replies'}`,

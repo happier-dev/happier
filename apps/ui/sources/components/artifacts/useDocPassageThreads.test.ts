@@ -622,6 +622,28 @@ describe('Doc passage thread demand', () => {
         await screen.unmount();
     });
 
+    it('says that older comments can’t be read here yet instead of showing none', async () => {
+        const { ArtifactPassageSelection } = await import('./ArtifactPassageSelection');
+        const { scope, hook: seeded, artifact, entries } = await mountedDoc(1);
+        await seeded.unmount();
+        clearDiscussionRepositoryRegistryForTests();
+        const { discussion, firstMessage } = entries[0]!;
+        homes.answer(scope.serverId, 'GET /v1/discussions', { body: { discussions: [{ ...discussion, encryptionMode: 'e2ee', keyReadiness: false,
+            dataEncryptionKey: null, titleContent: { t: 'encrypted', c: 'c2VhbGVk' }, latestMessage: { ...discussion.latestMessage, content: { t: 'encrypted', c: 'c2VhbGVk' } },
+            firstMessage: { ...firstMessage, content: { t: 'encrypted', c: 'c2VhbGVk' } } }],
+            nextCursor: null } });
+        const screen = await renderScreen(createElement(ArtifactView, { artifactId: artifact.id, artifact, presentation: 'page' }));
+        await waitForHomeGovernance(async () => {
+            const idle = screen.findAllByType(ArtifactPassageSelection)[0]?.props.margin?.idle;
+            expect(idle).toBeTruthy();
+            const column = await renderScreen(idle as ReactElement);
+            const [locked, empty] = ['locked', 'empty'].map(id => column.findByTestId(`artifact:comments.${id}`) !== null);
+            await column.unmount();
+            expect({ locked, empty }).toEqual({ locked: true, empty: false });
+        });
+        await screen.unmount();
+    });
+
     it('keeps the wide column with threads and leaves the column to their cards', async () => {
         const { ItemList } = await import('@/components/ui/lists/ItemList');
         const { ArtifactPassageSelection } = await import('./ArtifactPassageSelection');

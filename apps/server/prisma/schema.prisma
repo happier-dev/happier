@@ -2626,6 +2626,9 @@ model Discussion {
     /// Indexed projection of the canonical Session anchor for pre-page queries.
     /// No FK: deleting the source preserves the Discussion and unavailable link.
     anchorSessionId            String?
+    /// The document or design this Discussion comments on; whoever can open that item reads the comment.
+    /// No FK: deleting the item leaves its comments to the people who wrote them.
+    anchorArtifactId           String?
     /// The reviewed Artifact is a history locator and grants no Discussion access.
     publicReviewArtifactId     String?
     creationLocalId            String
@@ -2662,6 +2665,7 @@ model Discussion {
     @@unique([createdByAccountId, creationLocalId])
     @@index([ownerAccountId, archivedAt, lastMessageAt(sort: Desc), id(sort: Desc)])
     @@index([anchorSessionId, archivedAt, lastMessageAt(sort: Desc)])
+    @@index([anchorArtifactId, archivedAt, lastMessageAt(sort: Desc)])
     @@index([ownerAccountId, publicReviewArtifactId, id], map: "Discussion_publicReviewArtifact_idx")
 }
 

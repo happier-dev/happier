@@ -57,6 +57,8 @@ export type DocCollaboration = Readonly<{
   openCommentCount: number | null;
   /** Whether that count is still loading, authoritatively ready (including zero), or unavailable. */
   commentCountStatus: 'loading' | 'ready' | 'unavailable';
+  /** Some of the Doc's comments can't be read here yet: their key hasn't reached this reader. */
+  hasLockedComments: boolean;
   /** The version whose thread membership is ready; `null` until that list settles. */
   version: number | null;
   /** Who the Doc reaches; `null` while unknown (the header then says nothing about it). */
@@ -432,6 +434,7 @@ export function useDocCollaboration(
   return {
     openCommentCount: membership.count,
     commentCountStatus: candidate ? membership.status : 'loading',
+    hasLockedComments: read.membership?.some(summary => !summary.keyReadiness && summary.archivedAt === null) ?? false,
     version: membership.status === 'ready' ? candidate?.bodyVersion ?? null : null,
     audience,
     threads: list,

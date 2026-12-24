@@ -4739,6 +4739,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             noComments: '还没有评论',
             noCommentsHint: '选择文字即可评论，或提及智能体让它回复或提出修改建议。',
             commentsUnavailable: '评论暂时不可用。',
+            commentsLocked: '部分较早的评论暂时无法在此阅读。当有权阅读的人打开此文档后，它们就会显示。',
             threadsTitle: '对话',
             refineFailed: '无法定位所选内容。请重新选择文字。',
             threadReplies: ({ n }) => `${n} 条回复`,

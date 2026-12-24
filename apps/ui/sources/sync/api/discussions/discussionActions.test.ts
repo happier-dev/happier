@@ -885,7 +885,10 @@ describe('Discussion UI Action adapter', () => {
         expect(transport.creates).toHaveLength(0);
     });
 
-    it.each(['closes at commit', 'stays open', 'stays open with a hidden Artifact audience'] as const)('opens a signed-in Doc comment for the author when the commenter %s', async composer => {
+    it.each([
+        ['Doc', 'closes at commit'], ['Doc', 'stays open'], ['Doc', 'stays open with a hidden Artifact audience'],
+        ['Design', 'closes at commit'], ['Design', 'stays open'],
+    ] as const)('opens a signed-in %s comment for the author when the commenter %s', async (source, composer) => {
         const transport = http('e2ee');
         const authorSecret = new Uint8Array(32).fill(44);
         const authorAccountId = 'doc-author';
@@ -926,10 +929,15 @@ describe('Discussion UI Action adapter', () => {
             return response;
         };
         const commenter = await adapter('e2ee', { ...transport, request });
-        const result = await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'signed-comment', content },
-            { ...context, signal: controller.signal }, commenter);
+        const callContext = { ...context, signal: controller.signal };
+        const designTarget = { v: 1 as const, ref: { serverId: scope.serverId, artifactId: 'doc-a' },
+            baseRevision: { headerVersion: 1, bodyVersion: 1 }, frameId: 'pricing', frameRevision: 1, nodeId: 'heading' };
+        const result = source === 'Doc'
+            ? await executeDocDiscussionWriteV1('doc.comment.reply', { target: signedDocTarget, localId: 'signed-comment', content }, callContext, commenter)
+            : await commenter({ ...prepareCanvasDiscussionMutationV1({ target: designTarget, localId: 'signed-comment', content }, scope.serverId),
+                context: { ...callContext, surface: 'plugin' } });
         expect(controller.signal.aborted).toBe(composer === 'closes at commit');
-        if (composer !== 'closes at commit') expect(result).toMatchObject({ ok: true });
+        if (composer !== 'closes at commit') expect(result).toMatchObject(source === 'Doc' ? { ok: true } : { firstMessage: { localId: 'signed-comment' } });
         const committed = transport.readStored()!;
         const delivery = transport.creates[0]?.recipientKeyEnvelopes?.find(row => row.recipientAccountId === authorAccountId);
         if (hiddenSourceAudience) expect(transport.creates[0]?.recipientKeyEnvelopes).toEqual([]);
@@ -942,7 +950,8 @@ describe('Discussion UI Action adapter', () => {
         });
         expect(await coldAuthor({ actionId: 'discussion.get', input: { discussionId: committed.discussion.id }, context }))
             .toMatchObject({ discussion: { latestMessage: { authorAccountId: scope.accountId,
-                content: { kind: 'doc_passage_comment', passage: signedDocTarget, content } } } });
+                content: source === 'Doc' ? { kind: 'doc_passage_comment', passage: signedDocTarget, content }
+                    : { kind: 'canvas_node_comment', content } } } });
     });
 
     it('delivers the independent Discussion key to selected invitees and later grants through the fenced shared owner', async () => {

@@ -56,6 +56,8 @@ export interface InitialDiscussionGrants {
     storageMode: DiscussionStorageMode;
     dataEncryptionKey: Uint8Array<ArrayBuffer>;
     participantAccountIds: string[];
+    /** People invited to this Discussion itself. An item's own readers need no grant on its comments. */
+    grantAccountIds: string[];
     recipientKeyEnvelopes: readonly ResourceRecipientKeyEnvelopeInputV1[];
 }
 
@@ -65,6 +67,8 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     request: Pick<DiscussionCreateRequestV1, "participants" | "dataEncryptionKey" | "expectedOwnerContentPublicKeyFingerprint" | "recipientKeyEnvelopes">;
     /** The Doc's existing admitted audience, resolved once by creation admission. */
     sourceAudienceAccountIds?: readonly string[];
+    /** The Discussion is a comment on that source, which keeps deciding who reads it. */
+    commentsOnSource?: boolean;
 }>): Promise<DiscussionResult<InitialDiscussionGrants>> {
     if (!await isDiscussionAccountCredentialAdmittedInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
         return discussionFailure("discussion_not_found");
@@ -91,6 +95,8 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     // no new friendship with the commenter. Source disclosure is admitted before insert.
     const initialAccountIds = [...new Set([...participantAccountIds, ...(input.sourceAudienceAccountIds ?? [])])]
         .filter(accountId => accountId !== input.actorAccountId);
+    const grantAccountIds = input.commentsOnSource ? participantAccountIds.filter(accountId => accountId !== input.actorAccountId)
+        : initialAccountIds;
     const envelopes = input.request.recipientKeyEnvelopes ?? [];
     if (new Set(envelopes.map(envelope => envelope.recipientAccountId)).size !== envelopes.length) {
         return discussionFailure("discussion_invalid_recipient_envelope");
@@ -100,7 +106,7 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
             return discussionFailure("discussion_encryption_mode_mismatch");
         }
         return discussionSuccess({ storageMode: "plain", dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
-            participantAccountIds: initialAccountIds, recipientKeyEnvelopes: [] });
+            participantAccountIds: initialAccountIds, grantAccountIds, recipientKeyEnvelopes: [] });
     }
     if (!input.request.dataEncryptionKey) return discussionFailure("recipient_key_unavailable");
     const recipients = await readExplicitResourceRecipientAccountsInTx(tx, [input.actorAccountId, ...initialAccountIds]);
@@ -119,15 +125,16 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
     })) });
     if (recipientRejection !== null) return discussionFailure("discussion_invalid_recipient_envelope");
-    return discussionSuccess({ storageMode: "e2ee", dataEncryptionKey: ownerKey, participantAccountIds: initialAccountIds, recipientKeyEnvelopes: envelopes });
+    return discussionSuccess({ storageMode: "e2ee", dataEncryptionKey: ownerKey, participantAccountIds: initialAccountIds, grantAccountIds,
+        recipientKeyEnvelopes: envelopes });
 }
 
 /** The create writer consumes this in its existing transaction, then seeds initial private cursors at zero. */
 export async function applyInitialDiscussionGrantsInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; discussionId: string; initial: InitialDiscussionGrants;
 }>): Promise<void> {
-    if (input.initial.participantAccountIds.length > 0) await tx.discussionGrant.createMany({
-        data: input.initial.participantAccountIds.map(accountId => ({ principalKind: 'account', discussionId: input.discussionId,
+    if (input.initial.grantAccountIds.length > 0) await tx.discussionGrant.createMany({
+        data: input.initial.grantAccountIds.map(accountId => ({ principalKind: 'account', discussionId: input.discussionId,
             accountId, accessLevel: "edit" as const, createdByAccountId: input.actorAccountId })),
     });
     if (input.initial.recipientKeyEnvelopes.length > 0) await tx.discussionKeyEnvelope.createMany({

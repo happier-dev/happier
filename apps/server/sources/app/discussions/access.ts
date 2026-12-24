@@ -3,7 +3,7 @@ import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessBatchInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -168,6 +168,8 @@ export interface DiscussionContext {
     ownerAccountId: string;
     storageMode: DiscussionStorageMode;
     access: ResourceGrantAccess;
+    /** Only the commented item lets them read; they hold no place in the Discussion itself. */
+    throughItem?: true;
     keyReadiness: boolean;
     dataEncryptionKey: string | null;
     taskKey?: DiscussionTaskKeyContextV1;
@@ -184,7 +186,7 @@ function discussionAccessFactsSelect(input: Readonly<{ actorAccountId?: string; 
     const memberships = relations.grants.select.team.select.memberships;
     const membershipSelect = { ...memberships.select, id: true } as const;
     return {
-        id: true, ownerAccountId: true, encryptionMode: true, anchorV1: true,
+        id: true, ownerAccountId: true, encryptionMode: true, anchorV1: true, anchorArtifactId: true,
         ownerAccount: { select: { ...RECIPIENT_READINESS_SELECT, status: true } },
         grants: {
             ...relations.grants,
@@ -211,12 +213,27 @@ async function readDiscussionAccessFactsBatchInTx(tx: Tx, discussionIds: readonl
 }
 type DiscussionAccessFacts = Awaited<ReturnType<typeof readDiscussionAccessFactsBatchInTx>>[number];
 
-function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: ReadonlySet<string>): ResourceGrantAccessFacts {
+/**
+ * Whoever can open a document or design reads its comments, however late they joined and until they lose access.
+ * The item alone decides who that is, so its comments never keep a copy of that list. A deleted item has no entry.
+ */
+async function readCommentedItemAudiencesInTx(tx: Tx, rows: readonly Pick<DiscussionAccessFacts, 'anchorArtifactId'>[]): Promise<ReadonlyMap<string, readonly string[]>> {
+    const artifactIds = rows.flatMap(row => row.anchorArtifactId ?? []);
+    return artifactIds.length ? resolveArtifactAudiencesInTx(tx, artifactIds) : new Map();
+}
+
+function commentedItemReaders(row: Pick<DiscussionAccessFacts, 'anchorArtifactId'>, audiences: ReadonlyMap<string, readonly string[]>) {
+    return row.anchorArtifactId === null ? undefined : audiences.get(row.anchorArtifactId);
+}
+
+function discussionGrantFacts(row: DiscussionAccessFacts, qualifiedTeamIds?: ReadonlySet<string>,
+    itemReaders: readonly string[] = []): ResourceGrantAccessFacts {
     const mode = resolveEffectiveAccountEncryptionModeFromAccountRow(row.ownerAccount);
     return {
         ownerAccountId: row.ownerAccountId,
         encryptionMode: mode.status === "ready" && mode.mode === row.encryptionMode ? mode.mode : null,
-        accountGrants: row.accountGrants,
+        accountGrants: [...row.accountGrants, ...itemReaders.map(accountId => ({ accountId, accessLevel: 'edit' as const,
+            account: { status: 'active' as const } }))],
         teamGrants: qualifiedTeamIds ? row.teamGrants.filter(grant => qualifiedTeamIds.has(grant.team.id)) : row.teamGrants,
         groupGrants: qualifiedTeamIds ? row.groupGrants.filter(grant => qualifiedTeamIds.has(grant.teamGroup.team.id)) : row.groupGrants,
     };
@@ -229,11 +246,12 @@ export const discussionGrantStorageAdapter: ResourceGrantStorageAdapter = {
         for (const ids of portableQueryChunks({ values: [...new Set(discussionIds)], bindingsPerValue: 1,
             fixedBindings: actorAccountId === undefined ? 0 : 3 })) {
             const rows = await readDiscussionAccessFactsBatchInTx(tx, ids, actorAccountId);
+            const itemAudiences = await readCommentedItemAudiencesInTx(tx, rows);
             const taskIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
             const taskFacts = taskIds.length ? await taskGrantStorageAdapter.readAccessFactsBatchInTx(tx, taskIds, actorAccountId) : new Map<string, ResourceGrantAccessFacts>();
             for (const row of rows) {
                 const taskId = taskRowIdForDiscussion(row.id);
-                if (taskId === null) facts.set(row.id, discussionGrantFacts(row));
+                if (taskId === null) facts.set(row.id, discussionGrantFacts(row, undefined, commentedItemReaders(row, itemAudiences)));
                 else {
                     const task = taskFacts.get(taskId);
                     if (task?.ownerAccountId === row.ownerAccountId && task.encryptionMode === row.encryptionMode) facts.set(row.id, task);
@@ -401,6 +419,15 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     }
     const qualified = params.qualifiedTeamIds ?? await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds: [params.accountId],
         teams: teamsFromFacts(rows), authentication: params.authentication });
+    const itemIds = rows.flatMap(row => row.anchorArtifactId ?? []);
+    const itemAccess = itemIds.length ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId,
+        authentication: params.authentication, artifactIds: itemIds }) : undefined;
+    const ownRowsWithoutItem = rows.filter(row => row.ownerAccountId === params.accountId
+        && row.anchorArtifactId !== null && !itemAccess?.has(row.anchorArtifactId));
+    const itemAudiences = params.includeActorAudience || ownRowsWithoutItem.length
+        ? await readCommentedItemAudiencesInTx(tx, params.includeActorAudience ? rows : ownRowsWithoutItem) : undefined;
+    // Whoever started a thread leaves it with the item; a deleted item leaves the thread to them.
+    const lostItemRowIds = new Set(ownRowsWithoutItem.flatMap(row => itemAudiences?.has(row.anchorArtifactId!) ? [row.id] : []));
     const taskRefs = new Map(rows.flatMap(row => {
         if (taskRowIdForDiscussion(row.id) === null) return [];
         const anchor = DiscussionAnchorV1Schema.safeParse(row.anchorV1);
@@ -419,6 +446,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     }
     for (const row of rows) {
         if (principal && !row.participants?.length) continue;
+        if (lostItemRowIds.has(row.id)) continue;
         const taskId = taskRowIdForDiscussion(row.id);
         if (taskId !== null) {
             const ref = taskRefs.get(row.id);
@@ -441,16 +469,19 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
-        const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
+        const ownAccess = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
+        const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified,
+            row.anchorArtifactId !== null && itemAccess?.has(row.anchorArtifactId) ? [params.accountId] : undefined), params.accountId);
         if (!access?.encryptionMode) continue;
+        const throughItem = ownAccess ? {} : { throughItem: true as const };
         const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
-        const actorAudience = params.includeActorAudience ? {
-            audienceAccountIds: projectDiscussionAudienceFromFacts(row), explicitGrantFacts: discussionGrantFacts(row),
+        const actorAudience = params.includeActorAudience && itemAudiences ? {
+            audienceAccountIds: projectDiscussionAudienceFromFacts(row, commentedItemReaders(row, itemAudiences)), explicitGrantFacts: discussionGrantFacts(row),
         } : {};
         if (access.encryptionMode === "plain") {
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...actorAudience,
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...throughItem, ...actorAudience,
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
@@ -464,7 +495,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             recipientContentPublicKeyFingerprint: ownerFingerprint } : row.keyEnvelopes?.[0];
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness, otherRecipient ?? undefined, params.recipientEnvelopeUse) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
-            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...actorAudience,
+            keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null, ...throughItem, ...actorAudience,
             ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
     }
     if (attentionRows) for (const row of rows) {
@@ -557,10 +588,18 @@ export function discussionCandidateIdsSql(accountId: string, includeTaskGrants: 
         ? [sql.sql`SELECT ${taskId} AS id
             FROM (${sql.join(grants('TaskGrant', 'taskId', targetTask), ' UNION ALL ')}) task_ids`]
         : [];
+    // A comment's readers come from its item. Those it can demand attention from already hold a read position,
+    // so that index finds them without expanding every item each Account can open.
+    const commentArm = sql.sql`SELECT d.${name('id')} AS id FROM ${name('DiscussionReadState')} s
+        JOIN ${name('Discussion')} d ON d.${name('id')} = s.${name('discussionId')}
+        WHERE s.${name('accountId')} = ${accountId} AND d.${name('anchorArtifactId')} IS NOT NULL
+            AND d.${name('ownerAccountId')} <> ${accountId}
+            ${discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${discussionId}`}`;
     return sql.join([
         ...(sharedOnly ? [] : [sql.sql`SELECT d.${name('id')} AS id FROM ${name('Discussion')} d WHERE d.${name('ownerAccountId')} = ${accountId}
             ${discussionId === undefined ? sql.empty : sql.sql`AND d.${name('id')} = ${discussionId}`}`]),
         ...grants('DiscussionGrant', 'discussionId', discussionId),
+        commentArm,
         ...taskArms,
     ], ' UNION ');
 }
@@ -643,11 +682,12 @@ export async function resolveDiscussionAudiencesInTx(tx: Tx, discussionIds: read
     for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1 })) {
         rows.push(...await readDiscussionAccessFactsBatchInTx(tx, chunk));
     }
+    const itemAudiences = await readCommentedItemAudiencesInTx(tx, rows);
     const taskIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
     const taskFacts = taskIds.length ? await taskGrantStorageAdapter.readAccessFactsBatchInTx(tx, taskIds) : new Map<string, ResourceGrantAccessFacts>();
     for (const row of rows) {
         const taskId = taskRowIdForDiscussion(row.id);
-        if (taskId === null) result.set(row.id, projectDiscussionAudienceFromFacts(row));
+        if (taskId === null) result.set(row.id, projectDiscussionAudienceFromFacts(row, commentedItemReaders(row, itemAudiences)));
         else {
             const facts = taskFacts.get(taskId);
             if (facts?.ownerAccountId === row.ownerAccountId && facts.encryptionMode === row.encryptionMode) {
@@ -665,41 +705,51 @@ export async function resolveDiscussionAudienceInTx(tx: Tx, discussionId: string
     return [...audiences.get(discussionId) ?? []];
 }
 
-function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts): string[] {
-    const facts = discussionGrantFacts(row);
+function projectDiscussionAudienceFromFacts(row: DiscussionAccessFacts, itemReaders?: readonly string[]): string[] {
+    const facts = discussionGrantFacts(row, undefined, itemReaders);
     const candidates = facts.encryptionMode ? resolveResourceGrantAudienceFromFacts(facts) : [];
     // Grant/member facts already carry Account status. Ownership is the only
     // unconditional resource arm, so qualify it from the same selected row.
+    // Whoever wrote a comment stops hearing about it once they can't open its item.
     return candidates.filter(accountId => accountId !== row.ownerAccountId
-        || isActiveHomeAccountStatus(row.ownerAccount.status));
+        || isActiveHomeAccountStatus(row.ownerAccount.status) && (!itemReaders || itemReaders.includes(accountId)));
 }
 
 /**
- * Exact-detail demand for the existing recipient preparer. This is projected
- * only after the caller has opened the current Discussion key; unavailable
+ * Demand for the existing recipient preparer, on one Discussion or on an item's comments. This is projected
+ * only for Discussions whose current key the caller has opened; unavailable
  * Account bindings are not actionable and therefore do not create demand.
  */
-export async function isDiscussionRecipientKeyPreparationRequiredInTx(tx: Tx, input: Readonly<{
-    discussionId: string; context: DiscussionContext;
-}>): Promise<boolean> {
-    if (taskRowIdForDiscussion(input.discussionId) !== null || input.context.storageMode !== 'e2ee' || !input.context.keyReadiness) return false;
-    const audience = input.context.audienceAccountIds ?? await resolveDiscussionAudienceInTx(tx, input.discussionId);
-    const recipientIds = audience.filter(accountId => accountId !== input.context.ownerAccountId);
-    if (recipientIds.length === 0) return false;
-    const accounts = await tx.account.findMany({ where: { id: { in: recipientIds } }, select: RECIPIENT_READINESS_SELECT });
-    const envelopes = await tx.discussionKeyEnvelope.findMany({ where: { discussionId: input.discussionId,
-        recipientAccountId: { in: recipientIds } }, select: {
-            recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
-        } });
+export async function readDiscussionsRequiringRecipientKeyPreparationInTx(tx: Tx,
+    contexts: ReadonlyMap<string, DiscussionContext>): Promise<ReadonlySet<string>> {
+    const opened = [...contexts.values()].filter(context => taskRowIdForDiscussion(context.discussionId) === null
+        && context.storageMode === 'e2ee' && context.keyReadiness);
+    const required = new Set<string>();
+    if (opened.length === 0) return required;
+    const missingAudiences = opened.filter(context => !context.audienceAccountIds).map(context => context.discussionId);
+    const audiences = missingAudiences.length ? await resolveDiscussionAudiencesInTx(tx, missingAudiences) : undefined;
+    const recipientsByDiscussion = new Map(opened.map(context => [context.discussionId,
+        (context.audienceAccountIds ?? audiences?.get(context.discussionId) ?? []).filter(accountId => accountId !== context.ownerAccountId)]));
+    const recipientIds = [...new Set([...recipientsByDiscussion.values()].flat())];
+    if (recipientIds.length === 0) return required;
+    const accounts = new Map<string, Prisma.AccountGetPayload<{ select: typeof RECIPIENT_READINESS_SELECT }>>();
+    for (const ids of portableQueryChunks({ values: recipientIds, bindingsPerValue: 1 })) {
+        for (const account of await tx.account.findMany({ where: { id: { in: [...ids] } }, select: RECIPIENT_READINESS_SELECT })) accounts.set(account.id, account);
+    }
+    const envelopes = new Map((await tx.discussionKeyEnvelope.findMany({ where: { discussionId: { in: opened.map(context => context.discussionId) } }, select: {
+        discussionId: true, recipientAccountId: true, encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
+    } })).map(envelope => [JSON.stringify([envelope.discussionId, envelope.recipientAccountId]), envelope]));
     const current = await readCurrentAccountResourceRecipientsInTx(tx, recipientIds);
-    const envelopesByAccountId = new Map(envelopes.map(envelope => [envelope.recipientAccountId, envelope]));
-    return accounts.some(account => {
-        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(account);
-        const recipient = current?.get(account.id);
-        if (!recipient) return false;
-        const envelope = envelopesByAccountId.get(account.id);
-        return envelope === undefined || projectCurrentResourceRecipientEnvelope(account, envelope, readiness, recipient) === null;
-    });
+    for (const [discussionId, recipients] of recipientsByDiscussion) {
+        if (recipients.some(accountId => {
+            const account = accounts.get(accountId), recipient = current.get(accountId);
+            if (!account || !recipient) return false;
+            const envelope = envelopes.get(JSON.stringify([discussionId, accountId]));
+            return envelope === undefined || projectCurrentResourceRecipientEnvelope(account, envelope,
+                deriveAccountRecipientEnvelopeReadinessFromRow(account), recipient) === null;
+        })) required.add(discussionId);
+    }
+    return required;
 }
 
 /** Set-wise admission serves mentions, private attention and grant-entry cursors. Keys are separate. */
@@ -722,6 +772,7 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
     const accounts = await tx.account.findMany({ where: { id: { in: accountIds }, status: "active",
         ...(authentication.tokenEpoch === undefined ? {} : { tokenEpoch: authentication.tokenEpoch }) }, select: { id: true } });
     const qualified = await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds, teams: teamsFromFacts(rows), authentication });
+    const itemAudiences = await readCommentedItemAudiencesInTx(tx, rows);
     const taskRowIds = rows.flatMap(row => taskRowIdForDiscussion(row.id) ?? []);
     const taskAccess = taskRowIds.length ? await resolveTaskGrantAccessForAccountsInTx(tx, {
         resourceIds: taskRowIds, accountIds: accounts.map(account => account.id), authentication,
@@ -737,9 +788,11 @@ export async function filterDiscussionsWithCurrentReadAccessInTx(tx: Tx, params:
             }
             continue;
         }
-        const facts = discussionGrantFacts(row, qualified);
+        const itemReaders = commentedItemReaders(row, itemAudiences);
+        const facts = discussionGrantFacts(row, qualified, itemReaders);
         if (!facts.encryptionMode) continue;
         for (const account of accounts) {
+            if (account.id === row.ownerAccountId && itemReaders && !itemReaders.includes(account.id)) continue;
             if (resolveResourceGrantAccessFromFacts(facts, account.id)) result.get(account.id)?.add(row.id);
         }
     }

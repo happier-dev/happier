@@ -4794,6 +4794,7 @@ const artifactsBrowserTranslations = { ja: {
             noComments: 'コメントはまだありません',
             noCommentsHint: 'テキストを選択してコメントするか、エージェントをメンションして返信や編集の提案を依頼できます。',
             commentsUnavailable: 'コメントは現在利用できません。',
+            commentsLocked: '以前のコメントの一部はまだここでは読めません。読める人がこのドキュメントを開くと表示されます。',
             threadsTitle: '会話',
             refineFailed: '選択範囲を特定できませんでした。もう一度語句を選択してください。',
             threadReplies: ({ n }) => `返信 ${n} 件`,
