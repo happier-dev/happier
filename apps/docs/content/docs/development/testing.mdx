@@ -21,9 +21,7 @@ pnpm run test
 ```
 
 This runs the workspace test script of every workspace named by the root `test:unit:local` script.
-That script is the single source of truth for the unit lane: `pnpm run test:wiring` derives the expected
-CI coverage from it and fails when a workspace it runs has no matching CI step, so the list is never
-duplicated here or in the workflow.
+That script is the single source of truth for the unit lane.
 
 Note: the UI workspace package name is `@happier-dev/app` and its directory is `apps/ui`.
 
@@ -211,32 +209,18 @@ Use `HAPPIER_STRESS_TARGET_MODE=light|full-compose|external` to select the mode.
 
 ### 7) Test governance
 
-Repo-level governance checks for test file naming/lane placement and feature-tag validity.
+Checks of the repository itself.
 
 **Root commands:**
 ```bash
-pnpm run test:wiring:self
-pnpm run test:wiring
-pnpm run test:policy:self
 pnpm run test:policy
 pnpm run test:tooling:self
-pnpm run test:inventory
-pnpm run test:migration:inventory
-pnpm run test:migration:v2-zero:enforce
-pnpm run test:migration:governance
 ```
 
 Notes:
-- `test:wiring:self` and `test:policy:self` are fast governance self-tests for the validators themselves.
 - `test:tooling:self` runs the repo-root build/QA tooling contracts under `scripts/workspaces/**` and `scripts/qa/**`. They live outside every workspace, so no package lane can reach them; without this script they exist but never execute.
-- `test:wiring` fails on invalid feature tags, obvious lane naming mistakes, and root-script/workflow/docs parity drift.
-- `test:policy` enforces only the low-noise rules that are safe today. Use `pnpm run test:policy -- --report-only` to include advisory findings during an audit.
-- `test:inventory` and `test:migration:inventory` are optional developer reports. They print lane/package-local coverage and write governance inventory artifacts to the local governance report directory.
-- In the 0.3 development workflow, inventory reports and `test:migration:governance` run only when requested by a developer. Routine CI keeps the wiring and policy checks; historical migration closure and advisory reports do not gate typechecking.
+- `test:policy` checks imports across licence and package boundaries.
 - UI tests use Node's default heap allocation unless the job supplies `NODE_OPTIONS` or `HAPPIER_UI_TEST_MAX_OLD_SPACE_SIZE_MB`. An existing `--max-old-space-size` in `NODE_OPTIONS` takes precedence over the UI override. Large diagnostic runs can request an explicit allocation without deriving one from the host's total RAM.
-- The current rollout is:
-  - `enforce`: `.only`, forbidden runtime imports from `@happier-dev/tests` internals, root-script/workflow/docs parity
-  - `report-only`: direct test `console.*`, direct `.skip/.todo`, hidden skip aliases, deprecated helper imports, duplicate-pattern inventory
 
 ### 7b) Package-local-only lanes
 
@@ -408,7 +392,7 @@ Default gate includes:
 - Unit (shared workspace packages + app/unit lanes)
 - Plugin workspace unit tests (derived from root workspace metadata)
 - Integration (UI/CLI/Server/Stack app lanes)
-- Governance validators (`test:wiring`, `test:policy`, plus report-only inventory commands)
+- Import and licence boundaries (`test:policy`)
 - Typecheck
 - Release contracts (release/workflow/install/signing guards)
 - Daemon integration E2E (`CLI + Server (light/sqlite) E2E`)

@@ -2,6 +2,6 @@
 
 @AGENTS.md
 
-## TypeScript commands
+## Testing and landing
 
-Follow `AGENTS.md` "TypeScript compiler ownership" (imported above); the complete compiler-selection, invocation and `--local` rules live in `docs/testing.md` "TypeScript toolchain".
+Read `docs/testing.md`. It is one page.

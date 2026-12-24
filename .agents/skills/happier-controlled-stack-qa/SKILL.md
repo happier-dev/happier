@@ -15,7 +15,7 @@ Canonical human documentation:
 
 ## Keep the entry policies separate
 
-- Source validation remains source-first; run tests, typechecks and searches through `hstack-exec`, not QA startup.
+- Tests don't belong to the QA Stack: [Testing and landing](../../../docs/testing.md).
 - Source QA resolves first-party source exports and bundles server/CLI code directly. It reuses the host's installed dependencies/native support; no package dist preparation or typecheck belongs in this path.
 - Normal development and explicit built-runtime publication are separate workflows. Never operate the human's producer lifecycle to make a QA bundle.
 - Generated plugin declarations retain their canonical owner and declared-id admission. A failed bundle is a failed start, not permission to omit plugins or fall back to the moving mirror.
@@ -272,4 +272,4 @@ For retained local light-server data, first stop only this consumer, then use `d
 - Never delete, replace, or share its database without the normal authorization required for that exact data owner.
 - Do not treat selecting a snapshot, a still-running process, or wiring registration as proof that new bytes loaded.
 - Report the stack name, per-role loaded source identities (or explicit built snapshot id), UI mode, terminal QA result, skipped checks, and residual risk in the handoff.
-- Each controlled stack runs its own server and daemon on the authoritative machine. Heavy source validation (tests, typechecks, broad searches) still follows `.agents/skills/happier-remote-work` and routes through `hstack-exec`. Do not run it locally just because a QA stack is local.
+- Each controlled stack runs its own server and daemon on the authoritative machine.

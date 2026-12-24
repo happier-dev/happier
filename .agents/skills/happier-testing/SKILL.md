@@ -12,12 +12,7 @@ Use this skill whenever work adds, changes, reviews, deletes, or audits tests, f
 
 Apply strict RED-GREEN-REFACTOR while following Happier-specific lane, fixture, and rerun rules so changes do not silently drift until a late pipeline sweep.
 
-In the 0.3 workspace, iterate and land ordinary behavior changes on a focused
-RED/GREEN run through `hstack-exec` from the lane worktree. Use the
-[exact-tree test command](../../../docs/testing.md#run-tests-against-an-exact-tree)
-for schema, migration, encryption-envelope and release packets; it runs named
-tests on an eligible Linux worker with RED and GREEN in one submission. See
-[choosing the route](../../../docs/testing.md#choose-a-focused-run-or-an-exact-tree).
+How to run tests, land and see what broke afterwards: [Testing and landing](../../../docs/testing.md).
 
 **Live QA owns the fix.** A QA agent that finds a defect on its journey
 reproduces it, fixes it at the owning code, lands it, replays it on a build that
@@ -105,14 +100,7 @@ A missing answer is a review signal, not an automatic deletion verdict. Static i
 
 ## Explicit touched-path compiler evidence
 
-In 0.3 development, use `pnpm run typecheck:touched -- apps/ui apps/ui/sources/path.ts`
-from the repository root (also `apps/cli` / `apps/server`; paths are repository-relative).
-It runs the complete public package typecheck through AUTO and compares explicit
-paths by file:line:code with the newest complete shared Systemic `.locs` baseline.
-Read both the touched delta and unattributed additions elsewhere; a zero touched
-delta alone does not establish zero new diagnostics across the package. Missing
-baseline or incomplete compilation is unavailable evidence, never GREEN. Do not
-hand-build scoped tsconfigs. See `docs/testing.md` “Touched-path typecheck delta”.
+Types are checked on what has landed ([Testing and landing](../../../docs/testing.md)).
 
 
 ## Test Audit And Mechanical Cleanup
@@ -200,7 +188,7 @@ Most live failures in 0.3 were correct owners wired together wrongly: an empty e
 
 ## Fixture And Mock Policy
 
-- `test:policy` reports internal-module `vi.mock` counts per package (`--report-only` lists files) and rejects per-file growth above `scripts/testing/lib/internalModuleMockBaseline.json`; replace internal mocks with composed tests, and identify a genuine otherwise-unrecognized system adapter with an immediately preceding `test-policy-boundary:` comment explaining the boundary.
+- Replace mocks of internal modules with composed tests.
 - Do not partially mock central shared modules such as `@/sync/domains/state/storage`.
 - Prefer package-local shared factories/testkits for repeated boundary mocks.
 - Keep cross-repo primitives in `packages/tests/src/testkit`.

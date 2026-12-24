@@ -97,14 +97,10 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   observed but unattributed, and adjudicate them at the orchestrator. Pair every prohibition with the
   safe procedure and state the blast radius; a bare NEVER does not correct a wrong mental model (a
   lane wrote `cd <package> && git stash` believing it was directory-scoped).
-- **Choose the checkout from the work’s dependencies.** Use the shared checkout when a lane needs other lanes’ uncommitted source. A new Git worktree starts at a committed revision and will omit that source. Use private worktrees for changes that need isolation, following [the shared live tooling guidance](../.agents/skills/happier-remote-work/SKILL.md#shared-live-tooling-changes). The `.claude/hooks/prevent-destructive-git.sh` hook inspects literal invocations in compound commands and shell substitutions.
-The same guard also refuses controller-wide `rg`, recursive `grep`, `find`, and `du`; route those
-searches through `./apps/stack/bin/hstack-exec -- rg <pattern> <narrow path>` or use a narrow path.
-It also refuses index/older-revision bytes written over shared source (including temp-file copies),
-shared-tree `checkout-index`, archive extraction, and literal stale-base Python private-index
-publication. Read-only inspection, temporary copies outside shared source, and external worktrees
-remain available. Observe RED in an OS-temp copy or a separate `git worktree add`; never restore
-older bytes over shared source. This lexical guard is not a shell or Python sandbox.
+- **Everybody works in the shared checkout**, helpers included: [Testing and landing](../docs/testing.md).
+  See RED there before the repair and GREEN after it. Never write older bytes over a shared file; compare
+  with an older version in a separate `git worktree add`. A guard refuses destructive Git commands and
+  searches over the whole computer; search with a narrow path.
 - **A blocked row names a live holder.** A blocked row records its missing prerequisite and, for another lane’s deliverable, the active owner who knows it holds the row. "Needs a fixture", "needs credentials" or an ended lane's name is unowned work: build the fixture, look for the credential, or relaunch the lane. In one review, 56 rows sat unowned behind a completion claim.
 - **Every open QA row has an owner; briefs carry no size caps.** Before reporting "nothing remains", list each
   PARTIAL / BLOCKED / NOT EXERCISED row in the program's coverage matrix and name its owning lane or the real
@@ -156,7 +152,7 @@ tar transcript trees before routine lanes.
   vocabulary; model sources use Provider. Voice, identity and SCM retain their own provider terms.
   Coordinate a shared live seam with its owner when executing a cross-package plan.
 - **Voice/audio QA needs media evidence.** Follow the tracked [Voice/audio validation
-  guidance](../docs/testing.md#voice-and-audio-validation). Verify that injected audio carries
+  guidance](../docs/device-checks.md#voice-and-audio-validation). Verify that injected audio carries
   energy and that the exact active route consumes it before claiming transcription or assistant
   audio. Text injection and a live microphone track alone do not establish acoustic behavior.
   Physical-device AEC/audio-focus/route checks remain release evidence. When executing an approved

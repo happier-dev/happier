@@ -23,9 +23,6 @@ Prefer existing repository generators, migration scripts, fixture factories, and
 
 Extend the existing owners instead of adding a parallel audit toolchain:
 
-- `scripts/testing/lib/testPolicyRules.ts` owns repository test-policy findings;
-- `scripts/testing/migrations/lib/inventoryDuplicatePatterns.ts` owns duplicate-pattern inventory;
-- `scripts/testing/migrations/lib/rewriteImports.ts` and neighboring migration modules own mechanical rewrites.
 
 Add new detection or transformation there when it fits their contracts, with owner-level tests beside the module. Create another tool only when the existing owners cannot represent the required input or output without distorting their purpose.
 
@@ -70,7 +67,7 @@ Use the strongest practical boundary as keeper: real owner behavior over source 
 
 Each step ends on its completion criterion; do not start the next one early.
 
-1. **Baseline.** At one pinned SHA, in a worktree outside the checkout run through `hstack-exec --repo=`, record every in-scope test file's pass/fail and the test/support and production line counts. Keep baseline failures in their own list: each is a candidate product defect until classified, never a deletion reason. Done when every in-scope file has a result.
+1. **Baseline.** At one pinned SHA, in a worktree outside the checkout, record every in-scope test file's pass/fail and the test/support and production line counts. Keep baseline failures in their own list: each is a candidate product defect until classified, never a deletion reason. Done when every in-scope file has a result.
 2. **Lanes.** Split along production owner boundaries, not file prefixes, including the subsystem's cases at shared-core boundaries and its composed or live harness tests. Done when each file belongs to exactly one lane.
 3. **Ledger.** One read-only reader per lane reads every assigned test in full (parameter tables included), the production owner, entry points, callers, history, and lane routing (`scripts/testing/lib/testLaneMap.ts`), and marks every declaration `R`/`F`/`C`/`D` with one evidence line. The ledger lives in the campaign report, not the repository. Done when every declaration has a mark.
 4. **Layer plan.** A second read-only pass starts from the ledger and looks for the redundant layer, such as suites replaying one shared owner through a mocked collaborator around a stronger real-boundary suite. It names one keeper per contract (a real transport with a fake network beats a mocked collaborator), the assertions to carry into keepers, the retired files, and the test-only production seams unlocked, and corrects ledger errors. Done when every lane names these; a delegated campaign stops here for review.

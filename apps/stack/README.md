@@ -215,8 +215,7 @@ In current 0.3 development, Linux tool concurrency hints share cores among
 native admitted jobs; queued requests do not consume that share. Authenticated
 descendants reuse their containing job's share. Darwin retains its existing
 dispatch-reservation share. Explicit worker flags and environment budgets keep
-their existing precedence; see [test worker budgets](../../docs/testing.md#test-worker-budgets)
-for the formula and Vitest policy.
+their existing precedence.
 
 In current 0.3 development, one Linux host broker admits fitting requests from
 oldest to newest, using the command policy's measured memory floors. Waiting

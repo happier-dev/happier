@@ -14,7 +14,6 @@ Use these skills as applicable:
 - `.agents/skills/happier-review` for the review basis, affected corridor, findings, and merge assessment;
 - `.agents/skills/happier-implement` and `.agents/skills/happier-testing` for approved behavior changes and RED -> GREEN evidence;
 - `.agents/skills/happier-compatibility` when the PR changes released seams or version-skew behavior;
-- `.agents/skills/happier-commit-worktree` when a checkout is large or actively dirty;
 - `.agents/skills/happier-github-ops` for authenticated GitHub reads and every public mutation;
 - `.agents/skills/verify-claims` before relying on bot, human, CI, or delegated claims;
 - `.agents/skills/attack-conclusion` and `.agents/skills/handoff-report` for closeout.
