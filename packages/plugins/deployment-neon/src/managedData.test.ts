@@ -319,7 +319,7 @@ describe('activated Neon managed data target', () => {
       expect(result).not.toHaveProperty('providerResourceOrigin');
       expect(result)
         .toMatchObject({ status: 'configured', providerIdentity: { providerAccountId: project.org_id,
-          providerResourceId: project.id, providerEnvironment: 'br-main' }, engine: 'postgres' });
+          providerResourceId: project.id, providerEnvironment: 'br-main' }, engine: 'postgres', serviceName: project.name });
       expect(h.requests.every(request => request.method === 'GET')).toBe(true);
       expect(h.saved).toHaveLength(0);
     } finally { await h.kit.dispose(); }
