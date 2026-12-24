@@ -19,6 +19,7 @@ import { useReadRetainedComparisonReviewDraft, useSessionRetainedLauncherDraftKe
 import { createComparisonReviewExecutionRunDraftDetailsTab } from '@/components/sessions/runs/launcher/executionRunLauncherModel';
 import { projectAgentStartDrafts, type AgentStartDraft } from '@/components/sessions/agents/launch/agentStartDrafts';
 import { useSessionAgentLauncher, type SessionAgentLauncher } from '@/components/sessions/agents/launch/useSessionAgentLauncher';
+import { SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS } from '@/hooks/session/useSessionExecutionRunLaunchability';
 import { groupSessionSubagents } from '@/components/sessions/agents/list/groupSessionSubagents';
 import { SessionSubagentGroup } from '@/components/sessions/agents/list/SessionSubagentGroup';
 import {
@@ -166,12 +167,6 @@ const stylesheet = StyleSheet.create(() => ({
     },
 }));
 
-const UNAVAILABLE_REASON_KEYS = {
-    notEnabled: 'sessionAgentActivity.roster.unavailable.notEnabled',
-    sessionInactive: 'sessionAgentActivity.roster.unavailable.sessionInactive',
-    externalRunnerInactive: 'sessionAgentActivity.roster.unavailable.externalRunnerInactive',
-} as const;
-
 /** Why agents cannot start here, said rather than hidden (the "+" is not drawn then). */
 function resolveUnavailableText(launcher: SessionAgentLauncher, machineName: string | null): string | null {
     const reason = launcher.unavailableReason;
@@ -181,7 +176,7 @@ function resolveUnavailableText(launcher: SessionAgentLauncher, machineName: str
             ? t('sessionAgentActivity.roster.unavailable.machineOffline', { machine: machineName })
             : t('sessionAgentActivity.roster.unavailable.machineOfflineUnnamed');
     }
-    return t(UNAVAILABLE_REASON_KEYS[reason]);
+    return t(SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS[reason]);
 }
 
 const EMPTY_DETAILS_TAB_STATE: Readonly<Record<string, unknown>> = Object.freeze({});

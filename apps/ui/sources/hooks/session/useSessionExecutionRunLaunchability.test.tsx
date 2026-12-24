@@ -150,6 +150,14 @@ describe('useSessionExecutionRunLaunchability', () => {
         externalSessionRuntimeSpy.mockImplementation(() => ({ externalSessionLink: null, status: { runnerActive: true } }));
     });
 
+    it.each([true, false])('tells a person the Session is shared with that only its owner starts agents here (active: %s)', async (active) => {
+        const { useSessionExecutionRunLaunchability } = await import('./useSessionExecutionRunLaunchability');
+        const shared = createSessionFixture({ id: 'session-1', active, serverId: 'server-explicit', accessLevel: 'edit', metadata: null });
+        const hook = await renderHook(() => useSessionExecutionRunLaunchability('session-1', shared));
+        expect(hook.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'sharedSession' });
+        await hook.unmount();
+    });
+
     it('exposes the canonical session server id for consumers and backend lookup', async () => {
         const { useSessionExecutionRunLaunchability } = await import('./useSessionExecutionRunLaunchability');
         const hook = await renderHook(() => useSessionExecutionRunLaunchability('session-1', sessionState.value));

@@ -16887,6 +16887,7 @@ const zhHant: typeof en = {
             machineOfflineUnnamed: '啟動代理需要這台機器在線。',
             sessionInactive: '此工作階段已停止。恢復它即可在這裡啟動代理。',
             externalRunnerInactive: '此工作階段是在 Happier 之外啟動的。Happier 連線期間可以從這裡啟動代理。',
+            sharedSession: '只有此工作階段的擁有者可以在這裡啟動代理。請從你自己的工作階段啟動。',
         },
     },
     summaryA11y: ({ title, status }) => `${title}，${status}`,

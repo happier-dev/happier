@@ -16927,6 +16927,7 @@ const ja: typeof en = {
             machineOfflineUnnamed: 'エージェントを開始するにはこのマシンがオンラインである必要があります。',
             sessionInactive: 'このセッションは停止しています。ここでエージェントを開始するには再開してください。',
             externalRunnerInactive: 'このセッションは Happier の外で開始されました。Happier が接続している間はここからエージェントを開始できます。',
+            sharedSession: 'ここでエージェントを開始できるのは、このセッションの所有者だけです。自分のセッションから開始してください。',
         },
     },
     summaryA11y: ({ title, status }) => `${title}、${status}`,

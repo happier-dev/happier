@@ -16867,6 +16867,7 @@ const zhHans: typeof en = {
             machineOfflineUnnamed: '启动代理需要这台机器在线。',
             sessionInactive: '此会话已停止。恢复它即可在这里启动代理。',
             externalRunnerInactive: '此会话是在 Happier 之外启动的。Happier 连接期间可以从这里启动代理。',
+            sharedSession: '只有此会话的所有者可以在这里启动代理。请从你自己的会话启动。',
         },
     },
     summaryA11y: ({ title, status }) => `${title}，${status}`,

@@ -16877,6 +16877,7 @@ const es: typeof en = {
             machineOfflineUnnamed: 'Para iniciar agentes, esta máquina debe estar en línea.',
             sessionInactive: 'Esta sesión se detuvo. Reanúdala para iniciar agentes aquí.',
             externalRunnerInactive: 'Esta sesión se inició fuera de Happier. Los agentes pueden iniciarse desde aquí mientras Happier esté conectado.',
+            sharedSession: 'Solo el propietario de esta sesión puede iniciar agentes aquí. Inícialos desde una sesión tuya.',
         },
     },
     summaryA11y: ({ title, status }) => `${title}, ${status}`,

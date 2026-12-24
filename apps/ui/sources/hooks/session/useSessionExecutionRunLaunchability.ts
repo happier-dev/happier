@@ -16,6 +16,7 @@ import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/ser
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { getStorage, useSettingsSelector } from '@/sync/domains/state/storage';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
 /**
@@ -24,6 +25,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
  */
 export type SessionExecutionRunLaunchUnavailableReason =
     | 'notEnabled'
+    | 'sharedSession'
     | 'machineOffline'
     | 'sessionInactive'
     | 'externalRunnerInactive';
@@ -31,6 +33,7 @@ export type SessionExecutionRunLaunchUnavailableReason =
 /** The person's words for why agents can't start from this Session, except an offline Machine, which callers name. */
 export const SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS = {
     notEnabled: 'sessionAgentActivity.roster.unavailable.notEnabled',
+    sharedSession: 'sessionAgentActivity.roster.unavailable.sharedSession',
     sessionInactive: 'sessionAgentActivity.roster.unavailable.sessionInactive',
     externalRunnerInactive: 'sessionAgentActivity.roster.unavailable.externalRunnerInactive',
 } as const;
@@ -97,6 +100,8 @@ export function useSessionExecutionRunLaunchability(
         settings: resumeSettings ?? getStorage().getState().settings,
         enabled: scopedSession?.active === false,
     });
+    // A Run spends the Session Account's sign-in, which sharing does not lend; the Home refuses the start.
+    const sharedWithViewer = isSessionAccessRecipient(scopedSession?.access, scopedSession?.accessLevel);
     const allowWhileInactive = React.useMemo(() => {
         if (scopedSession?.active !== false) return false;
         if (!machineReachable) return false;
@@ -107,6 +112,7 @@ export function useSessionExecutionRunLaunchability(
         if (executionRunsEnabled !== true) {
             return 'notEnabled';
         }
+        if (sharedWithViewer) return 'sharedSession';
         if (scopedSession?.active === false && allowWhileInactive !== true) {
             // An inactive Session starts agents by resuming, which needs its Machine. Presence not answered yet is not offline.
             return machineReachability === 'unreachable' ? 'machineOffline' : 'sessionInactive';
@@ -122,6 +128,7 @@ export function useSessionExecutionRunLaunchability(
         executionRunsEnabled,
         machineReachability,
         scopedSession?.active,
+        sharedWithViewer,
     ]);
     const canShowExecutionRunLauncher = launchUnavailableReason === null;
 
