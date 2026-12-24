@@ -775,7 +775,9 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
           const representedRequests = 'sourceRequests' in delivery.original ? delivery.original.sourceRequests : null;
           const witnesses = representedRequests ? candidate.witnesses.map(witness => witness.sourceRequests
             ? { ...witness, sourceRequests: representedRequests } : witness) : candidate.witnesses;
-          const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+          // Own Sessions report in the lead's current mode; another person's Session has the owner asked first, as a wake does.
+          const admission = buildTrustedHostSessionInputAdmissionV1('agent', undefined,
+            evidence.ownerAccountId === input.accountId ? undefined : 'default');
           const features = await input.resolveServerFeaturesSnapshot?.();
           checkpoint({ ...diagnostic, destinationSessionId }, 'admission', 'started');
           const result = await runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => await sendSessionMessage({

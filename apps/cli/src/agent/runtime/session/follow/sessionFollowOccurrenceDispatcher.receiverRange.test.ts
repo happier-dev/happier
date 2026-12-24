@@ -981,13 +981,15 @@ it.each(['rules', 'source_ranges'] as const)('identifies a pending and refused r
 
 it.each([
   { entry: 'receiver', restriction: 'none' }, { entry: 'source', restriction: 'none' },
+  { entry: 'receiver', restriction: 'none', owner: 'another-account' },
   { entry: 'receiver-equal-ordinary', restriction: 'none' },
   { entry: 'overlapping-receiver', restriction: 'none' },
   { entry: 'source', restriction: 'section' }, { entry: 'source', restriction: 'other-home-section' },
   { entry: 'source', restriction: 'section-moved' },
   { entry: 'source', restriction: 'missing-section' }, { entry: 'source', restriction: 'future-core' },
   { entry: 'source', restriction: 'future-extension' }, { entry: 'source', restriction: 'encrypted-under' },
-] as const)('admits only freshly matching rule originals while retaining discovery candidates ($entry, $restriction)', async ({ entry, restriction }) => {
+] as const)('admits only freshly matching rule originals while retaining discovery candidates ($entry, $restriction, $owner)', async ({ entry, restriction, ...sourceOwner }) => {
+  const ownerAccountId = 'owner' in sourceOwner ? sourceOwner.owner : 'account-1';
   const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
   const authoredLocalId = 'private-authored-follow-source-id';
   const sourceSessionId = 'c111111111111111111111111';
@@ -1018,7 +1020,7 @@ it.each([
   const metadata = { path: '/work', host: 'host', machineId: 'source-machine' };
   const source = { ...createSessionNotificationContextFixture(sourceSessionId), encryptionMode: encrypted ? 'e2ee' : 'plain',
     dataEncryptionKey: null, metadata: material ? encodeBase64(encryptLegacy(metadata, material.secret)) : JSON.stringify(metadata),
-    ownerAccountId: 'account-1', archivedAt: null, active: true, seq: encrypted ? 1 : 2, origin: { kind: 'none' as const },
+    ownerAccountId, archivedAt: null, active: true, seq: encrypted ? 1 : 2, origin: { kind: 'none' as const },
     ...(encrypted ? { latestTurnId: sourceTurn.id, latestTurnStatus: sourceTurn.status } : {}) };
   const destination = { ...source, id: destinationSessionId, seq: 0 };
   let readable = false;
@@ -1164,6 +1166,9 @@ it.each([
       : { followSources: [{ sourceMessage: { localId: authoredLocalId, seq: 2 }, ...(entry === 'source'
         ? { expectedSourcePublisherGeneration: '1', machineId: 'source-machine', installationId: 'installation' }
         : { evaluation: 'receiver' }) }] }) });
+    // Another person's Session has the owner asked first, also when its report waits in the queue.
+    expect(pending[0]).toHaveProperty('content.v.meta.happierInputRequestV1.permission',
+      ownerAccountId === 'account-1' ? {} : { requestedPermissionCeiling: 'default' });
     const admissionLogs = log.mock.calls.filter(([message]) => message === '[Session Follow] Original admission completed');
     expect(admissionLogs).toHaveLength(1);
     expect(JSON.stringify(admissionLogs)).not.toContain(authoredLocalId);
