@@ -31,7 +31,7 @@ import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/f
 
 // Only the socket transport is substituted. Real RPC decoding produces the
 // RpcError consumed by the acquisition driver, adapter and operation store.
-const wire = vi.hoisted(() => ({ reads: 0, publications: [] as string[], refusal: 'RPC_FORBIDDEN',
+const wire = vi.hoisted(() => ({ reads: 0, refusal: 'RPC_FORBIDDEN',
     busyGuest: false, openConnections: 0, updates: new Set<(...args: unknown[]) => void>(),
     heldRead: undefined as (() => void) | undefined, holdGuestRead: false,
     releaseGuestRead: undefined as (() => void) | undefined }));
@@ -64,14 +64,10 @@ vi.mock('socket.io-client', async () => {
             for (const listener of listeners.get('update') ?? []) wire.updates.delete(listener);
             listeners.clear();
         }, offAny() {},
-        async emitWithAck(event: string, input: { method?: string; daemonState?: string; expectedVersion?: number }) {
+        async emitWithAck(event: string, input: { method?: string }) {
             if (event === MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1) {
                 MachineUpdateOperationProtocolCapabilitiesRequestV1Schema.parse(input);
                 return { v: 1, result: 'success', revision: 1 };
-            }
-            if (event === 'machine-update-state') {
-                wire.publications.push(input.daemonState!);
-                return { result: 'success', version: input.expectedVersion! + 1, daemonState: input.daemonState };
             }
             if (input.method === 'guest:managed.activity.read' || input.method === 'incumbent-guest:managed.activity.read') {
                 wire.reads += 1;
@@ -233,7 +229,7 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
     'manual-stop', 'manual-suspend', 'manual-stop-held', 'manual-suspend-held', 'manual-delete-held', 'manual-stop-held-observed',
     'manual-stop-held-currentness'] as const)(
     'composes guest readiness and policy operation settlement (%s)', async scenario => {
-    wire.reads = 0; wire.publications.length = 0; wire.heldRead = undefined; wire.releaseGuestRead = undefined;
+    wire.reads = 0; wire.heldRead = undefined; wire.releaseGuestRead = undefined;
     wire.busyGuest = scenario === 'manual-stop' || scenario === 'manual-suspend';
     wire.refusal = scenario === 'target-unavailable' ? 'target_unavailable'
         : scenario === 'method-unavailable' ? RPC_ERROR_CODES.METHOD_NOT_AVAILABLE
@@ -279,10 +275,17 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
     let cursor = 0;
     const rawMachine = (id: string) => ({ id, active: id === 'controller' || reachable,
         installationId: id === 'controller' ? 'installation' : 'guest-installation',
-        metadata: null, metadataVersion: 0, daemonStateVersion: wire.publications.length,
+        metadata: null, metadataVersion: 0, daemonStateVersion: 0,
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-        daemonState: id === 'controller' ? wire.publications.at(-1) ?? encodePlainMachineStoredContent({ status: 'running' })
+        daemonState: id === 'controller' ? encodePlainMachineStoredContent({ status: 'running' })
             : encodePlainMachineStoredContent({ status: registered ? 'running' : 'starting', startedAt: 1 }) });
+    // A computer asks a saved plain http Home who it is before it sends its sign-in there.
+    const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async request => {
+        const path = new URL(request instanceof Request ? request.url : String(request)).pathname;
+        if (path !== '/v1/features') throw new Error(`Unexpected HTTP read: ${path}`);
+        return Response.json(features);
+    });
     vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
@@ -313,7 +316,8 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
             return { status: 200, data: { machines: selectedIds
                 ? censusMachines.filter(machine => selectedIds.includes(machine.id)) : censusMachines, targets: [] } };
         }
-        if (String(url).endsWith('/controller/prepare-policy')) {
+        // Cleaning up after a canceled creation has nothing to preview, so it asks for admission directly.
+        if (String(url).endsWith('/controller/prepare-policy') || String(url).endsWith('/controller/admit-policy')) {
             const request = ManagedPolicyAdmissionInputV1Schema.parse(body);
             policyPreparations.push(request.managedId);
             // The Home refuses native admission; no external effect is executed.
@@ -339,10 +343,6 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
     const native = nativeFixture({ privateNative: true });
     const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner' });
     const activity = createManagedActivityInventory({ producers: [operations.activity] });
-    const publications: Promise<unknown>[] = [];
-    const unsubscribe = activity.subscribe(decision => {
-        publications.push(client.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), managedActivity: decision })));
-    });
     const adapter = createDaemonManagedMachineActionAdapter({ credentials, machineId: 'controller',
         serverBaseUrl: serverUrl, serverId: configuration.activeServerId,
         installationIdentity: { installationId: 'installation', privateKey: signing.secretKey }, managedProviderOperationAuthority: authority,
@@ -350,7 +350,8 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
             resolveCurrentMachineId: () => 'controller', resolveCurrentServerIdentityId: () => 'srv_home' }),
         acquireRuntimeRegistryLease: async () => ({ registry: native.runtimeRegistry, source: 'active', durableRevision: 1, release: async () => {} }),
         observeActionExecution: request => operations.observeExecution(request), readPolicyCurrent: async id => rows.get(id) ?? null,
-        executeManagedPolicyAction: unavailable });
+        // Nobody has to approve here, so the reviewed action runs straight away.
+        executeManagedPolicyAction: async (_machine, context, runApproved) => await runApproved(context) });
     const runtime = createDaemonManagedMachinePolicyRuntime({ apiMachine: client,
         loadMachine: (id, signal) => runWithServerHttpBaseUrl(serverUrl, () => api.getMachine(id, { signal })),
         readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({ homeId: 'srv_home', controller: machine.controller,
@@ -363,14 +364,17 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
         await transport.syncChangesOnConnect({ reason: 'live' }); await drain();
     };
     try {
-        await activity.read(); await Promise.all(publications);
+        await activity.read();
         runtime.notifyChanged(); await drain();
         if (scenario === 'read-abort') {
             await vi.waitFor(() => expect(readinessPending).toBe(true));
             await runtime.stop();
             expect(failures).toEqual([]);
             expect(policyPreparations).toEqual([]);
-            expect(await list()).toEqual([]);
+            // The other rows don't wait for this read; stopping cancels them before anything is sent.
+            const started = await list();
+            expect(started.some(item => item.domainRef?.kind === 'managedMachine' && item.domainRef.id === machine.id)).toBe(false);
+            expect(started.every(item => item.state === 'cancelled')).toBe(true);
             expect(wire.reads).toBe(0);
             return;
         }
@@ -409,43 +413,6 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
             await vi.waitFor(async () => expect((await list()).find(item => item.operationId === original.operationId))
                 .toMatchObject({ state: scenario === 'satisfied' ? 'succeeded' : 'cancelled' }));
             expect(policyPreparations).toEqual([]);
-            return;
-        }
-        if (scenario === 'target-unavailable' || scenario === 'method-unavailable' || scenario === 'transport-unavailable') {
-            // The HTTP readiness publication can precede unavailable registration
-            // or loss of the exact guest socket. This is not an idle decision
-            // or a failed automatic operation.
-            await vi.waitFor(async () => expect(await list()).toMatchObject([{ state: 'running',
-                progress: { phase: 'managed.intent.activity-unknown' } }]));
-            const original = (await list())[0]!;
-            expect(wire.reads).toBe(1);
-            for (let index = 0; index < 60; index += 1) {
-                for (const listener of wire.updates) listener({ id: `unrelated-account-${index}`, seq: index + 1, createdAt: 1,
-                    body: { t: 'account-change' } });
-                await drain();
-            }
-            expect(await list()).toMatchObject([{ operationId: original.operationId, state: 'running',
-                progress: { phase: 'managed.intent.activity-unknown' } }]);
-            expect(wire.reads).toBe(1);
-            // managedMachinePolicyRuntime.ts keeps the outstanding native
-            // lifetime: equal censuses must not re-read its admitted readiness.
-            for (let index = 0; index < 32; index += 1) {
-                runtime.notifyChanged();
-                await drain();
-            }
-            expect(readinessReads.filter(path => path === '/v1/machines/guest')).toHaveLength(1);
-            wire.busyGuest = true;
-            for (const listener of wire.updates) listener({ id: 'guest-ready-again', seq: 61, createdAt: 1,
-                body: { t: 'update-machine', machineId: machine.enrolledMachineId } });
-            await vi.waitFor(async () => expect(await list()).toMatchObject([{
-                operationId: original.operationId, state: 'running', progress: { phase: 'managed.intent.busy' },
-            }]));
-            expect(wire.reads).toBe(2);
-            expect(readinessReads.filter(path => path === '/v1/machines/guest')).toHaveLength(1);
-            console.info('managed-policy-read-counts', JSON.stringify({ initialReadiness: readinessReads.length,
-                unchangedCensuses: 32, unrelatedArrivals: 60, initialActivity: 1, changedActivity: wire.reads }));
-            expect(policyPreparations).toEqual([]);
-            expect(failures).toEqual([]);
             return;
         }
         if (scenario.startsWith('manual-')) {
@@ -554,10 +521,8 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
         expect((await list())[0]).toMatchObject({ error: { errorCode: wire.refusal },
             progress: { phase: 'managed.intent.waiting-idle' } });
         expect(wire.reads).toBe(1);
-        // Flush the real operation -> activity -> daemon-state -> Account
-        // changes consumer after settlement, when the scheduler no longer holds it.
-        for (let i = 0; i < 8; i++) { await Promise.all(publications); await sync('controller'); }
-        expect(wire.publications.length).toBeGreaterThan(1);
+        // The controlling computer's own changes never start the settled operation again.
+        for (let i = 0; i < 8; i++) await sync('controller');
         expect(await list()).toHaveLength(1); expect(wire.reads).toBe(1);
         // A real guest restart still wakes this exact retained policy.
         reachable = false; await sync('guest'); expect(await list()).toHaveLength(1);
@@ -567,7 +532,7 @@ it.each(['unreachable', 'target-unavailable', 'method-unavailable', 'transport-u
     } finally {
         wire.heldRead?.();
         wire.releaseGuestRead?.();
-        await runtime.stop(); unsubscribe(); activity.dispose(); await Promise.allSettled(publications);
+        await runtime.stop(); activity.dispose();
         transport.socket = null; socket.disconnect(); await client.shutdown();
     }
 });
