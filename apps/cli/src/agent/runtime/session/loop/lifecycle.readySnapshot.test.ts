@@ -1,3 +1,4 @@
+import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { createSessionHolderAdoptedTurnReader } from '@/subprocess/supervision/sessionHolder';
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -462,6 +463,13 @@ describe('host ready after a provider successor starts', () => {
         }]);
         if (interrupted) expect(sentNotifications).toEqual([]);
         else await vi.waitFor(() => expect(sentNotifications).toHaveLength(1));
+        return;
+      }
+      if (failure === 'prompt') {
+        // The Agent refused the message before a turn: the person reads that once, and no turn failed.
+        expect(agentMessages).toEqual([expect.objectContaining({ type: 'message', message: expect.stringContaining(INPUT_REFUSED_PREVIEW) })]);
+        expect(terminalMutations).toEqual([]);
+        expect(readyEvents).toEqual([]);
         return;
       }
       if (failure) {
