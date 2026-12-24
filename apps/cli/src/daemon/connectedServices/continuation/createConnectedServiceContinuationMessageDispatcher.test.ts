@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { readPendingLocalId } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 
@@ -53,7 +54,7 @@ describe('createConnectedServiceContinuationMessageDispatcher', () => {
       requestedAction: { v: 1, kind: 'send_now' },
       resumeInactiveSession: false,
       wait: false,
-      timeoutMs: 1,
+      timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
     });
   });
 

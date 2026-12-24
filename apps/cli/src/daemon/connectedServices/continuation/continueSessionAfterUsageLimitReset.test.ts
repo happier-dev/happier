@@ -606,6 +606,16 @@ describe('continueSessionAfterUsageLimitReset', () => {
     } } } });
   });
 
+  it('waits for the Home to confirm the message when the answer takes a moment', async () => {
+    const input = fixture();
+    // The HTTP client gives up at the request's own timeout, as axios does.
+    http.post.mockImplementation(async (_url: string, _body: unknown, config: { timeout: number }) => {
+      if (config.timeout < 200) throw new Error('timeout exceeded');
+      return { status: 200, data: { didWrite: true, terminal: false } };
+    });
+    expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+  });
+
   it('does not report continued when Pending acceptance is unknown', async () => {
     const input = fixture();
     http.post.mockRejectedValue(new Error('acknowledgement lost'));

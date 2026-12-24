@@ -4,6 +4,7 @@ import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendi
 import type { SessionContinuationResumePromptModeV1 } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
+import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { logger } from '@/ui/logger';
 
 import { continueConnectedServiceRecoveryForScope, type ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
@@ -61,7 +62,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
         requestedAction: { v: 1, kind: 'send_now' },
         resumeInactiveSession: false,
         wait: false,
-        timeoutMs: 1,
+        timeoutMs: resolveSessionMessageAdmissionTimeoutMs(),
       });
       if (!sent.ok) {
         throw new Error(`continuation_prompt_send_failed:${sent.code}`);
