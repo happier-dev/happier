@@ -70,7 +70,7 @@ describe('Account KV JSON transport', () => {
         await mountAccount(accountCredentials);
         return {
             credentials: accountCredentials,
-            currentness: { ...currentness, mode: 'e2ee', signingKeyFingerprint: 'current-signing',
+            currentness: { ...currentness, mode: 'e2ee' as const, signingKeyFingerprint: 'current-signing',
                 contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
             encryption,
         };
