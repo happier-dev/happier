@@ -9913,7 +9913,6 @@ const de: typeof en = {
         spendLimitFirst: 'Entferne zuerst das Ausgabenlimit.',
         wholeNumber: 'Gib eine ganze Zahl ab 1 ein.',
         amountInvalid: 'Gib einen Betrag in US-Dollar ein.',
-        remove: 'Entfernen',
         removeProvider: ({ name }: { name: string }) => `${name} entfernen`,
         removeBody: ({ name }: { name: string }) => `Löscht den gespeicherten Schlüssel und nichts bei ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'Dort gibt es noch 1 Computer. Lass den Anbieter auslaufen und entferne ihn, sobald der Computer weg ist.' : `Dort gibt es noch ${count} Computer. Lass den Anbieter auslaufen und entferne ihn, sobald sie weg sind.`),

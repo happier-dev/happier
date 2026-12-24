@@ -9912,7 +9912,6 @@ const it: typeof en = {
         spendLimitFirst: 'Togli prima il limite di spesa.',
         wholeNumber: 'Inserisci un numero intero, da 1 in su.',
         amountInvalid: 'Inserisci un importo in dollari USA.',
-        remove: 'Rimuovi',
         removeProvider: ({ name }: { name: string }) => `Rimuovi ${name}`,
         removeBody: ({ name }: { name: string }) => `Elimina la chiave salvata e nulla presso ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'Ha ancora 1 computer. Mettilo in dismissione e rimuovilo quando quel computer non c’è più.' : `Ha ancora ${count} computer. Mettilo in dismissione e rimuovilo quando non ci sono più.`),

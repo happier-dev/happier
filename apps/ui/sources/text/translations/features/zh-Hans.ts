@@ -9801,7 +9801,6 @@ const zhHans: typeof en = {
         spendLimitFirst: '请先移除支出上限。',
         wholeNumber: '请输入不小于 1 的整数。',
         amountInvalid: '请输入美元金额。',
-        remove: '移除',
         removeProvider: ({ name }: { name: string }) => `移除 ${name}`,
         removeBody: ({ name }: { name: string }) => `这会删除已保存的密钥，不会删除 ${name} 上的任何内容。`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? '上面还有 1 台电脑。请先停止接收，等它不在后再移除。' : `上面还有 ${count} 台电脑。请先停止接收，等它们不在后再移除。`),

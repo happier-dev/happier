@@ -9941,7 +9941,6 @@ const ru: typeof en = {
         spendLimitFirst: 'Сначала уберите лимит расходов.',
         wholeNumber: 'Введите целое число от 1.',
         amountInvalid: 'Введите сумму в долларах США.',
-        remove: 'Удалить',
         removeProvider: ({ name }: { name: string }) => `Удалить ${name}`,
         removeBody: ({ name }: { name: string }) => `Удаляет сохранённый ключ и ничего у ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'У него ещё 1 компьютер. Выведите провайдера и удалите его, когда этого компьютера не станет.' : `Компьютеров у него ещё: ${count}. Выведите провайдера и удалите его, когда их не станет.`),

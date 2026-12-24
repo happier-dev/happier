@@ -194,6 +194,7 @@ describe('Cloud computers', () => {
         await free.pressByTestIdAsync('home-compute-remove');
         await waitForHomeGovernance(() => expect(routerBoundary.replace).toHaveBeenCalledWith(`/settings/home/${home.serverId}/compute`));
         expect(sent('providers/remove')).toEqual([{ expectedRevision: 3, providerId: 'second' }]);
+        expect(modal.spies.confirm).not.toHaveBeenCalled();
     });
 
     it('shows whose computers are on and stops one', async () => {

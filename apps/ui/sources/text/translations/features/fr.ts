@@ -9937,7 +9937,6 @@ const fr: typeof en = {
         spendLimitFirst: 'Retirez d’abord la limite de dépenses.',
         wholeNumber: 'Saisissez un nombre entier, 1 ou plus.',
         amountInvalid: 'Saisissez un montant en dollars américains.',
-        remove: 'Retirer',
         removeProvider: ({ name }: { name: string }) => `Retirer ${name}`,
         removeBody: ({ name }: { name: string }) => `Supprime la clé enregistrée et rien chez ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'Il a encore 1 ordinateur. Mettez-le en retrait, puis retirez-le quand cet ordinateur aura disparu.' : `Il a encore ${count} ordinateurs. Mettez-le en retrait, puis retirez-le quand ils auront disparu.`),

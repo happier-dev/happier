@@ -9821,7 +9821,6 @@ const zhHant: typeof en = {
         spendLimitFirst: '請先移除支出上限。',
         wholeNumber: '請輸入不小於 1 的整數。',
         amountInvalid: '請輸入美元金額。',
-        remove: '移除',
         removeProvider: ({ name }: { name: string }) => `移除 ${name}`,
         removeBody: ({ name }: { name: string }) => `這會刪除已儲存的金鑰，不會刪除 ${name} 上的任何內容。`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? '上面還有 1 台電腦。請先停止接收，等它不在後再移除。' : `上面還有 ${count} 台電腦。請先停止接收，等它們不在後再移除。`),

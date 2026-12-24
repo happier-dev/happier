@@ -9898,7 +9898,6 @@ const pt: typeof en = {
         spendLimitFirst: 'Remova primeiro o limite de gastos.',
         wholeNumber: 'Introduza um número inteiro, 1 ou mais.',
         amountInvalid: 'Introduza um valor em dólares americanos.',
-        remove: 'Remover',
         removeProvider: ({ name }: { name: string }) => `Remover ${name}`,
         removeBody: ({ name }: { name: string }) => `Elimina a chave guardada e nada em ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'Ainda tem 1 computador. Esvazie-o e remova-o quando esse computador já não existir.' : `Ainda tem ${count} computadores. Esvazie-o e remova-o quando já não existirem.`),

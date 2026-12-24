@@ -9904,7 +9904,6 @@ const ca: typeof en = {
         spendLimitFirst: 'Treu primer el límit de despesa.',
         wholeNumber: 'Introdueix un nombre enter, 1 o més.',
         amountInvalid: 'Introdueix un import en dòlars dels EUA.',
-        remove: 'Treu',
         removeProvider: ({ name }: { name: string }) => `Treu ${name}`,
         removeBody: ({ name }: { name: string }) => `Suprimeix la clau desada i res a ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'Encara té 1 ordinador. Posa’l en retirada i treu-lo quan aquest ordinador ja no hi sigui.' : `Encara té ${count} ordinadors. Posa’l en retirada i treu-lo quan ja no hi siguin.`),

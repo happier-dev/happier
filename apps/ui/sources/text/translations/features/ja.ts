@@ -9861,7 +9861,6 @@ const ja: typeof en = {
         spendLimitFirst: '先に費用の上限を外してください。',
         wholeNumber: '1 以上の整数を入力してください。',
         amountInvalid: '米ドルで金額を入力してください。',
-        remove: '削除',
         removeProvider: ({ name }: { name: string }) => `${name} を削除`,
         removeBody: ({ name }: { name: string }) => `保存したキーを削除します。${name} 側では何も削除しません。`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'まだコンピューターが 1 台あります。受け入れを終了し、なくなってから削除してください。' : `まだコンピューターが ${count} 台あります。受け入れを終了し、なくなってから削除してください。`),

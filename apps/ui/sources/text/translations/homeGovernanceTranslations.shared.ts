@@ -1127,7 +1127,6 @@ export const en = {
         spendLimitFirst: 'Remove the spending limit first.',
         wholeNumber: 'Enter a whole number, 1 or more.',
         amountInvalid: 'Enter an amount in US dollars.',
-        remove: 'Remove',
         removeProvider: ({ name }: { name: string }) => `Remove ${name}`,
         removeBody: ({ name }: { name: string }) => `This deletes the stored key and nothing at ${name}.`,
         removeFirst: ({ count }: { count: number }): string => (count === 1 ? 'It still has 1 computer. Drain it, and remove it once that computer is gone.' : `It still has ${count} computers. Drain it, and remove it once they are gone.`),
