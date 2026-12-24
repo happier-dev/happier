@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { describeRefusedForgeSignIn } from '@happier-dev/forge-ci/ui';
 import { formatGithubDateTime } from '../githubIntlCache.js';
 import {
   Action,
@@ -314,10 +315,10 @@ function ComposerSheet(
       };
     if (failure?.class === 'permission') {
       // GitHub's own answer about what the sign-in lacks, from the refused write; the notes stay local.
-      const permissions = formatGithubPermissionsV1(failure.detail, t);
+      const permissions = formatGithubPermissionsV1(failure.requiredPermissions, t);
       return {
         icon: 'denied' as const,
-        text: permissions === null
+        text: (permissions === null
           ? t(
               'plugins.github.releases.compose.foot.permission',
               'GitHub refused this with the current sign-in. Your notes stay here; nothing was saved.',
@@ -326,7 +327,7 @@ function ComposerSheet(
               'plugins.github.releases.compose.foot.permissionRequires',
               'GitHub requires {permissions} to save this release. Your notes stay here; nothing was saved.',
               { permissions },
-            ),
+            )) + describeRefusedForgeSignIn(t, failure, 'GitHub'),
         tone: 'danger' as const,
       };
     }

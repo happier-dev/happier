@@ -1,7 +1,8 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { GithubHttpInvocationContextV1 } from '../observations/githubHttpInvocation.js';
 import { ForgeCiActionInputSchemasV1, ForgeCiActionResultSchemasV1, type ForgeCiActionInputByOperationV1, type ForgeCiOperationIdV1 } from './contracts.js';
-import { createGithubApiClient, createGithubNativeApiClient } from '../observations/githubApiClient.js';
+import { createGithubApiClient, resolveGithubBoundApiClient, type GithubBoundApiClientV1 } from '../observations/githubApiClient.js';
+import { nameRefusedGithubSignIn } from '../observations/githubRefusedSignIn.js';
 import { classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { GithubCiReadError, readGithubCiOperation } from './reads.js';
 import { mutateGithubCi } from './mutations.js';
@@ -18,10 +19,17 @@ export async function executeGithubCiAction<K extends ForgeCiOperationIdV1>(oper
   if (operation === 'downloadArtifact' || operation === 'downloadJobLog') return (await import('./download.js')).downloadGithubCiFile<'downloadArtifact' | 'downloadJobLog'>(
     // The operation-indexed public context requires native download services for these two operations.
     operation, input as ForgeCiActionInputByOperationV1['downloadArtifact' | 'downloadJobLog'], context as PluginInvocationContext);
+  let bound: GithubBoundApiClientV1 | undefined;
+  const result = await runGithubCiOperation(operation, input, context, async () => (bound = 'credentialRef' in input && input.credentialRef
+    ? { client: await createGithubApiClient(context, input.credentialRef), source: 'github' }
+    : await resolveGithubBoundApiClient(context)).client);
+  return await nameRefusedGithubSignIn(result, bound);
+}
+
+async function runGithubCiOperation(operation: ForgeCiOperationIdV1, input: unknown,
+  context: GithubHttpInvocationContextV1, openClient: () => Promise<GithubBoundApiClientV1['client']>): Promise<unknown> {
   try {
-    const client = 'credentialRef' in input && input.credentialRef
-      ? await createGithubApiClient(context, input.credentialRef)
-      : await createGithubNativeApiClient(context);
+    const client = await openClient();
     switch (operation) {
       case 'listRuns': case 'readRun': case 'listJobs': case 'readJob': {
         const readOperation: 'listRuns' | 'readRun' | 'listJobs' | 'readJob' = operation;

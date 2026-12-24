@@ -757,21 +757,21 @@ describe('the Releases Project page', () => {
       const localId = (action as { localId: string }).localId;
       if (localId === GITHUB_RELEASE_ACTION_IDS_V1.listReleases) return ++lists === 1
         ? { kind: 'value', value: { ...emptyPage, rows: [RC4] } } as JsonValue
-        : { kind: 'unavailable', failure: { class: 'permission', code: 'github_insufficient_scope', detail: 'contents=read' } };
+        : { kind: 'unavailable', failure: { class: 'permission', code: 'github_insufficient_scope', detail: 'GitHub request ID: A1; contents=read', requiredPermissions: 'contents=read', signIn: { kind: 'machine', login: 'octo' } } };
       if (localId === GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease) return { kind: 'value', value: null };
       if (localId === GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft) return { kind: 'rejected',
-        failure: { class: 'permission', code: 'github_insufficient_scope', detail: 'contents=write' } };
+        failure: { class: 'permission', code: 'github_insufficient_scope', detail: 'GitHub request ID: A2; contents=write', requiredPermissions: 'contents=write', signIn: { kind: 'account', login: 'octo' } } };
       return { kind: 'unavailable', failure: { class: 'transient', code: 'not-under-test' } };
     } });
     await page.getByText('Release candidate 4');
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Refresh releases' })); });
-    await page.getByText('GitHub refused the latest read. It requires Contents: read.');
+    await page.getByText('GitHub refused the latest read. It requires Contents: read. Happier used the GitHub CLI sign-in on this Machine: octo.');
     // A denied read is not a write verdict: Draft release stays a working control.
     await act(async () => { await page.press(await page.getByRole('button', { name: 'Draft release' })); });
     await act(async () => { await page.press(await page.findByRole('button', { name: 'Write my own' })); });
     await act(async () => { await page.controls.press('Save draft'); });
     expect(calls.filter(id => id === GITHUB_RELEASE_ACTION_IDS_V1.createReleaseDraft)).toHaveLength(1);
-    await page.getByText('GitHub requires Contents: write to save this release. Your notes stay here; nothing was saved.');
+    await page.getByText('GitHub requires Contents: write to save this release. Your notes stay here; nothing was saved. Happier used the connected account octo.');
     await page.getByRole('textbox', { label: 'Release notes', value: '## Highlights\n\n- ' });
   });
 

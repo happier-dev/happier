@@ -7,8 +7,9 @@ import {
 import {
     type ForgeReleaseActionInputByOperationV1, type ForgeReleaseActionResultByOperationV1, type ForgeReleaseV1,
 } from '@happier-dev/triage-protocol/releases/v1';
-import { createGithubNativeApiClient, decodeGithubJsonResponse, type GithubApiMediaClientV1, type GithubApiResponseV1 } from '../observations/githubApiClient.js';
+import { resolveGithubBoundApiClient, decodeGithubJsonResponse, type GithubApiResponseV1, type GithubBoundApiClientV1 } from '../observations/githubApiClient.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
+import { nameRefusedGithubSignIn } from '../observations/githubRefusedSignIn.js';
 import { buildGithubApiUrl, buildGithubRepositoryKey, parseGithubRoutingToken } from '../triage/locator.js';
 import { decodeGithubRepositoryMetadata } from '../triage/repositories.js';
 import { readValidatedGithubFollowUpPage } from '../triage/scan/link.js';
@@ -17,8 +18,8 @@ import type { ReleaseReadOperationV1 } from './reads.js';
 
 export const releaseFailure = (code: string): TriageSourceFailureV1 => ({ class: 'unsupportedContract', code });
 export type ReleaseTarget = ForgeReleaseActionInputByOperationV1['readLatestRelease'];
-export type AdmittedReleaseInvocation = Readonly<{
-    client: GithubApiMediaClientV1; target: Pick<ForgeReleaseV1, 'repository' | 'repositoryId' | 'repositoryVisibility'>; baseUrl: string;
+export type AdmittedReleaseInvocation = GithubBoundApiClientV1 & Readonly<{
+    target: Pick<ForgeReleaseV1, 'repository' | 'repositoryId' | 'repositoryVisibility'>; baseUrl: string;
 }>;
 type ReadOperation = ReleaseReadOperationV1;
 type Unavailable = Extract<ForgeReleaseActionResultByOperationV1['readRelease'], { kind: 'unavailable' }>;
@@ -31,15 +32,15 @@ export async function admitReleaseInvocation(input: ReleaseTarget, context: Gith
         ? parseGithubRoutingToken(repository.repository) : null;
     if (!repository || !route) return unavailable(releaseFailure('github_release_repository_invalid'));
     try {
-        const client = await createGithubNativeApiClient(context);
-        const response = await client.request({ url: buildGithubApiUrl(['repos', route.owner, route.name]) });
-        if (response.status !== 200) return unavailable(classifyGithubResponseFailure(response, Date.now()));
+        const bound = await resolveGithubBoundApiClient(context);
+        const response = await bound.client.request({ url: buildGithubApiUrl(['repos', route.owner, route.name]) });
+        if (response.status !== 200) return await nameRefusedGithubSignIn(unavailable(classifyGithubResponseFailure(response, Date.now())), bound);
         const body = decodeGithubJsonResponse(response);
         const metadata = decodeGithubRepositoryMetadata(body);
         if (!metadata || (input.repositoryId !== undefined && metadata.repositoryId !== input.repositoryId) || metadata.repositoryKey !== buildGithubRepositoryKey(route))
             return unavailable(releaseFailure('github_release_repository_changed'));
         const isPrivate = releaseRecord(body)?.private;
-        return { client, target: { repository, repositoryId: metadata.repositoryId,
+        return { ...bound, target: { repository, repositoryId: metadata.repositoryId,
             repositoryVisibility: isPrivate === true ? 'private' : isPrivate === false ? 'public' : 'unknown' },
             baseUrl: buildGithubApiUrl(['repos', route.owner, route.name, 'releases']) };
     } catch (error) { return unavailable(classifyGithubTransportFailure(error)); }

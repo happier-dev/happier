@@ -593,11 +593,13 @@ export async function createGithubNativeApiClient(
   return (await resolveGithubBoundApiClient(context, service)).client;
 }
 
+export type GithubBoundApiClientV1 = Readonly<{ client: GithubApiMediaClientV1; source: 'gh' | 'github' }>;
+
 /** Keep the source beside the exact credential used for this invocation. */
 export async function resolveGithubBoundApiClient(
   context: GithubHttpInvocationContextV1,
   service?: PluginContributionRef,
-): Promise<Readonly<{ client: GithubApiMediaClientV1; source: 'gh' | 'github' }>> {
+): Promise<GithubBoundApiClientV1> {
   const nativeService = service ?? GITHUB_CONNECTED_ACCOUNT_SERVICE;
   if (nativeService.pluginId !== context.plugin.id || nativeService.localId !== GITHUB_CONNECTED_ACCOUNT_ID) {
     throw new PluginError({

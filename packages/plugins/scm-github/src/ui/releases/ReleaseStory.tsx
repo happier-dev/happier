@@ -157,15 +157,15 @@ export function formatReleaseDayV1(
 
 /** A commit target reads as its short id, the way the commit is named everywhere else; a branch keeps its name. */
 /**
- * GitHub's own answer about a refused request (the classifier keeps its permission header in the failure detail,
+ * GitHub's own answer about a refused request (the classifier keeps its permission header as `requiredPermissions`,
  * `contents=write; metadata=read`), in words: “Contents: write or Metadata: read”. Anything else stays unsaid.
  */
 export function formatGithubPermissionsV1(
-  detail: string | undefined,
+  required: string | undefined,
   t: ReturnType<typeof usePluginTranslation>,
 ): string | null {
-  if (!detail) return null;
-  const sets = detail.split(';').map((set) => set.split(',').map((entry) => /^\s*([a-z_]+)=(read|write|admin)\s*$/u.exec(entry)));
+  if (!required) return null;
+  const sets = required.split(';').map((set) => set.split(',').map((entry) => /^\s*([a-z_]+)=(read|write|admin)\s*$/u.exec(entry)));
   if (sets.some((set) => set.some((entry) => entry === null))) return null;
   const words = sets.map((set) => set.map((entry) => {
     const name = entry![1]!.replace(/_/gu, ' ');

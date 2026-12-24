@@ -8,6 +8,7 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 import { ForgeReleaseActionResultSchemasV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { createForgeReleaseV1Fixture } from '@happier-dev/triage-protocol/releases/testing/v1';
 import { GITHUB_RELEASE_ACTION_IDS_V1 } from './contribution.js';
+import { executeGithubReleaseOperationV1 } from './operations.js';
 import { createStubGithubTransport, readRecordedJsonBody, GITHUB_TEST_ACCOUNT } from '../triage/testkit/githubTriage.test-support.js';
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
@@ -153,6 +154,22 @@ describe('registered release Actions through real GitHub admission', () => {
       expect(await h.invoke('draft-create', { tagName: 'v7', targetCommitish: 'main', name: 'My title', body: 'Edited', prerelease: false }))
         .toMatchObject({ kind: 'rejected', failure: { class: 'permission' } });
     } finally { await h.plugin.dispose(); }
+  });
+
+  it.each([
+    ['the Machine’s own login', null, 'machine'],
+    ['a connected account', undefined, 'account'],
+  ] as const)('names the login GitHub refused: %s', async (_name, binding, kind) => {
+    const { context } = createStubGithubTransport({ ...(binding === null ? { binding } : {}),
+      nativeMaterialization: { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } },
+      respond: ({ url }) => {
+        const path = new URL(url).pathname;
+        if (path === '/user') return { status: 200, body: { login: 'octo' } };
+        return path === '/repos/acme/widgets' ? { status: 200, body: { id: 42, full_name: 'acme/widgets', private: true } } : { status: 404 };
+      } });
+    const result = await executeGithubReleaseOperationV1('createReleaseDraft', { ...target, tagName: 'v7', targetCommitish: 'main', name: 'My title', body: 'Edited', prerelease: false }, context);
+    expect(ForgeReleaseActionResultSchemasV1.createReleaseDraft.parse(result))
+      .toMatchObject({ kind: 'rejected', failure: { class: 'permission', signIn: { kind, login: 'octo' } } });
   });
 
   it('generates an unsaved proposal and creates only an explicit draft', async () => {

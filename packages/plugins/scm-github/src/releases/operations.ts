@@ -3,6 +3,7 @@ import type { FileDownloadResultV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { GithubHttpInvocationContextV1 } from '../observations/githubHttpInvocation.js';
 import { ForgeReleaseActionInputSchemasV1, type ForgeReleaseOperationIdV1, type ForgeReleaseActionInputByOperationV1, type ForgeReleaseActionResultByOperationV1 } from '@happier-dev/triage-protocol/releases/v1';
 import { admitReleaseInvocation, readReleaseResource, type AdmittedReleaseInvocation } from './nativeReads.js';
+import { nameRefusedGithubSignIn } from '../observations/githubRefusedSignIn.js';
 import { generateReleaseNotes, mutateReleaseDraft, readReleaseNotesContext } from './drafts.js';
 
 // Download returns the native receiver receipt. The Action contribution projects it for transport.
@@ -39,5 +40,5 @@ export async function executeGithubReleaseOperationV1<K extends ForgeReleaseOper
         return (['createReleaseDraft', 'editReleaseDraft', 'publishReleaseDraft'].includes(operation)
             ? { kind: 'rejected', failure: admitted.failure } : admitted) as GithubReleaseOperationResult<K>;
     }
-    return handlers[operation](admitted, parsed, context);
+    return await nameRefusedGithubSignIn(await handlers[operation](admitted, parsed, context), admitted);
 }

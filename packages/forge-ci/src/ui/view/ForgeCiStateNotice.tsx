@@ -80,6 +80,19 @@ function rateLimitCopy(
   };
 }
 
+/** Which login was refused, as a sentence that follows any refusal. Empty when the answer does not say. */
+export function describeRefusedForgeSignIn(
+  t: ReturnType<typeof usePluginTranslation>,
+  failure: TriageSourceFailureV1,
+  forge: string,
+): string {
+  const login = failure.signIn?.login;
+  if (failure.signIn?.kind === 'machine') return login === undefined
+    ? ` ${t('forgeCi.state.refusedAs.machine', 'Happier used the {forge} CLI sign-in on this Machine.', { forge })}`
+    : ` ${t('forgeCi.state.refusedAs.machineLogin', 'Happier used the {forge} CLI sign-in on this Machine: {login}.', { forge, login })}`;
+  return login === undefined ? '' : ` ${t('forgeCi.state.refusedAs.account', 'Happier used the connected account {login}.', { login })}`;
+}
+
 function failureCopy(
   t: ReturnType<typeof usePluginTranslation>,
   failure: TriageSourceFailureV1,
@@ -116,7 +129,7 @@ function failureCopy(
             subject: about.subject,
             forge: about.forgeName,
           },
-        ),
+        ) + describeRefusedForgeSignIn(t, failure, about.forgeName),
       };
     case 'transient':
       return about.machineLabel

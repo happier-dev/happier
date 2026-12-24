@@ -244,6 +244,12 @@ describe('rate-limit read recovery', () => {
     expect(await fixture.queryByText('GitHub didn’t answer. Nothing on GitHub was changed.')).toBeUndefined();
   });
 
+  it('names the login a refusal was answered for', async () => {
+    const fixture = await mount(<ForgeCiStateNotice presentation="banner" about={{ forgeName: 'GitHub', subject: 'runs' }}
+      state={{ kind: 'failure', failure: { class: 'permission', code: 'refused', signIn: { kind: 'machine', login: 'octo' } }, stale: false, recovery: 'none' }} />);
+    await fixture.getByText('The sign-in for GitHub has no access to runs here. Add access to it on GitHub, or use another sign-in. Happier used the GitHub CLI sign-in on this Machine: octo.');
+  });
+
   it.each(['surface', 'line'] as const)('keeps explicit recovery reachable in the %s notice without a provider deadline', async presentation => {
     let refreshes = 0;
     const fixture = await mount(<ForgeCiStateNotice

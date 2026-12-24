@@ -60,6 +60,13 @@ async function withGithubCiReads(
   finally { reads.retire(); vi.useRealTimers(); }
 }
 
+it('names the Machine’s own login when GitHub refuses it on the Actions page', async () => {
+  const { context } = createStubGithubTransport({ binding: null, nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer synthetic' } },
+    respond: ({ url }) => new URL(url).pathname === '/user' ? { status: 200, body: { login: 'octo' } } : { status: 403 } });
+  expect(ForgeCiActionResultSchemasV1.readRun.parse(await executeGithubCiAction('readRun', { repository, runId: '81' }, context)))
+    .toMatchObject({ kind: 'unavailable', failure: { class: 'permission', signIn: { kind: 'machine', login: 'octo' } } });
+});
+
 function withGithubRunLease(
   responses: StubHttpResponse[],
   check: (lease: ForgeCiReadLeaseV1<'readRun'>, requests: GithubRequests) => Promise<void>,

@@ -84,6 +84,11 @@ export function createTriageListSourceSchemasV1(fieldBytes: number) {
         detail: defineTriageSingleLineStringV1(fieldBytes).optional(),
         /** Provider-reported permission requirement, diagnostic only, never admission authority. */
         requiredPermissions: defineTriageSingleLineStringV1(fieldBytes).optional(),
+        /** The login the provider refused: the Machine's own CLI sign-in or a connected account. Display only. */
+        signIn: defineProtocolObject({
+            kind: defineTriageStringUnionV1(['machine', 'account']),
+            login: TriageIdentifierV1ProtocolSchema.optional(),
+        }, { policy: 'closed' }).optional(),
         retryNotBeforeMs: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
     }, { policy: 'closed' });
 

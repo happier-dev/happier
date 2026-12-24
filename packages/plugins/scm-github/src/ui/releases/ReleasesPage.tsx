@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { PluginUiContextEnrichmentV1, RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { describeRefusedForgeSignIn } from '@happier-dev/forge-ci/ui';
 import { formatGithubDateTime, formatGithubNumber } from '../githubIntlCache.js';
 import {
   Badge,
@@ -100,14 +101,14 @@ function failureCopy(
 ) {
   switch (failure.class) {
     case 'permission': {
-      const permissions = formatGithubPermissionsV1(failure.detail, t);
+      const permissions = formatGithubPermissionsV1(failure.requiredPermissions, t);
       return {
         kind: 'denied' as const,
         title: t(
           'plugins.github.releases.state.noAccess.title',
           'GitHub needs more access to show releases',
         ),
-        description: permissions === null
+        description: (permissions === null
           ? t(
               'plugins.github.releases.state.noAccess.body',
               'This GitHub sign-in can’t read releases in {repository}. Review the credential’s access, or use the GitHub CLI sign-in on this Machine.',
@@ -117,7 +118,7 @@ function failureCopy(
               'plugins.github.releases.state.noAccess.bodyRequires',
               'GitHub requires {permissions} to show releases in {repository}. Review the credential’s access, or use the GitHub CLI sign-in on this Machine.',
               { permissions, repository },
-            ),
+            )) + describeRefusedForgeSignIn(t, failure, 'GitHub'),
       };
     }
     case 'authentication':
@@ -199,8 +200,8 @@ function freshnessReason(
             },
           );
     case 'permission': {
-      const permissions = formatGithubPermissionsV1(failure.detail, t);
-      return permissions === null
+      const permissions = formatGithubPermissionsV1(failure.requiredPermissions, t);
+      return (permissions === null
         ? t(
             'plugins.github.releases.fresh.permission',
             'GitHub refused the latest read with this sign-in.',
@@ -209,7 +210,7 @@ function freshnessReason(
             'plugins.github.releases.fresh.permissionRequires',
             'GitHub refused the latest read. It requires {permissions}.',
             { permissions },
-          );
+          )) + describeRefusedForgeSignIn(t, failure, 'GitHub');
     }
     default:
       return t(
