@@ -1421,7 +1421,13 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       if (!terminalDisplayRequested || shouldExit) return;
       console.clear();
       inkInstance = (params.deps.renderFn ?? render)(element, { exitOnCtrlC: false, patchConsole: false });
-    })().finally(() => {
+    })().catch((error: unknown) => {
+      // The display only follows the Session: other devices keep working with it, and a later mount tries again.
+      logger.warnLocalFile(`${params.config.uiLogPrefix} Failed to show the terminal display`, error);
+      if (terminalDisplayRequested && !shouldExit) {
+        process.stdout.write("The terminal display isn't available. The session continues.\n");
+      }
+    }).finally(() => {
       terminalDisplayMount = null;
     });
     await terminalDisplayMount;

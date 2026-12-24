@@ -52,8 +52,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { FeaturesResponseSchema, accountSettingsParse } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import * as persistence from '@/persistence';
-import { BROWSER_RUNTIME_ACTION_CONTROL_PATH, BrowserRuntimeActionControlRequestSchema } from '@/daemon/browser/actions/controlTransport';
+import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createLifecycleParams, createMetadata, machineMetadata } from './lifecycle.testkit';
@@ -148,6 +147,12 @@ function loggerReceivedIdentity(value: unknown): boolean {
   return loggerDebugMock.mock.calls.some((call) => call.some((argument) => argument === value));
 }
 
+/** The Agent is already open here, with no factory to reopen it, so its instructions come with the first prompt. */
+const openAgentRuntime: typeof createNativeAgentSessionOperations = (...args) => ({
+  ...createNativeAgentSessionOperations(...args),
+  readSessionStartupInstructionsSupport: () => false,
+});
+
 describe('runSessionLoopLifecycle presence renewal', () => {
   it.each([false, true])('uses the opened runtime cancel capability (%s) for the abort RPC', async (supported) => {
     let releasePromptLoop!: () => void;
@@ -209,7 +214,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
       dispose() {},
     };
-    const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
       cancellation: { declared: true, cancel: async ({ turnId: cancelledTurnId }) => {
@@ -313,7 +318,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
       dispose() {},
     };
-    const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
       context: { signal: new AbortController().signal } as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
@@ -328,9 +333,18 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       return { rerender: vi.fn(), unmount, waitUntilExit: async () => undefined, waitUntilRenderFlush: async () => undefined, cleanup: vi.fn(), clear: vi.fn() };
     });
     const warn = vi.spyOn(logger, 'warnLocalFile');
+    const terminal = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     let controller: Parameters<NonNullable<typeof base.config.onTerminalDisplayControllerReady>>[0] | undefined;
+    let endRemoteMode!: () => void;
+    const remoteModeEnded = new Promise<void>(resolve => { endRemoteMode = resolve; });
     const params: SessionLoopLifecycleParams = {
       ...base, runtime, hookRuntime: runtime,
+      // Only an Agent with its own terminal mode loads its own display; any other shows the shared one.
+      ...(phase === 'loading' ? { terminalRemoteModeLoop: {
+        startingMode: 'remote' as const, remoteExitCode: 0, topology: 'shared' as const, remoteWritable: true,
+        runTerminal: async () => ({ type: 'exit' as const, code: 0 }),
+        runRemote: async () => { await remoteModeEnded; return 'exit' as const; }, onModeChange: () => undefined,
+      } } : {}),
       config: { ...base.config, processLifecycleOwnership: 'caller', shouldRenderTerminalDisplay: () => true,
         loadTerminalDisplay: async () => {
           loadAttempts += 1;
@@ -362,16 +376,21 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       expect(arrival).toEqual({ kind: 'delivered' });
       expect(inputIds).toEqual(['terminal-failure-input']);
       expect(base.session.endSessionAndClose).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith('[Test] Failed to show the terminal display', displayFailure);
+      await vi.waitFor(() => expect(warn).toHaveBeenCalledWith('[Test] Failed to show the terminal display', displayFailure));
+      // The person at this terminal reads why nothing appears, once and on one line.
+      const notice = terminal.mock.calls.map(([text]) => String(text)).filter(text => text.includes("display isn't available"));
+      expect(notice).toEqual([expect.stringMatching(/^[^\n]*session continues[^\n]*\n$/)]);
       if (!controller) throw new Error('Terminal display controller unavailable');
       expect(controller.isMounted()).toBe(false);
       await controller.mount();
       expect(controller.isMounted()).toBe(true);
       expect(warn).toHaveBeenCalledTimes(1);
     } finally {
+      endRemoteMode();
       listener?.(canonicalRuntimeEvent({ kind: 'runtime-ended', sessionId: 'session-1', cause: 'providerEnded', retryable: false, emittedAtMs: 2 }));
       await outcome;
       warn.mockRestore();
+      terminal.mockRestore();
       if (stdoutDescriptor) Object.defineProperty(process.stdout, 'isTTY', stdoutDescriptor);
       else Reflect.deleteProperty(process.stdout, 'isTTY');
       if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
@@ -474,7 +493,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
       dispose() {},
     };
-    const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
       context: {} as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
@@ -535,7 +554,7 @@ describe('runSessionLoopLifecycle presence renewal', () => {
       watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
       dispose() {},
     };
-    const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
       context: {} as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
       cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
@@ -687,8 +706,9 @@ describe('runSessionLoopLifecycle checkpoint controls', () => {
       releaseStartup = resolve;
     });
     const runPermissionModePromptLoopFn: RunPermissionModePromptLoopFn =
-      vi.fn(async () => {
+      vi.fn(async ({ sendReady }) => {
         order.push('prompt-loop');
+        await sendReady();
       });
     const baseParams = createLifecycleParams({
       policyAgentId: 'codex',
@@ -1071,7 +1091,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
     const permission = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[Question lifetime]' });
     const question = permission.handleToolCall('retained-question', 'AskUserQuestion', {
       questions: [{ question: 'Continue after the runner returns?', options: [{ label: 'Yes' }] }],
-    }, { lifetime: 'occurrence', origin: 'host_occurrence_question' });
+    });
     void question.catch(() => undefined);
     await vi.waitFor(() => expect(session.getAgentStateSnapshot()?.requests?.['retained-question']).toBeDefined());
     // The persistence boundary also contains a native permission from this runner.
@@ -1118,7 +1138,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       expect(state?.requests?.['native-permission']).toBeUndefined();
       expect(state?.completedRequests?.['native-permission']).toMatchObject({ status: 'canceled' });
       if (retirement === 'host shutdown' || retirement === 'unavailable Stop intent') {
-        expect(state?.requests?.['retained-question']).toMatchObject({ tool: 'AskUserQuestion', lifetime: 'occurrence' });
+        expect(state?.requests?.['retained-question']).toMatchObject({ tool: 'AskUserQuestion' });
         expect(state?.completedRequests?.['retained-question']).toBeUndefined();
         const resumedRpc = new RpcHandlerManager({ scopePrefix: session.sessionId, encryptionMode: 'plain' });
         Object.assign(session, { rpcHandlerManager: resumedRpc });
@@ -1935,7 +1955,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       watch(next) { listener = next; return { dispose() { listener = undefined; } }; },
       dispose() {},
     };
-    const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined,
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined,
       { context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
         cwd: '/workspace', connectedAccounts: [], capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
         cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null } });
@@ -2051,7 +2071,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         dispose() {},
       };
       const daemonWitnesses: unknown[] = [];
-      const runtime = createNativeAgentSessionOperations(
+      const runtime = openAgentRuntime(
         provider, 'session-1', undefined, undefined, undefined, undefined, undefined,
         {
           // Only the session cancellation environment is consumed by this native turn.
@@ -2177,7 +2197,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       resolveComposerAttachment: vi.fn(), afterComposerAttachmentMessageAccepted: vi.fn(),
       transformAgentContext: vi.fn(), transformSessionInput: vi.fn(), transformAgentRequest: vi.fn(),
     };
-    const runtime = createNativeAgentSessionOperations(
+    const runtime = openAgentRuntime(
       nativeSession,
       'session-1',
       undefined,
@@ -2444,7 +2464,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       dispose() {},
     };
     const runtimeLifetime = new AbortController();
-    const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
       context: { signal: runtimeLifetime.signal } as AgentSessionRuntimeContext,
       cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
@@ -2467,6 +2487,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       },
       getPermissionMode: () => 'yolo' as const,
       getActiveTurnPermissionWitness: () => runtime.readActiveTurnPermissionWitness?.(),
+      getActiveTurnAdmissionWitness: () => runtime.readActiveTurnAdmissionWitness?.() ?? null,
       getHostTurnAbortSignal: () => readTurnSignal?.() ?? null,
       getRuntimeLifetimeSignal: () => runtimeLifetime.signal,
       getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({
@@ -2479,30 +2500,17 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       }),
       pluginRuntimeRegistryLease: lease,
     });
-    let enter: (signal: AbortSignal | undefined) => void = () => undefined;
-    let release: () => void = () => undefined;
-    const entered = new Promise<AbortSignal | undefined>(resolve => { enter = resolve; });
-    vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({ pid: 123, httpPort: 12345,
-      controlToken: 'browser-control-token', startedAt: 1, startedWithCliVersion: '0.3.0' });
-    // The daemon HTTP transport is outside this Session process. All MCP and Action owners remain real.
-    const realFetch = globalThis.fetch;
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
-      const endpoint = new URL(String(url));
-      if (endpoint.port !== '12345') return await realFetch(url, options);
-      if (endpoint.pathname !== BROWSER_RUNTIME_ACTION_CONTROL_PATH) throw new Error(`Unexpected daemon request: ${endpoint.pathname}`);
-      expect(BrowserRuntimeActionControlRequestSchema.parse(JSON.parse(String(options?.body))))
-        .toMatchObject({ actionId: 'browser.view.open', sessionId: 'session-1', input: {
-          kind: 'openView', commandId: 'stop-open', browserSessionId: 'session-1',
-          target: { kind: 'externalUrl', targetId: 'target', url: 'https://example.test' },
-        } });
-      const signal = options?.signal ?? undefined;
-      enter(signal);
-      return await new Promise<Response>((resolve, reject) => {
-        release = () => resolve(new Response(JSON.stringify({ result: { v: 1, commandId: 'stop-open', status: 'failed',
-          completion: 'known', error: { code: 'adapter_unavailable', message: 'fixture retired' } } })));
-        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
-      });
-    });
+    let enter!: (operation: unknown) => void;
+    let release!: () => void;
+    const entered = new Promise<unknown>(resolve => { enter = resolve; });
+    const released = new Promise<void>(resolve => { release = resolve; });
+    // The daemon is outside this Session process: it holds the Action until the test ends. All MCP and Action owners remain real.
+    const daemon = await createSessionDaemonAuthorityFixture({ sessionId: 'session-1', agentStartPolicy: accountSettingsParse({}),
+      execute: async operation => {
+        enter(operation);
+        await released;
+        return { ok: false, errorCode: 'fixture_retired', error: 'fixture_retired' };
+      } });
     let terminate: ((event: RunnerTerminationEvent) => void) | undefined;
     const running = runSessionLoopLifecycle({
       ...base, session, runtime, hookRuntime: runtime,
@@ -2548,12 +2556,12 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         await mcpClient.connect(sessionMcpTestTransport(mcpServer));
         pending = mcpClient.callTool({ name: 'action_execute', arguments: args });
       }
-      const signal = await Promise.race([entered, pending.then(result => { throw new Error(`Tool ended before daemon dispatch: ${JSON.stringify(result)}`); })]);
-      expect(signal).toBeDefined();
+      const operation = await Promise.race([entered, pending.then(result => { throw new Error(`Tool ended before daemon dispatch: ${JSON.stringify(result)}`); })]);
+      expect(operation).toMatchObject({ actionId: 'browser.view.open', input: args.input });
       await abortTurn.current?.();
-      expect(signal?.aborted).toBe(true);
-      if (entrypoint === 'native') await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'outcome_unknown' });
-      else await expect(pending).resolves.toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('outcome_unknown') }] });
+      // The daemon has not answered: only the stopped turn can settle the tool.
+      if (entrypoint === 'native') await expect(pending).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
+      else await expect(pending).resolves.toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('cancelled') }] });
       await vi.waitFor(() => expect(session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
         expect.anything(), expect.objectContaining({ type: 'tool-result', callId: 'browser-stop-tool', isError: true,
           output: expect.objectContaining({ status: 'cancelled' }) }), expect.anything(),
@@ -2561,7 +2569,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       expect(runtimeLifetime.signal.aborted).toBe(false);
     } finally {
       release(); terminate?.({ kind: 'killSession' }); await pending?.catch(() => undefined); await running;
-      await mcpClient?.close(); mcpServer?.stop();
+      await mcpClient?.close(); mcpServer?.stop(); await daemon.close();
       vi.restoreAllMocks(); await lease.release();
       vi.unstubAllEnvs();
     }
@@ -2616,7 +2624,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         signal: runtimeScope.signal, isCurrent: () => !runtimeScope.signal.aborted, services }),
     });
     onTestFinished(async () => { runtimeScope.abort(); await contextFixture.dispose(); });
-    const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: contextFixture.context, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
       cancellation: { declared: true, cancel: async ({ turnId }) => {
@@ -2797,7 +2805,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         cwd: base.runtimeDirectory, context: contextFixture.context, capabilities });
     }
     if (!provider.cancel) throw new Error('Cursor Cloud did not open a cancellable runtime');
-    const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: contextFixture.context, cwd: base.runtimeDirectory, connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
       cancellation: { declared: true, cancel: provider.cancel.bind(provider) },
@@ -2936,7 +2944,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         signal: runtimeScope.signal, isCurrent: () => !runtimeScope.signal.aborted, services }),
     });
     onTestFinished(async () => { runtimeScope.abort(); await contextFixture.dispose(); });
-    const runtime = createNativeAgentSessionOperations(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(provider, session.sessionId, undefined, undefined, undefined, undefined, undefined, {
       context: contextFixture.context, cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
       cancellation: { declared: true, cancel: async ({ turnId }) => {
@@ -3059,7 +3067,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     expect(commits.filter(([, body]) => body.type === 'turn_cancelled')).toHaveLength(1);
     expect(baseParams.session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
       'codex',
-      { type: 'turn_cancelled', id: 'agent-turn-1' },
+      { type: 'turn_cancelled', id: 'agent-turn-1', cause: 'user' },
       expect.objectContaining({
         localId: 'agent-turn-1:turn_cancelled',
         provenance: { kind: 'non_dependent', source: 'external' },
@@ -3257,7 +3265,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       watch: () => ({ dispose() {} }),
       dispose: async () => { if (cleanupFails) throw cleanupFailure; },
     };
-    const runtime = createNativeAgentSessionOperations(native, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    const runtime = openAgentRuntime(native, 'session-1', undefined, undefined, undefined, undefined, undefined, {
       context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
       cwd: '/workspace', connectedAccounts: [],
       capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
@@ -4017,9 +4025,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       'cursor',
       expect.objectContaining({
         type: 'message',
-        message: expect.stringContaining('Cursor failed after streaming partial output'),
+        message: expect.stringContaining('Provider session failed'),
       }),
-      expect.objectContaining({ localId: 'turn-3:runtime_issue' }),
+      expect.objectContaining({ localId: 'turn-3:runtime_issue',
+        meta: expect.objectContaining({ runtimeIssueCode: 'cursor_runtime_error' }) }),
     );
     expect(session.enqueueAgentMessageCommitted).toHaveBeenCalledWith(
       'cursor',
@@ -4179,7 +4188,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
           watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
           dispose() {},
         };
-        const runtime = createNativeAgentSessionOperations(
+        const runtime = openAgentRuntime(
           provider, 'session-1', undefined, undefined, undefined, undefined, undefined,
           {
             context: { signal: new AbortController().signal } as AgentSessionRuntimeContext,
@@ -4417,6 +4426,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       {
         error: 'runtime_transcript_projection_failed',
         eventKind: 'transcript-message-committed',
+        role: 'assistant',
       },
     );
   });
@@ -4607,7 +4617,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
       expect.objectContaining({
         action: 'complete',
         turnId: 'turn-1',
-        transcriptAnchors: { startSeqInclusive: 7, endSeqInclusive: 7, finalAssistantMessageSeq: 7 },
+        transcriptAnchors: { startSeqInclusive: 7, endSeqInclusive: 7, finalAssistantMessageSeq: 7, toolsRan: false },
       }),
     );
   });
@@ -5055,7 +5065,7 @@ describe('runSessionLoopLifecycle required transcript admission', () => {
         watch(listener) { nativeListener = listener; return { dispose() { nativeListener = undefined; } }; },
         dispose() { nativeDisposed = true; },
       };
-      const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+      const runtime = openAgentRuntime(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
         context: {} as AgentSessionRuntimeContext, cwd: '/workspace', connectedAccounts: [],
         capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
         cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
