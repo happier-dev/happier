@@ -2871,6 +2871,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? { newSessionApprovalProfileId: origin.data.newSessionApprovalProfileId } : {}),
       ...(origin?.success && origin.data.caller.kind === 'workflowRun' && origin.data.agentStartWorkDepth !== undefined
         ? { agentStartWorkDepth: origin.data.agentStartWorkDepth, executionRunWorkflowRunId: origin.data.caller.runId } : {}),
+      ...(origin?.success && originIsCurrent && replayCaller.kind === 'workflowRun' && origin.data.workflowInvocationRecordId !== undefined
+        ? { workflowSessionInput: { purpose: 'invocation' as const, runId: replayCaller.runId,
+          invocationRecordId: origin.data.workflowInvocationRecordId } } : {}),
       ...(origin?.success && origin.data.callerPermissionMode !== undefined
         ? { callerPermissionMode: origin.data.callerPermissionMode } : {}),
       ...(retainedLogsContext ? { machineServiceLogsResource: retainedLogsContext.machineServiceLogsResource } : {}),

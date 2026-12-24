@@ -348,7 +348,7 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
   requesterSessionMachineId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   runOccurrenceId: z.optional(z.string().check(z.trim(), z.minLength(1))),
-  /** Existing progress record for a retained Workflow Agent input. */
+  /** The Workflow step's own progress record, so an approved message replays as that step. */
   workflowInvocationRecordId: zMini.optional(WorkflowInvocationRecordIdSchema),
   /** Original admitted permission inputs; current runtime policy is rechecked before replay. */
   callerPermissionMode: zMini.optional(zMini.nullable(asProtocolZod(AgentPermissionIntentV1Schema))),

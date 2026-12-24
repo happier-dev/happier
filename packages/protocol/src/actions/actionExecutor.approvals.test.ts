@@ -5942,6 +5942,31 @@ describe('createActionExecutor (approvals)', () => {
     }));
   });
 
+  it('sends an approved Workflow message as the step that asked', async () => {
+    let stored: ApprovalRequestV2 | null = null;
+    const sent: ActionExecutorContext[] = [];
+    const executor = createExecutor({
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } }),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'a1' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async ({ context }) => { sent.push(context!); return { status: 'accepted', localId: 'local-1' }; },
+    });
+    const step = { purpose: 'invocation', runId: 'run', invocationRecordId: 'step-record' } as const;
+    await expect(executor.execute('session.message.send', { sessionId: 's1', message: 'hello' }, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', runtimeAccountId: 'guest', defaultSessionId: 's1',
+      actionRequestId: 'run/logical-step/0', executionRunWorkflowRunId: 'run', workflowSessionInput: step,
+      actionCaller: { kind: 'workflowRun', runId: 'run', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+        authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId: 'guest' } } },
+    })).resolves.toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'a1' } });
+    const decided = await executor.execute('approval.request.decide', { artifactId: 'a1', decision: 'approve' }, {
+      surface: 'cli', authority: 'present_user', serverId: 'server-1', runtimeAccountId: 'guest' });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+    expect(sent).toMatchObject([{ workflowSessionInput: step }]);
+  });
+
   it('returns an approved blocking decision without executing when an external waiter owns execution', async () => {
     const approvalsGet = vi.fn(async () => createApprovalRequest('open', {
       actionId: 'session.list',

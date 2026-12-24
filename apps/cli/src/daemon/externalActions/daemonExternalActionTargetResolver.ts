@@ -23,6 +23,7 @@ import type {
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
@@ -175,8 +176,10 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       else reportStale?.(reason);
       return false;
     };
+    // Only a message to a retained Run is found through its record; any other step's request id names the step itself.
+    const retainedInvocationRecordId = origin.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 ? origin.workflowInvocationRecordId : undefined;
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
-      const invocationRecordId = origin.workflowInvocationRecordId;
+      const invocationRecordId = retainedInvocationRecordId;
       if (invocationRecordId && !replayArtifactId) return null;
       const admission = await input.readWorkflowActionAdmission?.({ runId, phase: 'approval_replay', invocationRecordId,
         context: { ...context, actionRequestId: origin.requestId, ...(signal ? { signal } : {}) } });
@@ -502,7 +505,7 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
         const runId = origin.caller.runId;
         const approved = await readApprovedWorkflowInvocation(runId, { runtimeAccountId: origin.accountId,
           actionCaller: origin.caller, executionRunWorkflowRunId: runId }, request.actionId);
-        if (approved ? !admitApprovedWorkflow(approved, origin.caller) : origin.workflowInvocationRecordId !== undefined) {
+        if (approved ? !admitApprovedWorkflow(approved, origin.caller) : retainedInvocationRecordId !== undefined) {
           return stale('workflow_authorization_changed');
         }
       }
