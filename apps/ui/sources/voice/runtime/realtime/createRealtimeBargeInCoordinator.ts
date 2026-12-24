@@ -381,7 +381,9 @@ export function createRealtimeBargeInCoordinator(deps: Deps) {
         return playedMs === null ? undefined : { itemId: activeAssistantOutputItemId, playedMs };
       }
       if (policy !== 'client_two_stage') return;
-      if (confirmedTurn?.awaitingProtectedFinal && confirmedTurn.speechStopped) confirmedTurn = null;
+      // The person's next words are a turn of their own. A cut reply may never get the transcript the last one still waits for.
+      if (confirmedTurn?.speechStopped && (confirmedTurn.awaitingProtectedFinal || confirmedTurn.continuationStarted
+        || confirmedTurn.interruptSettled && !confirmedTurn.continuation)) confirmedTurn = null;
       awaitingWords = null;
       const speech = beginCandidate();
       if (!speech) speechStartedInSilenceAtMs = now();

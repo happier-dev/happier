@@ -610,6 +610,41 @@ describe('realtime barge-in through the actual OpenAI producer', () => {
     expect(conversation.controls()).toEqual(['response.cancel', 'output_audio_buffer.clear', 'response.create']);
   });
 
+  it.each([['before the reply was heard', 700, 0], ['in the middle of the reply', 0, 1_500]] as const)(
+    'goes on answering after a cut-in %s whose cut reply never gets a transcript', async (_case, beforeMs, intoReplyMs) => {
+    const conversation = await startActualOpenAiConversation();
+    const startNamedOutput = async () => {
+      await conversation.startOutput();
+      conversation.emit({ type: 'response.output_audio_transcript.delta', response_id: 'coordinator-response',
+        item_id: 'coordinator-reply', output_index: 0, content_index: 0, delta: 'Stockholm is' });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    vi.useFakeTimers();
+    if (beforeMs) {
+      conversation.startSpeech();
+      await vi.advanceTimersByTimeAsync(beforeMs);
+      conversation.advanceClock(beforeMs);
+      await startNamedOutput();
+    } else {
+      await startNamedOutput();
+      conversation.advanceClock(intoReplyMs);
+      conversation.startSpeech();
+    }
+    await vi.advanceTimersByTimeAsync(800);
+    conversation.stopOutput();
+    conversation.stopSpeech();
+    await vi.advanceTimersByTimeAsync(0);
+    const replies = () => conversation.controls().filter(type => type === 'response.create').length;
+    expect(replies()).toBe(1);
+    for (const expected of [2, 3]) {
+      conversation.startSpeech();
+      await vi.advanceTimersByTimeAsync(1_000);
+      conversation.stopSpeech();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(replies()).toBe(expected);
+    }
+  });
+
   it('answers a short sentence that began before the reply was heard', async () => {
     const conversation = await startActualOpenAiConversation();
     vi.useFakeTimers();
