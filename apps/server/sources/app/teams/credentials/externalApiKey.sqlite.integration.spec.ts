@@ -168,6 +168,43 @@ describe("Team credential external API key owner", () => {
             .toEqual({ member: 1, manager: 1, authorize: 1 });
     });
 
+    it("reads the Home settings the same number of times however many keys a Team with its own sign-in rule lists", async () => {
+        const accepted = { kind: "home_method" as const, methodId: "key_challenge" };
+        const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "External-key settings cost" } });
+        const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "key-settings-cost",
+                connectionSecurityFingerprint: "connection-security:v1:key-settings-cost", credentialSlotId: "apiKey" }),
+            allMembersDeliveryMode: "brokered",
+        } });
+        const authentication = { ...TEST_AUTHENTICATION, env: process.env, authenticationEvidence: [accepted] };
+        const createKeys = async (count: number) => {
+            for (let index = 0; index < count; index += 1) {
+                expect(await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+                    actorAccountId: manager.id, resourceId: resource.id, teamMembershipId: membership.id,
+                    authentication, keyId: crypto.randomUUID(), label: plainPrivateLabel("Key"), expiresAt: null,
+                }))).toMatchObject({ ok: true });
+            }
+        };
+        const settingsReadsOfList = (expectedKeys: number) => inTx(async tx => {
+            const observed = observePrismaReads(tx, ["homeSettings"]);
+            const result = await listTeamCredentialExternalApiKeysInTx(observed.tx, {
+                actorAccountId: manager.id, resourceId: resource.id, authentication,
+            });
+            expect(result.ok && result.keys).toHaveLength(expectedKeys);
+            return observed.reads.length;
+        });
+        await createKeys(2);
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: { v: 1, mode: "restricted", accepted: [accepted] } } });
+        const twoKeys = await settingsReadsOfList(2);
+        await createKeys(3);
+        expect(twoKeys).toBeGreaterThan(0);
+        expect(await settingsReadsOfList(5)).toBe(twoKeys);
+    });
+
     it("creates one-time resource-scoped material, lists only safe metadata, and verifies by digest", async () => {
         const manager = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
         const recipient = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });

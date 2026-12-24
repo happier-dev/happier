@@ -13,6 +13,7 @@ import {
     type ProviderDescriptorResolution,
     type TeamAuthenticationConnectionDescriptorRead,
 } from "@/app/auth/providers/identityProviderCatalog";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { teamIdentityConnectionReferenceKey } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -50,8 +51,11 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
     readCapture?: TeamAuthenticationReadCapture,
 ): Promise<readonly AuthTokenAuthenticationEvidenceV1[]> {
     const inputEvidence = input.evidence ?? [];
+    if (inputEvidence.length === 0) return [];
+    // A sign-in method can be turned on in the running Home; its evidence counts from then on.
+    const env = await readHomeEffectiveEnv({ env: input.env, tx });
     const registeredHomeMethods = inputEvidence.some((item) => item.kind === "home_method")
-        ? new Set(resolveAuthMethodRegistry(input.env).map((method) => normalized(method.id)))
+        ? new Set(resolveAuthMethodRegistry(env).map((method) => normalized(method.id)))
         : undefined;
     const seen = new Set<string>();
     const evidence = inputEvidence.filter((item) => {
@@ -94,12 +98,12 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
     const [effectiveHome, accountFacts, account, identities, teamConnectionRows, homeDescriptors] = await Promise.all([
         (homeMethods.length > 0 || providers.some((item) => !item.teamConnectionId))
             && input.effectiveHomeMethods === undefined
-            ? resolveEffectiveHomeAuthMethodsInTx(tx, { env: input.env })
+            ? resolveEffectiveHomeAuthMethodsInTx(tx, { env })
             : null,
         homeMethods.length > 0
             ? readAccountLoginViabilityFactsAfterProviderRemovalInTx(tx, {
                 accountId: input.accountId,
-                env: input.env,
+                env,
                 excludedProviderId: null,
                 identityEligibility: "current",
             }, readCapture)
@@ -114,14 +118,14 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
             ? readCapture ? readCapture.connections.filter(connection => teamProviderConnectionIdSet.has(connection.id)) : readTeamConnectionsChunked()
             : [],
         providers.some((item) => !item.teamConnectionId) && input.homeProviderDescriptors === undefined
-            ? listProviderDescriptorsInTx(tx, input.env, undefined, undefined, readCapture)
+            ? listProviderDescriptorsInTx(tx, env, undefined, undefined, readCapture)
             : [],
     ]);
     const resolvedEffectiveHome = input.effectiveHomeMethods ?? effectiveHome;
     const resolvedHomeDescriptors = input.homeProviderDescriptors ?? homeDescriptors;
     const teamDescriptors = input.teamConnectionDescriptors
         ?? await readTeamAuthenticationConnectionDescriptorsInTx(tx, {
-            env: input.env,
+            env,
             references: teamConnectionRows.flatMap((connection) => connection.teamId === null
                 ? []
                 : [{ id: connection.id, teamId: connection.teamId }]),
@@ -177,7 +181,7 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
                 return resolved?.reference.runtimeFingerprint === item.runtimeFingerprint ? resolved : null;
             })();
         if (!descriptor || !(await resolveRuntimeInTx(tx, {
-            env: input.env,
+            env,
             reference: descriptor.reference,
             purpose: "oauth_finalize",
         }, readCapture)).ok) continue;

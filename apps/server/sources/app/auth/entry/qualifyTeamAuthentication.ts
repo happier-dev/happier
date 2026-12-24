@@ -7,6 +7,7 @@ import { captureHomeAuthenticationAvailabilityInTx } from "@/app/auth/methods/ef
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { readTeamAuthenticationConnectionDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { readIdentityProviderInstancePresentationsByIdsInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { teamIdentityConnectionReferenceKey } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
 import type { HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import type { Tx } from "@/storage/inTx";
@@ -144,20 +145,22 @@ export async function qualifyTeamAuthenticationsInTx(
     });
 
     try {
+        // A sign-in method can be turned on in the running Home; its evidence counts from then on.
+        const env = await readHomeEffectiveEnv({ env: input.env, tx });
         const [homeAvailability, homeInstances, connections] = await Promise.all([
             captureHomeAuthenticationAvailabilityInTx(tx, {
-                env: input.env,
+                env,
                 ...(input.homeGovernancePolicy === undefined ? {} : { homeGovernancePolicy: input.homeGovernancePolicy }),
             }, readCapture),
             readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: acceptedHomeMethodIds }, readCapture),
             readTeamAuthenticationConnectionDescriptorsInTx(tx, {
-                env: input.env,
+                env,
                 references: connectionReferences,
             }, readCapture),
         ]);
         const { effectiveHome, providerDescriptors: homeDescriptors } = homeAvailability;
         const currentEvidence = await resolveCurrentAuthenticationEvidenceInTx(tx, {
-            env: input.env,
+            env,
             accountId: input.accountId,
             evidence: input.verifiedCredentialEvidence,
             teamConnectionDescriptors: connections,
@@ -168,7 +171,7 @@ export async function qualifyTeamAuthenticationsInTx(
             for (const team of restrictedTeams) results.set(team.id, { status: "unavailable" });
             return results;
         }
-        const nativeMethodIds = new Set(resolveAuthMethodRegistry(input.env).map((method) => normalizeAuthMethodId(method.id)));
+        const nativeMethodIds = new Set(resolveAuthMethodRegistry(env).map((method) => normalizeAuthMethodId(method.id)));
         const effectiveHomeById = new Map(effectiveHome.decisions.map((decision) => [normalizeAuthMethodId(decision.id), decision]));
         const homeDescriptorById = new Map(homeDescriptors.map((descriptor) => [
             normalizeAuthMethodId(descriptor.reference.id),

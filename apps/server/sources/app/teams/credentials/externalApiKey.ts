@@ -16,6 +16,7 @@ import { AuthTokenAuthenticationEvidenceSnapshotV1Schema } from '@happier-dev/pr
 import { parseAuthenticationEvidenceSnapshot, resolveCurrentAuthenticationEvidenceInTx } from "@/app/auth/authenticationEvidence";
 import { qualifyTeamAuthenticationInTx, qualifyTeamAuthenticationsInTx } from "@/app/auth/entry/qualifyTeamAuthentication";
 import type { TeamAuthenticationReadCapture } from "@/app/auth/entry/teamAuthenticationReadCapture";
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -413,6 +414,10 @@ export async function listTeamCredentialExternalApiKeysInTx(
             accountIds: rows.map(row => row.membership.accountId),
         })
         : null;
+    // One read of the Home's settings serves every key of the list.
+    const env = readCaptureByAccountId
+        ? await readHomeEffectiveEnv({ env: input.authentication.env, tx })
+        : input.authentication.env;
     const keys: Array<TeamCredentialExternalApiKeySummaryV1 | null> = [];
     for (const row of rows) {
         keys.push(await project(
@@ -420,7 +425,7 @@ export async function listTeamCredentialExternalApiKeysInTx(
             row,
             input.actorAccountId,
             entitlement,
-            input.authentication.env,
+            env,
             readCaptureByAccountId?.get(row.membership.accountId),
         ));
     }

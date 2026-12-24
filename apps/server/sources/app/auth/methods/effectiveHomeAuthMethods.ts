@@ -1,6 +1,7 @@
 import type { HomeAuthenticationPolicyReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
+import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { resolveAuthPolicyFromEnv } from "@/app/auth/authPolicy";
 import {
     createProviderAuthMethodActionTable,
@@ -188,7 +189,7 @@ export async function captureHomeAuthenticationAvailabilityInTx(
         ?? (input.homeAuthenticationPolicyOverride === undefined ? await readHomeGovernancePolicyInTx(tx, readCapture) : undefined);
     const authentication = input.homeAuthenticationPolicyOverride ?? home!.authentication;
     return await resolveEffectiveHomeAuthMethodsForPolicyInTx(tx, {
-        env: input.env,
+        env: await readHomeEffectiveEnv({ env: input.env, tx }),
         ...(input.emailDeliveryReady === undefined ? {} : { emailDeliveryReady: input.emailDeliveryReady }),
         ...(input.admission === undefined ? {} : { admission: input.admission }),
         homeAuthenticationPolicy: authentication,

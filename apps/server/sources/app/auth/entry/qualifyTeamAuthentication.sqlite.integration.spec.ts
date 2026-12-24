@@ -1,9 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { hashPasswordMaterial } from '@/app/auth/password/passwordMaterialVerifier';
+
+import { resolveCurrentAuthenticationEvidenceInTx } from '@/app/auth/authenticationEvidence';
+import { qualifySessionTeamAuthenticationInTx, readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 
 import { qualifyTeamAuthenticationInTx } from './qualifyTeamAuthentication';
 
@@ -42,6 +45,7 @@ describe('qualifyTeamAuthenticationInTx', () => {
     }, 180_000);
 
     afterEach(async () => {
+        vi.unstubAllEnvs();
         await db.accountPasswordCredential.deleteMany({});
         await db.accountIdentity.deleteMany({});
         await db.teamIdentityConnection.deleteMany({});
@@ -50,6 +54,7 @@ describe('qualifyTeamAuthenticationInTx', () => {
         await db.team.deleteMany({});
         await db.account.deleteMany({});
         await db.homeGovernancePolicy.deleteMany({});
+        await db.homeSettings.deleteMany({});
     });
 
     afterAll(async () => {
@@ -122,6 +127,43 @@ describe('qualifyTeamAuthenticationInTx', () => {
             status: 'satisfied',
             matched: ACCEPTED_EMAIL_PASSWORD,
         });
+    });
+
+    it('is satisfied by a certificate sign-in the owner turned on in the running Home', async () => {
+        // What this Home started with: its gateway is trusted, certificate sign-in is off.
+        vi.stubEnv('HAPPIER_SERVER_TRUST_PROXY', '127.0.0.1');
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        // The settings page writes this row; the environment the process started with does not change.
+        const values = {
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: true,
+            HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: true,
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: true,
+        };
+        await db.homeSettings.create({ data: { id: 'home', revision: 1, values } });
+        const accepted = { kind: 'home_method' as const, methodId: 'mtls' };
+        const team = await db.team.create({ data: {
+            name: 'Certificates only', authenticationPolicy: { v: 1, mode: 'restricted', accepted: [accepted] },
+        } });
+        const account = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        await db.accountIdentity.create({
+            data: { accountId: account.id, provider: 'mtls', providerUserId: 'member@example.test', profile: {} },
+        });
+        const authentication = readSessionAccessAuthenticationFromRequest({
+            authAuthority: 'present_user', authTokenAuthenticationEvidence: [accepted],
+        });
+
+        await expect(inTx(tx => qualifySessionTeamAuthenticationInTx(tx, { accountId: account.id, team, authentication })))
+            .resolves.toEqual({ status: 'satisfied', matched: accepted });
+        // An API token created from the same sign-in keeps that sign-in's evidence.
+        await expect(inTx(tx => resolveCurrentAuthenticationEvidenceInTx(tx, {
+            env: process.env, accountId: account.id, evidence: [accepted],
+        }))).resolves.toEqual([accepted]);
+
+        // Turned off again, the same sign-in no longer counts.
+        await db.homeSettings.update({ where: { id: 'home' }, data: { revision: 2, values: { ...values, HAPPIER_FEATURE_AUTH_MTLS__ENABLED: false } } });
+        await expect(inTx(tx => qualifySessionTeamAuthenticationInTx(tx, { accountId: account.id, team, authentication })))
+            .resolves.toEqual({ status: 'unavailable' });
     });
 
     it('asks for authentication through the remaining offered alternative when the Home does not offer an accepted connection', async () => {
