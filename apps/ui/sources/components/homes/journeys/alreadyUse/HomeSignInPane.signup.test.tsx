@@ -113,7 +113,9 @@ it.each(['success', 'refusal', 'leave', 'certificate'] as const)('one First time
         return;
     }
     if (outcome === 'refusal') {
-        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledOnce());
+        // The step says what stopped the sign-up and waits for the person to try again.
+        await vi.waitFor(() => expect(screen.findByTestId('home-auth-certificate-outcome')).toBeTruthy());
+        expect(screen.findByTestId('home-auth-certificate-retry')).toBeTruthy();
         await flushHookEffects();
         expect(posts).toBe(1);
         expect(done).not.toHaveBeenCalled();

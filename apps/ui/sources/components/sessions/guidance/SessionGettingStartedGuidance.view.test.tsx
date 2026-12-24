@@ -59,6 +59,8 @@ installSessionGuidanceCommonModuleMocks({
   },
 });
 
+// A browser has no local setup bridge; the test default would answer for a set-up computer.
+vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'unavailable');
 vi.mock('@/hooks/session/useConnectTerminal', () => ({
   useConnectTerminal: () => ({
     connectTerminal: () => {},

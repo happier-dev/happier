@@ -336,6 +336,7 @@ function freshHomeBoundary(identity: string) {
         const url = new URL(String(input));
         if (url.origin !== FRESH_HOME_URL) return homes.request(input, init);
         calls.push({ path: url.pathname, input: typeof init?.body === 'string' ? JSON.parse(init.body) : null });
+        if (url.pathname === '/health') return Response.json({ status: 'ok' });
         if (url.pathname === '/v1/features') return Response.json(features);
         if (url.pathname === PREVIEW) return Response.json(NativeEmailVerifyPreviewResponseV1Schema.parse({ v: 1, valid: true, maskedDestination: MASKED_EMAIL, continuation: 'account_admission' }));
         return new Response('{}', { status: 404 });

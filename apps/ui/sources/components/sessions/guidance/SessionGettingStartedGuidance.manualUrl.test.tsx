@@ -10,7 +10,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const promptSpy = vi.hoisted(() => vi.fn(async () => null as string | null));
-const replaceSpy = vi.hoisted(() => vi.fn());
+const pushSpy = vi.hoisted(() => vi.fn());
 const alertSpy = vi.hoisted(() => vi.fn(async () => {}));
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -22,7 +22,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
     spies: { prompt: promptSpy, alertAsync: alertSpy },
 }).module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    router: { replace: replaceSpy },
+    router: { push: pushSpy },
 }).module);
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn(async () => {}) }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: null, manifest: null } }));
@@ -38,7 +38,7 @@ installHomeGovernanceBoundaries(home);
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const pending = await import('@/sync/domains/pending/pendingTerminalConnect');
-const { buildTerminalConnectAuthRedirectHref } = await import('@/utils/path/terminalConnectUrl');
+const { clearTerminalConnectPresentation } = await import('@/auth/terminal/terminalConnectContinuation');
 const initialStorageState = getStorage().getState();
 
 const HOME_URL = 'https://guidance-home.test';
@@ -68,12 +68,13 @@ const terminalUrl = 'happier://terminal?v4=' + encodeTerminalConnectLinkV4Payloa
 beforeEach(async () => {
     promptSpy.mockReset();
     promptSpy.mockResolvedValue(null);
-    replaceSpy.mockClear();
+    pushSpy.mockClear();
     alertSpy.mockClear();
     await home.reset();
     getStorage().setState(initialStorageState, true);
     const serverId = await home.addHome({ name: 'Guidance Home', serverUrl: HOME_URL,
         serverIdentityId: HOME_IDENTITY, publicServerUrl: HOME_URL, accountId: null });
+    home.answer(serverId, '/v1/auth/request/status', { body: { status: 'pending', supportsV2: true } });
     const machine = createMachineFixture({ id: 'machine-guidance' });
     getStorage().setState({
         machines: { [machine.id]: machine },
@@ -81,11 +82,11 @@ beforeEach(async () => {
         machineListStatusByServerId: { [serverId]: 'idle' },
         sessionListIndexByServerId: { [serverId]: [] },
     });
-    pending.clearPendingTerminalConnect();
+    clearTerminalConnectPresentation();
 });
 afterEach(async () => {
     standardCleanup();
-    pending.clearPendingTerminalConnect();
+    clearTerminalConnectPresentation();
     await home.reset();
     getStorage().setState(initialStorageState, true);
 });
@@ -115,9 +116,10 @@ describe('SessionGettingStartedGuidance manual URL action', () => {
                 publicKeyB64Url, pairing, serverUrl: HOME_URL, serverIdentityId: HOME_IDENTITY,
                 supportsTokenOnly: true, homeConnectionDescriptor: descriptor,
             });
-            expect(replaceSpy).toHaveBeenCalledWith(buildTerminalConnectAuthRedirectHref({ serverUrl: HOME_URL }));
+            // The approval page itself asks a signed-out person to sign in.
+            expect(pushSpy).toHaveBeenCalledExactlyOnceWith('/terminal/connect');
         });
-        expect(alertSpy).toHaveBeenCalledWith('terminal.connectTerminal', 'modals.pleaseSignInFirst', expect.any(Array));
+        expect(alertSpy).not.toHaveBeenCalled();
         expect(home.requestsFor('POST /v1/auth/response')).toHaveLength(0);
     });
 });

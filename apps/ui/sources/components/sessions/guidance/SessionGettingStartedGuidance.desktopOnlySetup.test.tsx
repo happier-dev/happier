@@ -10,6 +10,8 @@ import { clearPendingSetupIntent, getPendingSetupIntent } from '@/sync/domains/p
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
+// A browser has no local setup bridge; the test default would answer for a set-up computer.
+vi.stubEnv('EXPO_PUBLIC_SYSTEM_TASKS_RUNNER_MODE', 'unavailable');
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
