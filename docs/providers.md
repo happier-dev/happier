@@ -953,6 +953,12 @@ attest credential health. Contributed and custom connections share one verificat
 CLI, plugin SDK and Machine RPC adapters; no additional credential validator
 or retry timer participates.
 
+In 0.3 development, saving a new connection with enablement also enables a
+loopback or private address on the selected Machine, through that Machine's own
+enable operation. If the Machine refuses or cannot answer, the connection stays
+saved and carries the typed reason. Other Machines still need their own
+enablement, and without a selected Machine no Machine is enabled.
+
 In 0.3 development, Saved Secret readiness is decided by the materializer for
 the admitted Account snapshot. Connection descriptions, model picker projections,
 probes and Session launches consume that materializer; they do not infer readiness
@@ -974,7 +980,8 @@ usable without a Machine; local discovery/start and testing retain their exact
 target requirements.
 
 In 0.3 development source, header, invitation and Custom endpoint Add entries
-open the same shared capability picker. Selecting a contribution or Custom
+open the same shared capability picker; Custom endpoint opens it at the custom
+form. Selecting a contribution or Custom
 continues through the existing authoring route; keys, probes and model setup
 remain there rather than running during picker browsing. Found/local choices
 share the collection's existing exact-Machine enable/start continuation.

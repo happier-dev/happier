@@ -24,7 +24,9 @@ import {
 import { readRetainedProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { createInMemoryAccountProviderActions } from './service/accountActions.testkit';
 import type { DaemonProviderAgentCompatibilitySummaryV1 } from '@happier-dev/protocol/rpc';
-import { DaemonProviderConnectionsDescribeRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { completeSavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { parseProviderActionRequestV1 } from '@happier-dev/protocol/providers/providerActionsV1';
 
 import type { ResolvedProviderContribution } from '@/plugins/projection/registry/types';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -3199,6 +3201,27 @@ describe('provider connection service', () => {
     });
     settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
     expect(settings.machineGrants).toHaveLength(0);
+  });
+
+  it('saves a custom local endpoint authorized on the Machine that saved it', async () => {
+    const h = harness();
+    const adapter = createProviderConnectionRpcAdapter(h.service);
+    const request = DaemonProviderConnectionMutationRequestV1Schema.parse({
+      action: 'createCustom', machineId: 'machine-a', connectionId: 'pc_local_save',
+      template: { v: 1, name: 'Local', endpointTemplates: [{ id: 'chat', protocol: 'openai-chat', baseUrl: 'http://127.0.0.1:8080/v1',
+        capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
+      catalog: { source: 'manual', manualModelPolicy: 'allowed' } }, savedSecretId: null, enable: true,
+    });
+    const saved = await completeSavedProviderConnectionV1(
+      parseProviderActionRequestV1('providers.connections.create_custom', request), await adapter.mutateConnection(request), {
+        enable: value => adapter.mutateConnection(value),
+        probe: async () => { throw new Error('Enabling refreshes the connection itself'); },
+        describe: value => adapter.describeConnections(value),
+      });
+    expect(saved).toMatchObject({ status: 'success', action: 'createCustom', connection: { authorized: true, authorizationError: null } });
+    // What the page reads next is enabled too, not only the receipt.
+    expect(await adapter.describeConnections({ machineId: 'machine-a', connectionId: ProviderConnectionIdSchema.parse('pc_local_save') }))
+      .toMatchObject({ status: 'success', connections: [{ scope: 'machine', authorized: true, grants: { machineState: 'valid' } }] });
   });
 
   it('authorizes a reconsented machine endpoint and retains a changed default endpoint on reload', async () => {

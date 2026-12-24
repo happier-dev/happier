@@ -791,7 +791,11 @@ describe('ProviderConnectionsSettingsScreen', () => {
         for (const trigger of ['settings-providers-invitation-add', 'settings-providers-invitation-custom']) {
             const picker = await openProviderPicker(screen, trigger);
             expect(run).not.toHaveBeenCalled();
-            await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
+            // Add starts at the catalog; Custom endpoint starts at the form it names.
+            if (trigger === 'settings-providers-invitation-add') {
+                expect(picker.modal.findByTestId('settings-provider-authoring')).toBeNull();
+                await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
+            }
             // Custom endpoint is set up inside the dialog, by the same authoring owner as the page.
             await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
             expect(routerPush).not.toHaveBeenCalled();
@@ -1306,7 +1310,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(screen.findAllByType('Redirect')).toHaveLength(0);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
         const picker = await openProviderPicker(screen, 'settings-providers-invitation-custom');
-        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
         expect(routerPush).not.toHaveBeenCalled();
     });
@@ -1324,7 +1327,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const authoringId = 'settings-providers-invitation-custom';
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(authoringId)).not.toBeNull());
         const picker = await openProviderPicker(screen, authoringId);
-        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         const name = () => picker.modal.findAllByTestId('settings-provider-authoring-name')
             .find(node => typeof node.props.onChangeText === 'function');
         await waitForHomeGovernance(() => expect(name()).toBeDefined());
@@ -1360,7 +1362,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await picker.modal.unmount();
 
         const reopened = await openProviderPicker(screen, authoringId);
-        await reopened.modal.pressByTestIdAsync('providers.add:mode:custom');
         await waitForHomeGovernance(() => expect(reopened.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
         await React.act(async () => {
             reopened.modal.changeTextByTestId('settings-provider-authoring-name', 'Saved provider');
@@ -1394,7 +1395,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const authoringId = 'settings-providers-invitation-custom';
         await waitForHomeGovernance(() => expect(screen.findHostByTestId(authoringId)).not.toBeNull());
         const picker = await openProviderPicker(screen, authoringId);
-        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
         expect(routerPush).not.toHaveBeenCalled();
         expect(routerReplace).not.toHaveBeenCalled();
@@ -1585,7 +1585,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
         expect(screen.findAllByType(Item).map((item) => item.props.title)).not.toContain('settingsProviders.emptyTitle');
         const picker = await openProviderPicker(screen, 'settings-providers-invitation-custom');
-        await picker.modal.pressByTestIdAsync('providers.add:mode:custom');
         await waitForHomeGovernance(() => expect(picker.modal.findByTestId('settings-provider-authoring')).not.toBeNull());
         expect(routerPush).not.toHaveBeenCalled();
     });

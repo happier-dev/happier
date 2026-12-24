@@ -369,6 +369,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const draftOpen = pathname === NEW_PROVIDER_ROUTE;
     const initialTarget = providerTarget.selection.initialTarget;
     const openAdd = () => { openProviderAddModal({ onAdd: navigate, initialTarget }); };
+    const openAddCustom = () => { openProviderAddModal({ onAdd: navigate, initialTarget, modeKey: 'custom' }); };
     const connectContribution = (contributionKey: string) => navigate(newProviderRoute(contributionKey, { machine: initialTarget }));
     const addMenu = (
         <SettingAnchor setting={PROVIDERS_SETTINGS.settings.add}>
@@ -485,7 +486,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             <ItemList testID="settings-providers-screen" containerStyle={styles.centeredPane}>
                 <SettingSection section={PROVIDERS_SETTINGS.sectionRefs.connections}
                     answersFor={[PROVIDERS_SETTINGS.sectionRefs.local]}>
-                    <ProviderCollectionInvitation available={data?.available ?? []} onAdd={openAdd} />
+                    <ProviderCollectionInvitation available={data?.available ?? []} onAdd={openAdd} onAddCustom={openAddCustom} />
                 </SettingSection>
                 <TeamCredentialCatalogSettingsGroup
                     title={t('teams.credentials.providedByTeams')}

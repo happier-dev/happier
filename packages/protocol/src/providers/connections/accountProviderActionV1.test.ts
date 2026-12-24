@@ -10,6 +10,7 @@ import { ProviderConnectionV1Schema } from './v1.js';
 import { CustomProviderTemplateV1Schema } from './customTemplateV1.js';
 import { createAccountProviderActionExecuteV1, describeAccountProviderConnectionsV1, listAccountCustomProviderBearerConnectionsV1,
   resolveAccountCustomProviderBearerV1, type AccountProviderDeclarationV1 } from './accountProviderActionV1.js';
+import { createProviderErrorV1 } from '../errors.js';
 import { normalizeCustomProviderTemplateV1 } from './normalizeCustomTemplateV1.js';
 import { OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1 } from '../capabilities/v1.js';
 import { formatSharedSavedSecretRefV1 } from '../../account/settings/savedSecretReferenceV1.js';
@@ -167,6 +168,37 @@ describe('shared Provider Account Action producer', () => {
       expect(requests).toEqual(scenario === 'no_machine' ? [] : ['providers.probe', 'providers.connections.describe']);
     });
   });
+  it.each(['enabled', 'refused', 'unreachable', 'hosted', 'off', 'no_machine'] as const)(
+    'enables a saved local endpoint on the chosen Machine as part of the save (%s)', async scenario => {
+      const row = accountRow();
+      const requests: unknown[] = [];
+      const refusal = createProviderErrorV1('provider_authorization_changed', { connectionId: 'pc_local', machineId: 'machine-a' });
+      const execute = createProviderActionExecuteV1({ assertCurrent() {}, account: row.execute,
+        rpc: async ({ request }) => {
+          requests.push(request);
+          if (scenario === 'refused') return { status: 'error', error: refusal };
+          if (scenario === 'unreachable') throw Object.assign(new Error('offline'), { code: 'machine_unavailable', effectAttempted: false });
+          const described = describeAccountProviderConnectionsV1(row.catalog, []).connections[0]!;
+          return { status: 'success', action: 'setEnabled', connection: { ...described, scope: 'machine', authorized: true,
+            grants: { ...described.grants, enabledMachineIds: ['machine-a'], machineState: 'valid', effectiveState: 'valid' } } };
+        },
+        setDefault: async () => ({ status: 'unchanged' }),
+      });
+      const template = normalizeCustomProviderTemplateV1({ name: 'Local', protocol: 'openai-chat', catalog: 'manual',
+        baseUrl: scenario === 'hosted' ? 'https://models.example.test/v1' : 'http://127.0.0.1:8080/v1' });
+      const outcome = await execute(parseProviderActionRequestV1('providers.connections.create_custom', { action: 'createCustom',
+        connectionId: 'pc_local', template, savedSecretId: null, enable: scenario !== 'off',
+        ...(scenario !== 'no_machine' ? { machineId: 'machine-a' } : {}) }), {});
+      expect(outcome).toMatchObject({ ok: true, result: { status: 'success', action: 'createCustom', created: true, connection: {
+        connectionId: 'pc_local', grants: { accountEnabled: scenario !== 'off', enabledMachineIds: scenario === 'enabled' ? ['machine-a'] : [] },
+        authorizationError: scenario === 'refused' ? refusal
+          : scenario === 'unreachable' ? { connectionId: 'pc_local', machineId: 'machine-a' } : null,
+      } } });
+      // The save stands whatever the Machine answers; an address every Machine reaches needs no Machine.
+      expect(row.catalog.connections).toHaveLength(1);
+      expect(requests).toEqual(['enabled', 'refused', 'unreachable'].includes(scenario) ? [{ actionId: 'providers.connections.enabled.set',
+        input: { action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_local', machineId: 'machine-a' } }] : []);
+    });
   it('distinguishes pending declarations from a settled empty or failed declaration read', () => {
     const catalog = { ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [ProviderConnectionV1Schema.parse({
       v: 1, id: 'pc_pending', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },

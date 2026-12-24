@@ -29,7 +29,7 @@ import { PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, parseProviderActionReque
 import { ProviderBatchRequestV1Schema, ProviderBatchResultV1Schema } from '@happier-dev/protocol/providers/contributions';
 import { PROVIDER_BATCH_ACTION_ID_BY_OPERATION_V1, PROVIDER_USAGE_REFRESH_ACTION_ID_V1, resolveProviderActionRpcRouteV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import type { ProviderDescribeProjectionV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { verifySavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
+import { completeSavedProviderConnectionV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 
 export type RuntimeProviderAccountActionRequest = Extract<ProviderActionRequestV1,
   { actionId: import('@happier-dev/protocol/providers/providerActionIdsV1').ProviderBatchActionIdV1
@@ -365,9 +365,10 @@ export function createRuntimeProviderOperationsProducer(input: Readonly<{
                       machineId: input.machineId,
                     },
               ),
-              dispatch: async (parsed) => verifySavedProviderConnectionV1(
+              dispatch: async (parsed) => completeSavedProviderConnectionV1(
                 parseProviderActionRequestV1(PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1[parsed.action], parsed),
                 await input.machineServices.mutateConnection(parsed), {
+                  enable: request => input.machineServices.mutateConnection(request),
                   probe: request => input.machineServices.probe(request, {
                     signal: composeOperationSignal(binding, options),
                     isCurrent: () => isBindingCurrent(binding) && options?.signal?.aborted !== true,

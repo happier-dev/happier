@@ -1,16 +1,17 @@
 import { PairingContentRelinkRequiredError } from '../crypto/pairingProvisioning.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
-import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
-import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
+import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionInputByIdV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 import type { ProviderMachineGrantV1 } from './grants/v1.js';
 import type { ProviderConnectionId } from './ids.js';
+import { classifyProviderEndpointSyntaxScope } from './safety/url.js';
 import { readSessionModelSelectionIntentSourceV1, type ProviderDefaultModelSelectionMutationV1 } from './selection/v1.js';
 import { projectSessionModelSelectionV2ToV1 } from './selection/projection.js';
 import { SessionModelSelectionV2Schema, type SessionModelSelectionV1 } from './selection/schemas.js';
@@ -19,6 +20,7 @@ import { DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatus
 import { readSessionProviderBindingMetadataStateV1, type SessionProviderBindingSecurityChangeConfirmationV1 } from './sessions/bindingMetadataV1.js';
 
 type AccountActionId = 'providers.defaults.set' | 'providers.models.source_visibility.set' | 'providers.gateways.choose';
+type ProviderMachineEnableInputV1 = ProviderActionInputByIdV1['providers.connections.enabled.set'] & Readonly<{ machineId: string }>;
 type RpcRequest = Exclude<ProviderActionRequestV1, { actionId: AccountActionId }>;
 
 function readBindingStatusModelSelection(metadata: Readonly<Record<string, unknown>>): SessionModelSelectionV1 | null {
@@ -63,8 +65,13 @@ function rpcErrorContext(request: RpcRequest) {
   };
 }
 
-/** Save verification consumes the existing probe once, for Actions and the SDK facade. */
-export async function verifySavedProviderConnectionV1(request: ProviderActionRequestV1, saved: unknown, host: Readonly<{
+/**
+ * What a committed save still owes its chosen Machine, for Actions, Machine RPC and the SDK facade:
+ * its own grant for an address only that Machine reaches, otherwise one check of the saved credential.
+ */
+export async function completeSavedProviderConnectionV1(request: ProviderActionRequestV1, saved: unknown, host: Readonly<{
+  /** The Machine's own enable, which derives the grant from what it resolves. */
+  enable(input: ProviderMachineEnableInputV1): Promise<unknown>;
   probe(input: Readonly<{ machineId: string; connectionId: ProviderConnectionId }>): Promise<unknown>;
   describe(input: Readonly<{ machineId: string; connectionId: ProviderConnectionId }>): Promise<unknown>;
 }>): Promise<unknown> {
@@ -74,11 +81,25 @@ export async function verifySavedProviderConnectionV1(request: ProviderActionReq
     || (request.actionId !== PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.createContribution
       && request.actionId !== PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1.createCustom) || !request.input.machineId) return saved;
   const parsed = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1[request.actionId].safeParse(saved);
-  if (!parsed.success || parsed.data.status !== 'success' || !('connection' in parsed.data)
-    || !parsed.data.connection.credential?.accountBound) return saved;
+  if (!parsed.success || parsed.data.status !== 'success' || !('connection' in parsed.data)) return saved;
   const output = parsed.data;
   const machineId = request.input.machineId;
   const connectionId = output.connection.connectionId;
+  // The Account grant just written cannot authorize a loopback or private address; the Machine refreshes what it enables.
+  if (request.input.enable && output.created && output.connection.endpoints.some(endpoint =>
+    endpoint.baseUrl !== null && classifyProviderEndpointSyntaxScope(endpoint.baseUrl) === 'machine')) {
+    try {
+      const enabled = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.enabled.set'].parse(
+        await host.enable({ action: 'setEnabled', scope: 'machine', enabled: true, machineId, connectionId }));
+      if (enabled.status === 'error') return { ...output, connection: { ...output.connection, authorizationError: enabled.error } };
+      return 'connection' in enabled ? { ...output, connection: enabled.connection } : saved;
+    } catch (caught) {
+      // The save stands. The connection says why this Machine did not enable it.
+      const error = providerErrorFromRpcFailure(caught, { machineId, connectionId });
+      return { ...output, connection: { ...output.connection, authorizationError: error } };
+    }
+  }
+  if (!output.connection.credential?.accountBound) return saved;
   try {
     const probe = PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.probe'].parse(await host.probe({ machineId, connectionId }));
     if (probe.status === 'not_supported') return saved;
@@ -109,13 +130,18 @@ export function createProviderActionExecuteV1(host: Readonly<{
   setDefault(input: ProviderDefaultModelSelectionMutationV1, context: ActionExecutorContext): Promise<Pick<AccountSettingsMutationResult, 'status'>>;
   account?(request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1): Promise<ActionExecuteResult>;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
-  return async (request, context): Promise<ActionExecuteResult> => {
+  const execute = async (request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
     host.assertCurrent(context, request);
     const owner = resolveProviderActionOwnerV1(request);
     if (owner === 'accountCatalog' && host.account) {
       const saved = await host.account(request, context);
       if (!saved.ok) return saved;
-      return { ...saved, result: await verifySavedProviderConnectionV1(request, saved.result, {
+      return { ...saved, result: await completeSavedProviderConnectionV1(request, saved.result, {
+        enable: async input => {
+          const enabled = await execute({ actionId: 'providers.connections.enabled.set', input }, context);
+          if (!enabled.ok) throw createActionExecuteFailureError(enabled);
+          return enabled.result;
+        },
         probe: input => host.rpc({ machineId: input.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_PROBE, context,
           request: { actionId: 'providers.probe', input } }),
         describe: input => host.rpc({ machineId: input.machineId, method: RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, context,
@@ -227,4 +253,5 @@ export function createProviderActionExecuteV1(host: Readonly<{
     }
     return { ok: true, result: parsed.data };
   };
+  return execute;
 }

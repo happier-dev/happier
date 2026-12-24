@@ -36,6 +36,8 @@ type ProviderAddRow = Readonly<{ kind: 'contribution'; key: string; provider: Pr
 type ProviderAddParams = Readonly<{
     onAdd: (href: string) => void;
     initialTarget?: MachineAdministrationTargetV1;
+    /** Which part of the dialog the pressed control names; the catalog when it names none. */
+    modeKey?: 'browse' | 'custom';
 }>;
 type RegisterDismissGuard = NonNullable<React.ComponentProps<typeof ProviderConnectionAuthoringScreen>['registerDismissGuard']>;
 type ProviderAddModalProps = Readonly<{
@@ -112,6 +114,7 @@ function ProviderAddModal({ params, onClose, registerDismissGuard, requestModeCh
         icon={row.kind === 'contribution' ? row.provider.icon : row.found.icon} size={size} color={theme.colors.text.secondary} />;
     const config: CapabilityAddModalConfig<ProviderAddRow> = {
         title: t('settingsProvidersCollection.pickerTitle'), testID: TEST_ID,
+        initialModeKey: params.modeKey ?? 'browse',
         modes: [
             { key: 'browse', label: t('settingsProvidersCollection.menuCatalogCategory'), icon: 'magnifying-glass', kind: 'catalog' },
             // A custom endpoint is set up in the dialog by the one authoring owner; saving opens the new provider.

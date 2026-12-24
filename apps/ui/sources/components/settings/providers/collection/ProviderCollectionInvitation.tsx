@@ -23,11 +23,12 @@ const CONNECTED_SERVICES_ROUTE = '/(app)/settings/connected-services';
 /**
  * The empty Providers collection, wide or narrow (lab PI1 / PI1p): the catalog's marks, one promise,
  * Add provider leading with Custom endpoint beside it, and the pointer for subscriptions. Both
- * entry controls open the same Add picker; its selected continuation owns authoring navigation.
+ * open the one Add dialog: Add provider at its catalog, Custom endpoint at its form.
  */
 export const ProviderCollectionInvitation = React.memo(function ProviderCollectionInvitation(props: Readonly<{
     available: ReadonlyArray<ProviderAvailableContribution>;
     onAdd: () => void;
+    onAddCustom: () => void;
 }>) {
     const router = useRouter();
     const { theme } = useUnistyles();
@@ -70,7 +71,7 @@ export const ProviderCollectionInvitation = React.memo(function ProviderCollecti
                             size="small"
                             display="secondary"
                             title={t('settingsProvidersCollection.customEndpoint')}
-                            onPress={props.onAdd}
+                            onPress={props.onAddCustom}
                         />
                         </SettingAnchor>
                     </View>
