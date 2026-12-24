@@ -127,6 +127,7 @@ import { QWEN_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugi
 import { GROK_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/grok/src/agent/acp/definition';
 import { GROK_ACP_HISTORY } from '../../../../../../../packages/plugins/grok/src/agent/acp/historyControls';
 import { normalizePluginDeclarativeAcpRuntime } from '../definition/plugin';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import {
   createPublicAcpExecutionRunConversation,
@@ -3709,7 +3710,8 @@ describe('createPublicAcpSession', () => {
       }, { ...fixture.options, ...(permissionModeMapping ? { definition: { ...fixture.options.definition, permissionModeMapping } } : {}) },
       fixture.dependencies);
       if (starts) await (await opening).dispose();
-      else await expect(opening).rejects.toMatchObject({ code: 'acp_tool_restriction_unsupported', retryable: false });
+      else await expect(opening).rejects.toMatchObject({ code: 'agent_tool_list_unsupported', retryable: false,
+        message: readSessionStartupFailurePreview('agent_tool_list_unsupported') });
     });
   });
 
@@ -3726,7 +3728,7 @@ describe('createPublicAcpSession', () => {
         await expect(session.updateConfiguration({
           mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
           permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
-        })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'acp_tool_restriction_unsupported' } });
+        })).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_tool_list_unsupported' } });
       } finally { await session.dispose(); }
     });
   });
@@ -5526,7 +5528,8 @@ describe('createPublicAcpSession', () => {
           await session.dispose();
           return null;
         }, (error: unknown) => error);
-        expect(failure).toMatchObject({ code: 'acp_permission_intent_unsupported' });
+        expect(failure).toMatchObject({ code: 'acp_permission_intent_unsupported',
+          message: readSessionStartupFailurePreview('acp_permission_intent_unsupported') });
         return;
       }
       const session = await opening;

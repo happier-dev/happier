@@ -8471,6 +8471,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               AGENT_RESUME_PROVIDER_STATE_MISSING: "缺少繼續所需的代理程式原生狀態。請開始新的工作階段以繼續。",
               agent_resume_session_in_use: "此原生工作階段已在另一個程序中開啟。請先在該程序中關閉，再回到這裡繼續。",
               cloud_permission_policy_unsupported: "此雲端 Agent 無法在此工作階段的權限模式下運作。請在你自己的電腦上以預設模式開始新的工作階段，或選擇 YOLO。",
+              agent_tool_list_unsupported: "在目前的設定下，此 Agent 無法只使用清單中的工具。請選擇其他權限模式或其他 Agent，或不帶清單開始。",
+              acp_permission_intent_unsupported: "此 Agent 無法在此權限模式下運作。請選擇其他模式或其他 Agent。",
               codex_cloud_github_origin_required: "Codex Cloud 要求所選工作副本的 origin 指向 GitHub.com。請選擇 GitHub 工作副本，或輸入已儲存的環境 ID。",
               cloud_target_not_found: "找不到已儲存的雲端環境或電腦。請檢查其 ID，然後開始新的工作階段。",
               cursor_workspace_trust_required: "Cursor 需要你先信任此資料夾。請在機器上的該資料夾中執行 cursor-agent，選擇「Trust this workspace」，然後重新啟動工作階段。",

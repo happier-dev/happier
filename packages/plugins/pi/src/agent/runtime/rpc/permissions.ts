@@ -6,7 +6,7 @@ import type { PiPermissionMode } from './types.js';
 const READ_ONLY_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
 
 const TOOL_LIST_REFUSAL = {
-  code: 'unsupported',
+  code: 'agent_tool_list_unsupported',
   message: 'Pi cannot keep to a tool list. Choose another Agent, or start without the list.',
 } as const;
 

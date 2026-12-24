@@ -318,8 +318,8 @@ describe('activate', () => {
   it.each([
     [undefined, undefined],
     [{ workspaceWrites: 'deny' }, 'role_policy_unenforceable'],
-    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
-    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'default', updatedAtMs: 0 } }, 'opencode_tool_restriction_unsupported_transport'],
+    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'yolo', updatedAtMs: 0 } }, 'agent_tool_list_unsupported'],
+    [{ allowedTools: ['Read'], unlistedTools: 'deny', permissionIntent: { value: 'default', updatedAtMs: 0 } }, 'agent_tool_list_unsupported'],
     [{ permissionIntent: { value: 'default', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'ask', bash: 'ask', shell: 'ask', later_tool: 'ask' }],
     [{ permissionIntent: { value: 'read-only', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'deny', bash: 'deny', shell: 'deny', later_tool: 'deny' }],
     [{ permissionIntent: { value: 'plan', updatedAtMs: 0 } }, undefined, { read: 'allow', edit: 'deny', bash: 'deny', shell: 'deny', later_tool: 'deny' }],

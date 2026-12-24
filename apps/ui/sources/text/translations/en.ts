@@ -10760,6 +10760,8 @@ const enSession = {
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
       agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
       cloud_permission_policy_unsupported: "This cloud Agent can’t work in this session’s permission mode. Start a new session in Default mode on your own computer, or choose YOLO.",
+      agent_tool_list_unsupported: "This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.",
+      acp_permission_intent_unsupported: "This Agent can’t work in this permission mode. Choose another mode or another Agent.",
       codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
       cloud_target_not_found: "The saved Cloud environment or computer wasn’t found. Check its ID, then start a new session.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",

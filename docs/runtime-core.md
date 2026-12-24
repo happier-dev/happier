@@ -5207,12 +5207,14 @@ that needs it.
 ACP has no message that limits an Agent's own tools. The host keeps an exclusive
 list by refusing each unlisted tool the Agent asks for, so the list holds only
 while the Agent asks. The shared ACP host refuses a nonempty list with
-`acp_tool_restriction_unsupported` in full access, and in the automatic edit mode
+`agent_tool_list_unsupported` in full access, and in the automatic edit mode
 when the Agent declares its own mode for it. It refuses a later switch to such a
 mode too. In the other modes the Session starts and resumes; tools the Agent uses
 without asking, such as Kilo's read tools, stay available. An empty list starts
 over ACP, because Happier's own text tasks and Workflow decisions run that way.
-Pi never asks the host, so it refuses every exclusive list.
+Pi never asks the host, so it refuses every exclusive list. OpenCode over ACP refuses a nonempty
+one. All use that code; `AGENT_STARTUP_FAILURE_PREVIEWS` holds its sentence, and the one for a
+permission mode an Agent does not offer (`acp_permission_intent_unsupported`).
 OpenCode over ACP gets the same mode rules as a server Session, but as config at
 its start, once for all Agents and once for the default Agent `build`, whose own
 rules OpenCode reads later. In server mode the Session rules come after all of

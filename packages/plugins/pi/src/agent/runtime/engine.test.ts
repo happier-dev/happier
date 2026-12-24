@@ -862,7 +862,7 @@ Fatal startup marker: ${launchKey}
       });
 
     await expect(outcome).rejects.toMatchObject({
-      code: 'unsupported',
+      code: 'agent_tool_list_unsupported',
       retryable: false,
       message: expect.any(String),
     });

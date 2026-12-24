@@ -63,6 +63,8 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This cloud Agent cannot work in this Session’s permission mode. Start a new Session in Default mode on your own computer, or choose YOLO.',
+  agent_tool_list_unsupported: 'This Agent can’t keep to a tool list with these settings. Choose another permission mode or another Agent, or start without the list.',
+  acp_permission_intent_unsupported: 'This Agent can’t work in this permission mode. Choose another mode or another Agent.',
   codex_cloud_github_origin_required: 'The Agent cannot use the selected checkout for Cloud startup.',
   cloud_target_not_found: 'The saved Cloud environment or computer was not found. Check its ID, then start a new Session.',
   plugin_services_managed_provider_authority_unavailable: 'Access to the shared provider is unavailable. Check the Gateway and its machine connection, then retry the session.',

@@ -60,7 +60,7 @@ import { createSessionTaskSnapshotPublisher, type WorkStatePublisher } from '@ha
 import { getAgentSessionModeDescriptor, normalizeBundledAgentRoutingId, resolveRecoverableTurnFailureRetryDecision, resolveSessionAgentModeId, type AgentId } from '@happier-dev/agents';
 import { GENERIC_CONTINUATION_RESUME_PROMPT } from '@/daemon/connectedServices/continuation/continuationResumePrompt';
 import { createAcpBackend, type CreateAcpBackendOptions } from '@/agent/acp/createAcpBackend';
-import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { AGENT_STARTUP_FAILURE_PREVIEWS, readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import type { AcpBackend, AcpBackendOptions } from '@/agent/acp/AcpBackend';
 import type { AcpFailedTurnContinuationDecider, AcpTurnOutcome } from '@/agent/acp/turn/outcome';
@@ -674,8 +674,7 @@ function readToolListRefusal(
 ): Readonly<{ code: string; message: string }> | null {
   if (configuration?.unlistedTools !== 'deny' || !configuration.allowedTools?.length) return null;
   if (intent !== 'yolo' && !(intent === 'safe-yolo' && permissionModeMapping?.[intent])) return null;
-  return { code: 'acp_tool_restriction_unsupported',
-    message: 'This Agent cannot keep to a tool list in this permission mode. Choose a mode that asks first, or start without the list.' };
+  return { code: 'agent_tool_list_unsupported', message: AGENT_STARTUP_FAILURE_PREVIEWS.agent_tool_list_unsupported };
 }
 
 async function createPublicAcpConversationFromAwaitableAdapter(
@@ -2554,7 +2553,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           return {
             status: 'unsupported',
             diagnostic: diagnostic('acp_permission_intent_unsupported',
-              'The ACP Session advertises no declared mode for this permission intent.'),
+              AGENT_STARTUP_FAILURE_PREVIEWS.acp_permission_intent_unsupported),
           };
         }
         const leavesAgentMode = selection === undefined && previousAgentModeId !== null;

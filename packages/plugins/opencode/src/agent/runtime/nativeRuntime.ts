@@ -111,7 +111,7 @@ function withOpenCodeConfigLaunchEnvironment<
   // OpenCode 1 keeps the position of the person's own rules in its config, so a tool they allow there can stay open under a list.
   // An empty list stays open, because Happier's own text tasks and Workflow decisions arrive that way.
   if (request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length) {
-    throw new PluginError({ code: 'opencode_tool_restriction_unsupported_transport',
+    throw new PluginError({ code: 'agent_tool_list_unsupported',
       message: 'OpenCode over ACP cannot keep to a tool list. Use the OpenCode server runtime, or start without the list.',
       remediation: { kind: 'openSettings', path: '/settings/agents/opencode' } });
   }
