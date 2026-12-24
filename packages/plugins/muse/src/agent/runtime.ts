@@ -546,8 +546,11 @@ async function openMuseConversation<SessionId extends string | undefined>(
         message: 'The selected native Muse launch configuration could not be applied.',
       });
     }
+    const runtimeCapabilities: AgentSessionRuntime['runtimeCapabilities'] = {
+      sessionCapabilities: MUSE_AGENT.core.sessionCapabilities,
+    };
     return {
-      runtimeCapabilities: { sessionCapabilities: MUSE_AGENT.core.sessionCapabilities },
+      runtimeCapabilities,
       describeExternalTranscriptSource: ({ providerSessionId }) => providerSessionId === nativeSessionId
         ? describeOpenedMuseTranscriptSource(msp)
         : undefined,
