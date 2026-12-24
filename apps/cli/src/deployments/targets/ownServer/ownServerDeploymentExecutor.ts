@@ -86,11 +86,11 @@ function refuse(reason: string | ActionExecuteFailure): never {
 const failure = projectDeploymentFailure;
 
 type NativeRestorePreparation = Awaited<ReturnType<typeof prepareOwnServerNativeRestore>>;
-type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'safetyBackup'>
-    & Pick<Extract<OwnServerRestoreResultForHost, { kind: 'prepared' }>['prepared'], 'destination' | 'steps' | 'safetyBackup'>;
+type ProjectedRestorePreparation = Omit<NativeRestorePreparation, 'destination' | 'steps' | 'safetyBackup' | 'earlierCopies'>
+    & Pick<Extract<OwnServerRestoreResultForHost, { kind: 'prepared' }>['prepared'], 'destination' | 'steps' | 'safetyBackup' | 'earlierCopies'>;
 
 function projectRestorePreparationForHost(prepared: NativeRestorePreparation): ProjectedRestorePreparation {
-    const { destination, steps, safetyBackup, ...evidence } = prepared;
+    const { destination, steps, safetyBackup, earlierCopies, ...evidence } = prepared;
     const projectSafetyBackup = () => {
         if (!safetyBackup) return {};
         const { manifests, restoreCaptures, ...backup } = safetyBackup;
@@ -103,6 +103,7 @@ function projectRestorePreparationForHost(prepared: NativeRestorePreparation): P
             : destination.adapter === 'mysql-v1' || destination.adapter === 'managed-postgres-v1' ? destination
             : { ...destination, writerServices: [...destination.writerServices] },
         ...(steps ? { steps: [...steps] } : {}),
+        ...(earlierCopies ? { earlierCopies: earlierCopies.map(({ name, restoredAt }) => ({ name, restoredAt })) } : {}),
         ...projectSafetyBackup() };
 }
 
@@ -1063,7 +1064,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (safety && destination.adapter === 'postgres-v1' && (!isOwnServerPreMigrationBackupOperands(safety)
                         || safety.destination.service !== destination.service || safety.destination.database !== destination.database
                         || safety.destination.environmentId !== destination.environmentId)) refuse('stale_input');
-                    const prepared = await prepareOwnServerNativeRestore(await createUploadInput(upload, destination), { operationId, source,
+                    const prepared = await prepareOwnServerNativeRestore(await createUploadInput(upload, destination), { operationId, source, removeEarlierCopies: true,
                         destination, ...(safety ? { safetyBackup: { environmentId: destination.environmentId,
                             configuration: safety.configuration, ...(hasOwnServerBackupDataOperands(safety) ? { data: safety.data, restoreTargets: isOwnServerBackupRunOperands(safety) ? safety.destinations : [safety.destination] } : {}) } } : {}) }, safety ? await createBackupInput(safety) : undefined);
                     if (prepared.source.kind !== 'upload' || prepared.repository) refuse('outcome_unknown');
@@ -1170,7 +1171,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             || safetyDestination.database !== destination.database)) refuse('stale_input');
                     }
                     const prepared = await prepareOwnServerNativeRestore(operands ? await createBackupInput(operands) : await createInput(capture),
-                        { ...capture, operationId,
+                        { ...capture, operationId, ...(request.backup?.fromRestore ? {} : { removeEarlierCopies: true as const }),
                             // Required safety backups use the destination's write custody
                             // when source access is read-only or belongs to another Environment.
                             ...(separateSafetyAccess ? safetyOperands ? { safetyBackup: { environmentId: destination.environmentId,

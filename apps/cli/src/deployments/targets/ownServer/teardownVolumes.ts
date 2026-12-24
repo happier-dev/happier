@@ -5,7 +5,8 @@ import { requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironment
 import type { DeploymentTeardownResourceV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { DeploymentPreviewCleanupV1Schema, type DeploymentPreviewCleanupV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { NativeComposeActivatedProject, NativeComposeProjectRender } from '@/daemon/local/services/launch/nativeComposeLifecycle';
-import { readNativeComposeProjectAnonymousVolumeNames, readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNames,
+import { readEarlierRestoreCopiesV1 } from '@happier-dev/deployments';
+import { readNativeComposeProjectAnonymousVolumeNames, readNativeComposeProjectVolumeNames, readNativeComposeReplacedVolumes, selectNativeComposePreviewVolumeNames,
     settleNativeComposeVolumeRemoval, throwNativeComposeVolumeObservationUnavailable } from '@/daemon/local/services/launch/nativeComposeVolumes';
 
 export type TeardownNativeRun = Parameters<typeof readNativeComposeProjectVolumeNames>[0]['run'];
@@ -63,7 +64,10 @@ export async function readOwnServerPreviewCleanup(input: Readonly<{
         error, 'deployment.teardown.preview_volume_parse'); }
     const ownedNames = await readNativeComposeProjectVolumeNames({ projects: [input.render.projectName], run: input.run,
         activatedVolumes: input.render.namedVolumes?.map(binding => binding.physicalName) });
-    const names = selectNativeComposePreviewVolumeNames({ projectName: input.render.projectName, targets, expected, observations: rows, ownedNames });
+    const mounted = selectNativeComposePreviewVolumeNames({ projectName: input.render.projectName, targets, expected, observations: rows, ownedNames });
+    // What restores of this data replaced goes with it.
+    const replaced = mounted.length ? await readNativeComposeReplacedVolumes({ project: input.render.projectName, run: input.run }) : {};
+    const names = [...new Set(mounted.flatMap(name => [name, ...readEarlierRestoreCopiesV1(name, replaced).flatMap(copy => copy.external ? [] : [copy.name])]))];
     return DeploymentPreviewCleanupV1Schema.parse({ machines: [input.machineId], volumes: names
         .map(name => ({ name, disposition: 'delete', confirmation: name })) });
 }

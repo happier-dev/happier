@@ -22169,6 +22169,10 @@ settingsSession: {
       restoreSuperseded: "Un’attivazione più recente ha sostituito questo ripristino. Questo ripristino non richiede recupero.",
       restoreCodeUnchanged: "Il codice in esecuzione non cambia.",
       restoreIntegrityUnavailable: "I tuoi dati sono stati ripristinati. Il controllo aggiuntivo facoltativo di PostgreSQL, amcheck, non è stato eseguito perché questo database non lo include. Il codice in esecuzione non cambia.",
+      restoreReplacedKept: "I dati sostituiti restano sul server fino al prossimo ripristino.",
+      restoreEarlierKept: "Ci sono ancora anche dati di ripristini precedenti.",
+      restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `La copia conservata dal ripristino (${times}) viene rimossa quando l’app torna a funzionare. Contiene ciò che l’app ha salvato fino a quel ripristino.`
+        : `Le copie conservate dai ripristini (${times}) vengono rimosse quando l’app torna a funzionare. Ognuna contiene ciò che l’app ha salvato fino a quel ripristino.`,
       restoreCheckAgain: "Questa verifica non è più attuale. Verifica di nuovo il backup.",
       addOpenStore: "Trova un database nello Store",
       addTitle: "Aggiungi un servizio o un database",

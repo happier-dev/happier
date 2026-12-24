@@ -412,4 +412,35 @@ describe('CLI Action approval presenter', () => {
       output.destroy();
     }
   });
+
+  it('names what a restore removes, from the host review', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true });
+    const output = Object.assign(new PassThrough(), { isTTY: true });
+    installInteractiveTerminal(input, output);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let written = '';
+    const controller = new AbortController();
+    const decide = vi.fn(async () => ({ ok: true as const, result: {} }));
+    const typed = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation', targetLinkId: 'runtime',
+      expectedRevision: 1, source: { kind: 'repository', snapshotId: 'b'.repeat(64) }, mode: 'confirm', prepareOperationId: 'prepared' };
+    const present = createCliActionApprovalPresenter({ actionId: 'deployments.backups.restore', json: false,
+      envelopeKind: 'deployments_backups_restore', getInput: () => typed });
+    try {
+      const prompted = new Promise<void>(resolve => output.on('data', (chunk: Buffer) => {
+        written += chunk.toString();
+        if (written.includes('[y/N]')) resolve();
+      }));
+      const pending = present('approval_restore', controller.signal, decide, async () => ({ actionArgs: { ...typed,
+        earlierCopies: [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }] } }));
+      await prompted;
+      expect(stripVTControlCharacters(written)).toContain('this removes happier_1_old, the copy kept by the restore of 2026-12-01T10:00:00.000Z');
+      input.write('n\r');
+      await expect(pending).resolves.toMatchObject({ errorCode: 'approval_rejected' });
+      expect(decide).toHaveBeenCalledWith('reject');
+    } finally {
+      controller.abort();
+      input.destroy();
+      output.destroy();
+    }
+  });
 });

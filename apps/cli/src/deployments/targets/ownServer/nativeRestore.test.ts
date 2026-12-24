@@ -389,6 +389,12 @@ describe('native restore adapter', () => {
                                 row.Config.Labels['com.docker.compose.service'] === 'writer');
                             if (mode === 'volumeRestoreStopped') stoppedWriter.State.Status = 'exited';
                             if (mode === 'volumeRestoreNoHealthCheck') dockerState.health.worker = 'not_reported';
+                            // The bound volume came from an earlier restore; what that one replaced is left behind.
+                            // An external volume carries no project label, so it is never Happier's to delete.
+                            const bound = dockerState.volumes.find((row: { name: string }) => row.name === 'fixture-physical-data');
+                            bound.replaces = 'first-data';
+                            bound.restoredAt = '2026-12-01T10:00:00.000Z';
+                            dockerState.volumes.push({ name: 'first-data', ...(mode === 'volumeRestoreStopped' ? {} : { project: bound.project }) });
                             await writeFile(dockerStatePath, JSON.stringify(dockerState));
                             const capture = { operationId: 'volume-restore-prepare', source: volumeSnapshot, sourceFormat: 'volume',
                                 destination: { environmentId: source.environmentId, revision: 1, adapter: 'volume-v1',
@@ -416,7 +422,10 @@ describe('native restore adapter', () => {
                                 admittedCapture = { ...capture, sourceFormat: 'volumeTar',
                                     source: { kind: 'upload', transferId: upload.transferId, sizeBytes: upload.sizeBytes, sha256: upload.sha256 } };
                             }
-                            const prepared = await Reflect.apply(adapter.prepareOwnServerNativeRestore, undefined, [nativeInput, admittedCapture]);
+                            const prepared = await Reflect.apply(adapter.prepareOwnServerNativeRestore, undefined, [nativeInput, { ...admittedCapture as object, removeEarlierCopies: true }]);
+                            // An external volume is never announced; nothing about it is Happier's to remove.
+                            if (mode === 'volumeRestoreStopped') expect(prepared).not.toHaveProperty('earlierCopies');
+                            else expect(prepared.earlierCopies).toEqual([{ name: 'first-data', restoredAt: '2026-12-01T10:00:00.000Z' }]);
                             // Confirmation is a fresh host admission. The first phase's
                             // retained P42 attachment has already been disposed.
                             if (!('upload' in nativeInput)) {
@@ -452,6 +461,20 @@ describe('native restore adapter', () => {
                                 row.State.Status === 'running' && row.Config.Labels['com.docker.compose.service'] === 'worker'))
                                 .toEqual([expect.objectContaining({ Mounts: [expect.objectContaining({ Name: staleMount || mode === 'volumeRestoreFailure'
                                     ? capture.destination.currentVolume : capture.destination.stagingVolume })] })]);
+                            const volumesAfter = stateAfter.volumes.map((row: { name: string }) => row.name);
+                            expect(volumesAfter).toContain(capture.destination.currentVolume);
+                            if (mode === 'volumeRestore' || mode === 'volumeUpload') {
+                                expect(volumesAfter).not.toContain('first-data');
+                                expect(restored).toMatchObject({ replacedCopy: { name: capture.destination.currentVolume } });
+                                expect(restored).not.toHaveProperty('earlierCopies');
+                                // The restored volume counts as the Environment's data and names what it replaced.
+                                expect(stateAfter.volumes.find((row: { name: string }) => row.name === capture.destination.stagingVolume))
+                                    .toMatchObject({ project: bound.project, replaces: capture.destination.currentVolume });
+                            } else {
+                                expect(volumesAfter).toContain('first-data');
+                                if (mode === 'volumeRestoreNoHealthCheck') expect(restored).toMatchObject({ earlierCopies: { names: ['first-data'] } });
+                                if (mode === 'volumeRestoreStopped') expect(restored.earlierCopies).toEqual({ names: ['first-data'] });
+                            }
                             if (mode === 'volumeRestoreStopped') expect(stateAfter.containers.filter((row: { Config: { Labels: Record<string, string> } }) =>
                                 row.Config.Labels['com.docker.compose.service'] === 'writer')).toEqual([
                                 expect.objectContaining({ Id: stoppedWriter.Id, State: expect.objectContaining({ Status: 'exited' }) })]);

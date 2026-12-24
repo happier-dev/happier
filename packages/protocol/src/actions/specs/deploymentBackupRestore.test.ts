@@ -45,10 +45,12 @@ describe('deployment backup restore Action', () => {
       cost: { kind: 'billed', source: 'provider-billing-evidence' }, consistency: 'running',
     };
     const spec = listActionSpecsForSurface('agent').find(candidate => String(candidate.id) === actionId)!;
-    const input = spec.inputSchema.parse({ ...common, mode: 'confirm', prepareOperationId: 'prepared', snapshot: true, snapshotReview });
+    const input = spec.inputSchema.parse({ ...common, mode: 'confirm', prepareOperationId: 'prepared', snapshot: true, snapshotReview,
+      earlierCopies: [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }] });
     const native = projectDeploymentNativeAdmissionV1(actionId, input);
     expect(native).toMatchObject({ kind: 'restore', snapshot: true });
     expect(native).not.toHaveProperty('snapshotReview');
+    expect(JSON.stringify(native)).not.toContain('happier_1_old');
     expect(JSON.stringify(native)).not.toContain('provider-billing-evidence');
     expect(projectDeploymentNativeAdmissionV1(actionId, { ...input, snapshot: false })).not.toEqual(native);
     expect(DeploymentNativeAdmissionV1Schema.safeParse({ ...native, snapshotReview }).success).toBe(false);

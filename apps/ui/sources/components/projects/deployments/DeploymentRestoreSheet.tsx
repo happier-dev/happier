@@ -31,6 +31,7 @@ import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { t } from '@/text';
+import { joinList } from '@/utils/text/joinList';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { randomUUID } from '@/platform/randomUUID';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -268,6 +269,7 @@ function DeploymentRestoreSheet(
           mode: 'confirm',
           prepareOperationId: step.preparation.prepareOperationId,
           ...(step.preparation.snapshot ? { snapshot: snapshotSelected, snapshotReview: step.preparation.snapshot } : {}),
+          ...(step.preparation.earlierCopies ? { earlierCopies: step.preparation.earlierCopies } : {}),
         })
       : Promise.resolve();
 
@@ -522,6 +524,11 @@ function DeploymentRestoreSheet(
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
       : t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
+    const replacedCopy = restored && isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
+    const earlierCopies = restored && isRecord(evidence?.earlierCopies) ? evidence.earlierCopies : null;
+    const earlierFailure = ActionFailureCauseV1Schema.safeParse(earlierCopies?.failureCause);
+    const copyDetails = [replacedCopy, ...(Array.isArray(earlierCopies?.names) ? earlierCopies.names : []),
+      earlierFailure.success ? earlierFailure.data.errorCode : undefined].filter((line): line is string => typeof line === 'string');
     const failureCause = ActionFailureCauseV1Schema.safeParse(evidence?.failureCause);
     const failure = restored || superseded ? null : presentActionFailureOutcome({
       errorCode: code, error: code, details: result.evidence,
@@ -561,9 +568,11 @@ function DeploymentRestoreSheet(
               layout="inline"
               kind={restored && !integrityUnavailable ? 'success' : 'warning'}
               title={title}
-              reason={failure?.reason ?? fallbackReason}
+              reason={[failure?.reason ?? fallbackReason,
+                replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
+                earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
               diagnosticCode={restored || superseded ? undefined : code}
-              diagnosticDetail={technicalDetails?.join('\n')}
+              diagnosticDetail={technicalDetails?.join('\n') ?? (copyDetails.join('\n') || undefined)}
             />
           )}
           {restoredExclusions ? <Text>{restoredExclusions}</Text> : null}
@@ -592,6 +601,10 @@ function DeploymentRestoreSheet(
             : uploadTarget && !target ? t('projects.deployments.restoreChooseLead', { name: props.name })
             : t('projects.deployments.restoreLead', { name: props.name })}
         </Text>
+        {preparation?.earlierCopies?.length ? <Text testID="project-deployments.restore.earlierCopies" style={deploymentSheetStyles.lead}>
+          {t('projects.deployments.restoreEarlierRemoved', { count: preparation.earlierCopies.length,
+            times: joinList([...preparation.earlierCopies].reverse().map(copy => formatAsOfTime(Date.parse(copy.restoredAt)))) })}
+        </Text> : null}
         {preparedExclusions ? <Text>{preparedExclusions}</Text> : null}
         {facts.length > 0 ? <ItemGroup testID="project-deployments.restore.facts" header="none">
           {facts.map((fact) => (

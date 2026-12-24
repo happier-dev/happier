@@ -165,6 +165,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'dataCheck', title: 'Confidential restored-data statement', widget: 'secret' },
       { path: 'snapshot', title: 'Take a Machine snapshot before replacing data', widget: 'boolean' },
       { path: 'snapshotReview', title: 'Provider snapshot facts retained by preparation', widget: 'json' },
+      { path: 'earlierCopies', title: 'Copies kept by earlier restores that this restore removes', widget: 'json' },
       { path: 'expectedRevision', title: 'Environment revision', widget: 'number', required: true },
       { path: 'prepareOperationId', title: 'Prepared restore operation', widget: 'text' },
       { path: 'operationId', title: 'Restore operation to recover', widget: 'text' },
@@ -523,7 +524,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         return parsed.success ? summarizeDeploymentRestoreReviewV1(parsed.data) : null;
       },
       technicalInputPaths: ['mode', 'serverId', 'environmentId', 'installationId', 'targetLinkId', 'deploymentId',
-        'source', 'destination', 'snapshot', 'snapshotReview', 'expectedRevision', 'prepareOperationId', 'operationId'] } } : {}),
+        'source', 'destination', 'snapshot', 'snapshotReview', 'earlierCopies', 'expectedRevision', 'prepareOperationId', 'operationId'] } } : {}),
     // A person approves where backups go by its consequence; the destination's plugin, ids and stored
     // configuration only correlate the request and read under Technical details.
     ...(backupConfigure ? { approvalPresentation: {

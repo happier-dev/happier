@@ -797,6 +797,11 @@ one you intend to use.
 
 To undo a restore, open **Restore a backup** again and select the safety backup.
 It is listed under the time Happier saved it, until your backup's keep rules remove it.
+The database or volume a restore replaced also stays on the server, because only it holds what the app
+saved after **Check backup**. The restore result shows its name under the technical details.
+The next restore of the same data removes it once the app's health checks pass, and says so before you
+choose **Replace data**. That includes the volume you started with, if Happier manages it. The copy stays
+when a service of the app has no health check, and when you go back to the backup Happier saved before a restore.
 The safety backup of a linked database isn't in this list.
 
 In unreleased 0.3 development, an existing Inbox Restore alert stays open if

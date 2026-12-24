@@ -101,7 +101,7 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
         const evidence = await readPreparedEvidence(input.prepareOperationId, context);
         if (!evidence) return failure('restore_prepare_required');
         const original = DeploymentBackupRestoreInputV1Schema.safeParse(evidence.input);
-        const { prepareOperationId: _prepareOperationId, snapshot: _snapshot, snapshotReview: _snapshotReview, ...operands } = input;
+        const { prepareOperationId: _prepareOperationId, snapshot: _snapshot, snapshotReview: _snapshotReview, earlierCopies: _earlierCopies, ...operands } = input;
         if (!original.success || original.data.mode !== 'prepare'
             || !isDeepStrictEqual(original.data, { ...operands, mode: 'prepare' })) return failure('stale_input');
         const native = OwnServerRestorePreparationForHostSchema.safeParse(evidence.native);
@@ -125,8 +125,11 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
         const parsed = raw === undefined ? null : DeploymentNativeSnapshotOfferV1Schema.safeParse(raw);
         if (parsed && !parsed.success) return failure('restore_prepare_required');
         const offer = parsed?.success ? parsed.data : null;
-        const { snapshotReview: _suppliedReview, ...authored } = input;
-        const reviewed = offer ? { ...authored, snapshot: input.snapshot !== false, snapshotReview: offer } : authored;
+        const { snapshotReview: _suppliedReview, earlierCopies: _suppliedCopies, ...authored } = input;
+        // The reviewed input carries the stored list, so every approval says what goes. Removal reads the same stored list.
+        const earlierCopies = OwnServerRestorePreparationForHostSchema.safeParse(evidence.native).data?.prepared.earlierCopies;
+        const reviewed = { ...authored, ...(offer ? { snapshot: input.snapshot !== false, snapshotReview: offer } : {}),
+            ...(earlierCopies ? { earlierCopies } : {}) };
         const unavailable = DeploymentNativeSnapshotUnavailableV1Schema.safeParse(evidence.snapshotUnavailable);
         const summary = summarizeDeploymentRestoreReviewV1(reviewed, unavailable.success ? unavailable.data : null);
         return { input: reviewed, preview: normalizeStrictJsonValue({ summary, snapshot: offer,
@@ -194,7 +197,8 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                     if (!manifest) return refuse('backup_required');
                     if (manifest.schemaVersion === 1 && manifest.mysql && !freshDatabase) return refuse('unsupported_action');
                     const capture = recorded?.restoreCaptures?.find(item => isDeepStrictEqual(item.source, manifest));
-                    backup = { manifest, ...(capture ? { capture } : {}), ...(carried ? { carried: true as const } : {}) };
+                    backup = { manifest, ...(capture ? { capture } : {}), ...(carried ? { carried: true as const } : {}),
+                        ...(selected?.snapshot.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 ? { fromRestore: true as const } : {}) };
                 }
                 // Fresh MySQL admission requires proof from the current Environment's scoped Run history.
                 if (freshDatabase && backup?.capture?.sourceFormat !== 'mysqlSql') return refuse('backup_required');

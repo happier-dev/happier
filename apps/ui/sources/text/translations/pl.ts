@@ -21990,6 +21990,10 @@ settingsSession: {
       restoreSuperseded: "Nowsza aktywacja zastąpiła to przywracanie. To przywracanie nie wymaga odzyskiwania danych.",
       restoreCodeUnchanged: "Działający kod pozostaje bez zmian.",
       restoreIntegrityUnavailable: "Twoje dane zostały przywrócone. Dodatkowe, opcjonalne sprawdzenie PostgreSQL, amcheck, nie zostało wykonane, ponieważ ta baza danych go nie zawiera. Działający kod pozostaje bez zmian.",
+      restoreReplacedKept: "Zastąpione dane pozostają na serwerze do następnego przywracania.",
+      restoreEarlierKept: "Są tam też nadal dane z wcześniejszych przywracań.",
+      restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `Kopia pozostawiona przez przywracanie (${times}) zostanie usunięta, gdy aplikacja znów zacznie działać. Zawiera to, co aplikacja zapisała do tego przywracania.`
+        : `Kopie pozostawione przez przywracania (${times}) zostaną usunięte, gdy aplikacja znów zacznie działać. Każda zawiera to, co aplikacja zapisała do danego przywracania.`,
       restoreCheckAgain: "To sprawdzenie jest już nieaktualne. Sprawdź kopię ponownie.",
       addOpenStore: "Znajdź bazę danych w Store",
       addTitle: "Dodaj usługę lub bazę danych",

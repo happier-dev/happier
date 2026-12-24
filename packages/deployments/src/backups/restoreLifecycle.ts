@@ -1,3 +1,4 @@
+import { isRecord } from '@happier-dev/protocol/common/records';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { DeploymentRestoreIntegrityUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import type { DeploymentMysqlBackupMetadataV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -62,6 +63,9 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'volumeArchive'; mode: 'list'; source: DeploymentRestoreUploadSourceV1 }>
     | Readonly<{ kind: 'volumeArchive'; mode: 'extract'; source: DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreVolumeDestinationV1 }>
     | Readonly<{ kind: 'switchVolume'; destination: DeploymentRestoreVolumeDestinationV1; physicalName: string }>
+    /** Answers with the copy behind each restored volume, for as long as that one still exists. */
+    | Readonly<{ kind: 'replacedVolumes' }>
+    | Readonly<{ kind: 'removeVolume'; physicalName: string }>
     | Readonly<{ kind: 'sqliteStage'; destination: DeploymentRestoreSqliteDestinationV1;
         source: DeploymentBackupManifest | DeploymentRestoreUploadSourceV1; operationId: string }>
     | Readonly<{ kind: 'sqlite'; operation: 'admitStage' | 'snapshotRecovery' | 'activate' | 'recover';
@@ -94,12 +98,19 @@ type RestoreCapture = Readonly<{
 }>;
 export type DeploymentRestorePrepareInputV1 = RestoreCapture & Readonly<{
     operationId: string; safetyBackup?: DeploymentBackupRunInputV1;
+    /** A person's restore ends the copies its predecessors left. An automatic rollback doesn't, and neither does going
+     * back to an earlier restore's safety backup: that restore's copy holds what was written after the backup. */
+    removeEarlierCopies?: true;
 }>;
+/** Data an earlier restore set aside, and when. An `external` volume is the person's own, never Happier's to delete. */
+export type DeploymentRestoreCopyV1 = Readonly<{ name: string; restoredAt: string; external?: true }>;
 /** Stored in the existing prepare Action receipt. No prepared-token/state store. */
 export type DeploymentRestorePrepareReceiptV1 = Readonly<{
     kind: 'prepared'; operationId: string; source: RestoreCapture['source'];
     sourceFormat: RestoreCapture['sourceFormat']; destination: DeploymentRestoreDestinationV1; safetyBackup?: DeploymentBackupRunResultV1;
     steps?: readonly DeploymentRestoreStepV1[];
+    /** What the person reads before confirming, and all that the confirmed restore may remove. */
+    earlierCopies?: readonly DeploymentRestoreCopyV1[];
 }>;
 export type DeploymentRestoreConfirmInputV1 = RestoreCapture & Readonly<{
     prepare: DeploymentRestorePrepareReceiptV1;
@@ -119,6 +130,11 @@ export type DeploymentRestoreResultV1 = Readonly<{
     /** Where database logins may do something else than before the restore: one table, login or right per line. */
     accessNotRestored?: readonly string[];
     steps?: readonly DeploymentRestoreStepV1[];
+    /** The database or volume this restore replaced. It stays until the next restore: what the app wrote after
+     * the safety backup exists nowhere else. */
+    replacedCopy?: Readonly<{ name: string }>;
+    /** Copies of earlier restores that are still on the server, and why removing them failed. */
+    earlierCopies?: Readonly<{ names: readonly string[]; failureCause?: ActionFailureCauseV1 }>;
 }> & (Readonly<{ kind: 'restored'; verified: true; nextAction: 'none' }>
     | Readonly<{ kind: 'restored'; verified: false; nextAction: DeploymentRestoreIntegrityUnavailableV1['nextAction'];
         integrity: DeploymentRestoreIntegrityUnavailableV1 }>
@@ -247,6 +263,51 @@ function postgresSqlArgv(databaseArgument: string, statement: string): readonly 
 function sql(destination: DeploymentRestoreDatabaseDestinationV1, statement: string) {
     return service(destination, postgresSqlArgv('--dbname=postgres', statement));
 }
+/** Happier's own mark on the database a restore set aside. Without it a database is never Happier's to remove. */
+const POSTGRES_COPY_MARK = 'happier.restoreCopy';
+function readCopyMark(destination: DeploymentRestoreDatabaseDestinationV1, copy: string, restoredAt: string) {
+    return { mark: POSTGRES_COPY_MARK, environmentId: destination.environmentId, service: destination.service,
+        database: destination.database, copy, restoredAt };
+}
+function markReplacedDatabase(destination: DeploymentRestoreDatabaseDestinationV1) {
+    return sql(destination, `COMMENT ON DATABASE ${identifier(destination.recoveryDatabase)} IS ${
+        literal(JSON.stringify(readCopyMark(destination, destination.recoveryDatabase, new Date().toISOString())))}`);
+}
+const POSTGRES_COPIES_SQL = `SELECT COALESCE(pg_catalog.json_agg(pg_catalog.json_build_object('name', datname, 'mark', mark)), '[]'::json)
+    FROM (SELECT datname, pg_catalog.shobj_description(oid, 'pg_database') AS mark FROM pg_catalog.pg_database) AS described
+    WHERE mark LIKE '{"mark":"${POSTGRES_COPY_MARK}"%'`;
+
+/** The copies behind a volume, newest first: what its restore replaced, what that one replaced, and so on. */
+export function readEarlierRestoreCopiesV1(name: string, replaced: Readonly<Record<string, DeploymentRestoreCopyV1>>): DeploymentRestoreCopyV1[] {
+    const copies: DeploymentRestoreCopyV1[] = [];
+    for (let next = replaced[name]; next && next.name !== name && !copies.includes(next); next = replaced[next.name]) copies.push(next);
+    return copies;
+}
+
+type DeploymentRestoreCopiedDestinationV1 = DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreVolumeDestinationV1;
+/** The one answer to "what did earlier restores of this data leave?", newest first. */
+async function readEarlierCopies(destination: DeploymentRestoreCopiedDestinationV1, execute: NativeExecute): Promise<DeploymentRestoreCopyV1[]> {
+    const observed = completed(await execute(destination.adapter === 'volume-v1' ? { kind: 'replacedVolumes' } : sql(destination, POSTGRES_COPIES_SQL)));
+    if (observed.stdoutTruncated) refuse('outcome_unknown');
+    const answer: unknown = readResticNativeJsonV1(observed.stdout);
+    if (destination.adapter === 'volume-v1') {
+        if (!isRecord(answer)) return refuse('outcome_unknown');
+        return readEarlierRestoreCopiesV1(destination.currentVolume, Object.fromEntries(Object.entries(answer).flatMap(([name, copy]) =>
+            isRecord(copy) && typeof copy.name === 'string' && typeof copy.restoredAt === 'string'
+                ? [[name, { name: copy.name, restoredAt: copy.restoredAt, ...(copy.external === true ? { external: true as const } : {}) }]] : [])));
+    }
+    if (!Array.isArray(answer)) return refuse('outcome_unknown');
+    return answer.flatMap((row: unknown) => {
+        // The serving database is never a copy, whatever comment a restored file gave it.
+        if (!isRecord(row) || typeof row.name !== 'string' || typeof row.mark !== 'string' || row.name === destination.database) return [];
+        let mark: unknown;
+        try { mark = JSON.parse(row.mark); } catch { return []; }
+        // Somebody else's comment, another database's copy, or a copy renamed by hand is not this one's.
+        return isRecord(mark) && typeof mark.restoredAt === 'string' && sameStrictJsonValue(mark, readCopyMark(destination, row.name, mark.restoredAt))
+            ? [{ name: row.name, restoredAt: mark.restoredAt }] : [];
+    }).sort((left, right) => right.restoredAt.localeCompare(left.restoredAt));
+}
+
 function rename(destination: DeploymentRestoreDatabaseDestinationV1, from: string, to: string) {
     return sql(destination, `ALTER DATABASE ${identifier(from)} RENAME TO ${identifier(to)}`);
 }
@@ -372,9 +433,17 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
             completed(await input.execute({ kind: 'sqliteStage', destination, source: input.source, operationId: input.operationId }));
         const safetyBackup = destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && input.safetyBackup
             ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal }) : undefined;
+        let earlierCopies: readonly DeploymentRestoreCopyV1[] = [];
+        // Only an app that runs again ends them, so without one there is nothing to announce.
+        if (input.removeEarlierCopies && (destination.adapter === 'volume-v1' && destination.runningServices.length
+            || destination.adapter === 'postgres-v1' && destination.databaseExists && destination.writerServices.length)) {
+            // Copies that can't be read now aren't announced, so they stay; the result names them.
+            earlierCopies = await readEarlierCopies(destination, input.execute).catch(() => []);
+        }
+        const removable = earlierCopies.filter(copy => !copy.external);
         steps.record('safety', safetyBackup ? 'completed' : 'skipped');
         return { kind: 'prepared', operationId: input.operationId, source: input.source, sourceFormat: input.sourceFormat, destination,
-            ...(safetyBackup ? { safetyBackup } : {}), steps: steps.snapshot() };
+            ...(safetyBackup ? { safetyBackup } : {}), ...(removable.length ? { earlierCopies: removable } : {}), steps: steps.snapshot() };
     } catch (error) {
         steps.failRunning();
         // Keep the child backup's exact recovery evidence alongside its failed phase.
@@ -416,6 +485,40 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
     const execute = async (request: DeploymentRestoreNativeRequestV1) => {
         cancelled(input.signal);
         return input.execute(request);
+    };
+    /** The app that uses the restored data runs. A service without a health check doesn't count. */
+    const appServes = async (copied: DeploymentRestoreCopiedDestinationV1) => {
+        if (!steps.snapshot().some(step => step.id === 'health' && step.status === 'completed')) return false;
+        if (copied.adapter === 'volume-v1') return true;
+        for (const name of copied.writerServices) {
+            const observed = await execute({ kind: 'health', service: name });
+            if (observed.kind !== 'health' || observed.status !== 'healthy') return false;
+        }
+        return copied.writerServices.length > 0;
+    };
+    /** The restore is settled here: an earlier copy that stays is named beside its result, never instead of it. */
+    const settleCopies = async (outcome: DeploymentRestoreResultV1, copied: DeploymentRestoreCopiedDestinationV1): Promise<DeploymentRestoreResultV1> => {
+        if (outcome.kind !== 'restored') return outcome;
+        const name = copied.adapter === 'volume-v1' ? copied.currentVolume : copied.recoveryDatabase;
+        const kept = { ...outcome, replacedCopy: { name } };
+        let names: readonly string[] = [];
+        try {
+            if (copied.adapter === 'postgres-v1') completed(await execute(markReplacedDatabase(copied)));
+            const copies = (await readEarlierCopies(copied, execute)).filter(copy => copy.name !== name);
+            names = copies.map(copy => copy.name);
+            const announced = copies.filter(copy => prepare.earlierCopies?.some(item => item.name === copy.name));
+            if (announced.length && await appServes(copied)) {
+                // Oldest first: the others keep naming what is left when one can't be removed.
+                for (const copy of announced.reverse()) {
+                    completed(await execute(copied.adapter === 'volume-v1' ? { kind: 'removeVolume', physicalName: copy.name }
+                        : sql(copied, `DROP DATABASE ${identifier(copy.name)}`)));
+                    names = names.filter(item => item !== copy.name);
+                }
+            }
+            return names.length ? { ...kept, earlierCopies: { names } } : kept;
+        } catch (error) {
+            return { ...kept, earlierCopies: { names, failureCause: projectActionFailureCauseV1(error, 'restore.removeEarlierCopies') } };
+        }
     };
     if (destination.adapter === 'mysql-v1') {
         const { source, access } = input;
@@ -603,8 +706,9 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     cancelled(input.signal);
                     switchAttempted = true;
                     const health = await steps.run('start', () => execute({ kind: 'switchVolume', destination, physicalName: destination.stagingVolume }));
-                    steps.record('health', readServing(health));
-                    return result('restored', 'none');
+                    // Nothing ran, so nothing read the restored volume.
+                    steps.record('health', destination.runningServices.length ? readServing(health) : 'skipped');
+                    return await settleCopies(result('restored', 'none'), destination);
                 } catch (error) {
                     if (switchAttempted) {
                         try {
@@ -812,7 +916,8 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
                     catch (recoveryError) { outcome = recoveryFailure(recoveryError); }
                 } else if (activationAttempted) outcome = result('recoveryRequired', 'observeDatabaseNames', code, error);
             }
-            return restartWriters(outcome);
+            const settled = await restartWriters(outcome);
+            return destination.databaseExists ? settleCopies(settled, destination) : settled;
         });
     } catch (error) {
         steps.failRunning();

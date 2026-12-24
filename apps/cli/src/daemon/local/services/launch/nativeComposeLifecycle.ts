@@ -39,7 +39,8 @@ import { abandonNativeComposeDeploymentImageReferences, createNativeComposeImage
     resolveNativeComposeDeploymentImageReferences, normalizeNativeComposePlatform,
     type NativeComposeImageAcquisition, type NativeComposeRegistryAcquisition, type NativeComposeEffectAuthority } from './nativeComposeImageIdentity';
 import { inspectNativeComposeStorage, type NativeComposeStorageReview } from './nativeComposeStorage';
-import { readNativeComposeProjectVolumeNames, selectNativeComposePreviewVolumeNames, settleNativeComposeVolumeRemoval } from './nativeComposeVolumes';
+import { buildNativeComposeRestoreVolumeCreateArgs, readNativeComposeProjectVolumeNames, readNativeComposeReplacedVolumes,
+    removeNativeComposeReplacedVolume, selectNativeComposePreviewVolumeNames, settleNativeComposeVolumeRemoval } from './nativeComposeVolumes';
 import { removeUnusedNativeComposeNetworks } from './nativeComposeNetworks';
 import { assertNativeComposeSharedDataPaths, createNativeComposeIncumbentBindReader, projectNativeComposeSharedData, seedNativeComposeSharedData,
     type NativeComposeSharedDataInput, type NativeComposeSharedDataPlan } from './nativeComposeSharedData';
@@ -60,7 +61,7 @@ import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from './serviceCo
 import type { HostDeploymentRuntimeProjectionV1 } from '@/deployments/secrets/deploymentExecEnvPort';
 import { createNativeRuntimeProjectionForHost, type NativeComposeTelemetryProjectionFact } from './candidateRuntimeProjection';
 import { admitNativeResticCommand, type NativeResticCommandInput } from './nativeResticCommand';
-import { RESTIC_RUNTIME_V1 } from '@happier-dev/deployments';
+import { RESTIC_RUNTIME_V1, type DeploymentRestoreCopyV1 } from '@happier-dev/deployments';
 import { createNativeComposeActivatedProject } from './nativeComposeActivatedProject';
 import { readNativeComposePorts } from './nativeComposePorts';
 import { projectNativeComposeConfigurationDetails } from './nativeComposeConfigurationDetails';
@@ -190,11 +191,13 @@ export type NativeComposeEnvironmentProject = Readonly<{
         /** Exact losing-generation custody only; returned health is unverified. */
         purpose?: 'retire' }>): Promise<NativeComposeObservedActivation>;
     admitResticCommand(input: NativeResticCommandInput): Promise<AdmittedServiceExecContextV1>;
-    admitVolumeRestoreCommand(input: NativeResticCommandInput & Readonly<{ physicalName: string }>): Promise<AdmittedServiceExecContextV1>;
+    admitVolumeRestoreCommand(input: NativeResticCommandInput & Readonly<{ physicalName: string; replaces: string }>): Promise<AdmittedServiceExecContextV1>;
     openVolumeRestoreStage(input: Readonly<{ render: NativeResticCommandInput['render']; context: MachineNativeEffectContext;
-        operationId: string; physicalName: string; mode: 'fresh' | 'existing'; signal?: AbortSignal }>): Promise<Readonly<{
+        operationId: string; physicalName: string; replaces?: string; mode: 'fresh' | 'existing'; signal?: AbortSignal }>): Promise<Readonly<{
             admit(input: NativeResticCommandInput): Promise<AdmittedServiceExecContextV1>; dispose(): Promise<void>;
         }>>;
+    readReplacedVolumes(input: Readonly<{ render: NativeComposeProjectRender; signal?: AbortSignal }>): Promise<Record<string, DeploymentRestoreCopyV1>>;
+    removeReplacedVolume(input: Readonly<{ context: MachineNativeEffectContext; physicalName: string; signal?: AbortSignal }>): Promise<void>;
     openMysqlRestoreTarget(input: Readonly<{ render: NativeComposeProjectRender; context: MachineNativeEffectContext;
         operationId: string; targetName: string; volumeName: string; sourceService: string; database: string;
         family: 'mysql' | 'mariadb'; imageConfigDigest: string }>): Promise<Readonly<{
@@ -1668,8 +1671,9 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
             if (request.mode === 'fresh') {
                 const existing = (await run(['volume', 'ls', '--format', '{{.Name}}'], request.signal)).stdout.trim().split('\n').filter(Boolean);
                 if (existing.includes(request.physicalName)) return candidateRefusal('native_volume_restore_target_not_fresh');
-                await run(['volume', 'create', '--label', `happier.operation=${request.operationId}`,
-                    request.physicalName], request.signal, undefined, true, authority);
+                await run(buildNativeComposeRestoreVolumeCreateArgs({ name: request.physicalName, operationId: request.operationId,
+                    project: request.render.projectName, ...(request.replaces ? { replaces: request.replaces } : {}) }),
+                    request.signal, undefined, true, authority);
             } else {
                 const rows: unknown = JSON.parse((await run(['volume', 'inspect', request.physicalName], request.signal)).stdout);
                 if (!Array.isArray(rows) || rows.length !== 1 || !record(rows[0]) || rows[0].Name !== request.physicalName
@@ -1698,6 +1702,9 @@ function createEnvironmentProject(input: Omit<NativeComposeEnvironmentProjectInp
                 },
             };
         },
+        readReplacedVolumes: request => readNativeComposeReplacedVolumes({ project: request.render.projectName, run: args => run(args, request.signal) }),
+        removeReplacedVolume: request => removeNativeComposeReplacedVolume({ name: request.physicalName,
+            run: args => run(args, request.signal, undefined, false, { context: request.context }) }),
         async openMysqlRestoreTarget(request) {
             const { context, render: current, sourceService, family, database, targetName, volumeName, operationId } = request;
             const capture = renderedCaptures.get(current);

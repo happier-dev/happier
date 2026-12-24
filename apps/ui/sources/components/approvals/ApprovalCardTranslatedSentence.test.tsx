@@ -19,6 +19,13 @@ it('translates a generated consequence sentence in the existing ordinary row', a
     expect(screen.getTextContent()).not.toContain('Clears');
     await screen.unmount();
 });
+it('names the copy an agent\'s restore removes, from the reviewed input', () => {
+    const actionArgs = { serverId: 'home', environmentId: 'environment', machineId: 'machine', installationId: 'installation', targetLinkId: 'runtime',
+        expectedRevision: 1, source: { kind: 'repository', snapshotId: 'b'.repeat(64) }, mode: 'confirm', prepareOperationId: 'prepared',
+        earlierCopies: [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }] };
+    const summary = readApprovalPreviewSummary({ summary: 'Stored by the host.' }, { actionId: 'deployments.backups.restore', actionArgs, status: 'open' });
+    expect(summary).toContain('this removes happier_1_old, the copy kept by the restore of 2026-12-01T10:00:00.000Z. It holds what the app saved up to that restore.');
+});
 it.each([
     [{}, 'Remove uisf.timer from this machine. Its data and connections are kept', 'uisf.timer wird von diesem Rechner entfernt. Daten und Verbindungen bleiben erhalten'],
     [{ deleteData: true }, "Remove uisf.timer and delete its data on this machine. This can't be undone", 'uisf.timer und seine Daten werden auf diesem Rechner gelöscht. Das lässt sich nicht rückgängig machen'],

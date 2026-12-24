@@ -285,7 +285,9 @@ export type OwnServerRestoreRequestForHost = Readonly<{
     backup?: Readonly<{ manifest: DeploymentBackupManifest;
         capture?: import('@happier-dev/deployments/contracts/v1').DeploymentBackupRestoreCapture;
         /** Carried by the copy's Run rather than read from this daemon's operation store: a pointer, not truth. */
-        carried?: true }>;
+        carried?: true;
+        /** The safety backup an earlier restore took: going back to it leaves every copy where it is. */
+        fromRestore?: true }>;
     upload?: import('@/transfers/targets/deploymentRestoreUpload').AdmittedDeploymentRestoreUpload;
     /** Prepare lends the admitted native tuple; selector bytes never enter public evidence. */
     reviewNativeSnapshot?(input: Readonly<{

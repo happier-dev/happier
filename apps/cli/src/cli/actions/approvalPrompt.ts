@@ -7,7 +7,7 @@ import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/account
 import { hasTeamArtifactCustodyReviewV1, TeamArtifactCustodyReviewV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { describeRemainingDeployments, OTHER_PERSON_DEPLOYMENTS_NOTICE } from './accountErasureText';
 import { describeTeamItemsLockedAfter } from './teamArtifactCustodyText';
-import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentApprovalReviewV1Schema, deploymentRevisionShortLabelV1, type DeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -68,6 +68,11 @@ async function describeApprovalPrompt(
 ): Promise<string | undefined> {
   if (actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) return describeRollbackReview(await readPreview?.());
   const prompt = 'Approve this Action?';
+  if (actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) {
+    // The host's review adds what the restore removes; the typed command doesn't know it.
+    const { actionArgs } = readRecord(await readPreview?.());
+    return await describeActionSummaryPrompt(actionId, actionArgs ? () => actionArgs : getInput, prompt);
+  }
   if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
     const { workflowTriggerReview } = readRecord(await readPreview());
     return typeof workflowTriggerReview === 'string'

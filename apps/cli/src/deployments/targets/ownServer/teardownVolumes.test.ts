@@ -21,13 +21,15 @@ describe('native teardown volume disposition', () => {
             activation: { nativeIdsForService: () => ['container-db'] },
             // Docker process boundary: inventory includes an unrelated owned volume, while inspect identifies the actual data mount.
             async run(args) {
-                if (args[0] === 'volume') return { exitCode: 0, stdout: 'observed-data\nunrelated-data', stderr: '' };
+                if (args.includes('label=happier.replaces')) return { exitCode: 0, stdout: 'observed-data\treplaced-data\t2026-12-01T10:00:00.000Z\nother-data\tunrelated-data\t2026-12-01T10:00:00.000Z', stderr: '' };
+                if (args[0] === 'volume') return { exitCode: 0, stdout: 'observed-data\nreplaced-data\nunrelated-data', stderr: '' };
                 if (args[0] === 'inspect') return { exitCode: 0, stdout: malformed ? 'PRIVATE invalid inspection JSON' : JSON.stringify([{ Id: 'container-db',
                     Config: { Labels: { 'com.docker.compose.project': 'companion-project', 'com.docker.compose.service': 'db' } },
                     Mounts: [{ Type: 'volume', Name: 'observed-data', Destination: '/data', RW: true }] }]), stderr: '' };
                 throw new Error(`Unexpected native command ${args.join(' ')}`);
             } });
-        if (!malformed) expect(await operation).toEqual({ machines: ['machine-a'], volumes: [{ name: 'observed-data', disposition: 'delete', confirmation: 'observed-data' }] });
+        if (!malformed) expect(await operation).toEqual({ machines: ['machine-a'], volumes: ['observed-data', 'replaced-data']
+            .map(name => ({ name, disposition: 'delete', confirmation: name })) });
         else {
             let caught: unknown;
             try { await operation; } catch (error) { caught = error; }

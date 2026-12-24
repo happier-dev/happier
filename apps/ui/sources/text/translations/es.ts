@@ -22163,6 +22163,10 @@ settingsSession: {
       restoreSuperseded: "Una activación más reciente reemplazó esta restauración. Esta restauración no necesita recuperación.",
       restoreCodeUnchanged: "El código en ejecución no cambia.",
       restoreIntegrityUnavailable: "Tus datos se han restaurado. La comprobación adicional y opcional de PostgreSQL, amcheck, no se ha ejecutado porque esta base de datos no la incluye. El código en ejecución no cambia.",
+      restoreReplacedKept: "Los datos reemplazados permanecen en el servidor hasta la próxima restauración.",
+      restoreEarlierKept: "También siguen ahí datos de restauraciones anteriores.",
+      restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `La copia conservada por la restauración (${times}) se elimina cuando la aplicación vuelve a funcionar. Contiene lo que la aplicación guardó hasta esa restauración.`
+        : `Las copias conservadas por las restauraciones (${times}) se eliminan cuando la aplicación vuelve a funcionar. Cada una contiene lo que la aplicación guardó hasta esa restauración.`,
       restoreCheckAgain: "Esa comprobación ya no está al día. Comprueba la copia otra vez.",
       addOpenStore: "Buscar una base de datos en Store",
       addTitle: "Añadir un servicio o una base de datos",

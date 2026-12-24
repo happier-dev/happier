@@ -45,12 +45,26 @@ it('offers the copy a restore saved first as a restore point, and restores exact
 
   let restored: unknown;
   const restore = createDeploymentRestoreActionForHost({ ...host, restore: async request => {
-    restored = request.backup?.manifest;
+    restored = request.backup;
     throw new Error('native boundary');
   } });
   await restore({ ...prepare, source: { kind: 'repository', snapshotId: safety.snapshot.snapshotId, backupOperationId: 'first-restore' } },
     { ...context, operationAcceptance: { actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, operationId: 'way-back', accept() {} } });
-  expect(restored).toEqual(safety);
+  // Going back leaves every kept copy: the first restore's holds what was written after this one.
+  expect(restored).toEqual({ manifest: safety, fromRestore: true });
+
+  // Whoever approves "Replace data" reads which kept copy it removes.
+  const reviewed = { ...prepare, source: prepare.source, mode: 'confirm' as const, prepareOperationId: 'first-restore' };
+  const operation = store.readDeploymentBackupOperations({ accountId: 'account', machineId: 'machine' }, target)[0]!.snapshot;
+  const announced = structuredClone(operation) as typeof operation & { result: { evidence: { native: { prepared: { earlierCopies?: unknown } } } } };
+  announced.result.evidence.native.prepared.earlierCopies = [{ name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }];
+  const confirming = (snapshot: typeof operation) => createDeploymentRestoreActionForHost({ ...host,
+    readPreparation: async () => snapshot, restore: async () => { throw new Error('native boundary'); } });
+  const { earlierCopies } = announced.result.evidence.native.prepared;
+  // The stored list goes into the reviewed input; one the caller supplies never does.
+  const supplied = { ...reviewed, earlierCopies: [{ name: 'happier_9_old', restoredAt: '2026-12-02T10:00:00.000Z' }] };
+  expect(await confirming(announced).prepare({ input: supplied, context })).toMatchObject({ input: { earlierCopies } });
+  expect(await confirming(operation).prepare({ input: supplied, context })).not.toHaveProperty('input.earlierCopies');
 
   // The copy is a way back, not a backup someone made: health and "last good backup" stay as they were.
   const history = await backups('deployments.backups.history', { ...target, configRevision: 1 }, context);

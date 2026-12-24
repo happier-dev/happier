@@ -322,6 +322,12 @@ const prepared = (environmentId: string, withSafety: boolean) => ({
   },
 });
 
+const preparedWithCopies = (environmentId: string) => {
+  const result = prepared(environmentId, true);
+  return { ...result, evidence: { ...result.evidence, native: { ...result.evidence.native, prepared: { ...result.evidence.native.prepared,
+    earlierCopies: [{ name: 'happier_1_old', restoredAt: '2026-11-03T09:30:00Z' }, { name: 'happier_0_old', restoredAt: '2026-11-02T09:30:00Z' }] } } } };
+};
+
 describe('Environment → Database → Restore: restore a backup (L3B)', () => {
   beforeEach(() => homes.reset());
   afterEach(async () => {
@@ -639,9 +645,10 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
 
   it('shows restored data and that the optional extra check was skipped, without asking for an administrator', async () => {
     const view = await renderRestore(input => input.mode === 'prepare'
-      ? { ok: true, result: prepared(String(input.environmentId), true) }
+      ? { ok: true, result: preparedWithCopies(String(input.environmentId)) }
       : { ok: true, result: { kind: 'restored', verified: false, nextAction: 'installAmcheckAndRunIntegrityCheck',
-        integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' }, evidence: {} } });
+        integrity: { kind: 'unavailable', reason: 'amcheck_extension_missing', nextAction: 'installAmcheckAndRunIntegrityCheck' }, evidence: {
+          replacedCopy: { name: 'happier_2_old' }, earlierCopies: { names: ['happier_1_old'] } } } });
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
@@ -650,14 +657,24 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
       await view.until('project-deployments.restore');
       await view.screen.pressByTestIdAsync('project-deployments.restore.check');
       await view.until('project-deployments.restore.fact.safety');
+      // What is removed afterwards is read before Replace data.
+      expect(view.screen.findByTestId('project-deployments.restore.earlierCopies')).not.toBeNull();
+      expect(view.screen.getTextContent()).toMatch(/copies kept by the restores of .+ and .+ are removed once the app runs again\. Each holds what the app saved up to that restore/u);
+      expect(view.screen.getTextContent()).not.toContain('happier_');
       await view.screen.pressByTestIdAsync('project-deployments.restore.confirm');
       await view.until('project-deployments.restore.result.restored');
+      // What the person just read is what the host may remove.
+      expect(view.observed.at(-1)).toMatchObject({ mode: 'confirm', earlierCopies: [{ name: 'happier_1_old' }, { name: 'happier_0_old' }] });
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const card = view.screen.findAllByType(SurfaceStateCard)
         .find(item => item.props.testID === 'project-deployments.restore.result.restored');
       expect(card?.props.kind).toBe('warning');
       expect(card?.props.reason).toContain('amcheck');
       expect(card?.props.reason).not.toContain('administrator');
+      expect(card?.props.reason).toContain('until the next restore');
+      expect(card?.props.reason).toContain('earlier restores');
+      expect(card?.props.reason).not.toContain('happier_');
+      expect(card?.props.diagnosticDetail).toBe('happier_2_old\nhappier_1_old');
     } finally { view.dispose(); }
   });
 

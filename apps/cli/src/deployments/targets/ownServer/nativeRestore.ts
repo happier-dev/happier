@@ -320,7 +320,8 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         const command = { render: input.render, context: input.context, runtimeImage: input.runtimeImage,
                             archive: { mode: request.mode }, signal };
                         const admitted = request.mode === 'extract'
-                            ? await input.project.admitVolumeRestoreCommand({ ...command, physicalName: request.destination.stagingVolume })
+                            ? await input.project.admitVolumeRestoreCommand({ ...command, physicalName: request.destination.stagingVolume,
+                                replaces: request.destination.currentVolume })
                             : await input.project.admitResticCommand(command);
                         return executeAdmittedServiceCommand(admitServiceCommandInputForHost({ command: admitted,
                             source: { kind: 'native', sizeBytes: input.upload.sizeBytes, manifestHash: `sha256:${input.upload.sha256}`,
@@ -352,7 +353,8 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         if (!attachment || !input.runtimeImage) return unsupported();
                         return executeAdmittedServiceCommand(await input.project.admitVolumeRestoreCommand({
                         render: input.render, context: input.context, runtimeImage: input.runtimeImage, request: request.request,
-                        physicalName: request.destination.stagingVolume, destinationAttachment: attachment, signal }));
+                        physicalName: request.destination.stagingVolume, replaces: request.destination.currentVolume,
+                        destinationAttachment: attachment, signal }));
                     }
                     case 'switchVolume': {
                         const reboundVolume = { volume: request.destination.volume, physicalName: request.physicalName };
@@ -373,6 +375,11 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         return { kind: 'health', status: active.health === 'healthy' || !request.destination.runningServices.length
                             ? 'healthy' : 'unverified' };
                     }
+                    case 'replacedVolumes':
+                        return { ...completedControl, stdout: JSON.stringify(await input.project.readReplacedVolumes({ render: input.render, signal })) };
+                    case 'removeVolume':
+                        await input.project.removeReplacedVolume({ context: input.context, physicalName: request.physicalName, signal });
+                        return completedControl;
                     case 'writers': {
                         if (request.operation === 'stop') {
                             for (const name of request.services) expectedDownServices.add(name);

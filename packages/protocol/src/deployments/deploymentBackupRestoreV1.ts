@@ -59,10 +59,13 @@ export const DeploymentBackupRestorePrepareInputV1Schema = z.strictObject({
   ...restoreTarget(), mode: z.literal('prepare'), dataCheck: z.optional(StrictJsonValueSchema),
 });
 export type DeploymentBackupRestorePrepareInputV1 = z.infer<typeof DeploymentBackupRestorePrepareInputV1Schema>;
+/** The copies earlier restores kept and this restore removes: one list from preparation, through the review, to removal. */
+export const DeploymentRestoreEarlierCopiesV1Schema = z.array(z.strictObject({ name: z.string(), restoredAt: z.string() }));
 export const DeploymentBackupRestoreConfirmInputV1Schema = z.strictObject({
   ...restoreTarget(), mode: z.literal('confirm'), prepareOperationId: id,
   dataCheck: z.optional(StrictJsonValueSchema),
   snapshot: z.optional(z.boolean()), snapshotReview: z.optional(DeploymentNativeSnapshotOfferV1Schema),
+  earlierCopies: z.optional(DeploymentRestoreEarlierCopiesV1Schema),
 });
 /** Recovery selects only the scoped operation's recorded native recovery point. */
 export const DeploymentBackupRestoreRecoverInputV1Schema = z.strictObject({
@@ -83,13 +86,15 @@ export function summarizeDeploymentRestoreReviewV1(input: DeploymentBackupRestor
   }
   if (input.mode === 'prepare') return 'Check the backup and take a safety backup first. Nothing is replaced yet.';
   if (input.mode === 'recover') return 'Reactivate the original volume preserved by this restore and check its services. The running code stays as it is.';
+  const removals = (input.earlierCopies ?? []).map(copy =>
+    `Once the app runs again, this removes ${copy.name}, the copy kept by the restore of ${copy.restoredAt}. It holds what the app saved up to that restore.`);
   const offer = input.snapshotReview;
   if (!offer) return ["Replace this Environment's data with the checked backup. The running code stays as it is.",
-    ...(unavailable ? ["Machine snapshot is unavailable: this Environment's data runs on another Engine."] : [])].join('\n');
+    ...(unavailable ? ["Machine snapshot is unavailable: this Environment's data runs on another Engine."] : []), ...removals].join('\n');
   return [input.snapshot === false ? 'Replace data without a Machine snapshot.' : 'Take a Machine snapshot before replacing data.',
     `Coverage: root disk ${offer.coverage.rootDisk ? 'included' : 'excluded'}; attached volumes ${offer.coverage.attachedVolumes ? 'included' : 'excluded'}.`,
     `Provider billing: ${offer.cost.price ? `${offer.cost.price.amount} ${offer.cost.price.currency}/${offer.cost.price.unit}` : 'price not supplied'}. Source: ${offer.cost.source}.`,
-    `Machine consistency: ${offer.consistency}; no application quiescing is implied.`].join('\n');
+    `Machine consistency: ${offer.consistency}; no application quiescing is implied.`, ...removals].join('\n');
 }
 /** Native-owner presentation facts, never authority to repeat a restore effect. */
 export const DeploymentRestoreStepV1Schema = lazyZodSchema(() => z.strictObject({

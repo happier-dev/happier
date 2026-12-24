@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { DeploymentRestoreCopyV1 } from '@happier-dev/deployments';
 import { isNativeDefinitionRecord as record } from '@/workspaces/projectSetup/nativePackageScripts';
 
 import { readNativeComposeProjectContainers } from './nativeComposeEngine';
@@ -44,6 +45,43 @@ export async function readNativeComposeProjectVolumeNames(input: Readonly<{
         for (const name of input.activatedVolumes) if (owned.has(name)) names.add(name);
     }
     return [...names].sort();
+}
+
+/** What a restored volume took the place of, and when. Docker keeps both labels for the volume's whole life. */
+const REPLACES_LABEL = 'happier.replaces';
+const RESTORED_AT_LABEL = 'happier.restored-at';
+
+/** The project label makes a restore's volume part of its Environment's data, bound or left behind. */
+export function buildNativeComposeRestoreVolumeCreateArgs(input: Readonly<{
+    name: string; operationId: string; project: string; replaces?: string;
+}>): string[] {
+    return ['volume', 'create', '--label', `happier.operation=${input.operationId}`, '--label', `com.docker.compose.project=${input.project}`,
+        ...(input.replaces ? ['--label', `${REPLACES_LABEL}=${input.replaces}`, '--label', `${RESTORED_AT_LABEL}=${new Date().toISOString()}`] : []),
+        input.name];
+}
+
+/** Restored volume to the copy it left, for as long as that one still exists. One outside the project is `external`. */
+export async function readNativeComposeReplacedVolumes(input: Readonly<{
+    project: string; run: NativeVolumeRun;
+}>): Promise<Record<string, DeploymentRestoreCopyV1>> {
+    const [all, restored, owned] = await Promise.all([input.run(['volume', 'ls', '--format', '{{.Name}}']),
+        input.run(['volume', 'ls', '--filter', `label=${REPLACES_LABEL}`, '--format',
+            `{{.Name}}\t{{.Label "${REPLACES_LABEL}"}}\t{{.Label "${RESTORED_AT_LABEL}"}}`]),
+        readNativeComposeProjectVolumeNames({ projects: [input.project], run: input.run })]);
+    if (all.exitCode !== 0) return unavailable(all.stderr);
+    if (restored.exitCode !== 0) return unavailable(restored.stderr);
+    const present = new Set(all.stdout.trim().split(/\r?\n/u));
+    return Object.fromEntries(restored.stdout.trim().split(/\r?\n/u).flatMap(line => {
+        const [name, replaced, restoredAt = ''] = line.split('\t');
+        return name && replaced && present.has(replaced)
+            ? [[name, { name: replaced, restoredAt, ...(owned.includes(replaced) ? {} : { external: true as const }) }]] : [];
+    }));
+}
+
+/** Deletes a copy the reader above listed as this project's own. */
+export async function removeNativeComposeReplacedVolume(input: Readonly<{ name: string; run: NativeVolumeRun }>): Promise<void> {
+    const failed = await settleNativeComposeVolumeRemoval({ names: [input.name], run: input.run });
+    if (failed) throw createActionExecuteFailureError({ ok: false, errorCode: failed.reason, error: failed.reason });
 }
 
 /**

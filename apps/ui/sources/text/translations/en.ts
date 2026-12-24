@@ -24640,6 +24640,10 @@ const enProjects = {
       restoreSuperseded: "A newer activation replaced this restore. No recovery is needed for this restore.",
       restoreCodeUnchanged: "The running code is unchanged.",
       restoreIntegrityUnavailable: "Your data is restored. PostgreSQL’s optional extra check, amcheck, wasn’t run because this database doesn’t include it. The running code is unchanged.",
+      restoreReplacedKept: "The replaced data stays on the server until the next restore.",
+      restoreEarlierKept: "Data from earlier restores is still there too.",
+      restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `The copy kept by the restore of ${times} is removed once the app runs again. It holds what the app saved up to that restore.`
+        : `The copies kept by the restores of ${times} are removed once the app runs again. Each holds what the app saved up to that restore.`,
       restoreCheckAgain: "That check is no longer current. Check the backup again.",
       addOpenStore: "Find a database in Store",
       addTitle: "Add a service or database",

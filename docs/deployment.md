@@ -5236,6 +5236,20 @@ PostgreSQL imports the archive under the restricted staging role and skips only
 the comment on the administrator-owned amcheck extension. Comments on application
 objects restore from the archive. The integrity check's supported object scope
 is documented by [PostgreSQL](https://www.postgresql.org/docs/15/app-pgamcheck.html).
+A restore keeps the database or volume it replaced: writes made after the safety
+backup exist nowhere else. `evidence.replacedCopy` names it. Preparing the next
+restore of the same data reads the copies earlier restores left into
+`prepared.earlierCopies`. The reviewed confirm input carries that stored list as
+`earlierCopies`, so the App, an approval card and the CLI prompt name the same copies.
+The confirmed restore may remove only those, after the database and every restarted
+service report `healthy`.
+`evidence.earlierCopies` names what stays and why. Nothing is planned, so nothing is
+removed, for an automatic rollback, for the safety backup of an earlier restore, or
+when no service runs. Happier marks a PostgreSQL copy with a comment on that database
+(Environment, service, database, copy name and time); without a matching mark it is
+never removed. A restored volume carries `happier.replaces` and `happier.restored-at`
+with its Compose project label, so teardown lists every copy with the Environment's data. SQLite keeps its copy in the staging volume; restores
+never delete it, teardown does.
 An absent extension returns `kind: restored`, `verified: false`, and
 `integrity: { kind: unavailable, reason: amcheck_extension_missing,
 nextAction: installAmcheckAndRunIntegrityCheck }`; the top-level next action is

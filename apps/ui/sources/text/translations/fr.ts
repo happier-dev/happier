@@ -22046,6 +22046,10 @@ settingsSession: {
       restoreSuperseded: "Une activation plus récente a remplacé cette restauration. Aucune récupération n’est nécessaire pour cette restauration.",
       restoreCodeUnchanged: "Le code en cours d’exécution ne change pas.",
       restoreIntegrityUnavailable: "Vos données sont restaurées. Le contrôle supplémentaire facultatif de PostgreSQL, amcheck, n’a pas été effectué, car cette base de données ne l’inclut pas. Le code en cours d’exécution ne change pas.",
+      restoreReplacedKept: "Les données remplacées restent sur le serveur jusqu’à la prochaine restauration.",
+      restoreEarlierKept: "Des données de restaurations précédentes s’y trouvent encore aussi.",
+      restoreEarlierRemoved: ({ count, times }: { count: number; times: string }) => count === 1 ? `La copie conservée par la restauration (${times}) est supprimée dès que l’application fonctionne à nouveau. Elle contient ce que l’application a enregistré jusqu’à cette restauration.`
+        : `Les copies conservées par les restaurations (${times}) sont supprimées dès que l’application fonctionne à nouveau. Chacune contient ce que l’application a enregistré jusqu’à cette restauration.`,
       restoreCheckAgain: "Cette vérification n’est plus à jour. Vérifie à nouveau la sauvegarde.",
       addOpenStore: "Trouver une base de données dans le Store",
       addTitle: "Ajouter un service ou une base de données",

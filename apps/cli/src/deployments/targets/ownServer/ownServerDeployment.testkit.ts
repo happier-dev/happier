@@ -950,12 +950,15 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
 } else if (args[0] === 'volume' && args[1] === 'create') {
     const name = args.at(-1);
     if (state.volumes.some(row => row.name === name)) throw new Error('fixture_volume_already_exists');
-    state.volumes.push({ name, project: undefined }); save(); write(name);
+    const label = key => args.find(arg => arg.startsWith(key + '='))?.slice(key.length + 1);
+    state.volumes.push({ name, project: label('com.docker.compose.project'), replaces: label('happier.replaces'),
+        restoredAt: label('happier.restored-at') }); save(); write(name);
 } else if (args[0] === 'volume' && args[1] === 'ls') {
     const project = args.find(arg => arg.startsWith('label=com.docker.compose.project='))?.slice('label=com.docker.compose.project='.length);
     const anonymous = args.includes('label=com.docker.volume.anonymous');
-    write(state.volumes.filter(row => (!project || row.project === project) && (!anonymous || row.anonymous))
-        .map(row => row.name).join('\n'));
+    const replaces = args.includes('label=happier.replaces');
+    write(state.volumes.filter(row => (!project || row.project === project) && (!anonymous || row.anonymous) && (!replaces || row.replaces))
+        .map(row => replaces ? [row.name, row.replaces, row.restoredAt].join('\t') : row.name).join('\n'));
 } else if (args[0] === 'volume' && args[1] === 'rm') {
     const names = args.slice(2);
     state.volumes = state.volumes.filter(row => !names.includes(row.name));

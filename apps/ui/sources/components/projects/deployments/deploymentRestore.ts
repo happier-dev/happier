@@ -238,6 +238,8 @@ export type DeploymentRestorePreparation = Readonly<{
   snapshotUnavailable: DeploymentNativeSnapshotUnavailableV1 | null;
   /** A verified safety backup recorded by prepare, when that restore path takes one. */
   safetyBackup: Readonly<{ savedAtMs: number | null }> | null;
+  /** The copies of earlier restores that this one removes, newest first. */
+  earlierCopies: DeploymentRestorePreparationV1['prepared']['earlierCopies'];
 }>;
 
 export function readDeploymentRestorePreparation(
@@ -276,6 +278,7 @@ export function readDeploymentRestorePreparation(
     safetyBackup: prepared.safetyBackup
       ? { savedAtMs: time(safety?.snapshot.time) }
       : null,
+    earlierCopies: prepared.earlierCopies,
   };
 }
 

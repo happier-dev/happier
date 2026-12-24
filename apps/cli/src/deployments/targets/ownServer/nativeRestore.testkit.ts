@@ -441,6 +441,11 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
             process.stdout.write(state.mode === 'amcheckMissing' ? 'f\n' : 't\n');
         } else if (sql === 'CREATE EXTENSION IF NOT EXISTS amcheck') {
             if (argv.includes('--username=restore-stage')) throw new Error('restricted_stage_installation');
+        } else if (sql.startsWith('SELECT COALESCE(pg_catalog.json_agg(')) {
+            process.stdout.write('[]\n');
+        } else if (/^COMMENT ON DATABASE "((?:[^"]|"")*)" IS '/.test(sql)) {
+            const marked = /^COMMENT ON DATABASE "((?:[^"]|"")*)"/.exec(sql)[1].replaceAll('""','"');
+            if (!state.names.includes(marked)) process.exitCode = 1;
         } else if (sql.startsWith('SELECT current_user =')) {
             if (!argv.some(arg => arg.startsWith('--username=')) || !process.env.PGPASSWORD) throw new Error('missing_import_role_connection');
             process.stdout.write('t\n');

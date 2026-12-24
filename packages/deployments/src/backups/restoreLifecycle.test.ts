@@ -40,9 +40,10 @@ function safetyBackup(producerExitCode = 0, onPayloadRead?: () => void): Deploym
 function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boolean; streamStderr?: string; unknownActivation?: boolean;
     unknownObservation?: boolean; failSecondRename?: boolean; wrongRepository?: boolean; integrityFails?: boolean; integrityUnavailable?: boolean;
     abortAfterActivation?: AbortController; abortAfterFirstRename?: AbortController; abortAfterWriterStop?: AbortController; nativeSignal?: AbortSignal;
-    initialNames?: readonly string[]; unknownFirstWriterStart?: boolean; source?: DeploymentBackupManifestV1 }> = {}) {
+    comments?: Readonly<Record<string, string>>; initialNames?: readonly string[]; unknownFirstWriterStart?: boolean; source?: DeploymentBackupManifestV1 }> = {}) {
     const source = options.source ?? manifest;
     let names = new Set(options.initialNames ?? ['app']);
+    const comments = new Map(Object.entries(options.comments ?? {}));
     let startCount = 0;
     let writersRunning = true;
     let nativeSignal = options.nativeSignal;
@@ -83,8 +84,15 @@ function boundary(options: Readonly<{ healthFails?: boolean; streamFails?: boole
         const sql = argv.at(-1) ?? '';
         if (sql.startsWith('SELECT current_user =')) return complete('t');
         if (sql.startsWith('SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_extension')) return complete('f');
+        // What PostgreSQL answers here is proven on a real server in restoreCopies.integration.test.ts.
+        const comment = /^COMMENT ON DATABASE "([^"]+)" IS '(.*)'$/u.exec(sql);
+        if (comment) { comments.set(comment[1]!, comment[2]!); return complete(); }
+        if (sql.startsWith('SELECT COALESCE(pg_catalog.json_agg(')) return complete(JSON.stringify([...names]
+            .flatMap(name => comments.get(name)?.startsWith('{"mark":"happier.restoreCopy"') ? [{ name, mark: comments.get(name) }] : [])));
         if (sql.startsWith('SELECT')) return options.unknownObservation && names.has('restore_old') ? { kind: 'outcome_unknown' }
             : complete(JSON.stringify([...names]));
+        const dropped = /^DROP DATABASE "([^"]+)"$/u.exec(sql);
+        if (dropped) return names.delete(dropped[1]!) ? complete() : { ...complete(), exitCode: 1 };
         const match = /ALTER DATABASE "([^"]+)" RENAME TO "([^"]+)"/u.exec(sql);
         if (match) {
             if (writersRunning) return { ...complete(), exitCode: 1 };
@@ -362,6 +370,88 @@ describe('exact PostgreSQL restore semantic owner', () => {
         expect(result).toMatchObject({ kind: 'restored', nextAction: 'none' });
         expect(result.steps?.at(-1)).toEqual({ id: 'health', status: 'skipped' });
         expect(switches).toEqual(['new-content']);
+    });
+
+    const mark = (copy: string, restoredAt: string, of: object = {}) => JSON.stringify({ mark: 'happier.restoreCopy',
+        environmentId: 'target', service: 'db', database: 'app', copy, restoredAt, ...of });
+    it.each(['first', 'earlierRemoved', 'removalFails', 'appNotHealthy', 'appNotChecked', 'databaseNotChecked', 'restoreUndone',
+        'copyMadeAfterTheReview', 'backToASafetyBackup'] as const)(
+        'keeps the database it replaced and ends only the marked copies the person read about (%s)', async mode => {
+        const others = ['happier_x_old', 'renamed_copy', 'reports_old', 'staging_old'];
+        const comments: Record<string, string> = mode === 'first' ? {} : {
+            happier_1_old: mark('happier_1_old', '2026-12-01T10:00:00.000Z'), happier_2_old: mark('happier_2_old', '2026-12-02T10:00:00.000Z'),
+            renamed_copy: mark('happier_0_old', '2026-11-01T10:00:00.000Z'), reports_old: mark('reports_old', '2026-11-01T10:00:00.000Z', { database: 'reports' }),
+            staging_old: mark('staging_old', '2026-11-01T10:00:00.000Z', { environmentId: 'staging' }) };
+        const native = boundary({ healthFails: mode === 'restoreUndone', comments,
+            ...(mode === 'first' ? {} : { initialNames: ['app', 'happier_1_old', 'happier_2_old', ...others] }) });
+        const review = await prepare(mode === 'copyMadeAfterTheReview' ? boundary() : native,
+            mode === 'backToASafetyBackup' ? {} : { removeEarlierCopies: true });
+        if (mode === 'first' || mode === 'backToASafetyBackup' || mode === 'copyMadeAfterTheReview') expect(review).not.toHaveProperty('earlierCopies');
+        else expect(review.earlierCopies).toEqual([{ name: 'happier_2_old', restoredAt: '2026-12-02T10:00:00.000Z' },
+            { name: 'happier_1_old', restoredAt: '2026-12-01T10:00:00.000Z' }]);
+        const result = await confirm(native, review, {
+            execute: async request => {
+                if (request.kind === 'health' && request.service === 'web' && mode === 'appNotHealthy') return { kind: 'health', status: 'unhealthy' };
+                if (request.kind === 'health' && request.service === (mode === 'appNotChecked' ? 'web' : mode === 'databaseNotChecked' ? 'db' : ''))
+                    return { kind: 'health', status: 'unverified' };
+                if (mode === 'removalFails' && request.kind === 'service' && request.argv.at(-1) === 'DROP DATABASE "happier_2_old"')
+                    return { ...complete(), exitCode: 1, stderr: 'database is being accessed by other users', stderrTruncated: false };
+                return native.execute(request);
+            } });
+        const left = mode === 'first' ? [] : others;
+        if (mode === 'restoreUndone') {
+            expect(result).toMatchObject({ kind: 'rolledBack' });
+            expect(result).not.toHaveProperty('replacedCopy');
+            expect(native.names).toEqual(['app', 'happier_1_old', 'happier_2_old', 'restore_stage', ...left].sort());
+            return;
+        }
+        expect(result).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', replacedCopy: { name: 'restore_old' } });
+        const kept = mode === 'first' || mode === 'earlierRemoved' ? [] : mode === 'removalFails' ? ['happier_2_old'] : ['happier_2_old', 'happier_1_old'];
+        expect(native.names).toEqual(['app', 'restore_old', ...kept, ...left].sort());
+        if (kept.length) expect(result.earlierCopies).toEqual({ names: kept,
+            ...(mode === 'removalFails' ? { failureCause: expect.objectContaining({ errorCode: 'restore_failed' }) } : {}) });
+        else expect(result).not.toHaveProperty('earlierCopies');
+        // The copy just made is announced by the next review.
+        expect((await prepare(native, { removeEarlierCopies: true })).earlierCopies).toEqual(['restore_old', ...kept]
+            .map(name => ({ name, restoredAt: expect.any(String) })));
+    });
+
+    it.each(['earlierRemoved', 'removalFails', 'healthNotRead', 'nothingRunning', 'external'] as const)(
+        'keeps the volume it replaced and ends the ones earlier restores left (%s)', async mode => {
+        const volumeSource: DeploymentBackupManifestV1 = { ...manifest, kind: 'volume', producerChecksumSha256: undefined,
+            snapshot: { ...manifest.snapshot, paths: ['/happier/source'], tags: ['happier', 'env:source', 'src:main', 'kind:volume'] } };
+        const running = mode === 'nothingRunning' ? [] : ['web'];
+        const volumeDestination = { environmentId: 'target', revision: 2, service: 'web', adapter: 'volume-v1' as const,
+            volume: 'content', currentVolume: 'old-content', stagingVolume: 'new-content', hasMeaningfulData: false,
+            writerServices: running, runningServices: running };
+        const native = boundary({ source: volumeSource });
+        const effects: string[] = [];
+        const capture = { source: volumeSource, sourceFormat: 'volume' as const, destination: volumeDestination, access,
+            signal: new AbortController().signal, async execute(request: DeploymentRestoreNativeRequestV1): Promise<DeploymentRestoreNativeResultV1> {
+                if (request.kind === 'stageVolume') return complete();
+                if (request.kind === 'switchVolume') {
+                    effects.push(`switch:${request.physicalName}`);
+                    return { kind: 'health', status: mode === 'healthNotRead' ? 'unverified' : 'healthy' };
+                }
+                if (request.kind === 'replacedVolumes') return complete(JSON.stringify({ 'new-content': { name: 'old-content', restoredAt: '2026-12-02T10:00:00.000Z' },
+                    'old-content': { name: 'first-content', restoredAt: '2026-12-01T10:00:00.000Z', ...(mode === 'external' ? { external: true } : {}) } }));
+                if (request.kind === 'removeVolume') {
+                    effects.push(`remove:${request.physicalName}`);
+                    return mode === 'removalFails' ? { ...complete(), exitCode: 1, stderr: 'volume is in use', stderrTruncated: false } : complete();
+                }
+                return native.execute(request);
+            } };
+        const prepared = await owners.prepareDeploymentRestoreV1({ ...capture, operationId: 'volume-restore', removeEarlierCopies: true });
+        if (mode === 'nothingRunning' || mode === 'external') expect(prepared).not.toHaveProperty('earlierCopies');
+        else expect(prepared.earlierCopies).toEqual([{ name: 'first-content', restoredAt: '2026-12-01T10:00:00.000Z' }]);
+        const result = await owners.confirmDeploymentRestoreV1({ ...capture, prepare: prepared, runProtectedStage: effect => effect() });
+        expect(result).toMatchObject({ kind: 'restored', nextAction: 'none', replacedCopy: { name: 'old-content' } });
+        // A failed removal never switches the app back to the old volume.
+        expect(effects).toEqual(mode === 'earlierRemoved' || mode === 'removalFails'
+            ? ['switch:new-content', 'remove:first-content'] : ['switch:new-content']);
+        if (mode === 'earlierRemoved') expect(result).not.toHaveProperty('earlierCopies');
+        else expect(result.earlierCopies).toEqual({ names: ['first-content'],
+            ...(mode === 'removalFails' ? { failureCause: expect.objectContaining({ errorCode: 'restore_failed' }) } : {}) });
     });
 
     it('restores PostgreSQL whose service declares no health check', async () => {
