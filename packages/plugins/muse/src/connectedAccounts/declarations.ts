@@ -17,6 +17,8 @@ export const META_INFERENCE_PURPOSE = 'meta-inference';
 export const META_UPSTREAM_PURPOSE = 'meta-upstream';
 export const MUSE_NATIVE_AUTH_FILE_ID = 'muse/auth.json';
 export const META_INFERENCE_HEADERS = { 'x-api-version': '1.0.0' } as const;
+/** Keeps Muse on the sign-in file of its own home, away from the keychain of the computer's user. */
+export const MUSE_FILE_CREDENTIALS = { TBH_CREDENTIAL_BACKEND: 'file' } as const;
 export const MUSE_NATIVE_HOME = {
   environmentKey: 'XDG_CONFIG_HOME', defaultRelativePath: '.config',
   materializedRootOverlay: { privateEntries: ['muse'] },

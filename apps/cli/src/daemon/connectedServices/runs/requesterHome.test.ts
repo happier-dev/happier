@@ -14,7 +14,7 @@ describe('requester home of a Run', () => {
   beforeAll(async () => {
     root = await mkdtemp(join(tmpdir(), 'run-requester-home-'));
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [
-      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo', 'happier.agent.opencode', 'happier.agent.antigravity'] } });
+      'happier.agent.codex', 'happier.agent.claude', 'happier.agent.gemini', 'happier.agent.kilo', 'happier.agent.opencode', 'happier.agent.antigravity', 'happier.agent.muse'] } });
   }, 120_000);
   afterAll(async () => {
     await runtime?.dispose();
@@ -51,6 +51,12 @@ describe('requester home of a Run', () => {
     // Without this, an empty profile signs in with the login in the keyring of the computer's user.
     expect(launch.launchEnvironment.values).toMatchObject({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: '1' });
     expect(launch.launchEnvironment.unset).not.toContain('AGY_CLI_FORCE_FILE_TOKEN_STORAGE');
+  });
+
+  it("keeps Muse in a guest's background Run on the sign-in file of its own home", async () => {
+    const values = (await preparer()(run('run-muse', 'muse')))!.env;
+    expect(values.XDG_CONFIG_HOME!.startsWith(join(root, 'materialized'))).toBe(true);
+    expect(values.TBH_CREDENTIAL_BACKEND).toBe('file');
   });
 
   it.each([

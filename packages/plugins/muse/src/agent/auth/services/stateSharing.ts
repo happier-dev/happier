@@ -1,7 +1,7 @@
-import { MUSE_NATIVE_HOME } from '../../../connectedAccounts/declarations.js';
+import { MUSE_FILE_CREDENTIALS, MUSE_NATIVE_HOME } from '../../../connectedAccounts/declarations.js';
 
 export const museStateSharingDescriptor = {
-  nativeHome: MUSE_NATIVE_HOME,
+  nativeHome: { ...MUSE_NATIVE_HOME, requesterEnvironment: { values: MUSE_FILE_CREDENTIALS } },
   providerId: 'muse', providerSupportStatus: 'supported',
   config: {
     supported: true, modes: ['linked', 'copied', 'isolated'],
