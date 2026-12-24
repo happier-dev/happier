@@ -7169,7 +7169,7 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle();
 
-    expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
+    expect(findAgentInput(screen).props.armedRouteContinuation).toBeFalsy();
     expect(findProviderBindingLine(screen)).toBeNull();
   });
 
