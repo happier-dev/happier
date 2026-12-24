@@ -124,8 +124,10 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
             const machine = machines.find(candidate => candidate.id === request.machineId);
             if (!machine) throw new Error('Unknown own finite Machine');
             // A Run on another computer than its Project's Source is admitted for exactly that Source.
-            const { envelope } = request;
-            const sync = 'input' in envelope ? projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input) : undefined;
+            // These Accounts are plain, so every request is readable at the Home.
+            const { input, requestId } = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+            if (!requestId) throw new Error('Expected an identified finite Action');
+            const sync = projectWorkspaceSyncAdmissionInputV1(actionId, input);
             const source = sync && machines.find(candidate => candidate.id === sync.sourceMachineId);
             if (sync && !source?.installationId) throw new Error('Unknown own finite Source');
             return { body: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `own-finite-root-${actionId}`, binding: {
@@ -133,7 +135,7 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
                 machineId: machine.id, installationId: machine.installationId, custodianAccountId: accountId,
                 accountEncryptionMode: 'plain', actionId, requestId: request.envelope.requestId, target: request.envelope.target,
                 ...(sync && source ? { workspaceSyncAdmission: {
-                    relationshipId: sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(envelope.requestId),
+                    relationshipId: sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(requestId),
                     sourceWorkspaceRefId: sync.sourceWorkspaceRefId,
                     source: { actorAccountId: accountId, custodianAccountId: accountId, machineId: source.id,
                         installationId: source.installationId, role: 'manage', encryptionMode: 'plain' },
@@ -143,7 +145,7 @@ function answerOwnMachineActions(homeId: string, accountId: string, serverIdenti
         } });
         homes.answer(homeId, `/v1/actions/${actionId}`, { select: async (body, { signal }) => {
             const admitted = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
-            const request = admitted.success ? admitted.data.envelope : ExternalActionRequestEnvelopeV1Schema.parse(body);
+            const request = ExternalActionRequestEnvelopeV1Schema.parse(admitted.success ? admitted.data.envelope : body);
             const machineId = request.target?.kind === 'machine' ? request.target.machineId : 'source';
             const readReply = () => rpcResponses.get(`${machineId}:${getActionSpec(actionId).bindings!.rpcMethod}`) ?? response;
             if (actionId === 'projects.worker.status') {
