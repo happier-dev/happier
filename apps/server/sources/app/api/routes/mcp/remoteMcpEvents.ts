@@ -33,7 +33,7 @@ import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access
 import { readCurrentSessionIdsInTx } from "@/app/session/access/sessionReadAdmission";
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
-import { debug, warn } from "@/utils/logging/log";
+import { log, warn } from "@/utils/logging/log";
 import { delay } from "@/utils/runtime/delay";
 
 import { admitHeadlessAction } from "../actions/headlessActionAdmission";
@@ -204,14 +204,16 @@ export function createRemoteMcpEvents({ dispatch, fetch = fetchPublicWebhook }: 
         if (!dispatch) return undefined;
         const admission = await admitHeadlessAction({ actionId, actionInput: input, principal, surface: "mcp" });
         if (!admission.ok) return undefined;
+        const { accountId, principalId, credentialId, grant, authority } = principal;
         const answered = await dispatch({
-            actionId, principal, homeMcp: true, envelope: { v: 1, requestId: randomUUID(), target, input },
+            actionId, principal: { accountId, principalId, credentialId, grant, authority }, homeMcp: true, envelope: { v: 1, requestId: randomUUID(), target, input },
         });
         // On an encrypted Account the computer applies the person's Ask itself and answers with the open request.
         const execution = answered.kind === "response" ? readRemoteMcpExecution(answered).execution : undefined;
         if (execution?.ok !== true || execution.result === null || typeof execution.result !== "object"
             || "kind" in execution.result && execution.result.kind === "approval_request_created") {
-            debug({ module: "mcp-events", actionId, kind: answered.kind, errorCode: execution?.errorCode }, "Sending an event without its content");
+            log({ module: "mcp-events", actionId, kind: answered.kind, errorCode: execution?.errorCode
+                ?? ("code" in answered ? answered.code : "errorCode" in answered ? answered.errorCode : undefined) }, "Sending an event without its content");
             return undefined;
         }
         return execution.result as Readonly<Record<string, unknown>>;

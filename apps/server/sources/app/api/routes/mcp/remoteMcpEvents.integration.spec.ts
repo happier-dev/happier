@@ -1,3 +1,4 @@
+import { ExternalActionServerPrincipalV1Schema } from "@happier-dev/protocol/actions/externalActionApi";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { prepareExternalActionResponseEnvelopeV1 } from "@happier-dev/protocol/actions";
@@ -38,7 +39,9 @@ let computerOnline: boolean;
 let deliveries: Delivery[];
 let answers: number[];
 let echo: boolean;
-const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope }) => {
+const dispatch: ExternalActionDaemonDispatcher = async ({ actionId, envelope, principal }) => {
+    // The real dispatcher signs exactly these facts and refuses any other field.
+    ExternalActionServerPrincipalV1Schema.parse(principal);
     if (!computerOnline) return { kind: "unavailable" } as never;
     const result = actionId === "session.status.get" ? { session: { title: "Release plan" }, pendingRequests: [{ id: "ask", arguments: { question: "Ship it?" } }] }
         : actionId === "session.transcript.get" ? { items: [{ id: "m1", text: "All tests pass.", truncated: false }] }
