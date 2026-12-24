@@ -278,6 +278,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "agentModeIds": [
       "plan"
     ],
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -1788,6 +1789,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "agentModeIds": [
       "plan"
     ],
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -2429,6 +2431,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "planModeId": "https://agentclientprotocol.com/protocol/session-modes#plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -2634,6 +2637,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -2875,6 +2879,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "bypass": "yolo",
       "smart": "safe-yolo"
     },
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -3744,6 +3749,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -4345,6 +4351,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"
@@ -4971,6 +4978,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "modePermissionModes": {
       "auto": "safe-yolo"
     },
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"

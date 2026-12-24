@@ -30,5 +30,6 @@ export type ReportsActionResultById = {
         artifactId: string;
         attemptedChannels: number;
         deliveredChannels: number;
+        unavailableWidgets?: number | undefined;
     };
 };

@@ -356,6 +356,7 @@
 | `.` | `RAILPACK_RECIPE_REF_V1` | value | any |
 | `.` | `ReadonlyAuthorDeclaration` | type | any |
 | `.` | `ReportAutomationReplyDeliveredService` | type | any |
+| `.` | `SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1` | value | any |
 | `.` | `SFTP_BACKUP_DESTINATION_REF_V1` | value | any |
 | `.` | `SSH_HARDENING_RECIPE_REF_V1` | value | any |
 | `.` | `SavedHealthCheckSelectorV1` | type | any |
@@ -2021,6 +2022,7 @@
 | `./database` | `DATABASE_INSIGHT_SOURCE_PROTOCOL_ID_V1` | value | any |
 | `./database` | `DATABASE_OPERATION_NAMES_V1` | value | any |
 | `./database` | `DATABASE_PLUGIN_ID_V1` | value | any |
+| `./database` | `DATABASE_PROVIDER_READ_RECOVERY_REASON_V1` | value | any |
 | `./database` | `DATABASE_READ_ACCESS_ATTACH_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1` | value | any |
 | `./database` | `DATABASE_RELATIONS_LIST_ACTION_ID_V1` | value | any |
@@ -2338,9 +2340,12 @@
 | `./database` | `UI_DATABASE_OPEN_ACTION_ID_V1` | value | any |
 | `./database` | `captureSummaryFailed` | value | any |
 | `./database` | `databaseAccessRefusalMessageV1` | value | any |
+| `./database` | `databaseActionLocalIdV1` | value | any |
 | `./database` | `hasUniqueDeploymentTelemetryFunnelIdsV1` | value | any |
+| `./database` | `isDatabaseActionIdV1` | value | any |
 | `./database` | `isTelemetryCollectorDestructiveActionV1` | value | any |
 | `./database` | `projectTelemetryMetricsActionReadResultV1` | value | any |
+| `./database` | `readDatabaseProviderReadRecoveryDetailsV1` | value | any |
 | `./database` | `readDatabaseValueDraft` | value | any |
 | `./database` | `readProductionCaptureFindingGroupKeyV1` | value | any |
 | `./database` | `readTelemetryVisitBounceRateV1` | value | any |
@@ -3266,6 +3271,9 @@
 | `./protocol` | `buildDeploymentPreviewEnvironmentQueryV1` | value | any |
 | `./protocol` | `buildTranscriptAnnotationPresentationV1` | value | any |
 | `./protocol` | `classifyAcceptedDeploymentObservationFailureV1` | value | any |
+| `./protocol` | `computeCanonicalDomainSeparatedDigest` | value | any |
+| `./protocol` | `computeSha256HexDigest` | value | any |
+| `./protocol` | `createCanonicalJsonSigningInput` | value | any |
 | `./protocol` | `createPortablePathCollisionRegistry` | value | any |
 | `./protocol` | `createProtocolStoredReadSchema` | value | any |
 | `./protocol` | `decodeBase64` | value | any |

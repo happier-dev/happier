@@ -2119,6 +2119,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.console.affected'
     | 'plugins.database.console.affectedOne'
     | 'plugins.database.console.analyze'
+    | 'plugins.database.console.answerLost'
     | 'plugins.database.console.billedBytes'
     | 'plugins.database.console.billedCost'
     | 'plugins.database.console.ceilingBytes'
@@ -8831,6 +8832,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.console.affected",
   "plugins.database.console.affectedOne",
   "plugins.database.console.analyze",
+  "plugins.database.console.answerLost",
   "plugins.database.console.billedBytes",
   "plugins.database.console.billedCost",
   "plugins.database.console.ceilingBytes",
