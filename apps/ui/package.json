@@ -198,6 +198,7 @@
     "@happier-dev/plugins-design": "0.0.0",
     "@happier-dev/plugins-devcontainer": "0.0.0",
     "@happier-dev/plugins-devin": "0.0.0",
+    "@happier-dev/plugins-dns-route53": "0.0.0",
     "@happier-dev/plugins-gemini": "0.0.0",
     "@happier-dev/plugins-grok": "0.0.0",
     "@happier-dev/plugins-inspector": "0.0.0",

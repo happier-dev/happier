@@ -32,10 +32,10 @@ export type DeploymentOutcomeController = Readonly<{
 
 /** Whether the result still has an attention banner on the page that made this press. */
 export function hasDeploymentPressAttention(controller: DeploymentOutcomeController,
-  copy: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'setting' | undefined): boolean {
+  copy: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting' | undefined): boolean {
   switch (controller.outcome?.kind) {
     case 'approval': return controller.pending;
-    case 'started': return copy !== 'cancel' && copy !== 'domain' && copy !== 'domainAdd' && copy !== 'setting';
+    case 'started': return copy !== 'cancel' && copy !== 'domain' && copy !== 'domainAdd' && copy !== 'domainDns' && copy !== 'setting';
     case 'refused': return true;
     default: return false;
   }

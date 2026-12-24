@@ -1,0 +1,16 @@
+{
+  "plugin.dnsRoute53.name": "Amazon Route 53",
+  "plugin.dnsRoute53.description": "アプリに必要な DNS レコードを Amazon Route 53 に追加して確認します。",
+  "plugins.dnsRoute53.text.connectAws": "AWS を接続して、Route 53 に DNS レコードを追加します。",
+  "plugins.dnsRoute53.text.accessKey": "アクセスキー",
+  "plugins.dnsRoute53.text.accessKeyId": "アクセスキー ID",
+  "plugins.dnsRoute53.text.secretAccessKey": "シークレットアクセスキー",
+  "plugins.dnsRoute53.text.openIamUsers": "[AWS IAM のユーザー] を開き、Happier 用のユーザーを選ぶか作成します。",
+  "plugins.dnsRoute53.text.allowPermissions": "そのユーザーに以下の権限を許可します。",
+  "plugins.dnsRoute53.text.createAccessKey": "「セキュリティ認証情報」でアクセスキーを作成し、ID とシークレットをここに貼り付けます。",
+  "plugins.dnsRoute53.text.dnsRecords": "DNS レコード",
+  "plugins.dnsRoute53.text.readHostedZones": "Route 53 のホストゾーンを読み取る",
+  "plugins.dnsRoute53.text.createReviewedRecords": "確認済みの DNS レコードを Route 53 に作成",
+  "plugins.dnsRoute53.text.createTheseRecordsQuestion": "これらの DNS レコードを Route 53 に作成しますか？",
+  "plugins.dnsRoute53.text.checkRecords": "Route 53 の DNS レコードを確認"
+}

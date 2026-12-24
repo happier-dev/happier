@@ -1,0 +1,16 @@
+{
+  "plugin.dnsRoute53.name": "Amazon Route 53",
+  "plugin.dnsRoute53.description": "Adiciona e verifica os registros DNS de que seus apps precisam no Amazon Route 53.",
+  "plugins.dnsRoute53.text.connectAws": "Conecte a AWS para adicionar registros DNS no Route 53.",
+  "plugins.dnsRoute53.text.accessKey": "Chave de acesso",
+  "plugins.dnsRoute53.text.accessKeyId": "ID da chave de acesso",
+  "plugins.dnsRoute53.text.secretAccessKey": "Chave de acesso secreta",
+  "plugins.dnsRoute53.text.openIamUsers": "Abra [Usuários no AWS IAM] e escolha ou crie um usuário para o Happier.",
+  "plugins.dnsRoute53.text.allowPermissions": "Conceda a esse usuário as permissões abaixo.",
+  "plugins.dnsRoute53.text.createAccessKey": "Crie uma chave de acesso em Credenciais de segurança e cole aqui o ID e o segredo.",
+  "plugins.dnsRoute53.text.dnsRecords": "Registros DNS",
+  "plugins.dnsRoute53.text.readHostedZones": "Ler as zonas hospedadas do Route 53",
+  "plugins.dnsRoute53.text.createReviewedRecords": "Criar os registros DNS revisados no Route 53",
+  "plugins.dnsRoute53.text.createTheseRecordsQuestion": "Criar estes registros DNS no Route 53?",
+  "plugins.dnsRoute53.text.checkRecords": "Verificar os registros DNS do Route 53"
+}

@@ -2172,7 +2172,7 @@ export function DeployOutcomeBanner(
     machine: string | null;
     /** The Machine a Machine-scoped remedy opens (its Setup), when the refusal concerns one runtime Machine. */
     machineId?: string | null;
-    copy?: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'setting';
+    copy?: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting';
     placement?: 'inline';
     onRebindManagedDatabase?: () => void;
   }>,
@@ -2186,7 +2186,7 @@ export function DeployOutcomeBanner(
   if (!outcome || !hasDeploymentPressAttention(controller, props.copy)) return null;
   const rollback = props.copy === 'rollback';
   const cancel = props.copy === 'cancel';
-  const domain = props.copy === 'domain' || props.copy === 'domainAdd' || props.copy === 'setting';
+  const domain = props.copy === 'domain' || props.copy === 'domainAdd' || props.copy === 'domainDns' || props.copy === 'setting';
   const setting = props.copy === 'setting';
   if (outcome.kind === 'approval') {
     return (
@@ -2245,7 +2245,9 @@ export function DeployOutcomeBanner(
   const ownDeploy = typedRecovery?.nextAction.destination === 'deploy';
   const unconfirmedSetting = setting && (isActionOutcomeUnknownErrorCodeV1(outcome.code)
     || typedRecovery?.nextAction.destination === 'history' && outcome.code === 'database_transaction_conflict_exhausted');
-  const recovery = leadsNowhere || ownDeploy || unconfirmedSetting ? null : typedRecovery;
+  // Added records live at the DNS provider: deployment history can't say whether they arrived.
+  const unconfirmedDns = props.copy === 'domainDns' && isActionOutcomeUnknownErrorCodeV1(outcome.code);
+  const recovery = leadsNowhere || ownDeploy || unconfirmedSetting || unconfirmedDns ? null : typedRecovery;
   const recoveryMachineId = recovery?.nextAction.machineId
     ?? (recovery?.nextAction.destination === 'machines' ? props.machineId : undefined);
   const storedRemedy = failure?.technicalDetails.find(line => line.key === 'failure-remedy')?.value;
@@ -2290,6 +2292,7 @@ export function DeployOutcomeBanner(
       description={
         rebind ? rebind.remedy : rollbackResponseUnavailable ? t('projects.deployments.receipt.rollbackResponseUnavailableBody')
           : unconfirmedSetting ? t('projects.deployments.settingChangeUnconfirmed')
+          : unconfirmedDns ? t('projects.deployments.editors.domainDnsUnconfirmed')
           : canonicalReason ?? (ownDeploy ? typedRecovery?.remedy : recovery?.remedy) ?? (outcome.reason === 'permission'
           ? t('projects.deployments.managersOnly')
           : outcome.reason === 'machine' && props.machine !== null
@@ -2317,7 +2320,7 @@ export function DeployOutcomeBanner(
       // The typed code is for support; the sentence says what it left. When the typed remedy is the sentence, the
       // stored recovery line would only repeat or contradict it.
       details={failure ? failure.technicalDetails.filter(line => !(line.key === 'failure-remedy'
-        && (rebind || unconfirmedSetting || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
+        && (rebind || unconfirmedSetting || unconfirmedDns || leadsNowhere || ((recovery || ownDeploy) && !canonicalReason))))
         .map(line => `${line.label}: ${line.value}`) : unconfirmedSetting ? undefined : [outcome.code]}
     />
   );

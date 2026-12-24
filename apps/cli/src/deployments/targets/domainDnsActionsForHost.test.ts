@@ -41,65 +41,101 @@ it('admits the retained provider records and consumes them through the existing 
   expect(effects[0]).toMatchObject({ action: input.dns.action, input: { credentialRef: input.dns.credentialRef, name: 'app.example.test.', values: ['192.0.2.1'] } });
 });
 
-it('invokes independent DNS record children concurrently while preserving record order', async () => {
-  const multiContent = {
-    hostname: 'app.example.test',
-    target: { kind: 'provider' },
-    providerObservation: {
-      v: 1,
-      hostname: 'app.example.test',
-      state: 'pending',
-      dns: [
-        { name: 'app.example.test', type: 'A', value: '192.0.2.1' },
-        { name: '_verify.app.example.test', type: 'TXT', value: 'token-1' },
-      ],
-    },
-  };
+// A DNS host may refuse overlapping changes to one zone (Route 53 does); reading the records back has no such limit.
+it.each([
+  ['create', 'deployments.domains.dns.create', 'records-create', 1],
+  ['verify', 'deployments.domains.dns.verify', 'records-verify', 2],
+] as const)('runs %s children with the right overlap and keeps record order', async (_name, childActionId, localId, overlap) => {
+  const multiContent = { ...content, providerObservation: { ...content.providerObservation, dns: [
+    { name: 'app.example.test', type: 'A', value: '192.0.2.1' },
+    { name: '_verify.app.example.test', type: 'TXT', value: 'token-1' }] } };
   const host = {
     readEnvironment: async () => ({ environment: { revision: 2 } }),
     storage: async () => ({ ok: true, environmentId: 'environment', revision: 2, domain }),
     open: async () => ({ artifactId: 'artifact', revision: { headerVersion: 1, bodyVersion: 1 },
       header: { kind: 'deployment-domain.v1', title: 'App' }, body: JSON.stringify(multiContent) }),
   };
+  const childInput = { ...input, dns: { ...input.dns, action: { ...input.dns.action, localId } } };
   const owner = createDomainDnsActionsForHost(host as unknown as Parameters<typeof createDomainDnsActionsForHost>[0]);
   const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', signal: new AbortController().signal };
-  const plan = await owner({ actionId, input, context });
+  const plan = await owner({ actionId: childActionId, input: childInput, context });
   if (!plan || !('children' in plan)) throw new Error('Missing admitted child plan');
   expect(plan.children).toHaveLength(2);
   let inFlight = 0;
   let peakInFlight = 0;
-  const release: Array<() => void> = [];
-  const port = createHostReviewedChildPortV1({ actionId, input, context, plan,
+  const port = createHostReviewedChildPortV1({ actionId: childActionId, input: childInput, context, plan,
     policies: plan.children.map(child => ({ action: child.action, role: child.role!, surface: 'cli' as const })), reviewAdmitted: true,
     execute: async envelope => {
-      inFlight += 1;
-      peakInFlight = Math.max(peakInFlight, inFlight);
-      await new Promise<void>(resolve => {
-        release.push(() => { inFlight -= 1; resolve(); });
-        if (release.length === 2) {
-          release[1]!();
-          release[0]!();
-        }
-      });
-      const rec = ((envelope as Readonly<{ input: Readonly<{ type: string }> }>).input).type;
-      return { ok: true, result: { kind: 'pending', changeId: `/change/${rec}` } };
+      peakInFlight = Math.max(peakInFlight, ++inFlight);
+      await new Promise(resolve => setTimeout(resolve, 20));
+      inFlight -= 1;
+      return { ok: true, result: { kind: 'pending', changeId: `/change/${(envelope as Readonly<{ input: Readonly<{ type: string }> }>).input.type}` } };
     },
   });
-  // Fail fast if sequential execution deadlocks waiting for the second child.
-  const settled = await Promise.race([
-    owner.execute(actionId, input, { ...context, hostReviewedChild: port }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error('sequential_dns_child_waterfall')), 200)),
-  ]);
-  expect(peakInFlight).toBe(2);
-  expect(settled).toMatchObject({
-    ok: true,
-    result: {
-      ok: true,
-      domainId: 'domain',
-      records: [
-        { name: 'app.example.test.', type: 'A', result: { kind: 'pending', changeId: '/change/A' } },
-        { name: '_verify.app.example.test.', type: 'TXT', result: { kind: 'pending', changeId: '/change/TXT' } },
-      ],
-    },
-  });
+  await expect(owner.execute(childActionId, childInput, { ...context, hostReviewedChild: port })).resolves.toMatchObject({ ok: true,
+    result: { ok: true, domainId: 'domain', records: [
+      { name: 'app.example.test.', type: 'A', result: { kind: 'pending', changeId: '/change/A' } },
+      { name: '_verify.app.example.test.', type: 'TXT', result: { kind: 'pending', changeId: '/change/TXT' } }] } });
+  expect(peakInFlight).toBe(overlap);
 });
+
+type ChildAnswer = Awaited<ReturnType<NonNullable<ActionExecutorContext['hostReviewedChild']>['invoke']>>;
+const accepted: ChildAnswer = { ok: true, result: { kind: 'pending', changeId: '/change/C1' } };
+const occupied: ChildAnswer = { ok: false, errorCode: 'provider_request_failed', error: 'provider_request_failed',
+  details: { phase: 'observe', remedy: 'Remove the other record, then try again.' } };
+const unconfirmed: ChildAnswer = { ok: true, result: { kind: 'unknown', code: 'outcome_unknown' } };
+const lost: ChildAnswer = { ok: false, errorCode: 'plugin_action_outcome_unknown', error: 'plugin_action_outcome_unknown' };
+const addedRow = { kind: 'pending', changeId: '/change/C1' };
+const refusedRow = { kind: 'refused', code: 'provider_request_failed' };
+
+// Cloudflare Pages lists a CNAME first. A person who keeps their live CNAME still needs the TXT record after it.
+it.each([
+  ['a refused record, then an added one', [occupied, accepted], 'provider_request_failed', [refusedRow, addedRow], true],
+  ['an added record, then a refused one', [accepted, occupied], 'provider_request_failed', [addedRow, refusedRow], true],
+  ['an unconfirmed record, then a refused one', [unconfirmed, occupied], 'provider_request_failed', [{ kind: 'unknown', code: 'outcome_unknown' }, refusedRow], true],
+  ['a lost answer, then a refused record', [lost, occupied], 'provider_request_failed', [{ kind: 'unknown', code: 'plugin_action_outcome_unknown' }, refusedRow], true],
+  ['an unreadable answer, then an added record', [{ ok: true, result: { odd: 1 } }, accepted], 'outcome_unknown', [{ kind: 'unknown', code: 'outcome_unknown' }, addedRow], true],
+  ['two refused records', [occupied, { ...occupied, errorCode: 'deployment_access_denied' }], 'provider_request_failed', [refusedRow, { kind: 'refused', code: 'deployment_access_denied' }], undefined],
+] as const)('tries every record and says what became of each: %s', async (_name, answers, errorCode, rows, effectAttempted) => {
+  const { sent, result } = await createTwoRecords(index => answers[index]!);
+  expect(sent).toEqual(['CNAME', 'TXT']);
+  expect(result).toMatchObject({ ok: false, errorCode, details: { records: [
+    { name: 'app.example.test.', type: 'CNAME', result: rows[0] },
+    { name: '_verify.app.example.test.', type: 'TXT', result: rows[1] }] } });
+  expect(result && 'effectAttempted' in result ? result.effectAttempted : undefined).toBe(effectAttempted);
+  // The refused record's own way forward stays readable beside the list.
+  if (errorCode === 'provider_request_failed') expect(result).toMatchObject({ details: { remedy: 'Remove the other record, then try again.' } });
+});
+
+it.each([['added', accepted, addedRow, 'cancelled'], ['refused', occupied, refusedRow, 'provider_request_failed']] as const)(
+  'sends nothing more once the person cancels after an %s record', async (_name, answer, row, errorCode) => {
+    const { sent, result } = await createTwoRecords((_index, cancel) => { cancel(); return answer; });
+    expect(sent).toEqual(['CNAME']);
+    expect(result).toMatchObject({ ok: false, errorCode, details: { records: [{ type: 'CNAME', result: row }] } });
+  });
+
+async function createTwoRecords(answer: (index: number, cancel: () => void) => ChildAnswer) {
+  const twoRecords = { ...content, providerObservation: { ...content.providerObservation, dns: [
+    { name: 'app.example.test', type: 'CNAME', value: 'app.pages.dev' },
+    { name: '_verify.app.example.test', type: 'TXT', value: 'token-1' }] } };
+  const owner = createDomainDnsActionsForHost({
+    readEnvironment: async () => ({ environment: { revision: 2 } }),
+    storage: async () => ({ ok: true, environmentId: 'environment', revision: 2, domain }),
+    open: async () => ({ artifactId: 'artifact', revision: { headerVersion: 1, bodyVersion: 1 },
+      header: { kind: 'deployment-domain.v1', title: 'App' }, body: JSON.stringify(twoRecords) }),
+  } as unknown as Parameters<typeof createDomainDnsActionsForHost>[0]);
+  const cancelled = new AbortController();
+  const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', signal: cancelled.signal };
+  const plan = await owner({ actionId, input, context });
+  if (!plan || !('children' in plan)) throw new Error('Missing admitted child plan');
+  const sent: string[] = [];
+  const port = createHostReviewedChildPortV1({ actionId, input, context, plan, reviewAdmitted: true,
+    policies: plan.children.map(child => ({ action: child.action, role: child.role!, surface: 'cli' as const })),
+    // The plugin gateway is the effect boundary.
+    execute: async envelope => {
+      sent.push((envelope as Readonly<{ input: Readonly<{ type: string }> }>).input.type);
+      return answer(sent.length - 1, () => cancelled.abort());
+    },
+  });
+  return { sent, result: await owner.execute(actionId, input, { ...context, hostReviewedChild: port }) };
+}

@@ -349,19 +349,50 @@ function domainActions(detail: Detail) {
   } satisfies DomainBoundary;
 }
 
+/** Opens a pending provider Domain's record form, picks the account and zone, and presses Add records. */
+async function addPendingRecords(records: readonly (readonly [name: string, type: string])[], create: () => unknown) {
+  const detail = platformDetail();
+  const pending = domain('provider-domain', 'app.example.test', { target: { kind: 'provider' }, healthCheck: undefined,
+    providerObservation: { v: 1, hostname: 'app.example.test', state: 'pending',
+      dns: records.map(([name, type]) => ({ type, name, value: 'cname.vercel-dns.com' })) } });
+  const rowId = 'project-deployments.environment.domains';
+  const createDomainDns = vi.fn(create);
+  const inspectPlatformTarget = vi.fn<DomainIngressInspection>(async () => ({ ok: true, value: { kind: 'ready', options: [],
+    zones: [{ zoneId: 'zone', name: 'example.test' }],
+    dnsRecordAction: { pluginId: 'happier.deploy.cloudflare', localId: 'records-create' } } }));
+  const { screen, controller, settle } = await renderDomains(detail, [pending], { ...domainActions(detail), createDomainDns, inspectPlatformTarget });
+  const close = async () => { await screen.unmount(); controller.retire(); };
+  try {
+    await settle(`${rowId}.provider-domain`);
+    await screen.pressByTestIdAsync(`${rowId}.provider-domain.dnsProvider`);
+    await settle(`${rowId}.dns.form`);
+    const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
+    await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
+      account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'dns-account' } }, null));
+    await screen.pressByTestIdAsync(`${rowId}.add.ingress.zones.read`);
+    await settle(`${rowId}.add.ingress.zone`);
+    await screen.pressByTestIdAsync(`${rowId}.dns.save`);
+    await vi.waitFor(() => expect(createDomainDns).toHaveBeenCalledOnce());
+  } catch (error) { await close(); throw error; }
+  return { screen, close, text: () => screen.getTextContent(), formOpen: () => screen.findByTestId(`${rowId}.dns.form`) !== null };
+}
+
+/** What a refused Action answers with, as the Home delivers it. */
+function refusedAction(result: unknown) {
+  if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== false
+    || !('error' in result) || typeof result.error !== 'string') return null;
+  return { errorCode: result.error, error: result.error,
+    ...('details' in result ? { details: result.details } : {}),
+    ...('failureCause' in result ? { failureCause: result.failureCause } : {}) };
+}
+
 async function connectDomainActions(environment: Detail['environment'], boundary: DomainBoundary): Promise<DeploymentDomainEditing['actions']> {
   const { serverId } = scope;
   const { addDomain, setBindings, previewDomainDns, createDomainDns, inspectPlatformTarget, offerDomainAddress, offerTemporaryDomainAddress } = boundary;
   const common = { machineId: environment.controllerMachineId, installationId: 'installation-a', tokenEpoch: 0 };
   await answerExternalActionAccountForHome(homes, serverId, { ...common, actionId: 'deployments.domains.add',
     execute: input => addDomain(input),
-    failure: result => {
-      if (typeof result !== 'object' || result === null || !('ok' in result) || result.ok !== false
-        || !('error' in result) || typeof result.error !== 'string') return null;
-      return { errorCode: result.error, error: result.error,
-        ...('details' in result ? { details: result.details } : {}),
-        ...('failureCause' in result ? { failureCause: result.failureCause } : {}) };
-    },
+    failure: refusedAction,
   });
   if (setBindings) await answerExternalActionAccountForHome(homes, serverId, {
     ...common, actionId: 'deployments.bindings.set', execute: input => setBindings(input),
@@ -381,6 +412,7 @@ async function connectDomainActions(environment: Detail['environment'], boundary
   });
   if (createDomainDns) await answerExternalActionAccountForHome(homes, serverId, {
     ...common, actionId: DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, execute: input => createDomainDns(input),
+    failure: refusedAction,
   });
   if (inspectPlatformTarget) await installCloudflareInspection(inspectPlatformTarget);
   const actions = createDeploymentActions(account.accountLifetime, environment.projectSourceId);
@@ -728,6 +760,42 @@ describe('Environment → Domains: add form (P6)', () => {
         }
       } finally { await screen.unmount(); controller.retire(); }
     }
+  });
+
+  it.each([['configured', false], ['unknown', true]] as const)('keeps the record picker open with the reason unless every record was accepted (%s)', async (kind, open) => {
+    const { screen, text, formOpen, close } = await addPendingRecords([['app.example.test', 'CNAME']], () => ({ ok: true, domainId: 'provider-domain',
+      // A DNS host names its own code for an answer it could not read; it is still an unconfirmed record.
+      records: [{ name: 'app.example.test.', type: 'CNAME', result: kind === 'unknown' ? { kind, code: 'provider_response_invalid' } : { kind } }] }));
+    try {
+      await vi.waitFor(() => expect(text().includes('Check the records at your DNS provider')).toBe(open));
+      expect(text()).not.toMatch(/deployment history|Check change outcome/u);
+      await vi.waitFor(() => expect(formOpen()).toBe(open));
+      // One record needs no list: the banner is about it.
+      expect(screen.findByTestId('project-deployments.environment.domains.dns.records.unknown')).toBeNull();
+    } finally { await close(); }
+  });
+
+  it.each([
+    ['a refused and an added record', 'refused', 'pending', { refused: 'app.example.test (CNAME)', added: '_proof.app.example.test (TXT)' }],
+    ['an added and a refused record', 'pending', 'refused', { added: 'app.example.test (CNAME)', refused: '_proof.app.example.test (TXT)' }],
+    ['an unconfirmed and a refused record', 'unknown', 'refused', { unknown: 'app.example.test (CNAME)', refused: '_proof.app.example.test (TXT)' }],
+  ] as const)('says which records were added, refused or not confirmed: %s', async (_name, first, second, rows) => {
+    const record = (kind: 'refused' | 'pending' | 'unknown') => kind === 'pending' ? { kind }
+      : { kind, code: kind === 'refused' ? 'provider_request_failed' : 'outcome_unknown' };
+    const { screen, text, formOpen, close } = await addPendingRecords([['app.example.test', 'CNAME'], ['_proof.app.example.test', 'TXT']], () => ({
+      ok: false, error: 'provider_request_failed', details: { phase: 'observe', remedy: 'Remove the other record, then try again.', records: [
+        { name: 'app.example.test.', type: 'CNAME', result: record(first) }, { name: '_proof.app.example.test.', type: 'TXT', result: record(second) }] } }));
+    try {
+      await vi.waitFor(() => expect(text()).toContain('Remove the other record, then try again.'));
+      expect(formOpen()).toBe(true);
+      const row = (outcome: string) => screen.findAllByTestId(`project-deployments.environment.domains.dns.records.${outcome}`)
+        .find(node => node.props.title)?.props.title ?? null;
+      for (const outcome of ['added', 'refused', 'unknown'] as const) {
+        const names = (rows as Partial<Record<string, string>>)[outcome];
+        if (names) expect(row(outcome)).toContain(names); else expect(row(outcome)).toBeNull();
+      }
+      expect(/check at your DNS provider/iu.test(text())).toBe('unknown' in rows);
+    } finally { await close(); }
   });
 
   it.each(['docs.happier.dev', '*.happier.dev'])('adds redirect, certificate and basic-auth references for %s in one Domain Add', async hostname => {

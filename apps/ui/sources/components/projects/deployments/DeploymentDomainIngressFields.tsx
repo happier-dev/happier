@@ -44,6 +44,15 @@ type TunnelRead = Readonly<{ key: string }> & (
 const selectionAction = 'happier.deploy.cloudflare/actions/cloudflare-named/selections-read';
 const binding = relayAccessProviderDescriptorsById.cloudflareNamed!.homeUi!.credentialBindings![0]!;
 const id = 'project-deployments.environment.domains.add.ingress';
+/** Who hosts the domain's DNS: the account Happier uses there, its zone read, and the TTL it starts from. */
+const dnsProviders = {
+  cloudflare: { title: 'Cloudflare', account: 'Cloudflare', service: binding.service,
+    zonesAction: 'happier.deploy.cloudflare/actions/workers-domain-zones-read', ttl: '1' },
+  route53: { title: 'Amazon Route 53', account: 'AWS', service: { pluginId: 'happier.dns.route53', localId: 'aws' },
+    zonesAction: 'happier.dns.route53/actions/zones-read', ttl: '300' },
+} as const;
+type DnsProviderId = keyof typeof dnsProviders;
+const dnsProviderItems = (Object.keys(dnsProviders) as DnsProviderId[]).map(provider => ({ id: provider, title: dnsProviders[provider].title }));
 
 /** The sole automatic account choice can start the first read after the hostname is entered. Edits retire old results. */
 export function useDeploymentDomainIngressFields(props: Readonly<{
@@ -68,13 +77,15 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
   const [tunnels, setTunnels] = React.useState<TunnelRead | null>(null);
   const [tunnelChoice, setTunnelChoice] = React.useState<string | null>(null);
   const [reading, setReading] = React.useState<'zones' | 'tunnels' | null>(null);
-  const [ttl, setTtl] = React.useState('1');
+  const [providerId, setProviderId] = React.useState<DnsProviderId>('cloudflare');
+  const provider = dnsProviders[providerId];
+  const [ttl, setTtl] = React.useState<string>(provider.ttl);
   // One provider read at a time, owned by this form: Cancel, closing the form, or changing the account or tunnel
   // choice aborts it through the Action's own signal (O-DEPLOY F2). There is no timeout.
   const flight = React.useRef<AbortController | null>(null);
   const [stopped, setStopped] = React.useState<Readonly<{ kind: 'zones' | 'tunnels'; key: string }> | null>(null);
-  // A fresh Account has no Cloudflare account yet: the one shared Connect flow adds the first (as platform-link).
-  const firstConnection = useFirstConnection(null, props.linkedZone === undefined ? binding.service : null, setCredentialRef);
+  // A fresh Account has no account at this provider yet: the one shared Connect flow adds the first (as platform-link).
+  const firstConnection = useFirstConnection(null, props.linkedZone === undefined ? provider.service : null, setCredentialRef);
   const needsConnect = credentialRef === null && firstConnection.missing;
   const zonesOnly = props.linkedZone !== undefined || props.dnsRecordsOnly === true;
   const selectedCredential = props.linkedZone !== undefined ? props.linkedZone?.credentialRef ?? null : credentialRef;
@@ -98,7 +109,7 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
   const selected = currentTunnels?.kind === 'ready' && tunnelChoice !== null
     ? currentTunnels.options[Number(tunnelChoice)]?.selection : undefined;
   // A disabled Find zones says what it is waiting for, so it never reads as a read that is stuck.
-  const zonesNeed = reading !== null ? null : !selectedCredential ? t('projects.deployments.editors.zonesNeedAccount')
+  const zonesNeed = reading !== null ? null : !selectedCredential ? t('projects.deployments.editors.zonesNeedAccount', { provider: provider.account })
     : !props.hostname ? t('projects.deployments.editors.zonesNeedDomain') : null;
   const stopRead = React.useCallback(() => { flight.current?.abort(); flight.current = null; }, []);
   React.useEffect(() => stopRead, [stopRead, credentialKey, props.hostname, tunnelChoice, props.enabled]);
@@ -114,7 +125,7 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
     setStopped(null);
     setReading(kind);
     try {
-      const result = await props.inspect(zonesOnly ? 'happier.deploy.cloudflare/actions/workers-domain-zones-read' : selectionAction,
+      const result = await props.inspect(zonesOnly ? provider.zonesAction : selectionAction,
         { ...input, ...(kind === 'tunnels' ? { zoneId: readZoneId } : zonesOnly && explicitZone && explicitZoneId.trim() ? { zoneId: explicitZoneId.trim() } : {}) },
         { signal: controller.signal });
       if (controller.signal.aborted) return;
@@ -225,6 +236,8 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
   const selectedZone = currentZones?.kind === 'ready' ? currentZones.zones.find(zone => zone.zoneId === zoneId) : undefined;
   const dns = DeploymentDomainDnsInputV1Schema.shape.dns.safeParse(props.dnsRecordsOnly && selectedZone && currentZones?.kind === 'ready'
     ? { action: currentZones.dnsRecordAction, credentialRef: selectedCredential, zoneId: selectedZone.zoneId, ttl: Number(ttl) } : undefined);
+  // Only Cloudflare reads 1 as "automatic"; elsewhere it is one second.
+  const ttlLabel = providerId === 'cloudflare' ? t('projects.deployments.domainDnsTtl') : t('projects.deployments.editors.domainDnsTtl');
   // The connector's overrides (Cloudflare Account ID, image, version) have defaults: the form shows them in its one
   // Advanced section rather than a second Advanced here (round 10, TUNNEL-LIVE-1119 friction list).
   const advancedFields = props.enabled && !zonesOnly && props.linkedZone === undefined ? <>
@@ -241,23 +254,34 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
           accessibilityLabel={t('projects.deployments.domainIngressVersion')} autoCapitalize="none" editable={!props.busy} monospace />
       </FieldItem>
   </> : null;
-  // Until Cloudflare is connected nothing below can be filled: the prerequisite and its one action stand alone (R15-D9).
+  // Until the provider is connected nothing below can be filled: the prerequisite and its one action stand alone (R15-D9).
   const prerequisite = props.enabled && props.linkedZone === undefined && needsConnect
-    ? { kind: 'cloudflareConnection' as const }
+    ? { kind: 'connection' as const }
     : null;
   return { advancedFields, prerequisite, selection: props.enabled ? selected : undefined, zone: props.enabled && zonesOnly ? selectedZone : undefined,
     dns: props.enabled && dns.success ? dns.data : undefined, fields: props.enabled ? (
     <View style={styles.fields}>
       {props.linkedZone === undefined ? <>
-      {prerequisite?.kind === 'cloudflareConnection' ? <EmptyState testID={`${id}.connect`} layout="centered"
-        icon={<PluginMark title="Cloudflare" pluginId={binding.service.pluginId} />}
-        title={t('projects.deployments.editors.domainConnectTitle')}
-        subtitle={t('projects.deployments.editors.domainConnectBody')}
-        primaryAction={{ label: t('projects.deployments.editors.domainConnectAction'), onPress: firstConnection.connect,
+      {props.dnsRecordsOnly ? <FieldItem label={t('projects.deployments.editors.domainDnsProvider')}>
+        <ValueFieldSelect testID={`${id}.provider`} label={t('projects.deployments.editors.domainDnsProvider')}
+          items={dnsProviderItems} selectedId={providerId} disabled={props.busy} fill
+          onSelect={next => {
+            const chosen = next as DnsProviderId;
+            setProviderId(chosen);
+            setTtl(dnsProviders[chosen].ttl);
+            // An account belongs to one provider; without it the zones read there no longer apply either.
+            setCredentialRef(null);
+          }} />
+      </FieldItem> : null}
+      {prerequisite?.kind === 'connection' ? <EmptyState testID={`${id}.connect`} layout="centered"
+        icon={<PluginMark title={provider.title} pluginId={provider.service.pluginId} />}
+        title={t('projects.deployments.editors.domainConnectTitle', { provider: provider.account })}
+        subtitle={t('projects.deployments.editors.domainConnectBody', { provider: provider.account })}
+        primaryAction={{ label: t('projects.deployments.editors.domainConnectAction', { provider: provider.account }), onPress: firstConnection.connect,
           testID: `${id}.connect.add` }} /> : <ConnectedAccountPurposeTargetChooser
         testID={`${id}.account`}
-        localizedTextPluginId={binding.service.pluginId}
-        declaration={{ purpose: props.dnsRecordsOnly ? 'deploy.manage' : binding.purpose, service: binding.service, required: true }}
+        localizedTextPluginId={provider.service.pluginId}
+        declaration={{ purpose: props.dnsRecordsOnly ? 'deploy.manage' : binding.purpose, service: provider.service, required: true }}
         value={credentialRef ? { kind: 'account', account: credentialRef } : null}
         onChange={target => {
           preselectedCredential.current = null;
@@ -273,9 +297,9 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
       />}
       </> : null}
       {prerequisite ? null : <>
-      {props.dnsRecordsOnly ? <FieldItem label={t('projects.deployments.domainDnsTtl')}>
+      {props.dnsRecordsOnly ? <FieldItem label={ttlLabel}>
         <FieldTextInput testID={`${id}.ttl`} value={ttl} onChangeText={setTtl}
-          accessibilityLabel={t('projects.deployments.domainDnsTtl')} keyboardType="number-pad" editable={!props.busy} />
+          accessibilityLabel={ttlLabel} keyboardType="number-pad" editable={!props.busy} />
       </FieldItem> : null}
       {/* A search, not a refresh glyph: a disabled refresh arrow reads as a stuck spinner (JOURNEY-OPUS-88 F2). */}
       {/* The Find actions start on the fields' leading edge, not centred between fields (PAGE-ACCEPT R6-D3). */}
@@ -289,10 +313,11 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
       {currentZones?.kind === 'ready' ? (
         <FieldItem label={t('projects.deployments.domainIngressZone')}>
           <ValueFieldSelect testID={`${id}.zone`} label={t('projects.deployments.domainIngressZone')}
-            items={currentZones.zones.map(zone => ({ id: zone.zoneId, title: zone.name }))} selectedId={zoneId || null}
+            items={currentZones.zones.map(zone => ({ id: zone.zoneId, title: sharesName(zone, currentZones.zones) ? `${zone.name} (${zone.zoneId})` : zone.name }))} selectedId={zoneId || null}
             onSelect={setZoneChoice} placeholder={t('projects.deployments.domainIngressChooseZone')}
             disabled={props.busy || currentZones.zones.length === 0} fill />
-          {currentZones.zones.length === 0 ? <Text>{t('projects.deployments.domainIngressZonesEmpty')}</Text> : null}
+          {currentZones.zones.length === 0 ? <Text>{providerId === 'cloudflare' ? t('projects.deployments.domainIngressZonesEmpty')
+            : t('projects.deployments.editors.domainDnsZonesEmpty', { provider: provider.account })}</Text> : null}
         </FieldItem>
       ) : explicitZone ? (
         <FieldItem label={t('projects.deployments.domainIngressZoneId')} supportingText={currentZones.remedy}>
@@ -346,11 +371,16 @@ function parseTunnelSelections(value: unknown): Readonly<{ valid: boolean; optio
   return { valid, options, offersCreate };
 }
 
-/** The longest zone the hostname is, or sits under; none when the hostname names no listed zone. */
+/** One account can hold two zones of the same name; only one of them answers for the domain, and only its ID tells which. */
+const sharesName = (zone: Zone, zones: readonly Zone[]) => zones.some(other => other.zoneId !== zone.zoneId
+  && other.name.toLowerCase() === zone.name.toLowerCase());
+
+/** The longest zone the hostname is, or sits under; none when the hostname names no listed zone, or two share that name. */
 function matchingZone(zones: readonly Zone[], hostname: string): Zone | undefined {
   const host = hostname.toLowerCase();
-  return zones.filter(zone => host === zone.name.toLowerCase() || host.endsWith(`.${zone.name.toLowerCase()}`))
+  const longest = zones.filter(zone => host === zone.name.toLowerCase() || host.endsWith(`.${zone.name.toLowerCase()}`))
     .sort((a, b) => b.name.length - a.name.length)[0];
+  return longest && !sharesName(longest, zones) ? longest : undefined;
 }
 
 const styles = StyleSheet.create(theme => ({

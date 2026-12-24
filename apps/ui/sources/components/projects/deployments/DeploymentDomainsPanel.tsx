@@ -42,6 +42,7 @@ import {
   DeployOutcomeBanner,
   type DeploymentReviewHandle,
 } from './DeploymentEnvironmentDetail';
+import { DomainDnsRecordOutcomes, settleDomainDnsRecords } from './DeploymentDomainDnsOutcome';
 import { useDeploymentDomainIngressFields, type DomainIngressInspection } from './DeploymentDomainIngressFields';
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
@@ -427,13 +428,16 @@ export function DeploymentDomainsPanel(
           busy={running}
           inspect={editing.actions.inspectPlatformTarget}
           notice={dnsOutcome && outcome ? (
-            <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domain" placement="inline" />
+            <>
+              <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainDns" placement="inline" />
+              {outcome.kind === 'refused' ? <DomainDnsRecordOutcomes details={outcome.failure?.details} /> : null}
+            </>
           ) : null}
           onCancel={() => setDnsFor(null)}
           onCreate={async (dns) => {
-            const created = await press(() => editing.actions.createDomainDns!({ environmentId: props.environmentId,
-              expectedRevision: editing.environmentRevision, domainId: dnsFor.domain.id,
-              expectedDomainRevision: dnsFor.domain.revision, dns }), DNS_AT);
+            const created = await press(async () => settleDomainDnsRecords(await editing.actions.createDomainDns!({
+              environmentId: props.environmentId, expectedRevision: editing.environmentRevision, domainId: dnsFor.domain.id,
+              expectedDomainRevision: dnsFor.domain.revision, dns })), DNS_AT);
             if (created) setDnsFor(null);
           }}
         />
@@ -977,7 +981,7 @@ function DomainAddForm(
 type DomainDnsPlacement = NonNullable<ReturnType<typeof useDeploymentDomainIngressFields>['dns']>;
 
 /**
- * Add a provider's pending records in Cloudflare: the provider-owned zone picker and TTL, then one reviewed
+ * Add a provider's pending records where the domain's DNS is hosted: its zone picker and TTL, then one reviewed
  * `deployments.domains.dns.create` press. The records themselves come from the provider; nothing is typed here.
  */
 function DomainDnsRecordsForm(props: Readonly<{
@@ -995,14 +999,14 @@ function DomainDnsRecordsForm(props: Readonly<{
       <InlineAddExpander
         isOpen
         onOpenChange={(next) => { if (!next) props.onCancel(); }}
-        title={t('projects.deployments.editors.domainDnsCloudflareTitle', { host: props.hostname })}
+        title={t('projects.deployments.editors.domainDnsTitle', { host: props.hostname })}
         trigger={null}
         onCancel={props.onCancel}
         onSave={() => { if (dns) void props.onCreate(dns); }}
         saveDisabled={!dns || props.busy}
         saving={props.busy}
         cancelLabel={t('common.cancel')}
-        saveLabel={t('projects.deployments.editors.domainDnsCloudflareSave')}
+        saveLabel={t('projects.deployments.editors.domainDnsSave')}
         saveTestID="project-deployments.environment.domains.dns.save"
         cancelTestID="project-deployments.environment.domains.dns.cancel"
       >

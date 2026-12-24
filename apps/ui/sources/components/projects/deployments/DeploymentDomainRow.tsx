@@ -585,12 +585,12 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
       environmentId: item.domain.environmentId, domainId: item.domain.id }} serverId={context.serverId}
       controllerMachineId={item.domain.operationAddress?.machineId} compact emphasis="secondary" testID={`${id}.investigate`} />
   ) : null;
-  // Records a provider still waits for can be written through Cloudflare beside where the row lists them.
+  // Records a provider still waits for can be written at the domain's DNS host, beside where the row lists them.
   const addDnsRecords = context.actions?.addDnsRecords;
   const observation = item.content.providerObservation;
   const addRecords = addDnsRecords && state !== 'removing' && observation?.state === 'pending' && observation.dns.length > 0 ? (
     <RoundButton testID={`${id}.dnsProvider`} size="small" display="secondary"
-      title={t('projects.deployments.editors.domainDnsCloudflareAction')} disabled={context.disabled}
+      title={t('projects.deployments.editors.domainDnsAction')} disabled={context.disabled}
       onPress={() => addDnsRecords(item)} />
   ) : null;
   // Why the provider could not set the address up, through the one failure-details presenter.

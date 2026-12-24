@@ -1,0 +1,16 @@
+{
+  "plugin.dnsRoute53.name": "Amazon Route 53",
+  "plugin.dnsRoute53.description": "在 Amazon Route 53 中添加并检查应用所需的 DNS 记录。",
+  "plugins.dnsRoute53.text.connectAws": "连接 AWS，在 Route 53 中添加 DNS 记录。",
+  "plugins.dnsRoute53.text.accessKey": "访问密钥",
+  "plugins.dnsRoute53.text.accessKeyId": "访问密钥 ID",
+  "plugins.dnsRoute53.text.secretAccessKey": "秘密访问密钥",
+  "plugins.dnsRoute53.text.openIamUsers": "打开 [AWS IAM 中的用户]，为 Happier 选择或创建一个用户。",
+  "plugins.dnsRoute53.text.allowPermissions": "为该用户授予以下权限。",
+  "plugins.dnsRoute53.text.createAccessKey": "在“安全凭证”下创建访问密钥，然后将其 ID 和密钥粘贴到此处。",
+  "plugins.dnsRoute53.text.dnsRecords": "DNS 记录",
+  "plugins.dnsRoute53.text.readHostedZones": "读取 Route 53 托管区域",
+  "plugins.dnsRoute53.text.createReviewedRecords": "在 Route 53 中创建已审核的 DNS 记录",
+  "plugins.dnsRoute53.text.createTheseRecordsQuestion": "要在 Route 53 中创建这些 DNS 记录吗？",
+  "plugins.dnsRoute53.text.checkRecords": "检查 Route 53 DNS 记录"
+}

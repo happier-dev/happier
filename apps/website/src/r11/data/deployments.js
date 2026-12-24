@@ -602,7 +602,7 @@ export default {
           icon: 'browser',
           label: 'Domains and HTTPS',
           title: 'Your own address, with HTTPS set up for you',
-          text: 'Add your own domain and Happier sets up HTTPS: Caddy on your server when ports 80 and 443 are open, or a Cloudflare Tunnel with no open ports at all. It checks your DNS records and says exactly what to change. Redirects, path routing, password protection and wildcards are built in. Custom domains do not work on Docker Desktop yet.',
+          text: 'Add your own domain and Happier sets up HTTPS: Caddy on your server when ports 80 and 443 are open, or a Cloudflare Tunnel with no open ports at all. It checks your DNS records and says exactly what to change. When a platform like Vercel asks for DNS records, Happier can add them for you in Cloudflare or Amazon Route 53. Redirects, path routing, password protection and wildcards are built in. Custom domains do not work on Docker Desktop yet.',
           pic: {
             ...DOMAINS_TLS,
             crop: [1330, 250, 1410, 1630],

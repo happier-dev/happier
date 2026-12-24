@@ -89,6 +89,11 @@ const CATEGORIES = [
     blurb: 'Deploy targets, managed databases and deployment templates in the 0.3 development source.',
   },
   {
+    prefix: 'happier.dns.',
+    title: 'DNS',
+    blurb: 'Add and check the records for your app’s domain where its DNS is hosted, in the 0.3 development source.',
+  },
+  {
     prefix: 'happier.backup.',
     title: 'Backups',
     blurb: 'Backup destinations in the 0.3 development source.',

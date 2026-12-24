@@ -750,19 +750,41 @@ the connected Account's zones. Creation adds missing DNS-only records and leaves
 incumbent records intact; verification reads configuration without writing. A
 lost write acknowledgement returns an unknown outcome, so inspect configuration
 before retrying. Public DNS propagation and provider activation still use the
-Domain's existing Check again operation. Other DNS hosts retain copy-records and
+Domain's existing Check again operation. DNS hosts without such a plugin retain copy-records and
 verification without an automatic write path.
 
-The Route53 plugin uses the public Connected Account environment materialization
-contract for AWS access keys and an optional session token. Authentication checks
-the account's connection test hosted zone; each Domain operation selects its own
-destination hosted zone. Each explicit record Action signs requests with
-SigV4. Creation uses AWS `CREATE`, preserving incumbent records. A lost write
-acknowledgement returns an unknown outcome; inspect configuration before retrying.
-Verification reads one exact name/type record set and compares its TTL and values.
-A match means configured, including AWS's pending configuration; it does not mean
-public propagation, Domain readiness or application health. A returned change ID
-can be inspected explicitly by the leaf Action without polling. See the
+The Route 53 plugin (`packages/plugins/dns-route53`) fills the same role for domains
+hosted at AWS, from the same **Add DNS records** form: the person picks the DNS
+provider, then its account, zone and TTL. Its `zones-read`, `records-create` and
+`records-verify` Actions are Account Actions, so they run in the App or CLI and need
+no Machine. The connection keeps an IAM access key ID and secret access key; saving
+and testing it lists one hosted zone. Temporary (`ASIA…`) keys are refused because
+they expire within hours. The keys reach an Action through environment
+materialization and sign the request with SigV4; the secret itself is never sent.
+
+Route 53 keeps one record set per name and type. Creation reads that set first and
+sends AWS `CREATE` when it is missing. A TXT value joins the texts already there in
+one atomic `DELETE` and `CREATE` of that exact set, which AWS refuses if the set
+changed meanwhile. Any other different set, alias or routing-policy record is refused
+and left as it is. Zone reads leave out private zones. Verification checks that the
+set contains the required values and doesn't compare its TTL. Creation returns
+`pending` with AWS's change ID; passing that ID to `records-verify` reports `pending`
+until AWS has applied the change to its own name servers. Neither result means public
+propagation, Domain readiness or application health. AWS error codes become a typed
+cause with a remedy; AWS's own message is never carried, because a signature refusal
+repeats the signed request. A lost write acknowledgement returns an unknown outcome;
+check the records before retrying.
+
+A Domain's records are written one after another, for every DNS plugin, because
+Route 53 refuses a change while it still handles another one for the same zone
+(`PriorRequestNotComplete`). Someone else's change can cause that refusal too, so the
+plugin sends the refused change again the way AWS SDKs do: three attempts in all,
+waiting up to one and then two seconds. A refused record doesn't stop the ones after
+it; cancelling does. The Action then returns the first refusal, with every tried record
+and its outcome in `details.records`, and the App lists which records were added,
+refused or not confirmed. Checks of several records run together. When
+an account holds two zones of the same name, the picker shows their IDs and
+preselects neither. See the
 [AWS change API](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html)
 and [record-list API](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ListResourceRecordSets.html).
 

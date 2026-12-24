@@ -639,6 +639,14 @@ Compose file must publish the selected port. Cloudflare assigns an HTTPS address
 anyone with the link can open. Removing the Domain or stopping the service
 ends the route.
 
+In 0.3 development, when a platform such as Vercel waits for DNS records, Happier
+can add them where your domain is hosted. Choose **Add DNS records…** on the Domain,
+pick **Cloudflare** or **Amazon Route 53**, then the account and zone. For Route 53,
+connect an AWS access key whose IAM user allows `route53:ListHostedZones`,
+`route53:ListResourceRecordSets`, `route53:ChangeResourceRecordSets` and
+`route53:GetChange`. Happier adds what is missing. If another record already uses the
+name, Happier leaves it alone and tells you what to change.
+
 For a temporary address restricted to your tailnet, choose **Tailscale Serve**
 in the same Domain form. Check the selected Machine and service before adding
 the Domain. An occupied Tailscale Serve listener leaves its existing route in
