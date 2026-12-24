@@ -35,11 +35,14 @@ describe('Runner ordinary-authoring compatibility', () => {
     });
 
     it.each([
-        ['transcriptStorage', { transcriptStorage: 'direct' }],
         ['runtimeDescriptorV1', { runtimeDescriptorV1: { v: 1 } }],
         ['automation', { automation: { enabled: true } }],
     ] as const)('returns the exact selected unsupported field %s', (field, authoring) => {
         expect(findRunnerUnsupportedAuthoringField(authoring)).toBe(field);
+    });
+
+    it('does not block a saved Direct choice, which starts an ordinary Session', () => {
+        expect(findRunnerUnsupportedAuthoringField({ transcriptStorage: 'direct' })).toBeNull();
     });
 
     it('blocks Account Connected Services before activation until scoped brokering is available', () => {

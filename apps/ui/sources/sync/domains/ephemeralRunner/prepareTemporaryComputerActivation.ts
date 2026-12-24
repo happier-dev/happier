@@ -1,3 +1,4 @@
+import { resolveNewSessionTranscriptStorageV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import {
     RunnerPreparedAuthoringV1Schema,
     computeRunnerAuthoringCommitmentV1,
@@ -291,7 +292,7 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
             agentTarget: authoring.agentTarget,
             permissionMode: authoring.permissionMode,
             modelSelection: authoring.modelSelection,
-            transcriptStorage: authoring.transcriptStorage,
+            transcriptStorage: resolveNewSessionTranscriptStorageV1(authoring.transcriptStorage),
             profileId: authoring.profileId,
             environmentVariables: authoring.environmentVariables,
             capabilitySelection: authoring.capabilitySelection,

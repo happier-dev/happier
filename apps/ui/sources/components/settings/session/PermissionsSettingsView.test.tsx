@@ -32,8 +32,8 @@ installSessionSettingsCommonModuleMocks({
                 useSettingMutable: createUseSettingMutableMockFromReader((name) => {
                     if (name === 'sessionPermissionModeApplyTiming') return ['immediate', setPermissionModeApplyTiming];
                     if (name === 'permissionPromptSurface') return ['composer', setPermissionPromptSurface];
-                    if (name === 'newSessionDefaultPersistenceModeV1') return ['persisted', setDefaultPersistenceMode];
-                    if (name === 'newSessionDefaultPersistenceModeByTargetKeyV1') return [{}, setDefaultPersistenceModeByTargetKey];
+                    if (name === 'newSessionDefaultPersistenceModeV1') return ['direct', setDefaultPersistenceMode];
+                    if (name === 'newSessionDefaultPersistenceModeByTargetKeyV1') return [{ [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: 'direct' }, setDefaultPersistenceModeByTargetKey];
                     return [null, vi.fn()];
                 }),
                 useSettings: () => ({ schemaVersion: 1, opencodeBackendMode: 'server' } as any),
@@ -93,28 +93,27 @@ describe('PermissionsSettingsView', () => {
         expect(screen.findRowByTitle('settingsSession.sessionCreation.rememberLastProjectSelectionsTitle')).toBeNull();
     });
 
-    it('renders session storage defaults and updates both global and per-agent settings', async () => {
+    it('greys out Direct and lets a person with a saved Direct default choose Happier again', async () => {
         const { PermissionsSettingsView } = await import('./PermissionsSettingsView');
         const screen = await renderSettingsView(React.createElement(PermissionsSettingsView));
         const choice = (prefix: string) => screen.findAll((node) => node.props?.testIDPrefix === prefix)[0] ?? null;
+        const segmentDisabled = (testID: string) => screen.findByTestId(testID)?.props.accessibilityState?.disabled;
 
         const global = choice('settings-permissions-storage-global');
-        expect(global?.props.title).toBe('settingsSession.defaultStorage.globalTitle');
-        expect(global?.props.value).toBe('persisted');
-        global?.props.onChange('direct');
-        expect(setDefaultPersistenceMode).toHaveBeenCalledWith('direct');
+        expect(global?.props.value).toBe('direct');
+        expect(segmentDisabled('settings-permissions-storage-global:direct')).toBe(true);
+        expect(segmentDisabled('settings-permissions-storage-global:persisted')).toBe(false);
+        global?.props.onChange('persisted');
+        expect(setDefaultPersistenceMode).toHaveBeenCalledWith('persisted');
 
         const codex = choice('settings-permissions-storage-codex');
-        expect(codex?.props.title).toBe('agent.codex');
-        // No override yet: the agent follows the global default.
-        expect(codex?.props.value).toBe('global');
-        codex?.props.onChange('direct');
-        expect(setDefaultPersistenceModeByTargetKey).toHaveBeenCalledWith({
-            [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: 'direct',
-        });
-
+        expect(codex?.props.value).toBe('direct');
+        expect(segmentDisabled('settings-permissions-storage-codex:direct')).toBe(true);
         codex?.props.onChange('global');
         expect(setDefaultPersistenceModeByTargetKey).toHaveBeenCalledWith({});
+
+        // Without a saved choice there is nothing to change for this Agent.
+        expect(choice('settings-permissions-storage-opencode')).toBeNull();
     });
 
     it('chooses where prompts appear and when permission changes apply', async () => {

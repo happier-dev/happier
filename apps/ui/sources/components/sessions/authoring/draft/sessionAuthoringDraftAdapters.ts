@@ -1,3 +1,4 @@
+import { resolveNewSessionTranscriptStorageV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
 import { AcpConfigOptionOverridesV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/authoring/index';
@@ -1458,7 +1459,7 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     } = resolveSessionAuthoringSpawnInput(params);
     const { creationKey, initialInput, ...otherCreation } = resolveSessionAuthoringCreationInput(params);
     if (sessionPlacement || checkoutCreationDraft || multiProviderPoolId || approvalProfileId
-        || transcriptStorage === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
+        || resolveNewSessionTranscriptStorageV1(transcriptStorage) === 'direct' || !areSessionCapabilitySelectionsEquivalentV1(capabilitySelection, undefined)
         || draft.automation?.enabled || draft.isolationOverride || Object.keys(draft.environmentVariables ?? {}).length
         || draft.instructionsDraft || draft.runtimeDescriptorV1
         || Object.values(otherAuthoring).some(value => value != null)

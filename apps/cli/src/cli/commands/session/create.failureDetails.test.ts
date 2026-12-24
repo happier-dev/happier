@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { projectActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -83,6 +83,46 @@ it.each(['cs:explicit-account', 'cs:group:explicit-pool'])(
             : { source: 'connected', selection: 'group', groupId: 'explicit-pool' } } });
           expect(spawnTarget).toEqual({ kind: 'machine', machineId: 'owner-machine' });
         } finally { output.restore(); }
+      });
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      process.exitCode = previousExitCode;
+    }
+  },
+);
+
+it.each([['direct', true], ['persisted', false]] as const)(
+  'starts a Session asked for with --transcript-storage %s and says when that is not available', async (storage, says) => {
+    const server = createServer(async (request, response) => {
+      let body = '';
+      for await (const chunk of request) body += String(chunk);
+      const { requestId } = JSON.parse(body) as { requestId?: string };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ v: 1, actionId: 'session.spawn_new', requestId, execution: { ok: true, result: {
+        type: 'success', sessionId: 'ordinary-session', disposition: 'created',
+        executionTarget: { serverId: configuration.activeServerId, machineId: 'machine' },
+        organizationPlacement: { sectionId: null, tagIds: [] }, initialInput: { status: 'notRequested' },
+      } } }));
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Expected Action endpoint');
+    const url = `http://127.0.0.1:${address.port}`;
+    const previousExitCode = process.exitCode;
+    try {
+      process.exitCode = undefined;
+      await withConfiguredDaemonTestHome({ prefix: 'session-direct-',
+        env: { HAPPIER_SERVER_URL: url, HAPPIER_WEBAPP_URL: url } }, async () => {
+        const output = captureStdoutJsonOutput();
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+          await cmdSessionCreate(['--machine-id', 'machine', '--path', '/tmp/direct', '--agent', 'claude',
+            '--transcript-storage', storage, '--json'], { readCredentialsFn: async () => ({
+              token: 'hap_v1_11111111-1111-4111-8111-111111111111_' + 'A'.repeat(43), encryption: null, credentialProvenance: 'api_token',
+            }) });
+          expect(output.json()).toMatchObject({ ok: true, data: { session: { id: 'ordinary-session' } } });
+          expect(errors.mock.calls.flat().join(' ').includes("Direct isn't available for new Sessions. This Session's messages are stored on your Home.")).toBe(says);
+        } finally { errors.mockRestore(); output.restore(); }
       });
     } finally {
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

@@ -196,7 +196,6 @@ async function dataKeyCreator(seedByte: number): Promise<Readonly<{
 
 describe('prepareTemporaryComputerActivation creator recipient authority', () => {
     it.each([
-        ['transcriptStorage', { transcriptStorage: 'direct' }],
         ['connectedServices', { connectedServices: { v: 2, bindingsByServiceId: {
             'happier.service.github/github': { source: 'team_resource', resourceId: 'resource-acme' },
         } } }],

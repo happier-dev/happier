@@ -1,3 +1,5 @@
+import { NEW_SESSIONS_CAN_BE_DIRECT_V1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
+
 import { getAgentBehavior } from '@/agents/catalog/catalog';
 
 export type NewSessionTranscriptStorage = 'persisted' | 'direct';
@@ -5,9 +7,10 @@ export type NewSessionTranscriptStorage = 'persisted' | 'direct';
 type DirectTranscriptStorageSettings = Readonly<Record<string, unknown>>;
 
 /**
- * One owner decides direct transcript storage for every Agent.
+ * Whether New Session can offer Direct for this Agent. The start's owner decides whether any new
+ * Session can be Direct (none can yet); only then does the Agent's own declaration count.
  *
- * `getAgentBehavior` is that owner: a bundled Agent's default behavior is built
+ * `getAgentBehavior` reads that declaration: a bundled Agent's default behavior is built
  * from its own session-storage facts (and refined by its generated descriptor),
  * and an installed Agent's projected `plugin.ui.v1` descriptor is read by the
  * same interpreter. An Agent that declares nothing keeps the neutral
@@ -25,28 +28,11 @@ export function supportsDirectTranscriptStorageForNewSession(params: Readonly<{
     machineId?: string | null;
     settings: DirectTranscriptStorageSettings;
 }>): boolean {
+    if (!NEW_SESSIONS_CAN_BE_DIRECT_V1) return false;
     const supportsTranscriptStorageMode = getAgentBehavior(params.agentId, params.machineId).newSession?.supportsTranscriptStorageMode;
     return supportsTranscriptStorageMode?.({
         agentId: params.agentId,
         settings: params.settings,
         storageMode: 'direct',
     }) === true;
-}
-
-export function coerceNewSessionTranscriptStorage(params: Readonly<{
-    requested: NewSessionTranscriptStorage | null | undefined;
-    agentId: string;
-    machineId?: string | null;
-    settings: DirectTranscriptStorageSettings;
-    externalSessionsEnabled: boolean;
-}>): NewSessionTranscriptStorage {
-    if (params.requested !== 'direct') return 'persisted';
-    if (!params.externalSessionsEnabled) return 'persisted';
-    return supportsDirectTranscriptStorageForNewSession({
-        agentId: params.agentId,
-        machineId: params.machineId,
-        settings: params.settings,
-    })
-        ? 'direct'
-        : 'persisted';
 }

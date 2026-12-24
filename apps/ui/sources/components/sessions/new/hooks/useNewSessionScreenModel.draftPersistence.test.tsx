@@ -1671,6 +1671,22 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
+    it('keeps a saved Direct choice in the draft although the Session starts as an ordinary one', async () => {
+        (persistedDraft as any).transcriptStorage = 'direct';
+        try {
+            await renderNewSessionScreenModel(() => {});
+
+            saveNewSessionDraftMock.mockClear();
+            await act(async () => {
+                persistDraftNowRef.current?.();
+            });
+
+            expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({ transcriptStorage: 'direct' }));
+        } finally {
+            delete (persistedDraft as any).transcriptStorage;
+        }
+    });
+
     it('applies the daemon contribution registry projection to agent picker labels without blanking while fetching', async () => {
         let resolveProjection:
             | ((value: Readonly<{ supported: true; projection: unknown }> | Readonly<{ supported: false; reason: string }>) => void)

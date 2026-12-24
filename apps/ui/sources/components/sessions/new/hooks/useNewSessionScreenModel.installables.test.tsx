@@ -1673,6 +1673,26 @@ describe('useNewSessionScreenModel (installables)', () => {
 
         const chips = model?.simpleProps?.agentInputExtraActionChips ?? [];
         expect(chips.some((chip: { key: string }) => chip.key === 'new-session-storage')).toBe(true);
+        const belowComposer = await renderScreen(<>{model?.simpleProps?.composerBottomContent}</>);
+        expect(belowComposer.getTextContent()).not.toContain('settingsSession.defaultStorage.noDirectAgents');
+    });
+
+    it('starts the Direct choice an older draft saved as an ordinary Session and says so', async () => {
+        featureEnabledState.sessionsDirect = true;
+        persistedDraft.agentType = 'codex';
+        (persistedDraft as any).transcriptStorage = 'direct';
+
+        try {
+            const hook = await renderNewSessionScreenModel();
+            const model = hook.getCurrent();
+            const belowComposer = await renderScreen(<>{model?.simpleProps?.composerBottomContent}</>);
+            expect(belowComposer.getTextContent()).toContain('settingsSession.defaultStorage.noDirectAgents');
+            const storageChip = model?.simpleProps?.agentInputExtraActionChips
+                ?.find((chip: { key: string }) => chip.key === 'new-session-storage');
+            expect(storageChip?.collapsedOptionsPopover?.selectedOptionId).toBe('persisted');
+        } finally {
+            delete (persistedDraft as any).transcriptStorage;
+        }
     });
 
     it('seeds execution-run action chips with canonical permission defaults', async () => {
@@ -1717,7 +1737,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         });
     });
 
-    it('defaults the storage chip from the global persistence setting', async () => {
+    it('starts an ordinary Session and says so when the Account default is Direct', async () => {
         featureEnabledState.sessionsDirect = true;
         settingsState.lastUsedAgent = 'codex';
         settingsState.newSessionDefaultPersistenceModeV1 = 'direct';
@@ -1739,7 +1759,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(storageChip).toBeTruthy();
         expect(storageChip?.controlId).toBe('storage');
         expect(storageChip?.collapsedAction).toBeUndefined();
-        expect(storageChip?.collapsedOptionsPopover?.selectedOptionId).toBe('direct');
+        expect(storageChip?.collapsedOptionsPopover?.selectedOptionId).toBe('persisted');
         expect(storageChip?.collapsedOptionsPopover?.presentation).toBe('list');
         const storageOptions = storageChip?.collapsedOptionsPopover?.presentation === 'list'
             ? storageChip.collapsedOptionsPopover.rootStep.sections.flatMap((
@@ -1761,10 +1781,12 @@ describe('useNewSessionScreenModel (installables)', () => {
             showLabel: true,
             textStyle: {},
         }));
-        expect(chipScreen.getTextContent()).toContain('sessionsList.storageDirectTab');
+        expect(chipScreen.getTextContent()).toContain('sessionsList.storagePersistedTab');
+        const belowComposer = await renderScreen(<>{model?.simpleProps?.composerBottomContent}</>);
+        expect(belowComposer.getTextContent()).toContain('settingsSession.defaultStorage.noDirectAgents');
     });
 
-    it('prefers selected profile storage defaults over account defaults', async () => {
+    it('starts an ordinary Session and says so when the selected Preset saved Direct', async () => {
         featureEnabledState.sessionsDirect = true;
         settingsState.lastUsedAgent = 'codex';
         settingsState.lastUsedBackendTarget = { kind: 'backend', backendId: 'codex' };
@@ -1812,7 +1834,9 @@ describe('useNewSessionScreenModel (installables)', () => {
             showLabel: true,
             textStyle: {},
         }));
-        expect(chipScreen.getTextContent()).toContain('sessionsList.storageDirectTab');
+        expect(chipScreen.getTextContent()).toContain('sessionsList.storagePersistedTab');
+        const belowComposer = await renderScreen(<>{model?.simpleProps?.composerBottomContent}</>);
+        expect(belowComposer.getTextContent()).toContain('settingsSession.defaultStorage.noDirectAgents');
     });
 
     it('does not offer Direct storage for configured ACP targets whose Agent declares persisted-only storage', async () => {
@@ -1882,7 +1906,9 @@ describe('useNewSessionScreenModel (installables)', () => {
         const expectPersistedOnlyStorage = () => {
             const chips = model?.simpleProps?.agentInputExtraActionChips ?? [];
             const storageChip = chips.find((chip: { key: string }) => chip.key === 'new-session-storage');
-            expect(storageChip).toBeUndefined();
+            const options = storageChip?.collapsedOptionsPopover?.presentation === 'list'
+                ? storageChip.collapsedOptionsPopover.rootStep.sections[0]?.options : undefined;
+            expect(options?.find((option: { id: string }) => option.id === 'direct')?.disabled).toBe(true);
         };
 
         expectPersistedOnlyStorage();

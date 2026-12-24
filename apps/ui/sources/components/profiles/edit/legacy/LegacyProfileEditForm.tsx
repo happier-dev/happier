@@ -322,17 +322,8 @@ function LegacyProfileEditFormReady({
         const out: Record<string, SessionTranscriptStorageMode | null> = {};
 
         for (const entry of resolvedBackendEntries) {
-            const permissionAgentId = getPermissionAgentIdForEntry(entry);
             const explicit = readProfileTargetKeyValueForEntry(explicitByTargetKey, entry);
-            const profileTargetKey = resolveProfileBackendTargetKeyForEntry(entry);
-            out[profileTargetKey] = explicit === 'direct' || explicit === 'persisted' ? explicit : null;
-            if (!supportsDirectTranscriptStorageForNewSession({
-                agentId: permissionAgentId,
-                machineId: resolvedMachineId,
-                settings: transcriptStorageSettings,
-            })) {
-                out[profileTargetKey] = null;
-            }
+            out[resolveProfileBackendTargetKeyForEntry(entry)] = explicit === 'direct' || explicit === 'persisted' ? explicit : null;
         }
 
         return out;

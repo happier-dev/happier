@@ -207,7 +207,7 @@ describe('resolveSpawnLaunchProfileDefaults', () => {
         ...baseOptions,
         permissionMode: 'safe-yolo',
         permissionModeUpdatedAt: 20,
-        transcriptStorage: 'direct',
+        transcriptStorage: 'persisted',
         modelSelection: profile.preferredModelSelection,
       },
     });

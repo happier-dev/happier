@@ -75,6 +75,14 @@ export function projectSessionStartPresetV1(profile: AiLaunchProfile): SessionSt
   };
 }
 
+/** No Agent can keep a new Session's messages off the Home yet. Conversations opened from outside are not new Sessions. */
+export const NEW_SESSIONS_CAN_BE_DIRECT_V1: boolean = false;
+
+/** What a new Session's saved or requested storage choice starts as. The saved choice itself stays as it is. */
+export function resolveNewSessionTranscriptStorageV1<Storage extends string | null | undefined>(requested: Storage): Storage | 'persisted' {
+  return requested === 'direct' && !NEW_SESSIONS_CAN_BE_DIRECT_V1 ? 'persisted' : requested;
+}
+
 type StartChoicesV1 = Readonly<{
   target?: SessionStartRoutingV1;
   modelSelection?: SessionModelSelection | null;
@@ -261,9 +269,9 @@ export function prepareSessionStartV1(input: ResolveSessionStartV1Input) {
       && active.placement.value.target.machineId === parent?.executionTarget?.machineId;
     const directory = composer.directory ?? resolveLaunchProfilePlacementDirectoryIntentV1(preset?.placement)
       ?? resolveLaunchProfilePlacementDirectoryIntentV1(row?.placement) ?? (startsOnParentMachine ? parent?.directory : undefined) ?? account.directory;
-    const transcriptStorage = composer.transcriptStorage ?? preset?.defaultPersistenceModeByTargetKey?.[target.key]
+    const transcriptStorage = resolveNewSessionTranscriptStorageV1(composer.transcriptStorage ?? preset?.defaultPersistenceModeByTargetKey?.[target.key]
       ?? row?.defaultPersistenceModeByTargetKey?.[target.key] ?? (sameParentTarget ? parent?.transcriptStorage : undefined)
-      ?? account.transcriptStorage;
+      ?? account.transcriptStorage);
     const configuration = choice(['composer', composer.configuration], ['preset', preset && namesTarget(preset) ? preset.configuration : undefined],
       ['row', row && namesTarget(row) ? row.configuration : undefined],
       ['parent', sameParentTarget ? parent?.configuration : undefined], ['account', account.configuration]);

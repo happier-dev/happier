@@ -73,6 +73,7 @@ import { projectCurrentSecretBindingsByProfileId } from '@/sync/domains/settings
 import { useCurrentRoutePathname } from '@/components/appShell/workspace/currentRouteLocation';
 import { useNewSessionPlacementSessions } from '@/components/sessions/new/hooks/screenModel/useNewSessionPlacementSessions';
 import { SameFolderWorktreeHint } from '@/components/sessions/new/components/SameFolderWorktreeHint';
+import { OutcomeRow } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
 import { useNewSessionProjectFilesPlacement } from '@/components/sessions/new/hooks/screenModel/useNewSessionProjectFilesPlacement';
 import { useCurrentProjectedAgentCapabilities } from '@/agents/hooks/useCurrentProjectedAgentCapabilities';
 import { supportsAgentControllerWorkspace } from '@happier-dev/protocol/plugins/contributions/agentSessionCapabilities';
@@ -3227,6 +3228,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
 
     const {
         transcriptStorage,
+        requestedTranscriptStorage,
         setTranscriptStorage,
         supportsDirectTranscriptStorage,
         hasUserSelectedTranscriptStorageRef,
@@ -3633,7 +3635,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         staticAgentId,
         backendTarget: operationalBackendTarget,
         agentTarget: draftAgentTarget,
-        transcriptStorage,
+        transcriptStorage: requestedTranscriptStorage,
         // An inherited Project default stays omitted from the draft.
         selectedProfileId: authoredSelectedProfileId,
         authoredAgentChoice,
@@ -5445,6 +5447,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         checkoutCreationDraft, draftAgentTarget, draftPersistenceEnabled, effectiveMachineIdParam, effectivePathParam, managedMachineSelection,
         modelSelectionForPersistence, permissionModeExplicit, permissionModeForPersistence, persistedDraft?.openedSetup, placementForPersistence, preset, previewStart]);
     const composerBottomContent = React.useMemo(() => <>
+        {requestedTranscriptStorage !== transcriptStorage ? <OutcomeRow testID="new-session-direct-unavailable" glyph="info"
+            text={t('settingsSession.defaultStorage.noDirectAgents')} link={null} /> : null}
         {input?.composerBottomContent}
         {presetEdited ? <NewSessionPresetEdits presetName={presetEdited} onSave={saveSetupAsPreset} /> : null}
         {!cloudSelected && targetServerId && selectedMachineId && selectedPath && !managedMachineSelection && !managedPlacementPreset && !managedWake
@@ -5458,7 +5462,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             getCurrentDraft={buildCurrentPersistedDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
     </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
-        presetEdited, repoScmSnapshot, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
+        presetEdited, repoScmSnapshot, requestedTranscriptStorage, transcriptStorage, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
 
     const suppliedComposerTopContent = executionTarget?.kind === 'machine' ? <>

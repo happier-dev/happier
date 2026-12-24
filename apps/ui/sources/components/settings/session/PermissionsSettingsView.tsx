@@ -23,7 +23,6 @@ import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
-import { Item } from '@/components/ui/lists/Item';
 import { PERMISSIONS_SETTINGS } from '@/components/settings/session/permissionsSettings';
 import { useAgentPreferenceWriter } from '@/components/settings/agents/useAgentPreferenceWriter';
 
@@ -70,13 +69,13 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
     }, [enabledAgentIds, transcriptStorageSettings]);
 
     const accountTranscriptStorageDefaults = React.useMemo(() => {
-        const enabledBackendTargets = supportedDirectAgentIds.map((agentId) => ({ kind: 'backend', backendId: agentId } as const));
+        const enabledBackendTargets = enabledAgentIds.map((agentId) => ({ kind: 'backend', backendId: agentId } as const));
         return readAccountTranscriptStorageDefaults({
             globalDefault: defaultTranscriptStorageMode,
             byTargetKey: defaultTranscriptStorageModeByTargetKey,
             enabledBackendTargets,
         });
-    }, [defaultTranscriptStorageMode, defaultTranscriptStorageModeByTargetKey, supportedDirectAgentIds]);
+    }, [defaultTranscriptStorageMode, defaultTranscriptStorageModeByTargetKey, enabledAgentIds]);
 
     const setAgentDefaultTranscriptStorage = React.useCallback((agent: AgentId, mode: SessionTranscriptStorageMode | null) => {
         const targetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: agent });
@@ -105,6 +104,12 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
     const storageDescription = (mode: SessionTranscriptStorageMode) => mode === 'direct'
         ? t('settingsSession.defaultStorage.directSubtitle')
         : t('settingsSession.defaultStorage.persistedSubtitle');
+    const storageOptions = (directAvailable: boolean) => TRANSCRIPT_STORAGE_MODES.map((mode) => ({
+        id: mode,
+        label: storageLabel(mode),
+        description: storageDescription(mode),
+        ...(mode === 'direct' && !directAvailable ? { unavailableReason: t('settingsSession.defaultStorage.directUnavailable') } : {}),
+    }));
     const globalStorageLabel = storageLabel(accountTranscriptStorageDefaults.globalDefault);
 
     return (
@@ -193,57 +198,48 @@ export const PermissionsSettingsView = React.memo(function PermissionsSettingsVi
             {externalSessionsEnabled ? (
                 <SettingSection section={PERMISSIONS_SETTINGS.sectionRefs.defaultStorage}>
                     <ItemGroup title={t('settingsSession.defaultStorage.title')} description={t('settingsSession.defaultStorage.footer')}>
-                        {supportedDirectAgentIds.length > 0 ? (
-                            <>
-                                <SettingAnchor setting={PERMISSIONS_SETTINGS.settings.global}>
-                                    <SegmentedChoiceItem<SessionTranscriptStorageMode>
-                                        subtitleLines={0}
-                                        testID="settings-permissions-storage-global"
-                                        testIDPrefix="settings-permissions-storage-global"
-                                        title={t(PERMISSIONS_SETTINGS.settings.global.titleKey)}
-                                        options={TRANSCRIPT_STORAGE_MODES.map((mode) => ({ id: mode, label: storageLabel(mode), description: storageDescription(mode) }))}
-                                        value={accountTranscriptStorageDefaults.globalDefault}
-                                        onChange={setDefaultTranscriptStorageMode}
-                                    />
-                                </SettingAnchor>
-
-                                {supportedDirectAgentIds.map((agentId) => {
-                                    const core = getAgentCore(agentId);
-                                    if (!core) return null;
-                                    const override = accountTranscriptStorageDefaults.byTargetKey[
-                                        resolveBackendTargetKeyV2({ kind: 'backend', backendId: agentId })
-                                    ] ?? null;
-                                    return (
-                                        <SegmentedChoiceItem<AgentStorageChoice>
-                                            subtitleLines={0}
-                                            key={`storage-${agentId}`}
-                                            testID={`settings-permissions-storage-${agentId}`}
-                                            testIDPrefix={`settings-permissions-storage-${agentId}`}
-                                            title={formatAgentLikeIdForDisplay(core.id)}
-                                            icon={<AgentIcon agentId={agentId} size={22} />}
-                                            options={[
-                                                {
-                                                    id: USE_GLOBAL_STORAGE,
-                                                    label: t('settingsSessionPages.permissions.storageUseDefault'),
-                                                    description: t('settingsSession.defaultStorage.globalSubtitle', { label: globalStorageLabel }),
-                                                },
-                                                ...TRANSCRIPT_STORAGE_MODES.map((mode) => ({ id: mode, label: storageLabel(mode), description: storageDescription(mode) })),
-                                            ]}
-                                            value={override ?? USE_GLOBAL_STORAGE}
-                                            onChange={(next) => setAgentDefaultTranscriptStorage(agentId, next === USE_GLOBAL_STORAGE ? null : next)}
-                                        />
-                                    );
-                                })}
-                            </>
-                        ) : (
-                            <Item
-                                testID="settings-permissions-storage-unavailable"
-                                title={t('settingsSession.defaultStorage.noDirectAgents')}
-                                titleLines={0}
-                                mode="info"
-                                showChevron={false}
+                        <SettingAnchor setting={PERMISSIONS_SETTINGS.settings.global}>
+                            <SegmentedChoiceItem<SessionTranscriptStorageMode>
+                                subtitleLines={0}
+                                testID="settings-permissions-storage-global"
+                                testIDPrefix="settings-permissions-storage-global"
+                                title={t(PERMISSIONS_SETTINGS.settings.global.titleKey)}
+                                options={storageOptions(supportedDirectAgentIds.length > 0)}
+                                value={accountTranscriptStorageDefaults.globalDefault}
+                                onChange={setDefaultTranscriptStorageMode}
                             />
-                        )}
+                        </SettingAnchor>
+
+                        {enabledAgentIds.map((agentId) => {
+                            const core = getAgentCore(agentId);
+                            if (!core) return null;
+                            const override = accountTranscriptStorageDefaults.byTargetKey[
+                                resolveBackendTargetKeyV2({ kind: 'backend', backendId: agentId })
+                            ] ?? null;
+                            const directAvailable = supportedDirectAgentIds.includes(agentId);
+                            // A saved choice stays reachable even where Direct can't be chosen.
+                            if (!directAvailable && override === null) return null;
+                            return (
+                                <SegmentedChoiceItem<AgentStorageChoice>
+                                    subtitleLines={0}
+                                    key={`storage-${agentId}`}
+                                    testID={`settings-permissions-storage-${agentId}`}
+                                    testIDPrefix={`settings-permissions-storage-${agentId}`}
+                                    title={formatAgentLikeIdForDisplay(core.id)}
+                                    icon={<AgentIcon agentId={agentId} size={22} />}
+                                    options={[
+                                        {
+                                            id: USE_GLOBAL_STORAGE,
+                                            label: t('settingsSessionPages.permissions.storageUseDefault'),
+                                            description: t('settingsSession.defaultStorage.globalSubtitle', { label: globalStorageLabel }),
+                                        },
+                                        ...storageOptions(directAvailable),
+                                    ]}
+                                    value={override ?? USE_GLOBAL_STORAGE}
+                                    onChange={(next) => setAgentDefaultTranscriptStorage(agentId, next === USE_GLOBAL_STORAGE ? null : next)}
+                                />
+                            );
+                        })}
                     </ItemGroup>
                 </SettingSection>
             ) : null}

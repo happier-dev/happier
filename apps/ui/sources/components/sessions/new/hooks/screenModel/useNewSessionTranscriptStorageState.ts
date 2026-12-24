@@ -4,14 +4,12 @@ import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { readAccountTranscriptStorageDefaults, resolveNewSessionDefaultTranscriptStorage } from '@/sync/domains/session/transcriptStorageDefaults';
 import {
-    coerceNewSessionTranscriptStorage,
     supportsDirectTranscriptStorageForNewSession,
     type NewSessionTranscriptStorage,
 } from '@/components/sessions/new/modules/newSessionTranscriptStorage';
 import type { PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { useSettingsSelector } from '@/sync/store/hooks';
 import { getAgentUiSettingsKeys } from '@/agents/catalog/useAgentUiSettings';
-import { getStorage } from '@/sync/domains/state/storageStore';
 
 type PersistedAuthoringDraftLike = Readonly<{
     transcriptStorage?: NewSessionTranscriptStorage | null;
@@ -44,7 +42,10 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     externalSessionsFeatureEnabled: boolean;
 }>): Readonly<{
+    /** What the Session starts with. */
     transcriptStorage: NewSessionTranscriptStorage;
+    /** What the person or a saved default asked for: the draft keeps it. */
+    requestedTranscriptStorage: NewSessionTranscriptStorage;
     setTranscriptStorage: React.Dispatch<React.SetStateAction<NewSessionTranscriptStorage>>;
     supportsDirectTranscriptStorage: boolean;
     hasUserSelectedTranscriptStorageRef: React.MutableRefObject<boolean>;
@@ -60,7 +61,7 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
         machineId: params.selectedMachineId,
         domain: 'transcriptStorage',
     }));
-    const [transcriptStorage, setTranscriptStorage] = React.useState<NewSessionTranscriptStorage>(() => {
+    const [requestedTranscriptStorage, setTranscriptStorage] = React.useState<NewSessionTranscriptStorage>(() => {
         const tempTranscriptStorage = params.hydratedTempAuthoringDraft?.transcriptStorage;
         if (tempTranscriptStorage === 'direct' || tempTranscriptStorage === 'persisted') {
             return tempTranscriptStorage;
@@ -81,13 +82,7 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
             accountDefaults,
             profileDefaultsByTargetKey: profile?.defaultPersistenceModeByTargetKey ?? null,
         });
-        return coerceNewSessionTranscriptStorage({
-            requested: params.hydratedPersistedAuthoringDraft?.transcriptStorage ?? resolvedDefault,
-            agentId: params.agentType,
-            machineId: params.selectedMachineId,
-            settings: getStorage().getState().settings,
-            externalSessionsEnabled: params.externalSessionsFeatureEnabled,
-        });
+        return params.hydratedPersistedAuthoringDraft?.transcriptStorage ?? resolvedDefault;
     });
 
     const accountTranscriptStorageDefaults = React.useMemo(() => {
@@ -121,32 +116,18 @@ export function useNewSessionTranscriptStorageState(params: Readonly<{
             accountDefaults: accountTranscriptStorageDefaults,
             profileDefaultsByTargetKey: selectedProfileTranscriptStorageDefaultsByTargetKey,
         });
-        const requested = hasUserSelectedTranscriptStorageRef.current
-            ? transcriptStorage
-            : resolvedDefault;
-        const coerced = coerceNewSessionTranscriptStorage({
-            requested,
-            agentId: params.agentType,
-            machineId: params.selectedMachineId,
-            settings: getStorage().getState().settings,
-            externalSessionsEnabled: params.externalSessionsFeatureEnabled,
-        });
-        if (coerced !== transcriptStorage) {
-            setTranscriptStorage(coerced);
-        }
+        if (!hasUserSelectedTranscriptStorageRef.current) setTranscriptStorage(resolvedDefault);
     }, [
         accountTranscriptStorageDefaults,
         params.agentType,
         params.backendTarget,
-        params.externalSessionsFeatureEnabled,
-        params.selectedMachineId,
-        supportsDirectTranscriptStorage,
         selectedProfileTranscriptStorageDefaultsByTargetKey,
-        transcriptStorage,
     ]);
 
     return {
-        transcriptStorage,
+        transcriptStorage: requestedTranscriptStorage === 'direct'
+            && params.externalSessionsFeatureEnabled && supportsDirectTranscriptStorage ? 'direct' : 'persisted',
+        requestedTranscriptStorage,
         setTranscriptStorage,
         supportsDirectTranscriptStorage,
         hasUserSelectedTranscriptStorageRef,

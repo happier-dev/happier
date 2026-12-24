@@ -95,9 +95,10 @@ export function useNewSessionAgentInputExtraActionChips(params: Readonly<{
     [params.showInitialTriggers, params.initialTriggers, params.onInitialTriggersChange, params.newSessionAutomation, params.selectedMachineId, params.targetServerId]);
 
     const storageActionChip = React.useMemo<AgentInputExtraActionChip | null>(() => {
-        if (!params.externalSessionsFeatureEnabled || !params.supportsDirectTranscriptStorage) return null;
+        if (!params.externalSessionsFeatureEnabled) return null;
         return createTranscriptStorageActionChip({
             transcriptStorage: params.transcriptStorage,
+            directAvailable: params.supportsDirectTranscriptStorage,
             onStorageChange: params.onTranscriptStorageChange,
         });
     }, [

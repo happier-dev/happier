@@ -17342,8 +17342,8 @@ const enSettingsSession = {
     footer:
       'Choose whether new sessions start as Happier sessions or direct provider-backed sessions.',
     globalTitle: 'Global default',
-    noDirectAgents:
-      'None of your enabled agents can start direct sessions yet, so new sessions are Happier sessions.',
+    noDirectAgents: 'Direct isn’t available for new Sessions. This Session’s messages are stored on your Home.',
+    directUnavailable: 'Not available for new Sessions.',
     persistedSubtitle:
       'Store new sessions in Happier and sync them across devices by default.',
     directSubtitle:

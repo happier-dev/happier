@@ -28,6 +28,7 @@ describe('createTranscriptStorageActionChip', () => {
 
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
+            directAvailable: true,
             onStorageChange: vi.fn(),
         });
 
@@ -43,6 +44,7 @@ describe('createTranscriptStorageActionChip', () => {
         const onStorageChange = vi.fn();
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
+            directAvailable: true,
             onStorageChange,
         });
 
@@ -56,12 +58,28 @@ describe('createTranscriptStorageActionChip', () => {
         expect(onStorageChange).toHaveBeenCalledWith('direct');
     });
 
+    it('keeps Direct in the list, disabled and with the reason, while no Agent can start it', async () => {
+        const { createTranscriptStorageActionChip } = await import('./createTranscriptStorageActionChip');
+
+        const chip = createTranscriptStorageActionChip({
+            transcriptStorage: 'persisted',
+            directAvailable: false,
+            onStorageChange: vi.fn(),
+        });
+
+        const section = chip.collapsedOptionsPopover?.rootStep?.sections?.[0];
+        if (!section || section.kind !== 'static') throw new Error('expected static section');
+        expect(section.options.map(({ id, disabled }) => [id, disabled === true])).toEqual([['persisted', false], ['direct', true]]);
+        expect(section.options[1]?.subtitle).toBe('settingsSession.defaultStorage.directUnavailable');
+    });
+
     it('descriptor-level onSelect is a documented close-only no-op (does NOT mutate storage state)', async () => {
         const { createTranscriptStorageActionChip } = await import('./createTranscriptStorageActionChip');
 
         const onStorageChange = vi.fn();
         const chip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
+            directAvailable: true,
             onStorageChange,
         });
 
