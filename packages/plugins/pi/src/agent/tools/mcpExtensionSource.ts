@@ -186,9 +186,9 @@ function createMcpServers(pi, config, onRegistered) {
           const results = await Promise.allSettled(servers.map(discover));
           const rejected = results.find((entry) => entry.status === "rejected");
           if (rejected) {
+            publishFailures();
             stopped = true;
             await closeConnections();
-            publishFailures();
             throw rejected.reason;
           }
         })();
