@@ -65,6 +65,7 @@ export function RolesRailDetailView(props: RolesRailDetailProps & Readonly<{ rol
         return {
             value: item.roleId,
             label: item.name,
+            ...(item.origin ? { labelSuffix: `· ${item.origin}` } : {}),
             description: [item.purpose, engineLine].filter(Boolean).join('\n'),
             descriptionContent: (
                 <RoleRailCardDescription purpose={item.purpose} engineLine={engineLine} engineIcon={item.engineIcon} />

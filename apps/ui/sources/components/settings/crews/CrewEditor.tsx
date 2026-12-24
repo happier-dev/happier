@@ -38,6 +38,7 @@ import type { TreeInstruction } from '@/components/ui/treeDragDrop/treeDragDropT
 import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferences';
 import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
+import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { describeRolePurpose, roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -252,10 +253,10 @@ export function CrewEditor(props: CrewEditorProps) {
     /** The Add row opens who can do it (lab create:adding): the Roles, then a row with instructions of its own. */
     const addRowControl = (shape: AddRow, testID: string, title: string, inTree = false) => <DropdownMenu testID={`${testID}.choose`}
         open={choosing !== null && sameAddPlace(choosing, shape)} onOpenChange={next => { if (next) startAdding(shape); else setChoosing(null); }}
-        search={roleChoices(shape).length > COLLECTION_LIST_SEARCH_THRESHOLD} searchPlaceholder={t('roles.rail.searchPlaceholder')} matchTriggerWidth={false}
-        items={[...roleChoices(shape).map(entry => {
+        search={roleChoices(shape).length > COLLECTION_LIST_SEARCH_THRESHOLD} searchPlaceholder={t('roles.rail.searchPlaceholder')} matchTriggerWidth={false} showCategoryTitles
+        items={[...listRolesByOrigin(roleChoices(shape)).map(({ entry, category }) => {
             const agentId = agentIdForRow?.({ rowId: entry.roleId, as: shape.kind === 'lead' ? 'session' : shape.as, roleId: entry.roleId, job: '' }, [], shape.kind !== 'lead' && startedBySession);
-            return { id: entry.roleId, title: roleDisplayName(entry.role), subtitle: describeRolePurpose(entry.role), subtitleLines: 1,
+            return { id: entry.roleId, title: roleDisplayName(entry.role), category, subtitle: describeRolePurpose(entry.role), subtitleLines: 1,
                 icon: agentId ? <AgentGlyphSlotMark agentId={agentId} slotPx={20} /> : undefined };
         }), { id: NO_ROLE, title: t('crews.noRole'), subtitle: t('crews.noRoleHint') }]}
         onSelect={choice => choose(shape, choice)}

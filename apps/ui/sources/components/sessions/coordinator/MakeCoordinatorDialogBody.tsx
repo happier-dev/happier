@@ -17,6 +17,7 @@ import { CoordinatorKeepListPreview } from '@/components/settings/coordination/C
 import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
 import { useSessionMachineReachability } from '@/components/sessions/model/useSessionMachineReachability';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
+import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { useInboxSessionHandoff } from '@/hooks/inbox/useInboxSessionHandoff';
@@ -311,7 +312,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
     const mark = useRoleMark();
     const choices = catalog.entries.filter((entry) => entry.role.enabled || entry.roleId === props.roleId);
     const selected = choices.find((entry) => entry.roleId === props.roleId);
-    const items: DropdownMenuItem[] = choices.map((entry) => ({ id: entry.roleId, title: roleDisplayName(entry.role), icon: mark(entry.role, 20, entry.roleId) }));
+    const items: DropdownMenuItem[] = listRolesByOrigin(choices).map(({ entry, category }) => ({ id: entry.roleId, title: roleDisplayName(entry.role), category, icon: mark(entry.role, 20, entry.roleId) }));
     return (
         <DropdownMenu
             testID="make-coordinator-role"
@@ -320,7 +321,7 @@ function RoleField(props: Readonly<{ roleId: string; onChange: (roleId: string) 
             variant="selectable"
             search={false}
             selectedId={selected ? props.roleId : null}
-            showCategoryTitles={false}
+            showCategoryTitles
             matchTriggerWidth={true}
             connectToTrigger={true}
             rowKind="item"

@@ -8,6 +8,8 @@ import type * as React from 'react';
 export type RoleRailItem = Readonly<{
     roleId: string;
     name: string;
+    /** Where it comes from ("Yours"), only while another role has the same name. */
+    origin?: string;
     /** The first line of the role's instructions: what it is for. */
     purpose: string;
     /** "Opus 5.5 · High"; absent when the role follows the default agent. */

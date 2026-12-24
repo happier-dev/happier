@@ -1,12 +1,14 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { List } from '@happier-dev/plugin-ui/components';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 
 import { createDeferred, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 const boundary = vi.hoisted(() => ({
     list: vi.fn<() => Promise<{ ok: true; result: { items: unknown[] } }>>(),
@@ -29,6 +31,9 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
     },
 }));
 
+vi.mock('socket.io-client', async (importOriginal) =>
+    (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
+
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: '/settings/roles', router: { push: boundary.push } }).module;
@@ -47,6 +52,8 @@ const { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsFor
 const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
+installDisconnectedServerSocketBoundary();
+beforeAll(loadSyncSingletonForTests);
 let previousStorageState = storage.getState();
 let previousSnapshot = getAppliedActiveServerSnapshot();
 let previousAvailable = isAppliedActiveServerRuntimeAvailable();
@@ -188,6 +195,21 @@ describe('Settings › Roles collection landing', () => {
         expect(screen.findByType(OptionPickerOverlay).props.emptyText).toBe(t('roles.rail.empty'));
         // The collection's selection owner publishes the first set of eligible rows once.
         expect(commits).toHaveBeenCalledTimes(4);
+    });
+
+    it('says in the open role picker where two roles with one name come from', async () => {
+        const { builder, scout } = BUILT_IN_ROLES_V1;
+        boundary.list.mockResolvedValue({ ok: true, result: { items: [
+            { roleId: 'builder', role: builder, shared: false, viewOnly: false, migratedFromV0_2: false },
+            { roleId: 'scout', role: scout, shared: false, viewOnly: false, migratedFromV0_2: false },
+            { roleId: 'my-builder', role: builder, revision: { headerVersion: 1, bodyVersion: 1 },
+                shared: false, viewOnly: false, migratedFromV0_2: false },
+        ] } });
+        const screen = await renderInCollectionLayout(<RolesRailDetail value={null} onChange={() => {}} />, 'split');
+        await vi.waitFor(() => expect(screen.findByType(OptionPickerOverlay).props.options).toHaveLength(3));
+        const suffixes = Object.fromEntries(screen.findByType(OptionPickerOverlay).props.options
+            .map((option: { value: string; labelSuffix?: string }) => [option.value, option.labelSuffix]));
+        expect(suffixes).toEqual({ builder: `· ${t('roles.settings.groupBuiltIn')}`, 'my-builder': `· ${t('projects.sources.groupYours')}`, scout: undefined });
     });
 
     it('lands on an available role instead of showing an empty invitation', async () => {

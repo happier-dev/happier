@@ -90,6 +90,23 @@ it.each([['session', false], ['subagent', true]] as const)('offers a %s row the 
     expect(choices.some(choice => choice.id === 'role:reviewer')).toBe(offered);
 });
 
+it('says in every Role menu of a Crew which Builder is Happier’s and which is yours', async () => {
+    const own = parseRolesListOutput({ items: [...ROLE_ITEMS, { roleId: 'my-builder', shared: false, viewOnly: false, migratedFromV0_2: false,
+        revision: { headerVersion: 1, bodyVersion: 1 }, role: BUILT_IN_ROLES_V1.builder }] })!;
+    const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
+    const view = await renderScreen(<CrewEditor api={api} roleEntries={buildRoleCatalog({ overrides: {}, items: own })} rolesStatus="ready" depthLimit={4}
+        onCreated={() => {}} onClose={() => {}}
+        initial={{ crew: { ...crew, members: [{ rowId: 'member', as: 'session', roleId: 'builder', job: '' }] },
+            saved: { crewId: 'release', revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' } }} />);
+    await view.pressByTestIdAsync('crew.row.member');
+    const origins = (items: readonly { title: string; category?: string }[]) => items.filter(item => item.title === 'Builder').map(item => item.category);
+    const expected = [t('roles.settings.groupBuiltIn'), t('projects.sources.groupYours')];
+    expect(origins(view.findAllByType(ValueFieldSelect).find(field => field.props.testID === 'crew.row.member.role')!.props.items)).toEqual(expected);
+    const add = view.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'crew.add.session.choose')!;
+    expect(origins(add.props.items)).toEqual(expected);
+    expect(add.props.showCategoryTitles).toBe(true);
+});
+
 it('shows a Crew saved elsewhere, and keeps a name that is still being typed', async () => {
     const api = { create: vi.fn(), update: vi.fn(), remove: vi.fn(), get: vi.fn() };
     const saved = (value: CrewArtifactV1, bodyVersion: number) => <CrewEditor api={api} roleEntries={[]} rolesStatus="ready" depthLimit={4}

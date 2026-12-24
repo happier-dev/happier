@@ -45,6 +45,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         kind: 'role',
         id: item.roleId,
         title: item.name,
+        ...(item.origin ? { tag: item.origin } : {}),
         summary: item.purpose,
         mark,
         ...(reason ? { unavailable: { reason } } : {}),

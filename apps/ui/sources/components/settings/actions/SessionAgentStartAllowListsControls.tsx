@@ -14,6 +14,7 @@ import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { SettingRow } from '@/components/settings/shell/SettingRow';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
 import { withItemGroupDividers } from '@/components/ui/lists/ItemGroup';
+import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { refreshAcpCatalog } from '@/sync/engine/settings/acpCatalogEngine';
 import { t } from '@/text';
@@ -21,7 +22,7 @@ import { t } from '@/text';
 import { ACTIONS_CREATE_SESSION_SETTINGS } from './actionsSettings';
 
 type ListKey = 'allowedRoleIds' | 'allowedAgentTargetKeys';
-type Choice = Readonly<{ id: string; title: string; icon?: React.ReactNode }>;
+type Choice = Readonly<{ id: string; title: string; category?: string; icon?: React.ReactNode }>;
 type MenuProps = Readonly<{
     anchorRef: React.RefObject<View | null>;
     selected: readonly string[] | null;
@@ -80,7 +81,7 @@ function AllowListField(props: Readonly<{
 
 function RoleAllowListMenu(props: MenuProps) {
     const catalog = useRoleCatalog();
-    return <AllowListMenu {...props} choices={catalog.entries.map((entry) => ({ id: entry.roleId, title: roleDisplayName(entry.role) }))}
+    return <AllowListMenu {...props} choices={listRolesByOrigin(catalog.entries).map(({ entry, category }) => ({ id: entry.roleId, title: roleDisplayName(entry.role), category }))}
         choicesComplete={catalog.status === 'ready'}
         emptyLabel={catalog.status === 'loading' ? t('common.loading') : catalog.status === 'failed' ? t('roles.settings.loadFailed') : null}
         onRetry={catalog.status === 'failed' ? catalog.refresh : undefined} />;
@@ -111,7 +112,7 @@ function AllowListMenu(props: MenuProps & Readonly<{ choices: readonly Choice[];
     ];
     const availableItems = props.disabled ? items.map(item => item.id === 'retry' || item.id === 'status' ? item : { ...item, disabled: true }) : items;
     return <DropdownMenu open testID={props.testID} popoverAnchorRef={props.anchorRef} items={availableItems}
-        closeOnSelect={false} search showCategoryTitles={false} onOpenChange={(next) => { if (!next) props.onClose(); }}
+        closeOnSelect={false} search showCategoryTitles onOpenChange={(next) => { if (!next) props.onClose(); }}
         onSelect={(id) => {
             if (id === 'retry') { props.onRetry?.(); return; }
             if (props.disabled) return;

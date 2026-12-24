@@ -19,6 +19,7 @@ import { RowActionRevealSlot } from '@/components/ui/lists/RowActionRevealSlot';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { Text } from '@/components/ui/text/Text';
 import { crewRowOwnSetupLabel, crewRowSetupLabel, crewRowTitle } from './crewRowPresentation';
+import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import type { RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -139,8 +140,8 @@ export function CrewRosterRow(props: Readonly<{
         <Text variant="label">{t('crews.role')}</Text>
         {editable ? <ValueFieldSelect testID={`${id}.role`} label={t('crews.role')} fill
                 items={[{ id: NO_ROLE, title: t('crews.noRole'), disabled: !row.label },
-                    ...props.roleEntries.filter(entry => acceptsCrewRole(entry, row.as))
-                        .map(entry => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role) }))]}
+                    ...listRolesByOrigin(props.roleEntries.filter(entry => acceptsCrewRole(entry, row.as)))
+                        .map(({ entry, category }) => ({ id: roleChoiceId(entry.roleId), title: roleDisplayName(entry.role), category }))]}
                 selectedId={row.roleId ? roleChoiceId(row.roleId) : NO_ROLE} selectedLabel={row.roleId && !role ? title : undefined}
                 searchPlaceholder={t('roles.rail.searchPlaceholder')}
                 onSelect={key => {

@@ -9,6 +9,7 @@ import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1
 import type { WorkflowDefinitionEditOpV1 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { workflowUsedRoleIds } from '../run/WorkflowRunRoles';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { listRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { RoleEngineField } from '@/components/roles/engine/RoleEngineField';
@@ -99,14 +100,14 @@ export function WorkflowRolesEditor(props: Readonly<{
                     testID={`${prefix}-reset`} onPress={() => props.onEdit([{ kind: 'remove_role', roleId }])} /> : null}
             </View>;
         })}
-        {!editable ? null : <DropdownMenu testID={`${props.prefix}-add-role`} open={adding} onOpenChange={setAdding} search
+        {!editable ? null : <DropdownMenu testID={`${props.prefix}-add-role`} open={adding} onOpenChange={setAdding} search showCategoryTitles
             trigger={({ toggle }) => <RoundButton size="small" display="inverted" title={t('roles.session.addRoleConfirm')}
                 testID={`${props.prefix}-add-role-trigger`} onPress={toggle} />}
             items={(() => {
                 const existingRoleIds = new Set(roles.map((role) => role.roleId));
                 return [
-                    ...catalog.entries.filter((entry) => !existingRoleIds.has(entry.roleId))
-                        .map((entry) => ({ id: `catalog:${entry.roleId}`, title: roleDisplayName({ roleId: entry.roleId, name: entry.role.name }) })),
+                    ...listRolesByOrigin(catalog.entries.filter((entry) => !existingRoleIds.has(entry.roleId)))
+                        .map(({ entry, category }) => ({ id: `catalog:${entry.roleId}`, title: roleDisplayName({ roleId: entry.roleId, name: entry.role.name }), category })),
                     { id: 'new-inline-role', title: t('roles.settings.newRole'), testID: `${props.prefix}-add-role-inline` },
                 ];
             })()}

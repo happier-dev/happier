@@ -1,3 +1,4 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import type { LaunchProfileV2 } from '@happier-dev/protocol/profiles/v2/schema';
 import { readTeamArtifactReferenceChoiceV1 } from '@happier-dev/protocol/artifacts/teamArtifactReferenceV1';
@@ -45,7 +46,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
     const roleSourceTitle = t('roles.rail.title');
     const offeredRoles = roles.filter(role => role.unavailable !== 'role');
     const personalRoleChoices: Choice[] = offeredRoles.map(role => ({
-        item: { id: `role:${role.roleId}`, title: role.name, subtitle: role.purpose, category: roleSourceTitle },
+        item: { id: `role:${role.roleId}`, title: role.name, subtitle: joinHappierFacts(role.origin, role.purpose), category: roleSourceTitle },
         value: { kind: 'role', roleId: role.roleId },
     }));
     const personalCrewChoices: Choice[] = crewCatalog.items.filter(crew => crew.startable).map(crew => ({

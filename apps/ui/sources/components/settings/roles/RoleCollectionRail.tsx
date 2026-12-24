@@ -3,8 +3,8 @@ import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
 
-import { groupArtifactsByOwner } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { useArtifactOwnerFilter } from '@/components/artifacts/owner/useArtifactOwnerFilter';
+import { groupRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -36,28 +36,8 @@ export function openRoleCollectionHref(router: ReturnType<typeof useRouter>, hre
     if (result !== true) fireAndForget(result, { tag });
 }
 
-type RoleGroup = Readonly<{ id: string; title: string; entries: readonly RoleCatalogEntry[] }>;
-
 export function useRoleCollectionView(entries: readonly RoleCatalogEntry[], query: string) {
-    const inventory = React.useMemo(() => {
-        const builtIn: RoleCatalogEntry[] = [];
-        const plugins: RoleCatalogEntry[] = [];
-        const authored: RoleCatalogEntry[] = [];
-        for (const entry of entries) {
-            if (entry.source === 'built_in') builtIn.push(entry);
-            else if (entry.source === 'plugin') plugins.push(entry);
-            else authored.push(entry);
-        }
-        const ownerGroups = groupArtifactsByOwner(authored, entry => ({
-            yours: entry.source === 'user', teamId: entry.owner?.kind === 'team' ? entry.owner.teamId : null,
-            teamName: entry.ownerDisplayName,
-        }));
-        return { ownerGroups, groups: [
-            { id: 'built_in', title: t('roles.settings.groupBuiltIn'), entries: builtIn },
-            ...ownerGroups.map(group => ({ id: group.key, title: group.title, entries: group.items })),
-            { id: 'plugin', title: t('roles.settings.groupPlugins'), entries: plugins },
-        ] satisfies readonly RoleGroup[] };
-    }, [entries]);
+    const inventory = React.useMemo(() => groupRolesByOrigin(entries), [entries]);
     const { owner, picker } = useArtifactOwnerFilter(inventory.ownerGroups, 'settings.roles.ownerFilter');
     const groups = React.useMemo(() => {
         const needle = query.trim().toLocaleLowerCase();

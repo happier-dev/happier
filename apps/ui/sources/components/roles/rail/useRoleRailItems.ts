@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useRoleCatalog, type RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
+import { groupRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 
@@ -18,6 +19,15 @@ export function useRoleRailItems(
     forSession = false,
 ): ReadonlyArray<RoleRailItem> {
     return useRoleRailCatalog(workflowRoles, serverId, sessionRoles, forSession).items;
+}
+
+/** Two roles with one name each say where they come from. */
+function withRepeatedNameOrigins(items: readonly RoleRailItem[], entries: RoleCatalogState['entries']): readonly RoleRailItem[] {
+    const count = new Map<string, number>();
+    for (const item of items) count.set(item.name, (count.get(item.name) ?? 0) + 1);
+    if (count.size === items.length) return items;
+    const origins = new Map(groupRolesByOrigin(entries).groups.flatMap(group => group.entries.map(entry => [entry.roleId, group.title] as const)));
+    return items.map(item => count.get(item.name) === 1 ? item : { ...item, origin: origins.get(item.roleId) });
 }
 
 /** A turned-off role is not offered at all; only a role that cannot resolve is "unavailable". */
@@ -44,7 +54,7 @@ export function useRoleRailCatalog(
 }> {
     const catalog = useRoleCatalog(serverId, addressed, active);
     const presentEngine = useRoleEnginePresentation(serverId);
-    const items = React.useMemo(() => [...new Set([
+    const items = React.useMemo(() => withRepeatedNameOrigins([...new Set([
         ...catalog.entries.map(entry => entry.roleId),
         ...Object.keys(sessionRoles?.sessionRoles ?? {}),
         ...(workflowRoles ?? []).map(role => role.roleId),
@@ -76,6 +86,6 @@ export function useRoleRailCatalog(
                 ...(role.engine ? { agentTargetKey: role.engine.agentTargetKey } : {}),
                 ...(role.engine && engine.unavailable ? { unavailable: 'engine' as const } : {}),
             }];
-        }), [catalog.entries, forSession, presentEngine, sessionRoles, workflowRoles]);
+        }), catalog.entries), [catalog.entries, forSession, presentEngine, sessionRoles, workflowRoles]);
     return React.useMemo(() => ({ items, status: catalog.status, refresh: catalog.refresh }), [items, catalog.status, catalog.refresh]);
 }
