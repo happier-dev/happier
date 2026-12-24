@@ -298,20 +298,11 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
                     if (status.stdout.length > 0) return refuse('deployment_source_dirty');
                 }
                 if (!intent && !sha && definition.kind === 'repository') {
-                    try {
-                        sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath, ref: definition.ref, signal }));
-                    } catch (error) {
-                        if (publishedGitProviders || !(error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND)
-                            || !sourceRepository || !host.resolveRepositoryRef) throw error;
-                        const resolvedSha = await host.resolveRepositoryRef(sourceRepository, definition.ref, request.context);
-                        const cloneUrl = sourceRepository.protocol === 'ssh'
-                            ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
-                        if (!cloneUrl) return refuse('deployment_source_unavailable');
-                        await runRepositoryGit(() => fetchWorkspaceCommitRef({ sourcePath: checkout.rootPath, cloneUrl,
-                            ref: definition.ref.startsWith('refs/') ? definition.ref : `refs/heads/${definition.ref}`,
-                            expectedCommitSha: resolvedSha, signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
-                        sha = resolvedSha;
-                    }
+                    // The branch as pushed: nothing else updates the checkout Happier keeps for deploys.
+                    const cloneUrl = sourceRepository?.protocol === 'ssh'
+                        ? sourceRepository.repository.sshUrl : sourceRepository?.repository.cloneUrl;
+                    sha = await runRepositoryGit(() => resolveWorkspaceCommitRef({ sourcePath: checkout.rootPath,
+                        ref: definition.ref, ...(cloneUrl ? { cloneUrl } : {}), signal }));
                 } else if (pullRequestHead && !publishedGitProviders) {
                     // Materialization fetches the approved exact PR head into this repository.
                     await runRepositoryGit(() => requireWorkspaceCommitRepository(checkout.rootPath, signal));

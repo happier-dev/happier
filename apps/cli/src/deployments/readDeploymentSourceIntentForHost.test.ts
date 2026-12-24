@@ -104,7 +104,7 @@ it.each(['dirty', 'unpushed', 'raw-commit-ref', 'published', 'published-with-new
     });
 });
 
-it.each(['remote preview', 'local-only', 'pull request only', 'pushed commit'] as const)('pins and acquires the selected %s without moving the checkout', async kind => {
+it.each(['remote preview', 'newly pushed branch', 'unpushed branch', 'pull request only', 'pushed commit'] as const)('pins and acquires the selected %s without moving the checkout', async kind => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
         runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
     onTestFinished(() => runtime.dispose());
@@ -127,9 +127,16 @@ it.each(['remote preview', 'local-only', 'pull request only', 'pushed commit'] a
             git(remote, ['update-ref', 'refs/pull/42/head', sha]);
             expect(() => git(checkout, ['cat-file', '-e', sha])).toThrow();
         }
-        if (kind === 'local-only') git(checkout, ['branch', 'fixture-specimens-1112-20261112-review-native']);
+        if (kind === 'newly pushed branch') git(checkout, ['branch', 'fixture-specimens-1112-20261112-review-native']);
+        if (kind === 'unpushed branch') {
+            git(checkout, ['config', 'user.name', 'Source Fixture']); git(checkout, ['config', 'user.email', 'source@example.test']);
+            git(checkout, ['switch', '--quiet', '-c', 'fixture-specimens-1112-20261112-review-native']);
+            await writeFile(join(checkout, 'index.html'), 'not pushed yet');
+            git(checkout, ['commit', '--quiet', '-am', 'Local work']);
+        }
         if (kind === 'pushed commit') expect(() => git(checkout, ['cat-file', '-e', sha])).toThrow();
-        const expectedSha = kind === 'local-only' ? git(checkout, ['rev-parse', 'HEAD']) : sha;
+        const expectedSha = kind === 'unpushed branch' ? git(checkout, ['rev-parse', 'HEAD']) : sha;
+        if (kind === 'unpushed branch') git(checkout, ['switch', '--quiet', 'main']);
         const cloneUrl = 'https://github.com/happier-dev/triage-qa-sandbox.git';
         git(checkout, ['remote', 'set-url', 'origin', cloneUrl]);
         // The Git transport is a real local fixture; no network or hosting credentials are used.
@@ -157,17 +164,14 @@ it.each(['remote preview', 'local-only', 'pull request only', 'pushed commit'] a
                     return { kind: 'owner_person' as const, requester: { serverId: 'home', accountId: 'owner',
                         machineId: 'controller', installationId: 'installation' } };
                 },
-                async resolveRepositoryRef(_repository, ref) {
-                    if (kind === 'local-only' || kind === 'pushed commit') throw new Error('An exact commit must not resolve a different branch tip');
-                    expect(ref).toBe('fixture-specimens-1112-20261112-review-native');
-                    return sha;
-                } } });
+                // A person's own server has no hosting account to ask: Git alone finds the branch.
+                } });
         expect(selected.sourceIntent).toMatchObject({ kind: 'repository', sha: expectedSha });
         if (kind === 'pull request only') {
             expect(selected.sourceIntent).toMatchObject({ pullRequestHead: { number: 42 } });
             return;
         }
-        expect(git(checkout, ['show', `${expectedSha}:index.html`])).toBe(kind === 'local-only' ? 'main' : 'reviewed preview');
+        expect(git(checkout, ['show', `${expectedSha}:index.html`])).toBe(kind === 'unpushed branch' ? 'not pushed yet' : 'reviewed preview');
         expect(git(checkout, ['symbolic-ref', '--short', 'HEAD'])).toBe('main');
         expect(git(checkout, ['for-each-ref', '--format=%(refname)', 'refs/happier/source-fetch'])).toBe('');
     });
@@ -850,13 +854,13 @@ it.each([
     expect(owner).toMatchObject({ sourceIntent: { kind: 'repository', sha } });
     if (partial) {
         expect(objectIsLocal(join(forge.rootDirectory, 'owner'))).toBe(true);
-        await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
+        await expect(read('member')).rejects.toMatchObject({ code: expect.stringMatching(/^deployment_source_(?:unavailable|checkout_required)$/) });
         expect(objectIsLocal(join(forge.rootDirectory, 'member'))).toBe(false);
         return;
     }
-    const successfulOwnerRequests = forge.requests.filter(request => request.status === 200).length;
-    expect(successfulOwnerRequests).toBeGreaterThan(0);
+    const ownerRequests = forge.requests.length;
+    expect(ownerRequests).toBeGreaterThan(0);
     await expect(read('member')).rejects.toMatchObject({ code: 'deployment_source_unavailable' });
-    expect(forge.requests.some(request => request.status === 401)).toBe(true);
-    expect(forge.requests.filter(request => request.status === 200)).toHaveLength(successfulOwnerRequests);
+    // The member's request never reaches the repository through the owner's Git configuration.
+    expect(forge.requests).toHaveLength(ownerRequests);
 });

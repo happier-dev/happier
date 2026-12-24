@@ -13,6 +13,7 @@ import * as commitOperations from './commitOperations.js';
 import { gitStashApply, gitStashCreate, gitStashDrop, gitStashPop } from './stashOperations.js';
 import * as integration from './branchIntegrationOperations.js';
 import { getGitSnapshot } from '../repository.js';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 import { resolveGitCommitRef } from './exportCommit.js';
 
 function git(cwd: string, ...args: string[]) {
@@ -48,6 +49,29 @@ describe('Git correctness and recovery', () => {
                 .rejects.toMatchObject({ code: 'not_found' });
             expect(git(cwd, 'rev-parse', 'HEAD')).toBe(sha);
         } finally { cleanup(); }
+    });
+
+    it('resolves a branch as pushed, and keeps the checkout own branch when the remote has none', async () => {
+        const pushed = workspace(); const checkout = workspace();
+        try {
+            const cloneUrl = 'https://git.example.test/team/app.git';
+            git(checkout.cwd, 'remote', 'add', 'origin', cloneUrl);
+            git(checkout.cwd, 'config', `url.${pushed.cwd}.insteadOf`, cloneUrl);
+            git(pushed.cwd, 'checkout', '-qb', 'preview'); git(pushed.cwd, 'commit', '--allow-empty', '-qm', 'preview');
+            const local = git(checkout.cwd, 'rev-parse', 'HEAD'); git(checkout.cwd, 'branch', 'never-pushed');
+            const resolve = (ref: string) => runWithRealGitScmRuntime(() => resolveGitCommitRef({ context: checkout.context, ref, cloneUrl }));
+            expect(await resolve('preview')).toBe(git(pushed.cwd, 'rev-parse', 'HEAD'));
+            expect(await resolve('never-pushed')).toBe(local);
+            // A branch whose short name happens to begin its own commit id is still a branch.
+            const first = git(pushed.cwd, 'rev-parse', 'HEAD'); const short = first.slice(0, 4);
+            git(checkout.cwd, 'fetch', '-q', 'origin', 'preview'); git(checkout.cwd, 'branch', short, first);
+            git(pushed.cwd, 'checkout', '-qb', short); git(pushed.cwd, 'commit', '--allow-empty', '-qm', 'second');
+            expect(await resolve(short)).toBe(git(pushed.cwd, 'rev-parse', 'HEAD'));
+            expect(await resolve(local.slice(0, 7))).toBe(local);
+            await expect(resolve('misspelled')).rejects.toMatchObject({ code: 'not_found' });
+            await expect(runWithRealGitScmRuntime(() => resolveGitCommitRef({ context: checkout.context, ref: 'preview',
+                cloneUrl: 'https://git.invalid/other/app.git' }))).rejects.toMatchObject({ code: SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND });
+        } finally { pushed.cleanup(); checkout.cleanup(); }
     });
 
     it('does not report an existing ref with a missing object as absent', async () => {

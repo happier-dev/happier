@@ -493,10 +493,14 @@ export type WorkspaceIntegrationHandlers = Readonly<{
         expectedCommitSha: string;
         signal?: AbortSignal;
     }>) => Promise<void>;
-    /** Resolve the selected ref to one committed object without moving or repairing the checkout. */
+    /**
+     * Resolve the selected ref to one committed object without moving or repairing the checkout. With `cloneUrl`, a
+     * branch pushed there since the checkout last fetched wins, unless the checkout's own branch holds unpushed commits.
+     */
     resolveCommitRef?: (input: Readonly<{
         context: BackendRuntimeContext;
         ref: string;
+        cloneUrl?: string;
         signal?: AbortSignal;
     }>) => Promise<string>;
     /** Immutable commit objects only; never reads index/worktree bytes or changes the checkout. */

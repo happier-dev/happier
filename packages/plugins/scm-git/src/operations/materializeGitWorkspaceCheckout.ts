@@ -255,6 +255,17 @@ export async function fetchVerifiedGitCommitRef(input: Readonly<{
         || (!exactObject && (!input.ref.startsWith('refs/') || hasForbiddenGitRefName(input.ref)))) {
         throw Object.assign(new Error('Invalid source ref'), { code: 'git_selection_unavailable' });
     }
+    const { remote, commitSha } = await fetchGitSourceRef(input);
+    if (commitSha !== input.expectedCommitSha.toLowerCase()) {
+        throw Object.assign(new Error('The selected source ref no longer resolves to the approved commit'), { code: 'approval_stale' });
+    }
+    return remote;
+}
+
+/** Fetch one ref's objects through the configured remote of `cloneUrl`; no ref or checkout of the repository moves. */
+export async function fetchGitSourceRef(input: Readonly<{
+    repoRoot: string; cloneUrl: string; ref: string; useConnectedAccount?: boolean; signal?: AbortSignal;
+}>): Promise<Readonly<{ remote: string; commitSha: string | null }>> {
     const remote = await resolveSourceTipRemote({ ...input, sourceTip: { cloneUrl: input.cloneUrl } });
     // FETCH_HEAD is shared by every fetch in this repository. An invocation-owned
     // ref keeps unrelated concurrent fetches out of this approval comparison.
@@ -279,11 +290,7 @@ export async function fetchVerifiedGitCommitRef(input: Readonly<{
             const code = fetched.errorCode ?? getScmCommandIndeterminateErrorCode(fetched);
             throw code ? reviewWorkspaceOperationError(message, code) : new Error(message);
         }
-        const fetchedHead = await readGitRevision({ cwd: input.repoRoot, revision: fetchedRef, signal: input.signal });
-        if (fetchedHead !== input.expectedCommitSha.toLowerCase()) {
-            throw Object.assign(new Error('The selected source ref no longer resolves to the approved commit'), { code: 'approval_stale' });
-        }
-        return remote;
+        return { remote, commitSha: await readGitRevision({ cwd: input.repoRoot, revision: fetchedRef, signal: input.signal }) };
     } finally {
         // Cleanup owns only this temporary ref and must finish after cancellation.
         await runGitOrThrow({ cwd: input.repoRoot, args: ['update-ref', '-d', fetchedRef] });

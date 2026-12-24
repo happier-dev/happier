@@ -8,7 +8,7 @@ import type { WorkspaceIntegrationHandlers } from '@happier-dev/plugin-sdk/scm/b
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/plugin-sdk/scm';
 
 import { getScmCommandIndeterminateErrorCode, runScmCommand } from '../runtime.js';
-import { fetchVerifiedGitCommitRef } from './materializeGitWorkspaceCheckout.js';
+import { fetchGitSourceRef, fetchVerifiedGitCommitRef } from './materializeGitWorkspaceCheckout.js';
 
 const commitShaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const refuse = (code: string) => Object.assign(new Error(code), { code });
@@ -29,6 +29,36 @@ export const fetchGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['fetchC
 };
 
 export const resolveGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['resolveCommitRef']> = async input => {
+    const { cloneUrl } = input;
+    if (!cloneUrl) return resolveLocalGitCommitRef(input);
+    const local = await resolveLocalGitCommitRef(input).catch(error => {
+        if (error instanceof Error && 'code' in error && error.code === SCM_OPERATION_ERROR_CODES.NOT_FOUND) return error;
+        throw error;
+    });
+    // A commit id names the same commit everywhere; only a branch can have moved at the remote.
+    if (typeof local === 'string' && input.ref.length >= 7 && local.startsWith(input.ref.toLowerCase())) return local;
+    const cwd = input.context.detection.rootPath ?? input.context.cwd;
+    const pushed = await fetchGitSourceRef({ repoRoot: cwd, cloneUrl, signal: input.signal,
+        ref: input.ref.startsWith('refs/') ? input.ref : `refs/heads/${input.ref}` })
+        .then(fetched => fetched.commitSha, error => {
+            // Without a local branch, a named cause (sign-in needed, no such remote, timeout) is the answer.
+            if (typeof local !== 'string' && error instanceof Error && 'errorCode' in error) throw Object.assign(error, { code: error.errorCode });
+            return null;
+        });
+    input.signal?.throwIfAborted();
+    if (typeof local !== 'string') {
+        if (pushed) return pushed;
+        throw local;
+    }
+    // Never pushed, or the remote cannot be read now: the checkout's own branch is what there is.
+    if (!pushed) return local;
+    const behind = await runScmCommand({ bin: 'git', cwd, signal: input.signal,
+        args: ['--no-replace-objects', 'merge-base', '--is-ancestor', local, pushed] });
+    input.signal?.throwIfAborted();
+    return behind.success ? pushed : local;
+};
+
+const resolveLocalGitCommitRef: NonNullable<WorkspaceIntegrationHandlers['resolveCommitRef']> = async input => {
     input.signal?.throwIfAborted();
     if (!input.ref.trim() || input.ref.includes('\0')) throw refuse('git_selection_unavailable');
     const cwd = input.context.detection.rootPath ?? input.context.cwd;

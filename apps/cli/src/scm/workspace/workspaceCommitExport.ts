@@ -41,14 +41,15 @@ export async function fetchWorkspaceCommitRef(input: Readonly<{
 
 /** Ref selection belongs to the same admitted SCM backend as immutable export. */
 export async function resolveWorkspaceCommitRef(input: Readonly<{
-    sourcePath: string; ref: string; signal?: AbortSignal; registry?: ScmBackendRegistry;
+    sourcePath: string; ref: string; cloneUrl?: string; signal?: AbortSignal; registry?: ScmBackendRegistry;
 }>): Promise<string> {
     return runWithScmBackendRegistryLease(input.registry, async registry => {
         input.signal?.throwIfAborted();
         const resolved = await requireWorkspaceCommitSelection(input.sourcePath, registry);
         const resolver = resolved.selection.backend.workspaceIntegration?.resolveCommitRef;
         if (!resolver) throw Object.assign(new Error('SCM ref resolution is unavailable'), { code: 'unsupported' });
-        const sha = await resolver({ context: resolved.context, ref: input.ref, signal: input.signal });
+        const sha = await resolver({ context: resolved.context, ref: input.ref,
+            ...(input.cloneUrl ? { cloneUrl: input.cloneUrl } : {}), signal: input.signal });
         input.signal?.throwIfAborted();
         if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha)) throw Object.assign(new Error('An immutable commit is required'), { code: 'git_selection_unavailable' });
         return sha;
