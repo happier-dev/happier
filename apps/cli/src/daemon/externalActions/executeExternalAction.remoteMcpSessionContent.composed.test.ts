@@ -1,5 +1,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { appendFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
 import fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { Server } from 'socket.io';
@@ -9,6 +11,8 @@ import { expect, it, vi } from 'vitest';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { API_TOKEN_FULL_GRANT_V1, signAccountContentKeyBindingV1, type ApiTokenGrantV1 } from '@happier-dev/protocol';
 import { connect as connectSdk } from '@happier-dev/sdk';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { formatAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -47,6 +51,7 @@ import { artifactsRoutes } from '../../../../server/sources/app/api/routes/artif
 import { registerSavedSecretResourceRoutes } from '../../../../server/sources/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '../../../../server/sources/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
+import { registerProjectAccountRowRoutes } from '../../../../server/sources/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
 import { registerAccountProfileRoute } from '../../../../server/sources/app/api/routes/account/registerAccountProfileRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
@@ -68,17 +73,23 @@ import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore
 import { ApiMachineClient } from '@/api/apiMachine';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import * as installationIdentity from '@/daemon/identity/store';
+import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { reloadConfiguration } from '@/configuration';
 import { resolveExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
 import { activatePendingInactiveSession, type PendingSessionResumePort } from '@/daemon/sessions/activatePendingInactiveSession';
 import { createDaemonShutdownCancellationDomains } from '@/daemon/startup/shutdownCancellationDomains';
 import { writeStoredCredentialsForServerId } from '@/persistence';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { sealSessionMessageContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials, createDaemonExternalActionTargetResolver } from './daemonExternalActionTargetResolver';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from './createDaemonExternalActionContributedInvoker';
 import { createDaemonExternalActionExecution } from './execution';
@@ -132,7 +143,7 @@ async function createEncryptedAccount(seed: number) {
 async function withRemoteAssistantHome(run: (home: Readonly<{
   serverId: string; accountId: string; token: string; machineId: string; sessionId: string; artifactId: string;
   /** `encryptedContent` is the person's choice to let this assistant read what this computer can open. */
-  connect: (token: string, encryptedContent?: true) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
+  connect: (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>) => Promise<(actionId: string, input: object, target?: object) => Promise<string>>;
   own: (actionId: string, input: object) => Promise<ActionExecuteResult>;
   requireApproval: (actionId: string, surfaces?: readonly ('mcp' | 'api')[]) => Promise<void>;
   seedSavedSecret: () => Promise<{ resourceId: string; revision: number }>;
@@ -140,14 +151,15 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   /** Opens the person's app, which answers Actions with its own keys. Returns the Actions that reach it. */
   openApp: (answers: Readonly<Record<string, object>>) => string[];
   executed: string[];
-  sdk: (credential: 'encrypted' | 'keyless' | 'limited') => Promise<ReturnType<typeof connectSdk>>;
+  sdk: (credential: 'encrypted' | 'keyless' | 'limited', person?: Awaited<ReturnType<typeof createEncryptedAccount>>) => Promise<ReturnType<typeof connectSdk>>;
   mountSessionRunner: (options?: { acceptInput: true }) => Promise<void>;
   activateWaitingInput: (localId: string) => Promise<void>;
   finishSessionInput: (localId: string) => Promise<void>;
   readSessionActive: () => Promise<boolean | undefined>;
   /** Calls Home's Action route with a bearer, as an API token caller does. */
   callHome: (bearer: string, actionId: string, input: object) => Promise<string>;
-}>) => Promise<void>) {
+  readReview: (reviewId: string) => Promise<ReturnType<typeof openReviewArtifactV1>>;
+}>) => Promise<void>, reviewWorkspace?: string) {
   const serverIdentityId = 'srv_mcp_session';
   const sqlite = await createLightSqliteHarness({ tempDirPrefix: 'mcp-session-', initAuth: true, initEncrypt: true,
     env: { HAPPIER_SERVER_IDENTITY_ID: serverIdentityId, HAPPIER_PUBLIC_SERVER_URL: 'https://home.happier.example',
@@ -161,7 +173,10 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
   const io = new Server({ transports: ['websocket'] });
   io.attach(app.server);
   const approvalAcknowledgement = createSignedRootActionApprovalAcknowledgement();
-  const pluginRuntimeController = createPluginReloadController();
+  // Captures read the checkout through the daemon's own Git backend.
+  const pluginRuntimeController = reviewWorkspace ? pluginReloadController : createPluginReloadController();
+  const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID']);
+  let gitRuntime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let daemon: ReturnType<typeof connectSocket> | undefined;
   let restoreHttp: (() => void) | undefined;
   try {
@@ -187,7 +202,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] },
         sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } } } });
-    const metadata = { machineId, path: '/workspace', host: 'own', homeDir: '/home/own', permissionMode: 'default',
+    const metadata = { machineId, path: reviewWorkspace ?? '/workspace', host: 'own', homeDir: '/home/own', permissionMode: 'default',
       flavor: 'claude', claudeSessionId: 'native-conversation',
       summary: { text: TITLE_CANARY, updatedAt: 1 } };
     const owner = createSessionOwnerMetadataV1({ metadata });
@@ -220,19 +235,34 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     registerExternalActionRoutes(typed, { dispatch });
     for (const register of [sessionRoutes, sessionPendingRoutes, artifactsRoutes, registerAccountEncryptionRoutes, registerAccountProfileRoute,
       registerAccountSettingsRoutes, registerAutomationActionIndexRoutes, registerAccountApiTokenManagementRoutes, machinesRoutes,
-      registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute]) register(typed);
+      registerSavedSecretResourceRoutes, registerPrivateLabelRecipientCensusRoute, registerProjectAccountRowRoutes]) register(typed);
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
     restoreHttp = installAxiosFastifyAdapter({ app, origin: address });
     const features = FeaturesResponseSchema.parse({ features: { sessions: { enabled: true } },
       capabilities: { serverIdentity: { serverIdentityId } } });
     const fetchForSdk = globalThis.fetch;
     vi.stubGlobal('fetch', async () => Response.json(features));
+    if (reviewWorkspace) {
+      const happyHomeDir = join(reviewWorkspace, '.git', 'happier-test');
+      env.patch({ HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_ACTIVE_SERVER_ID: serverIdentityId });
+      reloadConfiguration();
+      await ensureLocalMachineId({ accountId: account.id, initialMachineId: machineId });
+      gitRuntime = await createAdmittedPluginRuntimeFixture({ happyHomeDir, controller: pluginRuntimeController,
+        runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+      await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: {
+        homeId: serverIdentityId, accountId: account.id, sessionId: session.id, machineId, installationId } } });
+    }
     await writeStoredCredentialsForServerId(serverIdentityId, installed);
 
     const isSessionCallerCurrent = async () => true;
-    const machineClient = new ApiMachineClient(installed.token, { id: machineId, encryptionMode: 'e2ee', encryptionVariant: 'dataKey',
+    const createMachineClient = () => new ApiMachineClient(installed.token, { id: machineId, encryptionMode: 'e2ee', encryptionVariant: 'dataKey',
       encryptionKey: account.encryption.machineKey, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
-      metadata: { host: 'own', platform: 'linux', happyCliVersion: 'dev', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' } });
+      metadata: { host: 'own', platform: 'linux', happyCliVersion: 'dev', homeDir: '/home/own', happyHomeDir: '/home/own/.happier' } }, undefined, reviewWorkspace ? {
+        resolveCurrentServerIdentityId: () => serverIdentityId,
+        // The Session is the installed person's own.
+        withSessionAccountContext: async (_sessionId, read) => await read(null),
+      } : {});
+    const machineClient = reviewWorkspace ? runWithServerHttpBaseUrl(address, createMachineClient) : createMachineClient();
     // One installed plugin, whose Action runs without asking.
     let pluginRuns = 0;
     const pluginLease = { registry: createExternalActionRuntime('global', 'acme.external',
@@ -284,7 +314,7 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
       // The daemon's own producer: consent is checked against the content root it holds.
       resolveEncryption: async () => ({ ...projectInstalledAccountEncryption(installed)!, serverIdentityId,
         resolveAuthenticatedOwnAccountId: async () => account.id }),
-      resolveTarget: async request => sessionInputMounted
+      resolveTarget: async request => sessionInputMounted || reviewWorkspace
         ? resolveTarget(request)
         : { kind: 'machine', machineId },
       approvalAcknowledgement,
@@ -321,15 +351,16 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
     expect(JSON.stringify(await own('session.list', {}))).toContain(TITLE_CANARY);
     expect(JSON.stringify(await own('artifact.get', { artifactId }))).toContain(ARTIFACT_CANARY);
 
-    const connect = async (token: string, encryptedContent?: true) => {
+    const connect = async (token: string, encryptedContent?: true | Awaited<ReturnType<typeof createEncryptedAccount>>) => {
+      const person = encryptedContent === true ? account : encryptedContent;
       const tokenId = randomUUID();
       const verifier = `mcp-session-pkce-verifier-${randomUUID()}-${randomUUID()}`;
       const approved = await app.inject({ method: 'POST', url: '/oauth/mcp/authorize', headers: { authorization: `Bearer ${token}` },
         payload: { decision: 'approve', response_type: 'code', client_id: clientId, redirect_uri: redirectUri,
           code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
           scope: 'mcp:tools', resource, grant: API_TOKEN_FULL_GRANT_V1,
-          ...(encryptedContent ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV1({
-            accountContentRoot: account.encryption.contentRoot, serverIdentityId, accountId: account.id, tokenId }) } : {}) } });
+          ...(person ? { encrypted_content: 'via_home', token_id: tokenId, encrypted_content_proof: createRemoteAssistantConsentProofV1({
+            accountContentRoot: person.encryption.contentRoot, serverIdentityId, accountId: person.id, tokenId }) } : {}) } });
       expect(approved.statusCode, approved.body).toBe(200);
       const issued = await app.inject({ method: 'POST', url: '/oauth/mcp/token', headers: { 'content-type': 'application/x-www-form-urlencoded' },
         payload: new URLSearchParams({ grant_type: 'authorization_code', code: approved.json().code, redirect_uri: redirectUri,
@@ -356,26 +387,26 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         payload: { v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId }, input } });
       return response.body;
     };
-    const sdk = async (credential: 'encrypted' | 'keyless' | 'limited') => {
+    const sdk = async (credential: 'encrypted' | 'keyless' | 'limited', person = account) => {
       const tokenId = randomUUID();
-      const label = await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'SDK session fixture');
+      const label = await prepareCurrentE2eeAccountApiTokenLabel(person.id, tokenId, 'SDK session fixture');
       const grant: ApiTokenGrantV1 = credential === 'limited'
         ? { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['session.transcript.get'], families: [] } } : API_TOKEN_FULL_GRANT_V1;
       if (credential !== 'encrypted') {
-        const { token } = await auth.createApiToken({ accountId: account.id, tokenId, label, grant });
+        const { token } = await auth.createApiToken({ accountId: person.id, tokenId, label, grant });
         return connectSdk({ endpoint: address, token, transport: { fetch: fetchForSdk } });
       }
       const wrappingSecret = randomBytes(32);
       try {
-        const context = { serverIdentityId, accountId: account.id, tokenId,
-          contentPublicKey: encodeBase64(account.encryption.publicKey),
-          accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(account.encryption.contentRoot), 'base64url') };
+        const context = { serverIdentityId, accountId: person.id, tokenId,
+          contentPublicKey: encodeBase64(person.encryption.publicKey),
+          accountXWingPublicKey: encodeBase64(await deriveAccountXWingDraft11PublicKey(person.encryption.contentRoot), 'base64url') };
         const access = await wrapApiTokenEncryptionAccessV2({ context, wrappingSecret, randomBytes,
-          contentRoot: account.encryption.contentRoot, contentPrivateKey: account.encryption.machineKey });
-        const { token: bearer } = await auth.createApiToken({ accountId: account.id, tokenId, label, grant,
+          contentRoot: person.encryption.contentRoot, contentPrivateKey: person.encryption.machineKey });
+        const { token: bearer } = await auth.createApiToken({ accountId: person.id, tokenId, label, grant,
           encryption: { access } });
         const token = formatAccountApiTokenCredentialV1({
-          bearer, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId, accountId: account.id,
+          bearer, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'), serverIdentityId, accountId: person.id,
           contentPublicKey: context.contentPublicKey, accountXWingPublicKey: context.accountXWingPublicKey,
         });
         return connectSdk({ endpoint: address, token, transport: { fetch: fetchForSdk } });
@@ -475,10 +506,17 @@ async function withRemoteAssistantHome(run: (home: Readonly<{
         return SharedSavedSecretMutationOutputV1Schema.parse(response.json());
       },
       pluginRuns: () => pluginRuns,
+      readReview: reviewId => runWithServerHttpBaseUrl(address, async () => {
+        const row = await createAccountArtifactStore({ credentials: installed, serverIdentityId,
+          getAccountEncryptionMode: async () => 'e2ee' }).read(reviewId, { prepareRecipients: false });
+        if (!row) throw new Error('Missing Review');
+        return openReviewArtifactV1(row);
+      }),
       requireApproval });
   } finally {
     await approvalAcknowledgement.close();
-    await pluginRuntimeController.shutdown();
+    try { await (gitRuntime ? gitRuntime.dispose() : pluginRuntimeController.shutdown()); }
+    finally { if (reviewWorkspace) { env.restore(); reloadConfiguration(); } }
     daemon?.disconnect(); await io.close(); await app.close();
     resetActiveAccountSettingsSnapshotForTests();
     restoreHttp?.(); vi.unstubAllGlobals(); vi.restoreAllMocks(); await sqlite.close();
@@ -896,3 +934,94 @@ it("gives a guest's remote assistant none of the Machine owner's content", async
     expect(reached).toEqual([]);
   });
 });
+
+/** A person asked for a Review of one changed file in the Session's checkout; `change` edits that file again. */
+async function withPersonReview(run: (review: Parameters<Parameters<typeof withRemoteAssistantHome>[0]>[0] & Readonly<{
+  start: (reviewer: string) => object; change: (line: string) => Promise<void>;
+}>) => Promise<void>) {
+  const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-outside-review-' });
+  const change = (line: string) => appendFile(join(repository.rootPath, repository.trackedPath), `${line}\n`);
+  try {
+    await change('first change');
+    await withRemoteAssistantHome(home => run({ ...home, change, start: accountId => ({
+      sessionId: home.sessionId, cwd: repository.rootPath, scope: 'changes', selectedPaths: [repository.trackedPath],
+      reviewCommentAuthorIntent: 'open', instructions: 'Review the selected change.',
+      reviewers: [{ kind: 'person', principal: { kind: 'account', accountId }, required: true }],
+    }) }), repository.rootPath);
+  } finally {
+    await rm(repository.rootPath, { recursive: true, force: true });
+  }
+}
+
+type OutsideReviewHome = Parameters<Parameters<typeof withPersonReview>[0]>[0];
+
+/** The same two Review calls through a connected assistant, or through the SDK with a token. Answers with the body or the refusal. */
+async function outsideCaller(home: OutsideReviewHome, caller: 'assistant' | 'sdk', access: 'encrypted' | 'keyless',
+  person?: Awaited<ReturnType<typeof createEncryptedAccount>> & { token: string }) {
+  if (caller === 'assistant') {
+    const call = await home.connect(person?.token ?? home.token, access === 'encrypted' ? person ?? true : undefined);
+    return (actionId: string, input: object) => call(actionId, input, {});
+  }
+  const client = await home.sdk(access, person);
+  return async (actionId: string, input: object) => JSON.stringify(await client.actions.execute(actionId as 'review.start', input as never, {
+    target: actionId === REVIEW_START_ACTION_ID_V1 ? { kind: 'session', sessionId: home.sessionId } : { kind: 'machine', machineId: home.machineId } })
+    .catch((error: unknown) => ({ refused: error })));
+}
+
+it.each(['assistant', 'sdk'] as const)('starts an encrypted Review and its second round from outside the app (%s)', async caller => {
+  await withPersonReview(async home => {
+    const { accountId, start, change, readReview } = home;
+    const call = await outsideCaller(home, caller, 'encrypted');
+    const before = await readApprovals(accountId);
+    const started = await call(REVIEW_START_ACTION_ID_V1, start(accountId));
+    const added = (await readApprovals(accountId)).filter(id => !before.includes(id));
+    expect(added, started).toHaveLength(1);
+    const reviewId = added[0]!;
+    const first = await readReview(reviewId);
+    expect(first).toMatchObject({ rounds: [{ ordinal: 1, comparisonId: expect.any(String) }] });
+
+    await change('second change');
+    // Without access to encrypted content the same call is refused with its reason, and the Review stays as it was.
+    const withoutAccess = await outsideCaller(home, caller, 'keyless');
+    expect(await withoutAccess(REVIEW_NEW_ROUND_ACTION_ID_V1, { reviewId }))
+      .toContain(caller === 'assistant' ? 'e2ee_machine_required' : 'client_required');
+    expect(await readReview(reviewId)).toEqual(first);
+
+    const again = await call(REVIEW_NEW_ROUND_ACTION_ID_V1, { reviewId });
+    const reopened = await readReview(reviewId);
+    expect(reopened, again).toMatchObject({ rounds: [{ ordinal: 1 }, { ordinal: 2, comparisonId: expect.any(String) }] });
+    expect(reopened!.rounds[1]!.comparisonId).not.toBe(first!.rounds[0]!.comparisonId);
+  });
+}, 90_000);
+
+it.each(['assistant', 'sdk'] as const)("runs none of a guest's Review calls as the computer's owner (%s)", async caller => {
+  await withPersonReview(async home => {
+    const { accountId, machineId, sessionId, start, change, readReview, executed } = home;
+    const own = await outsideCaller(home, 'assistant', 'encrypted');
+    const before = await readApprovals(accountId);
+    const started = await own(REVIEW_START_ACTION_ID_V1, start(accountId));
+    const reviewId = (await readApprovals(accountId)).find(id => !before.includes(id))!;
+    expect(reviewId, started).toBeTruthy();
+    const review = await readReview(reviewId);
+    await change('second change');
+
+    // The guest manages the computer, may edit the Session, and gives the caller their own encrypted content.
+    const guest = await createEncryptedAccount(31);
+    await db.machineGrant.create({ data: { principalKind: 'account', machineId, accountId: guest.id,
+      accessLevel: 'admin', createdByAccountId: accountId } });
+    await db.sessionGrant.create({ data: { principalKind: 'account', sessionId, accountId: guest.id,
+      accessLevel: 'edit', createdByAccountId: accountId } });
+    const artifacts = { owner: await readApprovals(accountId), guest: await readApprovals(guest.id) };
+    executed.length = 0;
+    const call = await outsideCaller(home, caller, 'encrypted', guest);
+    for (const [actionId, input] of [
+      [REVIEW_START_ACTION_ID_V1, start(guest.id)], [REVIEW_NEW_ROUND_ACTION_ID_V1, { reviewId }],
+    ] as const) {
+      const body = await call(actionId, input);
+      expect.soft(body, actionId).toMatch(caller === 'assistant' ? /e2ee_machine_required/ : /target_unavailable|invalid_encrypted_envelope/);
+    }
+    expect(executed).toEqual([]);
+    expect({ owner: await readApprovals(accountId), guest: await readApprovals(guest.id) }).toEqual(artifacts);
+    expect(await readReview(reviewId)).toEqual(review);
+  });
+}, 90_000);

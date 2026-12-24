@@ -578,8 +578,9 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     })) {
         return e2eeMachineRequired();
     }
-    // On an encrypted Account only a Machine can run it, and the caller chooses which.
-    if (machineSelectable && target === undefined && admission.encryptionMode !== "plain") {
+    // On an encrypted Account only a Machine can run it. The caller chooses which, or first gives this connection
+    // access to encrypted content: "target_required" would say neither.
+    if ((machineSelectable || accountPlaced) && target === undefined && admission.encryptionMode !== "plain") {
         return e2eeMachineRequired();
     }
     if (!dispatch) {
