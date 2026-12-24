@@ -290,6 +290,27 @@ describe('ArtifactEditProposal approval-gated operations', () => {
     expect(harness.requestsFor('/v1/artifacts/doc-1/revisions/14/restore')).toHaveLength(1);
   });
 
+  it('says nothing failed after the person declines their own Undo, from the card or the compact notice', async () => {
+    const serverId = await addHome();
+    const scope = { serverId, accountId: ACCOUNT_ID };
+    const screen = await mountReceipt(serverId);
+    announceAccepted(createArtifactActionsClient(scope), 'doc-1', base.bodyVersion, accepted,
+      docEditOperationKey(scope, proposalRef.messageId), (approvalId) => navigation.push(`approval:${approvalId}`));
+    for (const undo of [
+      () => screen.pressByTestIdAsync('proposal.undo'),
+      () => act(async () => { readPresentationNotice()!.undo!.run(); }),
+    ]) {
+      await undo();
+      await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).not.toBeNull());
+      await screen.pressByTestIdAsync('actions.confirmation-review.decision-reject');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('proposal.undo')?.props.disabled).not.toBe(true));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('actions.confirmation-review.decision-reject')).toBeNull());
+      expect(screen.findByTestId('proposal.undoFailed')).toBeNull();
+      expect(readPresentationNotice()?.severity).not.toBe('warning');
+    }
+    expect(harness.requestsFor('/v1/artifacts/doc-1/revisions/14/restore')).toHaveLength(0);
+  });
+
   it('leaves Waiting for your approval when the request is executed: the receipt shows the restored version', async () => {
     const serverId = await addHome();
     const screen = await mountReceipt(serverId);

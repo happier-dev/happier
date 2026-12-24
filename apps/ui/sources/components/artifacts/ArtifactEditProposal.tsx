@@ -319,7 +319,8 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       }
       releaseDocEditOperation(operationKey);
       if (outcome.ok) settleDecision(outcome.value.docEditProposalDispositionV1);
-      else refuseDecision(outcome.failure);
+      // The person's own No to the question is their answer, not a refusal to explain.
+      else if (outcome.failure.code !== 'approval_canceled') refuseDecision(outcome.failure);
     },
     [base, busy, client, proposalRef, operationKey, openApproval, settleDecision, refuseDecision],
   );
@@ -340,6 +341,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
       return;
     }
     if (!outcome.ok) releaseDocEditOperation(operationKey);
+    if (!outcome.ok && outcome.failure.code === 'approval_canceled') return;
     settleUndo(
       outcome.ok
         ? { state: 'done', revision: outcome.value.revision }
@@ -711,6 +713,7 @@ export function announceAccepted(
           }
           if (outcome.ok) settleDocEditUndo(operationKey, outcome.value.revision);
           else releaseDocEditOperation(operationKey);
+          if (!outcome.ok && outcome.failure.code === 'approval_canceled') return;
           publishPresentationNotice(outcome.ok
             ? { key: ACCEPTED_NOTICE_KEY, severity: 'info', message: t('artifacts.browser.proposal.undone', { n: outcome.value.revision.bodyVersion }) }
             : { key: ACCEPTED_NOTICE_KEY, severity: 'warning', message: outcome.failure.code === VERSION_MISMATCH
