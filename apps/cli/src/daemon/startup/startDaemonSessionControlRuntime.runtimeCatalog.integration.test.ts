@@ -2061,7 +2061,7 @@ describe('startDaemonSessionControlRuntime', () => {
         // The lent key goes through the account's real plugin.
         const accountPlugins = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.voice.openai'] } });
         const acquireAccountPlugins = vi.spyOn(pluginReloadController, 'acquireRuntimeRegistry').mockImplementation(async () => ({
-            registry: accountPlugins.registry, source: 'active', release: async () => {} }));
+            registry: accountPlugins.registry, source: 'active', durableRevision: accountPlugins.lease.durableRevision, release: async () => {} }));
         onTestFinished(async () => { acquireAccountPlugins.mockRestore(); await accountPlugins.dispose(); });
         const attribution = { serverId: 'server', accountId: 'guest', machineId: 'machine', installationId: 'installation' };
         const spawnOptions = { directory: '/repo', backendTarget: { kind: 'backend' as const, backendId: 'codex', sourceKind: 'built_in' as const },

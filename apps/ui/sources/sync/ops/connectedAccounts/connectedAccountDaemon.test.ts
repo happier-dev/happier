@@ -355,7 +355,7 @@ describe('connected-account daemon machine RPC', () => {
         const initialState = { stale: false, type: 'stack', key: 'root', routeKeySeq: 1, index: 0, routeNames: ['credentials', 'callback'],
             routes: [{ key: 'credentials-0', name: 'credentials' }] };
         const screen = await renderScreen(React.createElement(RoutingQueueProvider, null, React.createElement(RemovalPreventionProvider, null,
-            React.createElement(BaseNavigationContainer, { ref: native, onStateChange: projectNavigation,
+            React.createElement(BaseNavigationContainer, { ref: native,
             initialState,
             children: React.createElement(Stack.Navigator, { initialRouteName: 'credentials' },
                 React.createElement(Stack.Screen, { name: 'credentials', component: Credentials }),
