@@ -28,7 +28,7 @@ import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { designPanelMixDraft } from './designPanelMixDraft.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
-import { designActionFailureWords, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
+import { designActionFailureWords, errorMessage, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
 import { say } from './designText.js';
 
@@ -146,7 +146,7 @@ export async function mountDesignPage(context: RenderContext) {
     function unavailable(error: unknown, recovery = retryOpen, fallback = say('plugins.design.ui.designWorkCouldNotBe', 'Design work could not be opened.')) {
         if (signal.aborted) return;
         const cause = isPluginError(error) ? error : undefined;
-        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : undefined));
+        const message = readableDesignMessage(cause?.data.message ?? (typeof error === 'string' ? error : errorMessage(error, '')));
         showStatus(message ?? fallback, recovery);
         if (!cause) return;
         const current = new AbortController();

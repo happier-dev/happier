@@ -175,6 +175,17 @@ it.each([
     expect(root.querySelector('[aria-label="Proposal"]') !== null).toBe(state === 'open');
 });
 
+it('says that a design is gone or no longer shared, not only that it could not be opened', async () => {
+    const { root, context } = studioFixture(1440);
+    await act(() => mountDesignPageFixture({ ...context, hostApi: { executeAction: async (id: string) => {
+        if (id === 'artifact.get') return { artifact: null };
+        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+        throw new PluginError({ code: 'internal_error' });
+    } } }));
+    await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.textContent)
+        .toBe('This design could not be found. It may have been deleted, or it is no longer shared with you.'));
+});
+
 it('opens live Design Work sharing without offering a separate preview publication', async () => {
     const { root, artifact, context, discussions } = studioFixture(1440);
     const openResource = vi.fn(async () => {});
