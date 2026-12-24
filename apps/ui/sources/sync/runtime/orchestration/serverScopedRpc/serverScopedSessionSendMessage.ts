@@ -292,6 +292,7 @@ export function createServerScopedSessionSendMessage(deps?: Partial<ServerScoped
               : null,
           },
           outboxScope,
+          wakeProofCredentials: context.credentials,
           serverWireMode,
           request,
         });

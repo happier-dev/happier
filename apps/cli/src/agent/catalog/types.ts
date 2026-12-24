@@ -321,6 +321,7 @@ export type AgentCatalogEntry = Readonly<{
   verifyResumeReachable?: (
     input: AgentConnectedAccountResumeReachabilityInputV1,
   ) => Promise<AgentConnectedAccountResumeReachabilityResultV1>;
+  verifyLocalResumeWorkspace?: (input: Readonly<{ vendorResumeId: string; cwd: string }>) => Promise<boolean>;
   /**
    * Optional host-bound surfaces layered onto a built-in Agent runtime lease.
    *

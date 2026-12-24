@@ -1012,11 +1012,15 @@ export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
  */
 export type PendingQueueV2ActivationEligibility = 'eligible' | 'claimed' | 'missing' | 'ineligible';
 
-export async function readPendingQueueV2ActivationEligibilityFromServer(params: {
+type PendingActivationCandidate =
+    | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null }>
+    | Readonly<{ status: Exclude<PendingQueueV2ActivationEligibility, 'eligible'> }>;
+
+export async function readPendingQueueV2ActivationCandidateFromServer(params: {
     token: string;
     sessionId: string;
     requestId: string;
-}): Promise<PendingQueueV2ActivationEligibility> {
+}): Promise<PendingActivationCandidate> {
     const serverUrl = resolveServerHttpBaseUrl();
     const data = await fetchPendingQueueSnapshotCoalesced({
         serverUrl,
@@ -1031,13 +1035,21 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(params: 
         const messageRole = SessionMessageRoleSchema.safeParse(record.messageRole);
         normalizePendingRequestedActionV1(record.requestedAction);
         const deliveryStatus = readPendingDeliveryStatusFromRecord(record);
-        if (!messageRole.success || messageRole.data !== 'user') return 'ineligible';
-        if (deliveryStatus.status === 'queued') return 'eligible';
-        return deliveryStatus.status === 'delivering' || deliveryStatus.status === 'external_handoff'
-            ? 'claimed'
-            : 'ineligible';
+        if (!messageRole.success || messageRole.data !== 'user') return { status: 'ineligible' };
+        if (deliveryStatus.status === 'queued') {
+            return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId),
+                content: SessionMessageContentSchema.safeParse(record.content).data ?? null };
+        }
+        return { status: deliveryStatus.status === 'delivering' || deliveryStatus.status === 'external_handoff'
+            ? 'claimed' : 'ineligible' };
     }
-    return 'missing';
+    return { status: 'missing' };
+}
+
+export async function readPendingQueueV2ActivationEligibilityFromServer(
+    params: Parameters<typeof readPendingQueueV2ActivationCandidateFromServer>[0],
+): Promise<PendingQueueV2ActivationEligibility> {
+    return (await readPendingQueueV2ActivationCandidateFromServer(params)).status;
 }
 
 /** Reads the exact stored content already held by one pending local identity. */

@@ -360,6 +360,8 @@ export type AgentConnectedAccountContinuityV1 = Readonly<{
   verifyResumeReachable?: (
     input: AgentConnectedAccountResumeReachabilityInputV1,
   ) => Promise<AgentConnectedAccountResumeReachabilityResultV1>;
+  /** Read an exact existing conversation in the local native store. This must not launch the Agent. */
+  verifyLocalResumeWorkspace?: (input: Readonly<{ vendorResumeId: string; cwd: string }>) => Promise<boolean>;
   /** Evict reconstructible data from this Agent's stopped native home under the host-owned materialization identity root. */
   sanitizeRetainedMaterializedHome?: (identityRoot: string) => Promise<void>;
 }>;

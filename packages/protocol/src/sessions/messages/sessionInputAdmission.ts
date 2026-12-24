@@ -20,6 +20,7 @@ import {
   resolveEffectivePermissionMode,
 } from '../../actions/permissionPrivilege.js';
 import type { ActionSurfaces } from '../../actions/metadata.js';
+import { createRequesterAccountKeyProofV1, RequesterAccountKeyProofV1Schema, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { encodeBase64 } from '../../crypto/base64.js';
 import { readConversationTurnOriginV1FromMessageMeta } from '../../messages/structured/conversationTurnOriginV1.js';
 import { SubagentLaunchV1Schema } from '../../messages/structured/subagentLaunchV1.js';
@@ -38,6 +39,8 @@ import { SessionMessageReplyResolvedOutcomeV1Schema } from './sessionMessageRepl
 import { SpawnSessionErrorDetailSchema } from '../spawnSession.js';
 import { SessionWorkDepthV1Schema } from '../creation/sessionCreateOriginV1.js';
 import {
+  deriveSessionMutationEqualityTagV1,
+  SESSION_INPUT_EQUALITY_HKDF_LABEL_V1,
   SessionMutationEqualityBase64UrlSha256V1Schema,
   SessionMutationEqualityEvidenceV1Schema,
   serializeCanonicalJsonForSessionMutationEqualityV1,
@@ -999,6 +1002,59 @@ export const SessionInputMachineTargetV1Schema = lazyZodSchema(() => z.strictObj
 }));
 export type SessionInputMachineTargetV1 = z.infer<typeof SessionInputMachineTargetV1Schema>;
 
+const PENDING_SESSION_WAKE_PROOF_META_KEY = 'happierPendingWakeProofV1';
+const PENDING_SESSION_WAKE_KEY_TAG_INTENT = 'pending_session_wake_v1:key';
+
+export type PendingSessionWakeProofBindingV1 = Readonly<{
+  target: SessionInputMachineTargetV1;
+  localId: string;
+  /** Null for a Plain Session: it has no key to name. */
+  sessionKeyTag: string | null;
+  /** What may start: see `projectSessionWakeLaunchFromMetadata`. */
+  launch: Readonly<Record<string, unknown>>;
+}>;
+
+/** The facts the sender proves and the computer checks. `sessionKey` is the content key, or what derives its tag. */
+export function buildPendingSessionWakeBindingV1(input: Omit<PendingSessionWakeProofBindingV1, 'sessionKeyTag'> & Readonly<{
+  sessionKey: Uint8Array | ((canonicalIntent: string) => string) | null;
+}>): PendingSessionWakeProofBindingV1 {
+  const { sessionKey, target, localId, launch } = input;
+  const sessionKeyTag = typeof sessionKey === 'function' ? sessionKey(PENDING_SESSION_WAKE_KEY_TAG_INTENT)
+    : sessionKey && deriveSessionMutationEqualityTagV1({ keyMaterial: sessionKey, sessionId: target.sessionId,
+      purpose: SESSION_INPUT_EQUALITY_HKDF_LABEL_V1, canonicalIntent: PENDING_SESSION_WAKE_KEY_TAG_INTENT });
+  return { target, localId, launch, sessionKeyTag };
+}
+
+function pendingSessionWakeRequest(
+  binding: PendingSessionWakeProofBindingV1,
+  record: Readonly<Record<string, unknown>>,
+  meta: Record<string, unknown>,
+) {
+  return { kind: 'pending_session_wake_v1', binding, record: { ...record, meta } };
+}
+
+/** Attach the Account proof only to the record about to be stored for Pending. */
+export function withPendingSessionWakeProofV1<T extends Readonly<{ role: 'user'; meta?: unknown }>>(
+  record: T,
+  binding: PendingSessionWakeProofBindingV1,
+  keys: AccountProofKeysV1,
+) {
+  const { [PENDING_SESSION_WAKE_PROOF_META_KEY]: _previous, ...meta } = readMetaRecord(record.meta) ?? {};
+  const proof = createRequesterAccountKeyProofV1(pendingSessionWakeRequest(binding, record, meta), keys);
+  return { ...record, meta: proof ? { ...meta, [PENDING_SESSION_WAKE_PROOF_META_KEY]: proof } : meta };
+}
+
+/** Read the proof from opened content. The host supplies the exact local binding separately. */
+export function readPendingSessionWakeProofV1(
+  opened: unknown,
+  binding: PendingSessionWakeProofBindingV1,
+) {
+  if (!isRecord(opened) || opened.role !== 'user') return null;
+  const { [PENDING_SESSION_WAKE_PROOF_META_KEY]: claimed, ...meta } = readMetaRecord(opened.meta) ?? {};
+  const proof = RequesterAccountKeyProofV1Schema.safeParse(claimed);
+  return proof.success ? { request: pendingSessionWakeRequest(binding, opened, meta), proof: proof.data } : null;
+}
+
 /** Lossy non-content notification; the retained receipt remains the recovery authority. */
 export const PendingActivationRequestedEphemeralV1Schema = lazyZodSchema(() => z.strictObject({
   type: z.literal('pending-activation-requested'),
@@ -1432,6 +1488,7 @@ export function stripSessionInputProtectedMeta(
 ): Record<string, unknown> {
   const next = { ...(meta ?? {}) };
   delete next[SESSION_INPUT_REQUEST_META_KEY];
+  delete next[PENDING_SESSION_WAKE_PROOF_META_KEY];
   delete next[SESSION_INPUT_AUTHORITY_META_KEY];
   return next;
 }

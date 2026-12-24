@@ -8,6 +8,7 @@ import { GEMINI_ACP_RUNTIME_DEFINITION } from './agent/acp/definition.js';
 import { AGENT_DEFINITION } from './agent/definition.js';
 import { GEMINI_ACP_COMMAND, GEMINI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/catalogs.js';
 import { geminiConnectedServiceStateSharingDescriptor } from './agent/connectedServices/descriptor.js';
+import { findGeminiChatSessionFile, resolveGeminiDirForEnv } from './agent/connectedServices/chatSessionFiles.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from './agent/connectedServices/runtimeAuthAdapter.js';
 import { resolveGeminiDaemonSpawnPrerequisites } from './agent/lifecycle/spawnHooks.js';
 import { createGeminiAgentRuntime } from './agent/runtime/factory.js';
@@ -213,6 +214,9 @@ export const GEMINI_PLUGIN = definePlugin({
             inspectionUnavailable: 'gemini_resume_inspection_unavailable',
             unreachable: 'gemini_resume_unreachable',
           }),
+          verifyLocalResumeWorkspace: async ({ vendorResumeId, cwd }) =>
+            Boolean(await findGeminiChatSessionFile({ sessionId: vendorResumeId, cwd, exactProject: true,
+              geminiDir: resolveGeminiDirForEnv(process.env) })),
         },
       },
       cliSessionCommand: {

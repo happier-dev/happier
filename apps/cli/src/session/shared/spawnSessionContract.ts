@@ -147,6 +147,9 @@ export interface SpawnSessionOptions extends SessionCreateOriginFieldsV1 {
   verifyRequesterMachineAdmissionCurrent?: () => Promise<boolean>;
   /** Host-owned launch admission; a typed refusal is presentation, never launch authority. Never persisted. */
   beforeSessionRunnerLaunch?: () => Promise<boolean | SessionSpawnLaunchErrorV1>;
+  /** Exact attach snapshot consumed by an admitted encrypted Pending wake. Host-private and invocation-only. */
+  admittedPendingSessionAttach?: Readonly<{ sessionId: string;
+    context: import('@/daemon/sessionEncryption/resolveExistingSessionAttachContext').ExistingSessionAttachContext }>;
   /** Invocation-only admitted Resume caller; raw spawn requests cannot supply this. */
   resumeActionContext?: ActionExecutorContext;
   /** Verified spawn invocation and its reviewed native children. Never serialized or reused for release. */

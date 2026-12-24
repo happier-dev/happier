@@ -204,6 +204,28 @@ describe('Claude external-session metadata', () => {
             await rm(root, { recursive: true, force: true });
         }
     });
+
+    it('can require the working directory to come from a row for the exact native conversation', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-resume-cwd-'));
+        try {
+            const projectDir = join(root, 'projects', 'proj-one');
+            await mkdir(projectDir, { recursive: true });
+            const file = join(projectDir, 'native-1.jsonl');
+            const request = {
+                source: { kind: 'claudeConfig' as const, configDir: root, projectId: 'proj-one' },
+                remoteSessionId: 'native-1',
+                env: { CLAUDE_CONFIG_DIR: root },
+                requireExactSessionId: true,
+            };
+            const workspace = join(root, 'workspace');
+            await writeFile(file, jsonlLine({ type: 'user', sessionId: 'native-2', cwd: workspace }));
+            await expect(readClaudeJsonlSessionWorkingDirectory(request)).resolves.toBeNull();
+            await writeFile(file, jsonlLine({ type: 'user', sessionId: 'native-1', cwd: workspace }));
+            await expect(readClaudeJsonlSessionWorkingDirectory(request)).resolves.toBe(workspace);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
+    });
     it.each(['legacy', 'context'] as const)('re-derives an unchanged native title when the stored fallback still contains a %s delivery frame', async (kind) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-old-title-'));
         try {

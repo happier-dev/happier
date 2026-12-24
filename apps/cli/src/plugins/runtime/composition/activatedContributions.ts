@@ -152,6 +152,7 @@ export function projectActivatedAgentContributions(
                 || agent.catalogEntry.getConnectedServiceStateSharingDescriptor
                 || agent.catalogEntry.getConnectedServiceRuntimeAuthAdapter
                 || agent.catalogEntry.verifyResumeReachable
+                || agent.catalogEntry.verifyLocalResumeWorkspace
             )
         ) {
             throw new Error(

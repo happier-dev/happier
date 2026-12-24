@@ -7,6 +7,20 @@ import { Platform } from 'react-native';
 import { pendingDeliveryStatusV1ToPersistedFields, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { buildPendingSessionWakeBindingV1, readPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1,
+  projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionLayout1OwnerMetadata } from '@/sync/domains/session/projectSessionLayout1OwnerMetadata';
+import { parseDecryptedSessionMetadata } from '@/sync/domains/session/parsePlainSessionPayload';
+import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionLayout1OwnerMetadata } from '@/sync/engine/sessions/readSessionLayout1OwnerProjection';
 import { AccountDisplayProfileV1Schema } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { buildLocalOutboundAccountActor } from '@/sync/domains/messages/outgoingUserMessage';
 
@@ -261,6 +275,81 @@ describe('pendingQueueV2 requested-action replay', () => {
       },
     });
     expect(replayBody).toBe(firstBody);
+    expect((await loadPendingOutboxForSession(sessionId, outboxScope))).toEqual([]);
+  });
+
+  it.each(['migrated', 'layout-0', 'plain'] as const)('keeps the sender proof for a released Session (%s) inside the offline message through reconnect', async layout => {
+    const sessionId = 'c03dfeff-ea97-4102-850f-e18528297613';
+    const localId = 'offline-continue';
+    const installationId = 'installation-fixture';
+    const machineId = 'selected-machine';
+    const homeId = 'srv_pending_wake';
+    await setServerProfileIdentityForUrl('https://server-1', homeId);
+    const secret = new Uint8Array(32).fill(7);
+    const contentKey = resolveAccountContentSecretKey({ type: 'legacy', secret });
+    const credentials = { token: 'signed-in-account-fixture', secret: Buffer.from(secret).toString('base64url') };
+    // The shape a released App or CLI stored. Its migration records no Session id.
+    const released = { machineId, path: '/workspace', host: 'host', flavor: 'codex', codexSessionId: 'native-conversation',
+      codexBackendMode: 'appServer', permissionMode: 'yolo', permissionModeUpdatedAt: 5,
+      modelOverrideV1: { v: 1, updatedAt: 6, modelId: 'gpt-5' } };
+    const openMigrated = () => {
+      const created = createSessionOwnerMetadataV1({ metadata: released }, 'stored');
+      if (!created.ok) throw new Error('Expected released metadata to migrate');
+      expect(created.ownerMetadata.sessionId).toBeUndefined();
+      const sharedMetadata = projectSessionSharedMetadataV1({ metadata: released });
+      const projection = projectSessionLayout1OwnerMetadata({ sharedMetadata, ownerMetadataRead: readSessionLayout1OwnerMetadata({
+        accountMode: 'e2ee',
+        accountCurrentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+        credentials,
+        access: normalizeSessionAccessProjection({ share: null }, { allowLegacy: true }),
+        ownerMetadataEnvelope: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'legacy', secret },
+          ownerMetadata: created.ownerMetadata,
+          randomBytes: length => new Uint8Array(length).fill(6),
+        }),
+      }) });
+      if (projection.kind !== 'owner') throw new Error('Expected the opened Account owner metadata');
+      return { overrides: { metadataLayoutVersion: 1, ownerMetadataView: projection.ownerMetadataView },
+        computerView: projectSessionOwnerCompatibilityViewV1({ sharedMetadata, ownerMetadata: created.ownerMetadata }) };
+    };
+    const { overrides, computerView } = layout === 'migrated' ? openMigrated()
+      : { overrides: { metadataLayoutVersion: 0, metadata: parseDecryptedSessionMetadata(released, 0) }, computerView: released };
+    storage.getState().applyMachines([createMachineFixture({ id: machineId, installationId, storageMode: 'e2ee',
+      access: { custodian: { accountId: outboxScope.accountId, displayName: 'Owner' },
+        role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } })]);
+    const session = buildSession({ sessionId, overrides: { active: false, encryptionMode: layout === 'plain' ? 'plain' : 'e2ee',
+      ownerAccountId: outboxScope.accountId, serverId: outboxScope.serverId, ...overrides } });
+    const encryption = await createPendingQueueEncryption({ sessionId });
+    const sessionCipher = encryption.getSessionEncryption(sessionId);
+    if (!sessionCipher) throw new Error('Expected the Session cipher');
+    let originalBody = '';
+    const args = { session, sessionId, localId, text: 'continue offline', encryption, outboxScope,
+      wakeProofCredentials: credentials, serverWireMode: 'pending_input_v1' as const };
+    const sent = await enqueuePendingMessageV2({ ...args, request: async (_path, init) => {
+      originalBody = String(init?.body ?? '');
+      throw new TypeError('Failed to fetch');
+    } });
+    expect(sent.accepted).toBe(false);
+
+    let replayedBody = '';
+    await retryPendingOutboxOperationV2({ sessionId, localId, outboxScope, serverWireMode: 'pending_input_v1',
+      request: async (_path, init) => {
+        replayedBody = String(init?.body ?? '');
+        return currentPendingAck('enqueue', { localId });
+      },
+    });
+
+    expect(replayedBody).toBe(originalBody);
+    const body = JSON.parse(replayedBody);
+    expect(body).toMatchObject({ localId, ...(layout === 'plain' ? { content: { t: 'plain' } } : { ciphertext: expect.any(String) }) });
+    const opened = layout === 'plain' ? body.content.v : await sessionCipher.decryptRaw(body.ciphertext);
+    const proven = readPendingSessionWakeProofV1(opened, buildPendingSessionWakeBindingV1({
+      target: { homeId, accountId: outboxScope.accountId, sessionId, machineId, installationId },
+      localId, sessionKey: layout === 'plain' ? null : intent => sessionCipher.deriveInputEqualityTagV1(intent),
+      launch: projectSessionWakeLaunchFromMetadata(computerView),
+    }));
+    expect(proven !== null && verifyRequesterAccountKeyProofV1({ ...proven, accepts: { contentKey } })).toBe(true);
     expect((await loadPendingOutboxForSession(sessionId, outboxScope))).toEqual([]);
   });
 

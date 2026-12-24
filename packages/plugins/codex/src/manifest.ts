@@ -38,6 +38,7 @@ import {
   readCodexAccountSwitchTiming,
 } from './agent/auth/services/runtime/control/runtimeAuthAdapter.js';
 import { verifyResumeReachableCodex } from './agent/auth/services/runtime/control/verifyResumeReachable.js';
+import { resolveCodexNativeSessionLogPath } from './agent/rollout/discovery/nativeSessionLog.js';
 import { reconcileCodexSharedJsonlState } from './agent/auth/services/home/sync/fixedJsonlState.js';
 import { codexExternalSessionsContribution } from './agent/surfaces/sessions/external/contribution.js';
 import { codexNativeImportFormats } from './agent/surfaces/sessions/external/nativeImportAdapters.js';
@@ -472,6 +473,8 @@ export const CODEX_PLUGIN = definePlugin({
           runtimeAuthAdapter: createCodexConnectedServiceRuntimeAuthAdapter(),
           sanitizeRetainedMaterializedHome: sanitizeCodexRetainedMaterializedHome,
           verifyResumeReachable: verifyResumeReachableCodex,
+          verifyLocalResumeWorkspace: async ({ vendorResumeId, cwd }) =>
+            Boolean(await resolveCodexNativeSessionLogPath({ vendorResumeId, expectedWorkingDirectory: cwd })),
         },
       },
       preflightSessionControls: CODEX_PREFLIGHT_SESSION_CONTROLS,

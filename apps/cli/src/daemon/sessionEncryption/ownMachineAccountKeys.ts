@@ -1,3 +1,5 @@
+import type { SessionEffectiveAccessV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { shareStatementNamesRecipientV1, type ShareStatementV1 } from '@happier-dev/protocol/teams/shareStatementV1';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -12,6 +14,7 @@ import tweetnacl from 'tweetnacl';
 import { resolveCliAccountContentStorageForIdentity } from '@/api/client/accountKvJsonTransport';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { readPendingSessionWakeProofV1, type PendingSessionWakeProofBindingV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { preserveStoredCredentialsHostContext, readAccountE2eeCustody,
   type AccountEncryptionCredentials,
@@ -56,13 +59,58 @@ export function admitOwnMachineAccount(
 
 /** An encrypted Machine can confirm a request against only its installed Account credential. */
 export function requireOwnMachineAccountKeyProof(installed: StoredCredentials, proven: ProvenRequesterRequestV1): void {
+  const failure = readOwnMachineAccountKeyProofFailure(installed, proven);
+  if (failure) throw createActionExecuteFailureError(failure);
+}
+
+function readOwnMachineAccountKeyProofFailure(installed: StoredCredentials, proven: ProvenRequesterRequestV1) {
   const accepts = resolveAccountProofKeys(installed);
   if ((!accepts.contentKey && !accepts.contentRoot) || (accepts.contentKey && proven.proof && 'contentRoot' in proven.proof)) {
-    throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+    return createOwnMachineAccountKeysFailure();
   }
-  if (!verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts })) {
-    throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  return verifyRequesterAccountKeyProofV1({ request: proven.request, proof: proven.proof, accepts })
+    ? null : createAccountKeyProofRequiredFailure();
+}
+
+/**
+ * Whether the message a Home says is waiting may start this person's Agent. Someone with only the Account's public key
+ * can seal a Session key and a message, so opening the message counts only under a key the Account itself made for this
+ * Session. Other keys need the sender's Account proof, or a local conversation named by metadata under the same key as
+ * the message. The Home can write a Plain Session's message itself, so only the proof counts there.
+ */
+export async function admitOwnEncryptedPendingWake(input: Readonly<{
+  installed: StoredCredentials;
+  message: unknown;
+  accountMadeSessionKey: boolean;
+  binding: PendingSessionWakeProofBindingV1 | null;
+  guest?: Readonly<{
+    accountId: string;
+    statement: ShareStatementV1 | undefined;
+    readCurrentAccess: () => Promise<SessionEffectiveAccessV1 | null>;
+  }>;
+  /** Only reads the local Agent transcript. Absent when the ids and the message are not under one key. */
+  verifyLocalNativeResume?: () => Promise<Readonly<{ vendorResumeId: string; cwd: string }> | null>;
+}>): Promise<Readonly<{ nativeResume?: Readonly<{ vendorResumeId: string; cwd: string }> }> | null> {
+  const { message, binding, guest } = input;
+  if (typeof message !== 'object' || message === null || !('role' in message) || message.role !== 'user') return null;
+  let nativeResume: Readonly<{ vendorResumeId: string; cwd: string }> | null = null;
+  if (!input.accountMadeSessionKey) {
+    const proven = !guest && binding ? readPendingSessionWakeProofV1(message, binding) : null;
+    if (!proven || readOwnMachineAccountKeyProofFailure(input.installed, proven)) {
+      nativeResume = await input.verifyLocalNativeResume?.() ?? null;
+      if (!nativeResume) return null;
+    }
   }
+  if (guest) {
+    const { accountId, statement } = guest;
+    if (!statement) return null;
+    const access = await guest.readCurrentAccess();
+    if (!access?.capabilities.submitAgentInput
+      || !(shareStatementNamesRecipientV1(statement, { kind: 'account', accountId })
+        || access.sources.some(source => (source.kind === 'team' || source.kind === 'group')
+          && shareStatementNamesRecipientV1(statement, { kind: 'team', teamId: source.teamId })))) return null;
+  }
+  return nativeResume ? { nativeResume } : {};
 }
 
 /**

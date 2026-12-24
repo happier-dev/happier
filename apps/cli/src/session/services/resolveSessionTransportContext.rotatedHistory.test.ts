@@ -2,10 +2,12 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG, readEncrypte
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { getRandomBytes } from '@/api/encryption';
+import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { CLI_HOME_SELECTION_ENV_KEYS, createTwiceReplacedRecoveryAccount, startReplacedRecoveryHome } from '@/testkit/auth/rotatedRecoveryAccount';
@@ -101,6 +103,23 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
       expect(await f.counted(() => f.resolve('app-started', f.appStarted.dataEncryptionKey!, 'read'))).toMatchObject({
         result: { thrown: 'server_unreachable' }, currentnessReads: 1, historyReads: 1 });
       expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
+  it('keeps who made a Session key when it reseals the key', async () => {
+    await withTempDir('rotated-session-authorship-', async dir => {
+      const f = await pairedTerminal(dir);
+      const { openSessionForRead } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const reseal = async (id: string, key: typeof f.appStarted) => {
+        const written = await f.resolve(id, key.dataEncryptionKey!, undefined, {}, f.sharedRow(id, key));
+        if (!written.ok) throw new Error('Expected the Session key to reseal');
+        expect(written.rawSession.dataEncryptionKey).not.toBe(key.dataEncryptionKey);
+        return await openSessionForRead({ credentials: f.credentials, accountEncryptionMode: 'e2ee', rawSession: written.rawSession });
+      };
+      expect(await reseal('app-started', f.appStarted)).toMatchObject({ keyCustody: 'current', keyAuthorship: 'account' });
+      const sealedToTheAccount = await reseal('machine-started', f.machineStarted);
+      expect(sealedToTheAccount.keyCustody).toBe('current');
+      expect(sealedToTheAccount.keyAuthorship).toBeUndefined();
     });
   });
 
@@ -204,15 +223,28 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
 
       // A message waiting for a stopped Session starts it on the computer its details name.
       const { activatePendingInactiveSession } = await import('@/daemon/sessions/activatePendingInactiveSession');
-      f.home.state.pending.set('waiting', [{ localId: 'message-1', messageRole: 'user', status: 'queued' }]);
-      f.home.state.sessions.set('waiting', { ...createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('waiting'), ...row('waiting'), ...f.sharedRow('waiting', f.machineStarted, { v: 1, agentPresentation: { agentId: 'codex' } }),
-        ownerMetadata: sealRetired({ v: 1, workspace: { machineId: 'machine-1', path: '/work', flavor: 'codex' }, nativeSession: { codexSessionId: 'vendor-1',
-          runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'vendor-1' } } } }),
-        encryptionMode: 'e2ee', pendingCount: 1, pendingVersion: 1 }),
-        pendingActivationAuthorization: { requestId: 'message-1', requestedAt: 1, status: 'waiting' } });
+      const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
+      const { resolveAccountProofKeys } = await import('@/auth/accountProofKeys');
+      const shared = { v: 1 as const, agentPresentation: { agentId: 'codex' } };
+      const ownerView = { v: 1 as const, workspace: { machineId: 'machine-1', path: '/work', flavor: 'codex' }, nativeSession: { codexSessionId: 'vendor-1',
+        runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'vendor-1' } } } };
+      const admittedTarget = { homeId, accountId, sessionId: 'waiting', machineId: 'machine-1',
+        installationId: (await readOrCreateInstallationIdentity()).installationId };
+      // The computer made this Session key, so the message carries the sender's Account proof.
+      const message = withPendingSessionWakeProofV1({ role: 'user', content: { type: 'text', text: 'Continue.' }, meta: {} }, buildPendingSessionWakeBindingV1({
+        target: admittedTarget, localId: 'message-1',
+        launch: projectSessionWakeLaunchFromMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: ownerView })),
+        sessionKey: f.machineStarted.dataKey!,
+      }), resolveAccountProofKeys(f.credentials));
+      f.home.state.pending.set('waiting', [{ localId: 'message-1', messageRole: 'user', status: 'queued',
+        content: { t: 'encrypted', c: encodeBase64(encrypt(f.machineStarted.dataKey!, 'dataKey', message)) } }]);
+      f.home.state.sessions.set('waiting', { ...createCurrentSessionProjectionRecordFixture({ ...createSessionNotificationContextFixture('waiting'), ...row('waiting'), ...f.sharedRow('waiting', f.machineStarted, shared),
+        ownerMetadata: sealRetired(ownerView), encryptionMode: 'e2ee', pendingCount: 1, pendingVersion: 1 }),
+        pendingActivationAuthorization: { requestId: 'message-1', requestedAt: 1, status: 'waiting', admittedTarget } });
       const spawnSessionForInternalResume = vi.fn(async () => ({ type: 'success' as const, sessionId: 'waiting' }));
       await expect(activatePendingInactiveSession({ credentials: f.credentials, machineId: 'machine-1', sessionId: 'waiting',
-        requestId: 'message-1', pendingVersion: 1, spawnSessionForInternalResume })).resolves.toEqual({ status: 'activated' });
+        requestId: 'message-1', pendingVersion: 1, spawnSessionForInternalResume,
+        resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: 'machine-1' }) })).resolves.toEqual({ status: 'activated' });
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1', directory: '/work' }), expect.anything());
 
       // A Home that can't answer the history doesn't stop a write that only needs the Session key.

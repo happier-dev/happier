@@ -99,7 +99,32 @@ details; this list is the overview.
   that was saved: reading a preview's template, and choosing its preview.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
-  diagnostics.
+  diagnostics. In 0.2, remote diagnostics enabled by the person could include
+  the native Agent resume ID used to verify an older Session.
+- **A waiting message starts a stopped Session only when it is the owner's.** On
+  an encrypted Account the Session's own computer opens the message before it
+  starts the Agent. One of these must hold:
+  - The Account made the Session key itself, and from metadata layout 1 on its
+    owner metadata names this Session. A missing or failed proof does not matter
+    then, because the folder, model or permission mode can change while the
+    message waits. Such a key never belongs to layout 0, so a Session the Home
+    presents that way is held.
+  - The message carries the sender's Account proof. Anyone who knows the
+    Account's public key can seal the other kinds of Session key, and a Home can
+    write into a Plain Session, so both need it. The proof covers the message,
+    its id, the Session, the computer, the folder, the Agent, the model and the
+    permission mode. If one of them changes, the message is held.
+    In an older Plain Session (metadata layout 0), the App confirms the folder
+    and permission mode the Home showed it when the person pressed Send.
+  - For an encrypted Session in metadata layout 0, where ids and messages share
+    one key, the exact conversation in the Agent's local files also counts.
+
+  The App, the CLI and a full API token opened with the Account's key on this
+  computer attach the proof, also to messages written offline. A 0.2 client,
+  a guest, an embed, a Follow, and a limited or keyless API token cannot. Where
+  the proof is needed, their message is held: the owner sees it waiting and can
+  press Retry. Workflows and Automations start the Session themselves, so their
+  messages are normally not held.
 
 ## Account-mode invariant
 

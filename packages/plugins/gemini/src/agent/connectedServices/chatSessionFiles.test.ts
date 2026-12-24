@@ -20,6 +20,12 @@ describe('shared Gemini native session file discovery', () => {
     expect(await listGeminiChatSessionFiles(configDir)).toEqual([{ filePath: path, projectSlug: 'project-slug' }]);
     expect(await findGeminiChatSessionFile({ geminiDir: configDir, sessionId, cwd: '/repo' }))
       .toEqual({ filePath: path, projectSlug: 'project-slug' });
+    expect(await findGeminiChatSessionFile({ geminiDir: configDir, sessionId, cwd: '/repo', exactProject: true }))
+      .toEqual({ filePath: path, projectSlug: 'project-slug' });
+    expect(await findGeminiChatSessionFile({ geminiDir: configDir, sessionId, cwd: '/other-repo', exactProject: true }))
+      .toBeNull();
+    expect(await findGeminiChatSessionFile({ geminiDir: configDir, sessionId, cwd: '/other-repo' }))
+      .toEqual({ filePath: path, projectSlug: 'project-slug' });
     const result = await importGeminiChatSessionForResume({ targetHomeDir: join(root, 'target'),
       sourceEnv: { GEMINI_CLI_HOME: join(root, 'source') }, cwd: '/repo', vendorResumeId: sessionId });
     expect(result.imported).toBe(true);

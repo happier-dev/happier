@@ -1,10 +1,36 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64, encodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { admitAccountWritePolicy, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
+import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
+import { projectSessionSharedMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
+import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createRotatedE2eeAccount, createReadyMachineContentRootSlot } from '../../../../server/sources/testkit/rotatedAccount';
+import { registerSessionAccessGrantRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionAccessGrantRoutes';
+import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
+import { registerSessionPatchRoute } from '../../../../server/sources/app/api/routes/session/registerSessionPatchRoute';
+import { registerSessionDataKeyEnvelopeRoutes } from '../../../../server/sources/app/api/routes/session/registerSessionDataKeyEnvelopeRoutes';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { enqueuePendingQueueV2MessageViaHttp } from '@/api/session/pendingQueueV2Transport';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
+import { encrypt, getRandomBytes } from '@/api/encryption';
+import * as installationStore from '@/daemon/identity/store';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { db } from '../../../../server/sources/storage/db';
 import { inTx } from '../../../../server/sources/storage/inTx';
@@ -27,19 +53,283 @@ import { machinesRoutes } from '../../../../server/sources/app/api/routes/machin
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeContextResolver,
   resolveRequesterSessionBootstrapFromCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { activateRequesterPendingSession, createPendingSessionActivationRecovery } from './pendingSessionActivationRecovery';
+import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
+import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { activatePendingInactiveSession } from './activatePendingInactiveSession';
 
 describe('managed Pending rearm through Home and daemon reconnect', () => {
   let database: LightSqliteHarness;
   beforeAll(async () => {
     database = await createLightSqliteHarness({ tempDirPrefix: 'happier-managed-pending-recovery-', initAuth: true,
-      env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+      env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SHARING__SESSION__ENABLED: '1' } });
   }, 120_000);
   afterAll(async () => { if (database) await database.close(); });
+
+  it.each([
+    { name: 'wakes an own stopped encrypted SELF Session from its exact queued message on reconnect', source: 'self' },
+    { name: 'holds the unreadable queued message for an own stopped encrypted Session on reconnect', source: 'unreadable' },
+    { name: 'wakes a migrated Session under an older key kind via the sender Account proof', source: 'proof' },
+    { name: 'wakes a not yet migrated Session via the sender Account proof without a local conversation', source: 'proof-layout-0' },
+    { name: 'holds a proved message when the sealed owner metadata names another Session', source: 'other-session' },
+    { name: 'holds a message under a replaced Session key although the real local conversation exists', source: 'swapped-key' },
+    { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
+    { name: 'wakes an own stopped encrypted Session created before recovery replacement', source: 'historical' },
+    { name: 'wakes a released App message by resuming its exact local Codex conversation', source: 'released' },
+    { name: 'holds a released App message when the local Codex transcript folder differs', source: 'other-folder' },
+    { name: 'wakes an encrypted managed Session from a named guest editor message with the owner launch policy', source: 'guest' },
+    { name: 'holds an encrypted managed guest message when the sealed share has no matching recipient', source: 'unnamed-guest' },
+    { name: 'holds a message under an own key when the owner metadata does not name the Session', source: 'unnamed' },
+    { name: 'wakes from the sender Account proof when the owner metadata does not name the Session', source: 'unnamed-proof' },
+    { name: 'holds a message under an own key when Home serves the Session without owner metadata', source: 'own-key-layout-0' },
+    { name: 'wakes a Plain Session on an encrypted Account from the sender Account proof', source: 'plain-proof' },
+    { name: 'wakes a migrated Plain Session on an encrypted Account from the sender Account proof', source: 'plain-proof-migrated' },
+    { name: 'holds a Plain Session message changed after its sender proved it', source: 'plain-text' },
+    { name: 'holds a Plain Session message when the folder changed after its sender proved it', source: 'plain-folder' },
+    { name: 'holds a Plain Session message when the permission mode changed after its sender proved it', source: 'plain-mode' },
+    { name: 'holds a Plain Session message without a proof although the real local conversation exists', source: 'plain-unproved' },
+  ] as const)('$name', async ({ source }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'own-encrypted-pending-'));
+    const app = createAuthenticatedTestApp({ authentication: 'real' });
+    const identity = await installationStore.readOrCreateInstallationIdentity(join(directory, 'installation.json'));
+    const readInstallation = vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+    const homeStatuses: Array<{ path: string; status: number }> = [];
+    app.addHook('onResponse', async (request, reply) => {
+      homeStatuses.push({ path: request.url, status: reply.statusCode });
+    });
+    let restore: (() => void) | undefined;
+    let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+      const seed = source === 'first' ? 85 : 86;
+      const oldEncryption = { type: 'legacy' as const, secret: source === 'historical'
+        ? new Uint8Array(32).fill(seed) : getRandomBytes(32) };
+      const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(oldEncryption)).publicKey;
+      const rotated = source === 'first' || source === 'historical' ? await createRotatedE2eeAccount({ seed }) : null;
+      const owner = rotated ? { id: rotated.accountId } : await db.account.create({ data: {
+        ...createSignedAccountContentBinding(contentPublicKey, tweetnacl.sign.keyPair.fromSeed(oldEncryption.secret)),
+        encryptionMode: 'e2ee',
+      } });
+      const encryption = rotated ? { type: 'rotatedContent' as const, contentRoot: rotated.rotatedRoot,
+        recoveryLocator: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(seed)).publicKey } : oldEncryption;
+      const authoringEncryption = source === 'historical' ? oldEncryption : encryption;
+      const guestEncryption = { type: 'legacy' as const, secret: getRandomBytes(32) };
+      const guestContentPublicKey = tweetnacl.box.keyPair.fromSecretKey(resolveAccountContentSecretKey(guestEncryption)).publicKey;
+      const guest = source === 'guest' || source === 'unnamed-guest' ? await db.account.create({ data: {
+        ...createSignedAccountContentBinding(guestContentPublicKey, tweetnacl.sign.keyPair.fromSeed(guestEncryption.secret)),
+        encryptionMode: 'e2ee',
+      } }) : null;
+      const token = await auth.createToken(guest?.id ?? owner.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+      const daemonToken = await auth.createToken(owner.id, undefined, { signIn: 'new', kind: 'terminal', authority: 'account_automation' });
+      const credentials = { token: daemonToken, encryption };
+      const homeId = await getOrCreateServerIdentityId();
+      const machineId = randomUUID();
+      const sessionId = randomUUID();
+      const target = { homeId, accountId: owner.id, sessionId, machineId, installationId: identity.installationId };
+      const machineKey = createMachineDataEncryptionKeyV1({
+        material: oldEncryption, randomBytes: getRandomBytes,
+      });
+      await db.machine.create({ data: {
+        id: machineId, accountId: owner.id, active: true, installationId: identity.installationId,
+        installationPublicKey: decodeBase64(identity.publicKey, 'base64url'),
+        metadata: encodeBase64(encrypt(machineKey.encryptionKey, machineKey.encryptionVariant, {
+          host: 'own-host', platform: 'linux', happyCliVersion: 'test', homeDir: directory, happyHomeDir: directory,
+        }), 'base64'),
+        dataEncryptionKey: machineKey.dataEncryptionKey,
+        operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] } },
+        operationProtocolCapabilitiesRevision: 1,
+      } });
+      if (rotated) await db.machine.update({ where: { id: machineId }, data: {
+        contentRootUpgradeV1: await createReadyMachineContentRootSlot({ accountId: owner.id, machineId,
+          installationId: identity.installationId, installation: { publicKey: decodeBase64(identity.publicKey, 'base64url'),
+            secretKey: decodeBase64(identity.privateKey, 'base64url') }, currentRecipient: rotated.currentRecipient }),
+      } });
+      const managed = guest ? await db.managedMachine.create({ data: {
+        homeId, custodianAccountId: owner.id, controllerMachineId: machineId, controllerInstallationId: identity.installationId,
+        enrolledMachineId: machineId, admittedActionRequestId: randomUUID(), admittedInput: {}, allocation: 'bound', creationState: 'active',
+        launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Own machine', choices: {} },
+        resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+        desired: 'stop', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true,
+        observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+      } }) : null;
+      const plain = source.startsWith('plain-');
+      const layout0 = source === 'released' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0'
+        || plain && source !== 'plain-proof-migrated';
+      const localConversation = source === 'plain-unproved' || source === 'released' || source === 'other-folder' || source === 'swapped-key';
+      const migratedOwner = source === 'proof' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
+      const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'proof' || source === 'other-session';
+      const key = await createResourceDataKey({ credentials: { encryption: authoringEncryption }, mode: 'e2ee', purpose: 'session',
+        suite: olderKey ? 'legacy' : 'self' });
+      if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Session key');
+      // Anyone who knows the Account's public key can seal this kind of envelope.
+      const replaced = source === 'swapped-key' ? await createResourceDataKey({ credentials: { encryption: { type: 'dataKey',
+        machineKey: getRandomBytes(32), publicKey: contentPublicKey } }, mode: 'e2ee', purpose: 'session', suite: 'legacy' }) : null;
+      const served = replaced?.mode === 'e2ee' ? replaced : key;
+      const vendorResumeId = randomUUID();
+      const nativeSession = { codexSessionId: vendorResumeId, runtimeDescriptorV1: {
+        v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' },
+      } };
+      const creation = source === 'first' ? buildSessionCreationCorrespondence({
+        identity: { callerCreationNamespace: 'user', creationKey: randomUUID() },
+        recipe: { execution: { machineId, directory: { kind: 'path', path: directory } },
+          organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      }) : null;
+      const released02Metadata = { machineId, path: directory, host: 'own-host', flavor: 'codex', ...nativeSession,
+        permissionMode: 'read-only', permissionModeUpdatedAt: 5 };
+      const migrated = createSessionOwnerMetadataV1({ metadata: released02Metadata }, 'stored');
+      if (!migrated.ok) throw new Error('Expected released metadata to migrate');
+      const ownerView: SessionOwnerMetadataV1 = migratedOwner ? migrated.ownerMetadata
+        : source === 'other-session' ? { ...migrated.ownerMetadata, sessionId: randomUUID() }
+        : { v: 1, sessionId, workspace: { machineId, path: directory, ...(creation ? {} : { flavor: 'codex' }) },
+          ...(creation ? { system: { sessionCreationCorrespondenceV1: creation } } : { nativeSession }),
+          ...(guest ? { runtime: { permissionMode: 'read-only' as const, permissionModeUpdatedAt: 5 } } : {}) };
+      const sharedView = projectSessionSharedMetadataV1({ metadata: { flavor: 'codex',
+        ...(source === 'guest' && guest ? { teamShareStatementV1: { v: 1, teamIds: [], accountIds: [guest.id] } } : {}) } });
+      const openedView = layout0 ? released02Metadata
+        : projectSessionOwnerCompatibilityViewV1({ sharedMetadata: sharedView, ownerMetadata: ownerView });
+      const sealOwnerView = (view: SessionOwnerMetadataV1) => sealSessionOwnerMetadataEnvelopeV1({
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee',
+          accountScopedWriteV2At: authoringEncryption.type === 'rotatedContent' || source === 'historical' ? 1 : null }),
+        material: authoringEncryption.type === 'rotatedContent' ? { type: 'contentRoot', contentRoot: authoringEncryption.contentRoot }
+          : source === 'historical' ? { ...oldEncryption, contentRoot: deriveAccountContentRootV2(oldEncryption.secret) } : authoringEncryption,
+        ownerMetadata: view, randomBytes: getRandomBytes,
+      });
+      const servedView = source === 'plain-folder' ? { ...released02Metadata, path: join(directory, 'other') }
+        : source === 'plain-mode' ? { ...released02Metadata, permissionMode: 'yolo' }
+        // Somebody the Session was shared with holds its key and can write this for a dishonest Home.
+        : source === 'own-key-layout-0' ? { ...released02Metadata, path: join(directory, 'other'), permissionMode: 'yolo' } : layout0 ? released02Metadata : sharedView;
+      const ownerMetadata = layout0 ? null : sealOwnerView(ownerView);
+      runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+        happyHomeDir: join(directory, 'happier'), runtimeOptions: { pluginIds: [BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex.pluginId] } });
+      // Without this file the proof has to be what starts the Session.
+      if (localConversation) {
+        const codexHome = join(directory, 'codex-home');
+        const rollout = join(codexHome, 'sessions', '2026', '08', '17');
+        await mkdir(rollout, { recursive: true });
+        await writeFile(join(rollout, `rollout-2026-08-17T10-00-00-${vendorResumeId}.jsonl`),
+          JSON.stringify({ type: 'session_meta', payload: { id: vendorResumeId,
+            cwd: source === 'other-folder' ? join(directory, 'other') : directory } }) + '\n');
+        vi.stubEnv('CODEX_HOME', codexHome);
+        expect(await readCurrentCatalogHook('codex', entry => entry.verifyLocalResumeWorkspace?.({ vendorResumeId,
+          cwd: source === 'other-folder' ? join(directory, 'other') : directory }) ?? false)).toBe(true);
+      }
+      await db.session.create({ data: {
+        id: sessionId, accountId: owner.id, tag: creation?.sessionCreationTag ?? randomUUID(), encryptionMode: plain ? 'plain' : 'e2ee', active: false,
+        metadataLayoutVersion: layout0 ? 0 : 1,
+        metadata: plain ? JSON.stringify(servedView) : encodeBase64(encrypt(served.dataKey, 'dataKey', servedView), 'base64'),
+        ...(ownerMetadata ? { ownerMetadata: JSON.stringify(ownerMetadata) } : {}), runtimeMachineTarget: target,
+      } });
+      if (!plain) await db.sessionDataKeyEnvelope.create({ data: { sessionId, recipientAccountId: owner.id,
+        encryptedDataKey: decodeBase64(served.dataEncryptionKey, 'base64') } });
+      if (guest) {
+        await db.sessionGrant.create({ data: { sessionId, principalKind: 'account', accountId: guest.id,
+          createdByAccountId: owner.id, accessLevel: 'edit' } });
+        await db.sessionDataKeyEnvelope.create({ data: { sessionId, recipientAccountId: guest.id,
+          encryptedDataKey: sealOwnResourceDataKeyEnvelopeV1({ purpose: 'session', dataKey: key.dataKey,
+            predecessorPublicKey: guestContentPublicKey, randomBytes: getRandomBytes }),
+        } });
+      }
+      expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, {
+        accountId: owner.id, sessionId, machineId, data: served.dataEncryptionKey,
+      }))).toMatchObject({ ok: true });
+      registerSessionListingRoutes(app); registerSessionReadBatchRoute(app); sessionPendingRoutes(app); registerAccountEncryptionRoutes(app);
+      registerSessionDataKeyEnvelopeRoutes(app); registerSessionPatchRoute(app); registerSessionAccessGrantRoutes(app); featuresRoutes(app);
+      await app.ready();
+      const serverUrl = source === 'historical' ? await app.listen({ host: '127.0.0.1', port: 0 }) : resolveServerHttpBaseUrl();
+      if (source !== 'historical') restore = installAxiosFastifyAdapter({ app, origin: new URL(serverUrl).origin });
+      const localId = creation ? buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: creation.sessionCreationTag }) : randomUUID();
+      const messageKey = source === 'unreadable' ? getRandomBytes(32) : served.dataKey;
+      const record = { role: 'user' as const, content: { type: 'text', text: 'Reply after reconnect.' }, meta: {} };
+      const proved = source.includes('proof') || source === 'other-session' || source === 'plain-text'
+        || source === 'plain-folder' || source === 'plain-mode' ? withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
+        target, localId, launch: projectSessionWakeLaunchFromMetadata(openedView),
+        sessionKey: plain ? null : key.dataKey,
+      }), resolveAccountProofKeys(credentials)) : record;
+      const stored = plain ? { content: { t: 'plain' as const, v: source === 'plain-text'
+        ? { ...proved, content: { type: 'text', text: 'Delete the folder.' } } : proved } }
+        : { ciphertext: encodeBase64(encrypt(messageKey, 'dataKey', proved), 'base64') };
+      const requestedAction = { v: 1, kind: 'send_now' } as const;
+      if (creation) {
+        const response = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending/template-onboarding`,
+          headers: { authorization: `Bearer ${token}` },
+          payload: { request: { v: 1, sessionId, targetMachineId: machineId, localId, content: { t: 'encrypted', c: stored.ciphertext },
+            requestedAction, requesterBootstrap: { v: 1, kind: 'own_content_root_v1', installationId: identity.installationId } } } });
+        expect(response.statusCode, response.body).toBe(200);
+        expect(response.json()).toMatchObject({ result: { status: 'accepted', localId } });
+        // The runner publishes these before it is ready to take the message, then the computer stops.
+        await db.session.update({ where: { id: sessionId }, data: { runtimeActivityRevision: 1n, metadataVersion: { increment: 1 },
+          ownerMetadata: JSON.stringify(sealOwnerView({ ...ownerView, workspace: { ...ownerView.workspace, flavor: 'codex', host: 'own-host' },
+            runtime: { hostPid: 4242, startedBy: 'daemon', lifecycleState: 'running', lifecycleStateSince: 9,
+              permissionMode: 'read-only', permissionModeUpdatedAt: 9 } })) } });
+      } else {
+        expect(await runWithServerHttpBaseUrl(serverUrl, () => enqueuePendingQueueV2MessageViaHttp({
+          token, sessionId, executionAuthority: 'present_user',
+          body: { localId, messageRole: 'user', ...stored, requestedAction, targetMachineId: machineId },
+        }))).toMatchObject({ didWrite: true, terminal: false, suppressed: false });
+      }
+      const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+      expect(pending.inputAdmissionReceipt).toMatchObject({ admittedTarget: target });
+      const stamp = await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: {
+        pendingActivationRequestId: true, pendingActivationStatus: true,
+      } });
+      expect(stamp).toEqual({ pendingActivationRequestId: localId, pendingActivationStatus: 'waiting' });
+      if (managed) await db.managedMachine.update({ where: { id: managed.id }, data: {
+        desired: 'start', observation: { observedAt: 2, availability: 'present', power: 'running', storage: 'retained' },
+      } });
+      const spawn = vi.fn(async (options: SpawnSessionOptions) => {
+        expect(options.admittedPendingSessionAttach).toBeDefined();
+        const plan = await resolveSpawnBackendIdentity({
+          existingSessionId: options.existingSessionId ?? '', resume: options.resume ?? '',
+          agentTarget: options.agentTarget, backendTarget: options.backendTarget,
+          credentials, admittedPendingSessionAttach: options.admittedPendingSessionAttach,
+        });
+        expect(plan).toMatchObject({ ok: true, normalizedExistingSessionId: sessionId, catalogAgentId: 'codex',
+          effectiveResume: creation ? '' : vendorResumeId,
+          sessionAttachPayload: { encryptionMode: plain ? 'plain' : 'e2ee' } });
+        return { type: 'success' as const, sessionId };
+      });
+      const outcomes: Awaited<ReturnType<typeof activatePendingInactiveSession>>[] = [];
+      const recovery = createPendingSessionActivationRecovery({ token: daemonToken,
+        activate: async hint => { outcomes.push(await activatePendingInactiveSession({ ...hint, credentials, machineId,
+          resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
+          spawnSessionForInternalResume: spawn,
+        })); },
+        warn: (_message, _hint, error) => { throw error; },
+      });
+      await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
+      if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
+        && source !== 'swapped-key' && source !== 'other-session' && source !== 'unnamed' && source !== 'plain-text'
+        && source !== 'plain-folder' && source !== 'plain-mode' && source !== 'plain-unproved' && source !== 'own-key-layout-0') {
+        expect(outcomes, JSON.stringify(homeStatuses)).toEqual([{ status: 'activated' }]);
+        if (source === 'historical') {
+          const refreshed = await db.sessionDataKeyEnvelope.findFirstOrThrow({ where: { sessionId, recipientAccountId: owner.id } });
+          expect(encodeBase64(refreshed.encryptedDataKey, 'base64') !== key.dataEncryptionKey).toBe(true);
+        }
+        expect(spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ existingSessionId: sessionId, directory,
+          ...(source === 'released' ? { resume: vendorResumeId } : {}),
+          ...(guest || olderKey || migratedOwner ? { permissionMode: 'read-only' } : {}),
+          ...(creation ? { permissionMode: 'read-only', sessionCreationTag: creation.sessionCreationTag } : {}) }),
+          expect.objectContaining({ requestId: localId }));
+      } else {
+        expect(spawn).not.toHaveBeenCalled();
+        expect(outcomes).toEqual([expect.objectContaining({ status: 'rejected', failureDetails: expect.objectContaining({
+          runtimeReason: 'encryption_material_unavailable',
+        }) })]);
+        const held = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId, localId } } });
+        expect(held).toMatchObject({ status: 'queued', content: pending.content });
+      }
+    } finally {
+      restore?.();
+      await runtime?.dispose();
+      readInstallation.mockRestore();
+      vi.unstubAllEnvs();
+      await app.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 
   it('settles a cold guest activation refusal in the original requester Pending custody', async () => {
     const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

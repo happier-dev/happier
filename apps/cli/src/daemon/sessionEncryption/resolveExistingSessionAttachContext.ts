@@ -258,6 +258,8 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
   }>;
   credentials: StoredCredentials | null;
   openedBirth?: OpenedSessionBirth;
+  /** Existing owner metadata already opened for this exact Session detail by Pending admission. */
+  openedOwnerMetadata?: SessionOwnerMetadataV1;
   /** Home has admitted this exact installed runtime to the shared Session tuple. */
   restrictedRuntimeAdmission?: true;
   /**
@@ -301,7 +303,7 @@ export async function buildExistingSessionAttachContext(params: Readonly<{
       ...(predecessorHistory ? { predecessorHistory } : {}),
     });
   let ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-    ? (params.openedBirth ? params.openedBirth.ownerMetadata : readOwnerMetadata())
+    ? (params.openedBirth ? params.openedBirth.ownerMetadata : params.openedOwnerMetadata ?? readOwnerMetadata())
     : null;
   // Current custody first: the history is read only for owner metadata it could not open.
   if (!ownerMetadata && !params.openedBirth && params.history && ownerMetadataEnvelope && metadataRecord) {

@@ -116,7 +116,7 @@ type SessionEncryptionContextResolution =
   | UnopenedSessionEncryptionContext;
 
 type OpenedSessionEncryptionContextResolution =
-  | Readonly<{ ctx: SessionEncryptionContext; custody: SessionKeyCustody }>
+  | Readonly<{ ctx: SessionEncryptionContext; custody: SessionKeyCustody; authoredBy?: 'account' }>
   | UnopenedSessionEncryptionContext;
 
 export function resolveSessionStoredContentEncryptionMode(
@@ -253,7 +253,8 @@ async function openSessionEncryptionResolution(
     const opened = await openServedSessionDataEncryptionKey({ credential: credentials, session: rawSession, admittedSessionDataKey,
       ...(history ? { history } : {}) });
     const ctx = opened ? createSessionDataKeyEncryptionContext(opened.key) : null;
-    if (ctx && opened) return { ctx, custody: opened.custody };
+    if (ctx && opened) return { ctx, custody: opened.custody,
+      ...(opened.authoredBy ? { authoredBy: opened.authoredBy } : {}) };
     return { ctx: null, failure: dataEncryptionKey == null ? 'missing_envelope' : credentials.encryption ? 'unopenable_envelope' : 'unknown' };
   }
   const resolved = resolveSessionEncryptionContext(credentials, rawSession);
@@ -462,8 +463,12 @@ export async function readSessionOwnerMetadataWithHistory(
     : null;
 }
 
-export function tryDecryptSessionOwnerMetadataView(params: SessionPresentationContentInput): Record<string, unknown> | null {
-  return projectSessionOwnerMetadataView(params, tryDecryptSessionMetadata(params));
+/** Pass `ctx` when the caller already opened this Session's key. */
+export function tryDecryptSessionOwnerMetadataView(params: SessionPresentationContentInput & Readonly<{
+  ctx?: SessionEncryptionContext;
+}>): Record<string, unknown> | null {
+  return projectSessionOwnerMetadataView(params,
+    readSessionMetadataContent({ ...params, ...(params.ctx ? { resolved: { ctx: params.ctx } } : {}) }).metadata);
 }
 
 /** Owner-locality wins; layout-one private fields never fall back to a raw projection. */
@@ -596,6 +601,8 @@ export async function openSessionForRead(params: SessionPresentationContentInput
   /** The content key for this Session's rows; null when it could not be opened. */
   crypto: SessionStoredContentCryptoContext | null;
   keyCustody: SessionKeyCustody | null;
+  /** The installed Account itself made the opened Session key. */
+  keyAuthorship?: 'account';
   /** Shared (or legacy) metadata, as `tryDecryptSessionMetadata` answers. */
   metadata: Record<string, unknown> | null;
   /** The owner view, as `readSessionMetadataViews` answers. */
@@ -617,7 +624,9 @@ export async function openSessionForRead(params: SessionPresentationContentInput
   const { rawOwnerMetadata, ownerMetadata } = await completeSessionOwnerMetadataView(params, views);
   const crypto: SessionStoredContentCryptoContext | null = mode === 'plain' ? { mode, ctx: null }
     : mode === 'e2ee' && resolved?.ctx ? { mode, ctx: resolved.ctx } : null;
-  return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null, metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,
+  return { crypto, keyCustody: resolved?.ctx ? resolved.custody : null,
+    ...(resolved?.ctx && resolved.authoredBy ? { keyAuthorship: resolved.authoredBy } : {}),
+    metadata: views.shared.metadata, ownerMetadata, rawOwnerMetadata,
     presentation: { ...views.shared, metadata: ownerMetadata ?? views.shared.metadata } };
 }
 

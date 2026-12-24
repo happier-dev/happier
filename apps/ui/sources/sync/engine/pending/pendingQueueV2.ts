@@ -3,6 +3,7 @@ import { ActionFailureCauseV1Schema, createActionExecuteFailureError } from '@ha
 import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { utf8ToBytes } from '@noble/hashes/utils.js';
 import {
@@ -61,7 +62,9 @@ import { HAPPIER_SKILL_MENTIONS_METADATA_KEY, HAPPIER_VENDOR_PLUGIN_MENTIONS_MET
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { readSessionInputContextDisplayTextV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import {
+    buildPendingSessionWakeBindingV1,
     buildTrustedHostSessionInputAdmissionV1,
+    withPendingSessionWakeProofV1,
     readSessionInputRequest,
     requiresAuthenticatedMachineAdmissionForSessionInput,
     SESSION_MESSAGE_PROVENANCE_META_KEY,
@@ -108,6 +111,9 @@ import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/s
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
 import { assertValidPendingMessageId } from '@/sync/domains/pending/pendingMessageId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { findMachineInCollection } from '@/sync/domains/machines/identity/machineCollection';
+import { resolveSessionMachinesForServerId } from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { PendingMessageWithdrawOutcomeV1Schema, PendingActivationHoldReasonV1Schema, PendingActivationAuthorizationV1Schema,
@@ -209,6 +215,7 @@ type PendingDecryptFailure = Readonly<{
 type PendingQueueSessionEncryption = Readonly<{
     encryptRawRecord: (record: RawRecord) => Promise<string>;
     decryptRaw?: (encrypted: string) => Promise<unknown>;
+    deriveInputEqualityTagV1?: PendingMutationEqualityTagOwner['deriveInputEqualityTagV1'];
 }>;
 
 /**
@@ -1770,12 +1777,55 @@ export class PendingMessageMutationProtocolUnsupportedError extends Error {
     }
 }
 
+/** The record to store, with the sender's Account proof when this message may start the owner's Session on their computer. */
+async function attachPendingWakeProof(params: Readonly<{
+    rawRecord: RawRecord;
+    localId: string;
+    sessionEncryptionMode: 'e2ee' | 'plain';
+    sessionEncryption: PendingQueueSessionEncryption | null | undefined;
+    session?: Session | null;
+    outboxScope: ServerAccountScope;
+    wakeProofCredentials?: AuthCredentials | null;
+}>): Promise<RawRecord> {
+    const { rawRecord, session, outboxScope, wakeProofCredentials } = params;
+    const metadata = session ? readSessionOwnerMetadataView(session) : null;
+    const machineId = metadata?.machineId;
+    const sessionKey = params.sessionEncryptionMode === 'plain' ? null
+        : params.sessionEncryption?.deriveInputEqualityTagV1?.bind(params.sessionEncryption);
+    if (rawRecord.role !== 'user' || !wakeProofCredentials || sessionKey === undefined
+        || !session || session.ownerAccountId !== outboxScope.accountId || session.runtimePlacement?.kind === 'home'
+        || !metadata || !machineId) return rawRecord;
+    const { resolveAccountProofKeys } = await import('@/sync/ops/actions/requesterSessionSpawnPreparation');
+    const keys = resolveAccountProofKeys(wakeProofCredentials);
+    if (!keys.contentKey && !keys.contentRoot) return rawRecord;
+    const homeId = resolvePortableServerIdentityForRoutingId(outboxScope.serverId);
+    const state = storage.getState();
+    const machines = areServerAccountScopesEqual(getActiveServerAccountScope(), outboxScope)
+        ? state.machines : resolveSessionMachinesForServerId(state, outboxScope.serverId);
+    const machine = findMachineInCollection(machines, machineId);
+    if (!homeId || !machine?.installationId) {
+        // Reading the computer from the Home first would delay or lose a message written offline.
+        log.log(`[pending] sent without an Account proof: ${homeId ? 'computer' : 'Home identity'} not loaded (session ${session.id})`);
+        return rawRecord;
+    }
+    if (machine.access?.custodian.accountId !== outboxScope.accountId) return rawRecord;
+    return withPendingSessionWakeProofV1(rawRecord, buildPendingSessionWakeBindingV1({
+        target: { homeId, accountId: outboxScope.accountId, sessionId: session.id, machineId, installationId: machine.installationId },
+        localId: params.localId,
+        sessionKey,
+        launch: projectSessionWakeLaunchFromMetadata(metadata),
+    }), keys);
+}
+
 async function buildPendingUserMessageWriteBody(params: {
     sessionId: string;
     localId: string;
     rawRecord: RawRecord;
     sessionEncryptionMode: 'e2ee' | 'plain';
     sessionEncryption: PendingQueueSessionEncryption | null | undefined;
+    session?: Session | null;
+    outboxScope: ServerAccountScope;
+    wakeProofCredentials?: AuthCredentials | null;
 }): Promise<Record<string, unknown>> {
     const usageTimingV1 = projectUsageSessionMessageTimingV1({
         sessionId: params.sessionId,
@@ -1784,7 +1834,7 @@ async function buildPendingUserMessageWriteBody(params: {
     if (params.sessionEncryptionMode === 'plain') {
         return {
             localId: params.localId,
-            content: { t: 'plain', v: params.rawRecord },
+            content: { t: 'plain', v: await attachPendingWakeProof(params) },
             messageRole: 'user',
             usageTimingV1,
         };
@@ -1794,7 +1844,7 @@ async function buildPendingUserMessageWriteBody(params: {
     }
     return {
         localId: params.localId,
-        ciphertext: await params.sessionEncryption.encryptRawRecord(params.rawRecord),
+        ciphertext: await params.sessionEncryption.encryptRawRecord(await attachPendingWakeProof(params)),
         messageRole: 'user',
         usageTimingV1,
     };
@@ -2511,6 +2561,7 @@ async function enqueuePendingMessageV2Owned(params: {
     localId?: string;
     deliveryMode?: 'external_handoff';
     encryption: PendingQueueEncryption | null;
+    wakeProofCredentials?: AuthCredentials | null;
     metaOverrides?: Record<string, unknown>;
     hostAdmissionOrigin?: SessionMessageHostAdmissionOrigin;
     /** The models this sender may run; the message runs on the first allowed one when needed. */
@@ -2784,6 +2835,8 @@ async function enqueuePendingMessageV2Owned(params: {
                     ...(recipient ? { recipient } : {}),
                     body: JSON.stringify(await buildPendingEnqueueWriteBody({
                         sessionId, localId, rawRecord: rawRecord!, sessionEncryptionMode, sessionEncryption,
+                        session, outboxScope, wakeProofCredentials: recipient || effectiveDeliveryMode
+                            || params.hostAdmissionOrigin === 'file_review_note' ? undefined : params.wakeProofCredentials,
                         recipient, targetMachineId,
                         deliveryMode: effectiveDeliveryMode,
                         requestedAction: effectiveRequestedAction ?? DEFAULT_PENDING_REQUESTED_ACTION_V1,
@@ -3203,6 +3256,7 @@ export async function updatePendingMessageV2(params: {
     /** Opaque daemon-produced staged-media handles; the canonical writer returns them only after PATCH acceptance. */
     preparedComposerAdmission?: PreparedPendingComposerAdmission;
     encryption: PendingQueueUpdateEncryption | null;
+    wakeProofCredentials?: AuthCredentials | null;
     fetchArtifactWithBody?: (artifactId: string) => Promise<DecryptedArtifact | null>;
     updateArtifact?: (artifact: DecryptedArtifact) => void;
     request: (path: string, init?: RequestInit) => Promise<Response>;
@@ -3326,12 +3380,15 @@ export async function updatePendingMessageV2(params: {
         sessionId,
         message: { id: params.replacementLocalId ?? localId, localId: params.replacementLocalId ?? localId, content: rawRecord },
     });
+    const storedRecord = await attachPendingWakeProof({ rawRecord, sessionEncryptionMode, sessionEncryption,
+        localId: params.replacementLocalId ?? localId, session, outboxScope: params.outboxScope,
+        wakeProofCredentials: recipient ? undefined : params.wakeProofCredentials });
     const writeBody = {
         usageTimingV1,
         ...(
         sessionEncryptionMode === 'plain'
-            ? { content: { t: 'plain', v: rawRecord }, messageRole: 'user' }
-            : { ciphertext: await sessionEncryption!.encryptRawRecord(rawRecord), messageRole: 'user' }
+            ? { content: { t: 'plain', v: storedRecord }, messageRole: 'user' }
+            : { ciphertext: await sessionEncryption!.encryptRawRecord(storedRecord), messageRole: 'user' }
         ),
         ...(params.replacementLocalId
             ? {

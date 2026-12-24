@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { verifyRequesterAccountKeyProofV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -31,7 +32,9 @@ import { SessionMessageContentSchema, UserMessageSchema, type UserMessage } from
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
 import { resolveStartupPermissionModeFromSession } from '@/agent/runtime/permissions/startupSeed';
-import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildPendingSessionWakeBindingV1, buildTrustedHostSessionInputAdmissionV1, readPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { configuration } from '@/configuration';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
@@ -278,11 +281,22 @@ describe('target Session input authoring through HTTP', () => {
     { signed: true, home: 'canonical', assertedCause: true, direct: false },
     { signed: false, home: 'canonical', assertedCause: false, direct: true },
     { signed: true, home: 'canonical', assertedCause: false, direct: false, replay: true },
-  ] as const)('admits a signed external CLI Send through the current E2EE layout-one owner and Machine socket (signed=$signed, Home=$home, asserted=$assertedCause, direct=$direct, replay=$replay)', async (testCase) => {
+    { signed: true, home: 'canonical', assertedCause: false, direct: false, plain: true },
+    { signed: true, home: 'canonical', assertedCause: false, direct: false, token: 'full' },
+    { signed: true, home: 'canonical', assertedCause: false, direct: false, plain: true, token: 'full' },
+    { signed: true, home: 'canonical', assertedCause: false, direct: false, token: 'limited' },
+    { signed: true, home: 'canonical', assertedCause: false, direct: false, plain: true, token: 'keyless' },
+  ] as const)('admits a signed external CLI Send through the current E2EE layout-one owner and Machine socket (signed=$signed, Home=$home, asserted=$assertedCause, direct=$direct, replay=$replay, plain=$plain, token=$token)', async (testCase) => {
     const { signed, home, assertedCause, direct } = testCase;
     const replay = 'replay' in testCase;
+    const plain = 'plain' in testCase;
+    const token = 'token' in testCase ? testCase.token : undefined;
+    const signsForWake = signed && home === 'canonical' && !assertedCause && !replay;
+    const expectsWakeProof = signsForWake && token !== 'limited' && token !== 'keyless';
+    let verifiedWakeProof = false;
     let active = true;
-    const sendCredentials = { ...credentials,
+    const sendCredentials = { encryption: token === 'keyless' ? null : credentials.encryption,
+      ...(signsForWake ? {} : { accountE2eeCustody: credentials.accountE2eeCustody }),
       token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature` };
     const secret = credentials.encryption.secret;
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
@@ -291,17 +305,23 @@ describe('target Session input authoring through HTTP', () => {
     const publicKey = nacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: dek, recipientPublicKey: publicKey,
       randomBytes: length => new Uint8Array(length).fill(11) }));
+    const openedOwner = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' },
+      system: { sessionCreationCorrespondenceV1: correspondence } });
     const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'legacy', secret },
-      ownerMetadata: SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { machineId: 'machine-a', path: '/workspace' },
-        system: { sessionCreationCorrespondenceV1: correspondence } }),
+      ownerMetadata: openedOwner,
       randomBytes: length => new Uint8Array(length).fill(24) });
     http.get.mockImplementation(async (url: string) => {
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: { mode: 'e2ee', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (replay && url.endsWith(`/v2/sessions/${sessionId}/pending`)) return { status: 200, data: { pending: [] } };
       if (url.includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active, encryptionMode: 'e2ee', dataEncryptionKey, metadataLayoutVersion: 1, ownerMetadata, share: null,
-        metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }),
+        id: sessionId, active, share: null,
+        ...(plain ? { encryptionMode: 'plain', dataEncryptionKey: null, metadata: JSON.stringify({ v: 1 }) }
+          : { encryptionMode: 'e2ee', dataEncryptionKey, metadata: encryptSessionPayload({ ctx, payload: { v: 1 } }) }),
+        // Without keys only a Plain Session whose own metadata names its computer can be addressed.
+        ...(token === 'keyless' ? { metadataLayoutVersion: 0,
+          metadata: JSON.stringify({ machineId: 'machine-a', path: '/workspace', sessionCreationCorrespondenceV1: correspondence }) }
+          : { metadataLayoutVersion: 1, ownerMetadata }),
       }) } };
       throw new Error(`Unexpected read: ${url}`);
     });
@@ -327,8 +347,15 @@ describe('target Session input authoring through HTTP', () => {
           signature: externalAction.machineSignature })).toBe(true);
       } else expect(request.externalAction).toBeUndefined();
       expect(request.targetMachineId).toBe('machine-a');
-      const authored = UserMessageSchema.parse(decryptSessionPayload({ ctx,
-        ciphertextBase64: request.content.t === 'encrypted' ? request.content.c : '' }));
+      const opened = request.content.t === 'plain' ? request.content.v : decryptSessionPayload({ ctx, ciphertextBase64: request.content.c });
+      const authored = UserMessageSchema.parse(opened);
+      const proven = readPendingSessionWakeProofV1(opened, buildPendingSessionWakeBindingV1({
+        target: { homeId: 'srv_home', accountId: 'requester', sessionId, machineId: 'machine-a', installationId: 'installation' },
+        localId: request.localId,
+        sessionKey: plain ? null : dek,
+        launch: projectSessionWakeLaunchFromMetadata(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: openedOwner })),
+      }));
+      verifiedWakeProof = proven !== null && verifyRequesterAccountKeyProofV1({ ...proven, accepts: { contentKey: machineKey } });
       authoredInputs.push(authored);
       admitted.push(request);
       if (replay) {
@@ -348,22 +375,29 @@ describe('target Session input authoring through HTTP', () => {
       }
       return Promise.resolve({ v: 1, result: { status: 'accepted', localId: request.localId } });
     } }));
+    if (token) http.request.mockImplementation(async ({ url }) => {
+      expect(new URL(url).pathname).toBe(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
+      return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+    });
     const target = { kind: 'session' as const, sessionId };
     const input = { sessionId, message: 'Continue the replied session', localId: 'signed-cli-input', reply: 'none' };
     const authorize = (requestId: string, requestInput: typeof input) => ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'terminal-proof', binding: {
-      accountId: 'requester', authentication: { kind: 'terminal', tokenEpoch: 1 },
+      accountId: 'requester', ...(token ? { principalId: 'principal', credentialId: 'credential', grant: token === 'limited'
+        ? ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] }) : API_TOKEN_FULL_GRANT_V1 }
+        : { authentication: { kind: 'terminal', tokenEpoch: 1 } }),
       serverIdentityId: 'srv_home', machineId: 'machine-a', custodianAccountId: 'requester', installationId: 'installation',
       actionId: 'session.message.send', requestId, target,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, requestId, target, input: requestInput }),
       accountEncryptionMode: 'e2ee',
     } });
     const deps = createCliActionDeps({ token: sendCredentials.token, credentials: sendCredentials, sessionId, mode: 'plain', ctx: null,
-      serverId: 'local-home-alias', serverHttpBaseUrl: 'http://fixture-home',
+      // The Automation index is shared per Home and Account; the other cases leave theirs unavailable.
+      serverId: 'local-home-alias', serverHttpBaseUrl: token ? 'http://fixture-token-home' : 'http://fixture-home',
       machineActionDirectTargetTransport: createLocalMachineActionTransportFixture('machine-a'),
       externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: 'installation',
       ...(home === 'canonical' ? { serverIdentityId: 'srv_home' } : {}),
       resolveServerFeaturesSnapshot: async () => home === 'unavailable' ? { status: 'error', reason: 'network' }
-        : { status: 'ready', features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) },
+        : { status: 'ready', features: FeaturesResponseSchema.parse({ features: token ? { workflows: { enabled: true } } : {}, capabilities: {} }) },
       machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options) });
     try {
       if (direct) {
@@ -382,7 +416,7 @@ describe('target Session input authoring through HTTP', () => {
       const executor = createActionExecutor({
         readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.message.send": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...deps });
       const execute = (requestId: string, requestInput: typeof input) => executor.execute('session.message.send', requestInput,
-        { surface: replay ? 'ui' : 'cli', authority: 'present_user', externalActionTarget: target,
+        { surface: replay ? 'ui' : 'cli', authority: token ? 'account_automation' : 'present_user', externalActionTarget: target,
           ...(assertedCause ? { actionRequestAttributionV1: { requestRef: 'signed-cli-input',
             requester: { serverId: 'local-home-alias', accountId: 'requester' },
             persona: { serverId: 'local-home-alias', sessionId }, origin: null } } : {}),
@@ -407,9 +441,10 @@ describe('target Session input authoring through HTTP', () => {
         ? { ok: true, result: { status: 'outcomeUnknown', localId: 'signed-cli-input', code: 'authority_unavailable' } }
         : { ok: true, result: { status: 'accepted', localId: 'signed-cli-input' } });
       expect(admitted).toHaveLength(assertedCause || home === 'unavailable' ? 0 : 1);
+      if (signsForWake) expect(verifiedWakeProof).toBe(expectsWakeProof);
       if (!assertedCause && home !== 'unavailable') {
         expect(authoredInputs[0]).toMatchObject({ content: { text: 'Continue the replied session' }, meta: { permissionMode: 'default',
-          happierInputRequestV1: { producer: 'cli', ...(home === 'canonical' ? { actionRequestAttributionV1: {
+          happierInputRequestV1: { producer: 'cli', ...(home === 'canonical' && !token ? { actionRequestAttributionV1: {
             requester: { serverId: 'srv_home', accountId: 'requester' },
             persona: { serverId: 'srv_home', sessionId },
           } } : {}) } } });

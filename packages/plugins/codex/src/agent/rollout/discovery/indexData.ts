@@ -178,7 +178,7 @@ function normalizeCwdForComparison(value: unknown): string | null {
     return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized;
 }
 
-async function resolveCwdForComparison(value: unknown): Promise<string | null> {
+export async function resolveCwdForComparison(value: unknown): Promise<string | null> {
     const normalized = normalizeCwdForComparison(value);
     if (!normalized) return null;
     const physicalPath = await realpath(normalized).catch(() => null);

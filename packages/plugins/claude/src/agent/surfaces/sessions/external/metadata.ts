@@ -529,6 +529,7 @@ export async function readClaudeJsonlSessionWorkingDirectory(params: Readonly<{
     source: ClaudeExternalSessionSource;
     remoteSessionId: string;
     env: NodeJS.ProcessEnv;
+    requireExactSessionId?: true;
 }>): Promise<string | null> {
     const resolved = await resolveClaudeJsonlSessionFile(params);
     if (!resolved) return null;
@@ -546,6 +547,7 @@ export async function readClaudeJsonlSessionWorkingDirectory(params: Readonly<{
         });
         if (!page) return null;
         for (const line of page.items) {
+            if (params.requireExactSessionId && (!isRecord(line.value) || line.value.sessionId !== params.remoteSessionId)) continue;
             const cwd = readWorkingDirectory(line.value);
             if (cwd) return cwd;
         }

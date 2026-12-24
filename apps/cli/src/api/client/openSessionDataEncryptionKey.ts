@@ -2,13 +2,13 @@ import type { StoredCredentials } from '@/persistence';
 import { readSessionMetadataLayoutVersion } from '@/session/metadata/sessionMetadataLayout';
 
 import { decodeEncryptedDataKeyEnvelopeV1Base64 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { ENCRYPTED_DATA_KEY_LEGACY_TAG, ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { ENCRYPTED_DATA_KEY_LEGACY_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readSessionKeyBoundSharedMetadataV1, type SessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { decodeBase64, decrypt } from '../encryption';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { openOwnResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelopeFromHistory,
-  openResourceDataKeyEnvelope, type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
+import { openOwnResourceDataKeyEnvelope, openPredecessorResourceDataKeyEnvelopeFromHistory,
+  openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '../encryption/resourceDataKey';
 
 export function openSessionDataEncryptionKey(params: {
   credential: StoredCredentials;
@@ -55,14 +55,14 @@ export function readProtectedSessionDataKeyScope(credential: StoredCredentials |
 
 export type SessionKeyCustody = 'current' | 'predecessor';
 
-/** Carries the key's read or write eligibility out of the same opening. */
+/** Carries the key's read or write eligibility and any authenticated Account authorship. */
 export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
   session?: ServedSessionKeyRow;
   admittedSessionDataKey?: AdmittedSessionDataKey;
   /** Only a read passes the Account's recovery history; a key it opens is never used to write. */
   history?: ResourceDataKeyHistory;
-}>): Promise<Readonly<{ key: Uint8Array; custody: SessionKeyCustody }> | null> {
+}>): Promise<Readonly<{ key: Uint8Array; custody: SessionKeyCustody; authoredBy?: 'account' }> | null> {
   const { credential, session, admittedSessionDataKey, history } = params;
   const dataEncryptionKey = session?.dataEncryptionKey;
   const protectedSessionId = readProtectedSessionDataKeyScope(credential)?.requesterSession?.sessionId;
@@ -82,14 +82,17 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
     const key = proveServedSessionDataKey(session, admittedSessionDataKey.dataKey)?.dataKey;
     return key ? { key, custody: 'current' } : null;
   }
-  const current = typeof dataEncryptionKey === 'string'
-    && readEncryptedDataKeyEnvelopeV1Base64Tag(dataEncryptionKey) === ENCRYPTED_DATA_KEY_OTHER_TAG
-    ? await openResourceDataKeyEnvelope({ credentials: credential, dataEncryptionKey, purpose: 'session' })
-    : openSessionDataEncryptionKey({ credential, encryptedDataEncryptionKeyBase64: dataEncryptionKey });
-  if (current) return { key: current, custody: 'current' };
-  if (!history || typeof dataEncryptionKey !== 'string') return null;
-  const key = await openPredecessorResourceDataKeyEnvelope({ credentials: credential, dataEncryptionKey, purpose: 'session', history });
-  return key ? { key, custody: 'predecessor' } : null;
+  if (!credential.encryption || typeof dataEncryptionKey !== 'string') return null;
+  try {
+    const opened = await openResourceDataKey({ credentials: credential, mode: 'e2ee', dataEncryptionKey,
+      purpose: 'session', history });
+    if (opened.mode !== 'e2ee') return null;
+    return { key: opened.dataKey, custody: opened.historical ? 'predecessor' : 'current',
+      ...(opened.authoredBy ? { authoredBy: opened.authoredBy } : {}) };
+  } catch (error) {
+    if (error instanceof ResourceDataKeyUnavailableError) return null;
+    throw error;
+  }
 }
 
 type ProvenSessionDataKey = Readonly<{ dataKey: Uint8Array; sharedMetadata: SessionSharedMetadataV1 }>;

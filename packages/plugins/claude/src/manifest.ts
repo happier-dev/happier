@@ -26,6 +26,8 @@ import {
   readClaudeAccountSwitchTiming,
 } from './agent/auth/services/runtime/failure.js';
 import { verifyResumeReachableClaude } from './agent/auth/services/runtime/verifyResumeReachable.js';
+import { canonicalAbsolutePathsEqual } from '@happier-dev/plugin-sdk/fs';
+import { readClaudeJsonlSessionWorkingDirectory } from './agent/surfaces/sessions/external/metadata.js';
 import { CLAUDE_AUTH_ISOLATION_ENV_KEYS } from './agent/auth/services/runtime/env.js';
 import { AGENT_DEFINITION, AGENT_STATE_SHARING_DESCRIPTOR } from './agent/definition.js';
 import {
@@ -593,6 +595,11 @@ export const CLAUDE_PLUGIN = definePlugin({
           nativeAuthCodec: createClaudeConnectedAccountNativeAuthCodec(),
           runtimeAuthAdapter: createClaudeConnectedServiceRuntimeAuthAdapter(),
           verifyResumeReachable: verifyResumeReachableClaude,
+          verifyLocalResumeWorkspace: async ({ vendorResumeId, cwd }) => {
+            const recorded = await readClaudeJsonlSessionWorkingDirectory({ source: { kind: 'claudeConfig' },
+              remoteSessionId: vendorResumeId, env: process.env, requireExactSessionId: true });
+            return recorded !== null && canonicalAbsolutePathsEqual(recorded, cwd);
+          },
         },
       },
       cliSessionCommand: {

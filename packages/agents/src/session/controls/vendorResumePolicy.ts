@@ -10,6 +10,9 @@ import { resolveLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/se
 import { areSameAgentRoutingIdentity } from '../../agentRoutingIdentity.js';
 import type { AgentId } from '../../types.js';
 import { getAgentResumeConfig, isRuntimeCheckedExperimentalVendorResume } from '../../manifest.js';
+import { resolveAgentIdFromSessionMetadata } from '../../resolveAgentIdFromSessionMetadata.js';
+import { readModelIntentFromMetadata, readPermissionModeIntentFromMetadata } from '../state/bindings/intent.js';
+import { readSessionModelSelectionV2FromMetadata } from '../state/metadataReaders.js';
 import { resolveAgentRuntimeControlSurfaceForSession } from './runtimeControlSurface.js';
 
 export type VendorResumeEligibilityReasonCode =
@@ -121,6 +124,24 @@ export function resolveVendorResumeIdFromSessionMetadata(agentId: AgentId, metad
   }
 
   return resolveCanonicalNativeResumeId(agentId, record);
+}
+
+/**
+ * What a waiting message lets a stopped Session start: folder, Agent, model, permission mode, native conversation and
+ * birth. The sender's device and the computer each read it from the owner view they opened, in either metadata layout.
+ * Runtime observations stay out, because they change while the message waits.
+ */
+export function projectSessionWakeLaunchFromMetadata(metadata: Readonly<Record<string, unknown>>) {
+  const agentId = resolveAgentIdFromSessionMetadata(metadata);
+  return {
+    machineId: metadata.machineId ?? null,
+    path: metadata.path ?? null,
+    agentId,
+    model: readSessionModelSelectionV2FromMetadata(metadata) ?? readModelIntentFromMetadata(metadata),
+    permissionMode: readPermissionModeIntentFromMetadata(metadata)?.permissionMode ?? null,
+    nativeResumeId: agentId ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata) : null,
+    birth: metadata.sessionCreationCorrespondenceV1 ?? null,
+  };
 }
 
 /**

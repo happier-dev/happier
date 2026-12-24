@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { SessionMessageProvenanceV1Schema as publicSessionMessageProvenanceV1Schema } from '../general.js';
+import { verifyRequesterAccountKeyProofV1 } from '../../crypto/accountKeyProofV1.js';
 import { getActionSpec } from '../../actions/actionSpecs.js';
 import { compilePluginJsonSchema } from '../../plugins/actions/jsonSchemaValidation.js';
 import { MAX_COMPOSER_ATTACHMENT_INSTANCES_V1 } from '../../runtime/input/composerAttachmentV1.js';
@@ -17,6 +18,33 @@ import {
 const protocol = { ...sessionInputAdmission, SessionMessageMetaSchema };
 
 describe('session input admission metadata', () => {
+  it('carries the paired sender proof through the protected user-record round trip', () => {
+    const target = { homeId: 'home', accountId: 'person', sessionId: 'session', machineId: 'machine', installationId: 'installation' };
+    const facts = { target, localId: 'pending-input', launch: { path: '/workspace', permissionMode: 'default' } };
+    const pending = protocol.buildPendingSessionWakeBindingV1({ ...facts, sessionKey: new Uint8Array(32).fill(9) });
+    const record = protocol.buildProtectedSessionInputTextRecordV1({
+      text: 'continue the work',
+      admission: protocol.buildTrustedHostSessionInputAdmissionV1('cli'),
+      meta: { sentFrom: 'cli' },
+    });
+    const paired = { contentKey: Uint8Array.from({ length: 32 }, (_, i) => i + 1) };
+    const written = protocol.withPendingSessionWakeProofV1(record, pending, paired);
+    const opened: unknown = JSON.parse(JSON.stringify(written));
+    const proven = protocol.readPendingSessionWakeProofV1(opened, pending);
+    expect(proven).not.toBeNull();
+    expect(verifyRequesterAccountKeyProofV1({ ...proven!, accepts: paired })).toBe(true);
+    expect(protocol.readPendingSessionWakeProofV1(record, pending)).toBeNull();
+
+    // A Plain Session has no key to name. Its proof still covers the text, and never passes for an encrypted one.
+    const plain = protocol.buildPendingSessionWakeBindingV1({ ...facts, sessionKey: null });
+    const plainRecord = protocol.withPendingSessionWakeProofV1(record, plain, paired);
+    const verifies = (message: unknown, binding: typeof plain) =>
+      verifyRequesterAccountKeyProofV1({ ...protocol.readPendingSessionWakeProofV1(message, binding)!, accepts: paired });
+    expect(verifies(plainRecord, plain)).toBe(true);
+    expect(verifies({ ...plainRecord, content: { type: 'text', text: 'something else' } }, plain)).toBe(false);
+    expect(verifies(plainRecord, pending)).toBe(false);
+  });
+
   it('carries a Workflow verifier decision scope only under Machine admission for its turn', () => {
     const reviewVerification = { reviewId: 'review', verify: true as const };
     const request = protocol.SessionInputRequestV2Schema.parse({

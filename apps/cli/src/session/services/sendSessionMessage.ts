@@ -3,10 +3,12 @@ import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailur
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1,
   type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
-import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenGrantRestrictedV1, isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { matchesInstalledRestrictedSpawnScope, readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -20,8 +22,9 @@ import {
   resolvePermissionIntentFromSessionMetadata,
   type PermissionIntent,
 } from '@happier-dev/agents';
+import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { type SessionInputResultGetResultV1,
+import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1, type SessionInputResultGetResultV1,
     type SessionInputResultV1, type SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 export type { SessionInputResultV1, SessionInputUsageV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
@@ -1688,6 +1691,7 @@ export async function sendSessionMessage(
     credentials: params.credentials,
     rawSession: sessionTarget.rawSession,
     accountEncryptionMode: accountEncryptionCurrentness.mode,
+    ...(sessionTarget.ctx ? { ctx: sessionTarget.ctx } : {}),
   });
   // Externally linked Sessions receive Agent-visible input only after External
   // Sessions takeover. This is the canonical pre-admission refusal for every
@@ -1960,9 +1964,28 @@ export async function sendSessionMessage(
 
   const usageTimingV1 = projectUsageSessionMessageTimingV1({ sessionId,
     message: { id: localId, localId, content: record } });
+  const binding = params.callerInputAuthorization?.binding;
+  const credentialAccountId = readAccountIdFromToken(params.credentials.token);
+  // An own full API token has these keys only after its request opened under the Account root of this computer.
+  const sentByOwnAccount = binding && ('credentialId' in binding
+    ? isOriginalSessionInputExternalActionCustody(binding) && !binding.homeMcp && !isApiTokenGrantRestrictedV1(binding.grant)
+    : params.executionAuthority === 'present_user' && readAuthenticatedActionRequesterAccountIdV1(binding) !== null);
+  const payload = sentByOwnAccount && decryptedMetadata && accountEncryptionCurrentness?.mode === 'e2ee'
+    && !executionRunRecipient && !nextTurnNote && sessionRole === 'owner'
+    && sessionTarget.rawSession.runtimePlacement?.kind !== 'home'
+    && binding.accountId === credentialAccountId && binding.accountId === binding.custodianAccountId
+    && decryptedMetadata.machineId === binding.machineId
+    ? withPendingSessionWakeProofV1(record, buildPendingSessionWakeBindingV1({
+        target: { homeId: binding.serverIdentityId, accountId: binding.accountId, sessionId,
+          machineId: binding.machineId, installationId: binding.installationId },
+        localId,
+        sessionKey: sessionTarget.ctx?.encryptionKey ?? null,
+        launch: projectSessionWakeLaunchFromMetadata(decryptedMetadata),
+      }), resolveAccountProofKeys(params.credentials))
+    : record;
   const content = sealSessionStoredContent({
     ...sessionTarget,
-    payload: record,
+    payload,
     // Protected E2EE machine admission carries the purpose-separated equality
     // tag above, so its ciphertext remains randomized. Routes without that
     // equality evidence retain byte-stable ciphertext for Pending replay.

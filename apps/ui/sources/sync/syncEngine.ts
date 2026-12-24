@@ -1031,6 +1031,7 @@ type PendingQueueOwner = Readonly<{
     request: (path: string, init?: RequestInit) => Promise<Response>;
     isCurrent: () => boolean | Promise<boolean>;
     encryption: PendingQueueOwnerEncryption | null;
+    wakeProofCredentials?: AuthCredentials | null;
     release: () => Promise<void>;
 }>;
 
@@ -7305,7 +7306,7 @@ class Sync {
             inheritSessionExecutionOptions?: boolean;
         }>,
     ): Promise<PendingMessageEnqueueResultV2> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption }) => {
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, serverWireMode, encryption, wakeProofCredentials }) => {
         if (!await isCurrent()) throw new Error('Pending owner server-account scope changed');
         if (options?.requestedAction?.kind === 'reset_start') await this.assertPendingResetStartAdmission(options.requestedAction.reset, outboxScope, serverWireMode, isCurrent, options.signal);
         throwIfAborted(options?.signal);
@@ -7335,6 +7336,7 @@ class Sync {
             allowedPermissionModes: options?.allowedPermissionModes,
             inheritSessionExecutionOptions: options?.inheritSessionExecutionOptions,
             encryption,
+            wakeProofCredentials,
             fetchArtifactWithBody: (artifactId) => this.fetchArtifactWithBody(artifactId),
             updateArtifact: (artifact) => storage.getState().updateArtifact(artifact),
             request: options?.signal ? (path, init) => request(path, { ...init, signal: options.signal }) : request,
@@ -7414,6 +7416,7 @@ class Sync {
                 if (!isCurrent()) throw new Error('Pending owner server-account scope changed');
                 return await this.requestViaConfiguredSocket(path, init);
             },
+            wakeProofCredentials: embedScope ? null : credentials,
         };
         this.appliedPendingQueueOwner = { binding, credentials, encryption, owner };
         return owner;
@@ -7474,6 +7477,7 @@ class Sync {
                 },
                 isCurrent,
                 encryption: createScopedSessionEncryptionSource(authority.context),
+                wakeProofCredentials: authority.context.scope === 'scoped' ? authority.context.credentials : null,
                 release: authority.release,
             });
         }
@@ -7504,6 +7508,7 @@ class Sync {
                     },
                     isCurrent,
                     encryption: createScopedSessionEncryptionSource(authority.context),
+                    wakeProofCredentials: authority.context.scope === 'scoped' ? authority.context.credentials : null,
                     release: authority.release,
                 });
             }
@@ -7552,6 +7557,7 @@ class Sync {
             } : {}),
             request: createServerRequestForResolvedServerScope({ context, activeRequest }),
             encryption: createScopedSessionEncryptionSource(context),
+            wakeProofCredentials: context.credentials,
             release: context.release ?? (async () => undefined),
             isCurrent: async () => {
                 const currentPreferredServerId = explicitServerId ?? resolvePreferredServerIdForSessionId(sessionId);
@@ -7654,7 +7660,7 @@ class Sync {
             session?: Session;
         }>,
     ): Promise<PendingMessageComposerAdmissionAcceptedFactV1 | undefined> {
-        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption }) => await updatePendingMessageV2({
+        return await this.withPendingQueueOwnerContext(sessionId, async ({ outboxScope, request, isCurrent, encryption, wakeProofCredentials }) => await updatePendingMessageV2({
             sessionId,
             pendingId,
             text,
@@ -7662,6 +7668,7 @@ class Sync {
             replacementLocalId: options?.replacementLocalId,
             preparedComposerAdmission: options?.preparedComposerAdmission,
             encryption,
+            wakeProofCredentials,
             ...(!options?.accountLifetime ? {
                 fetchArtifactWithBody: (artifactId: string) => this.fetchArtifactWithBody(artifactId),
                 updateArtifact: (artifact: DecryptedArtifact) => storage.getState().updateArtifact(artifact),

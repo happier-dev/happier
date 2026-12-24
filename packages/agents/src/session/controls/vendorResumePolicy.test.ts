@@ -1,17 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { accountSettingsParse, buildBackendTargetKey } from '@happier-dev/protocol';
+import { accountSettingsParse, buildBackendTargetKey, createSessionOwnerMetadataV1,
+  projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
 import { AGENTS_CORE } from '../../manifest.js';
 
 import {
   evaluateVendorResumeEligibility,
+  projectSessionWakeLaunchFromMetadata,
   resolveAgentNativeResumeIdentityFromSessionMetadata,
   resolveAgentNativeTranscriptPathFromSessionMetadata,
   resolveVendorResumeIdFromSessionMetadata,
 } from './vendorResumePolicy.js';
 
 describe('vendorResumePolicy', () => {
+  it('describes the same wake launch before and after migration and while the runner starts', () => {
+    const released = { machineId: 'machine-1', path: '/repo', host: 'host', flavor: 'codex', codexSessionId: 'native-1',
+      permissionMode: 'yolo', permissionModeUpdatedAt: 5, modelOverrideV1: { v: 1, updatedAt: 6, modelId: 'gpt-5' } };
+    const view = (metadata: Record<string, unknown>) => {
+      const owner = createSessionOwnerMetadataV1({ metadata }, 'stored');
+      if (!owner.ok) throw new Error('Expected owner metadata');
+      return projectSessionOwnerCompatibilityViewV1({ sharedMetadata: projectSessionSharedMetadataV1({ metadata }),
+        ownerMetadata: owner.ownerMetadata });
+    };
+    const launch = projectSessionWakeLaunchFromMetadata(released);
+    expect(launch).toMatchObject({ machineId: 'machine-1', path: '/repo', agentId: 'codex', nativeResumeId: 'native-1' });
+    expect(projectSessionWakeLaunchFromMetadata(view(released))).toEqual(launch);
+    expect(projectSessionWakeLaunchFromMetadata(view({ ...released, hostPid: 12, lifecycleState: 'running', lifecycleStateSince: 7 })))
+      .toEqual(launch);
+    for (const change of [{ machineId: 'machine-2' }, { path: '/other' }, { flavor: 'claude' }, { codexSessionId: 'native-2' },
+      { permissionMode: 'read-only' }, { modelOverrideV1: { v: 1, updatedAt: 6, modelId: 'other' } }]) {
+      expect(projectSessionWakeLaunchFromMetadata({ ...released, ...change })).not.toEqual(launch);
+    }
+  });
+
   const antigravityLinkedSession = {
     v: 1 as const,
     agentId: 'antigravity' as const,

@@ -67,6 +67,25 @@ function throwReadFailure(params: Readonly<{
   throw new SessionAccessGrantEnvelopeHostError('session_access_request_failed', params.status);
 }
 
+export async function readSessionAccessGrants(params: Readonly<{
+  token: string;
+  serverHttpBaseUrl: string;
+  sessionId: string;
+  recipientAccountId?: string;
+  signal?: AbortSignal;
+}>) {
+  const bound = bindSessionAccessActionHttpRequestV1('session.access.grants.list', {
+    sessionId: params.sessionId,
+    ...(params.recipientAccountId ? { recipientAccountId: params.recipientAccountId } : {}),
+  });
+  const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${bound.path}`, bound.body, {
+    headers: authorizationHeaders(params.token), timeout: configuration.sessionControlHttpTimeoutMs,
+    ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
+  });
+  if (response.status !== 200) throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
+  return SessionAccessGrantsListResponseV1Schema.parse(response.data);
+}
+
 /**
  * Updates the share statement on a device holding the key. A new name lands before the grant, so
  * the recipient's wake finds it. Withdrawals run after the grant is gone, so the caller
@@ -96,13 +115,7 @@ export async function updateSessionShareStatement(params: Readonly<{
     if (!await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session })) return;
     let change = params.change;
     if (change === 'retainTeams') {
-      const bound = bindSessionAccessActionHttpRequestV1('session.access.grants.list', { sessionId: params.sessionId });
-      const response = await axios.post<unknown>(`${params.serverHttpBaseUrl}${bound.path}`, bound.body, {
-        headers: authorizationHeaders(params.token), timeout: configuration.sessionControlHttpTimeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}), validateStatus: () => true,
-      });
-      if (response.status !== 200) throwReadFailure({ status: response.status, data: response.data, missing: 'unsupported_action' });
-      const access = SessionAccessGrantsListResponseV1Schema.parse(response.data);
+      const access = await readSessionAccessGrants(params);
       if (access.visibility !== 'complete') throw new SessionAccessGrantEnvelopeHostError('session_access_forbidden');
       change = { kind: 'retainTeams', access };
     }

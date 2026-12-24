@@ -207,6 +207,7 @@ export async function prepareExecuteSpawnSessionRequest(
         agentTarget,
         backendTarget,
         credentials: params.request.credentials,
+        ...(options.admittedPendingSessionAttach ? { admittedPendingSessionAttach: options.admittedPendingSessionAttach } : {}),
     });
     if (!backendIdentityResolution.ok) {
         return backendIdentityResolution.error;

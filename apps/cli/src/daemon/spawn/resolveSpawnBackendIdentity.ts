@@ -12,7 +12,7 @@ import {
   resolveDaemonCatalogAgentIdFromBackendTarget,
 } from '../backendTargetRouting';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
-import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import {
   resolveExistingSessionAttachContext,
   type ExistingSessionAttachContextFailure,
@@ -132,6 +132,7 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
   agentTarget: AgentExecutionTargetV1 | undefined;
   backendTarget: BackendTargetRefV2 | undefined;
   credentials: StoredCredentials | null;
+  admittedPendingSessionAttach?: SpawnSessionOptions['admittedPendingSessionAttach'];
 }>): Promise<ResolveSpawnBackendIdentitySuccess | ResolveSpawnBackendIdentityFailure> {
   const normalizedExistingSessionId = params.existingSessionId.trim();
   // Opaque Agent identity: presence is decided, bytes are never rewritten.
@@ -182,7 +183,10 @@ export async function resolveSpawnBackendIdentity(params: Readonly<{
     const effectiveCredentials = params.credentials ?? (await readStoredCredentials().catch(() => null));
     const tokenForFetch = effectiveCredentials?.token ?? '';
 
-    const attachContext = await resolveExistingSessionAttachContext({
+    if (params.admittedPendingSessionAttach && params.admittedPendingSessionAttach.sessionId !== normalizedExistingSessionId) {
+      return { ok: false, error: projectSpawnValidationFailure('pending_resume_admission_mismatch') };
+    }
+    const attachContext = params.admittedPendingSessionAttach?.context ?? await resolveExistingSessionAttachContext({
       token: tokenForFetch,
       sessionId: normalizedExistingSessionId,
       credentials: effectiveCredentials,

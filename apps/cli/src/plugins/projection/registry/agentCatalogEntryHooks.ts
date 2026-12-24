@@ -165,6 +165,7 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
     | 'getConnectedServiceRuntimeAuthAdapter'
     | 'sanitizeRetainedConnectedServiceMaterializedHome'
     | 'verifyResumeReachable'
+    | 'verifyLocalResumeWorkspace'
 > {
     const requestAuthUses = params.connectedAccountLaunch.requestAuthUses;
     const requestAuthServiceIds = params.connectedAccountPurposes?.flatMap(declaration =>
@@ -449,6 +450,12 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                 sanitizeRetainedConnectedServiceMaterializedHome: async (identityRoot: string) => {
                     if (params.isCurrent()) await sanitizeRetainedMaterializedHome(identityRoot);
                 },
+            }),
+        ...(continuity?.verifyLocalResumeWorkspace === undefined
+            ? {}
+            : {
+                verifyLocalResumeWorkspace: async (input: Parameters<NonNullable<ResolvedCatalogEntry['verifyLocalResumeWorkspace']>>[0]) =>
+                    params.isCurrent() && await continuity.verifyLocalResumeWorkspace!(input) && params.isCurrent(),
             }),
         ...(continuity?.verifyResumeReachable === undefined
             ? {}

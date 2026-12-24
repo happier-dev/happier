@@ -121,6 +121,22 @@ describe('resolveCodexNativeSessionLogPath', () => {
     })).resolves.toBe(rolloutPath);
   });
 
+  it('can require the rollout metadata to identify the exact conversation and folder', async () => {
+    const cwd = join(root, 'workspace');
+    const input = {
+      vendorResumeId: VENDOR_RESUME_ID, env: { CODEX_HOME: codexHome }, expectedWorkingDirectory: cwd,
+    };
+    const writeMeta = async (id: string, directory: string) => {
+      await writeFile(rolloutPath, `${JSON.stringify({ type: 'session_meta', payload: { id, cwd: directory } })}\n`);
+    };
+    await writeMeta('other-id', cwd);
+    await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBeNull();
+    await writeMeta(VENDOR_RESUME_ID, join(root, 'other-workspace'));
+    await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBeNull();
+    await writeMeta(VENDOR_RESUME_ID, cwd);
+    await expect(resolveCodexNativeSessionLogPath(input)).resolves.toBe(rolloutPath);
+  });
+
   it('finds an archived rollout with the same exact vendor-resume suffix', async () => {
     await rm(rolloutPath);
     await writeFile(`${rolloutPath}.zst`, Buffer.from([0x28, 0xb5, 0x2f, 0xfd]));

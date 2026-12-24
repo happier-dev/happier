@@ -11,6 +11,7 @@ import {
 } from '../../auth/services/home/sync/sessionFiles.js';
 import { readCanonicalCodexAgentRuntimeDescriptorV1 } from '../../../protocol/runtimeDescriptorV1.js';
 import { resolveConfiguredCodexHomePath } from './homeEntries.js';
+import { readCodexSessionMetaFromRollout, resolveCwdForComparison } from './indexData.js';
 import { findCodexRolloutFileById } from './sessionFileSearch.js';
 
 async function findCodexNativeSessionLogPath(params: Readonly<{
@@ -77,9 +78,16 @@ export async function resolveCodexNativeTranscriptPathCandidate(
 export async function resolveCodexNativeSessionLogPath(input: Readonly<{
   vendorResumeId: string;
   env?: NodeJS.ProcessEnv;
+  expectedWorkingDirectory?: string;
 }>): Promise<string | null> {
   const vendorResumeId = readExactCodexVendorResumeId(input.vendorResumeId);
   if (!vendorResumeId) return null;
   const codexHome = resolveConfiguredCodexHomePath(input.env ?? process.env);
-  return await findCodexNativeSessionLogPath({ vendorResumeId, codexHome });
+  const path = await findCodexNativeSessionLogPath({ vendorResumeId, codexHome });
+  if (!path || input.expectedWorkingDirectory === undefined) return path;
+
+  const metadata = await readCodexSessionMetaFromRollout(path);
+  if (!metadata || metadata.id !== vendorResumeId) return null;
+  const expectedCwd = await resolveCwdForComparison(input.expectedWorkingDirectory);
+  return expectedCwd && await resolveCwdForComparison(metadata.cwd) === expectedCwd ? path : null;
 }
