@@ -95,6 +95,8 @@ export async function prepareInactiveSessionControlLaunchScope(
     let options = buildInactiveSessionResumeSpawnOptions(adapterParams);
     if (!options) unavailable();
     if (admission.requesterSessionBootstrap) options = { ...options, requesterSessionBootstrap: admission.requesterSessionBootstrap };
+    // A live target carries no Session record, so nothing here says whose it is.
+    if (!('id' in adapterParams.rawSession)) unavailable();
     const allowNativeAccountCredentials = allowsNativeAccountCredentials(options, {
       token: admission.credentials.token, storedSession: adapterParams.rawSession });
     const admittedRecipe = options.sessionCreationCorrespondence?.recipe;

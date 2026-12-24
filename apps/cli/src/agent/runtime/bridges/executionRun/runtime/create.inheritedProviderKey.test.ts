@@ -76,7 +76,7 @@ const binding = { providerBinding: {
   model: { id: 'model-1', name: 'Model 1' },
   upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:43123/v1', credential: 'apiKey' },
   materialization: { v: 1, kind: 'spawnEnv' },
-}, environmentOverlay: [], additionalRedactionValues: [] } as const;
+} as const, environmentOverlay: [], additionalRedactionValues: [] };
 
 describe.each(['session_owned', 'detached'] as const)('%s Run on a computer with an exported Provider key', scope => {
   it('passes the exported key on when nothing is picked', async () => {
