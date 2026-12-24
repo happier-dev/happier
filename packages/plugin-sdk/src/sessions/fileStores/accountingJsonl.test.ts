@@ -141,6 +141,39 @@ it('lists the source again only for a change that can add or remove a log', asyn
     result: { ok: true, value: { outcome: 'advanced', coverage: { reason: 'native_source_history_unavailable' } } } });
 });
 
+it('lists a long history once for all its pages and once more at its end, missing nothing that changed meanwhile', async () => {
+  const { root, file, read } = await setup();
+  const folder = join(root, 'project'); await mkdir(folder);
+  const many = (name: string) => Array.from({ length: 1500 }, (_, index) => line(`${name}-${index}`, 1)).join('');
+  for (const name of ['a', 'b', 'c', 'd']) await writeFile(join(folder, `${name}.jsonl`), many(name));
+  const listings = vi.mocked(opendir); listings.mockClear();
+  const ids: string[] = [];
+  let cursor: string | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await read(cursor);
+    if (!page.ok || page.value.outcome !== 'advanced') throw new Error(`Page ${pages}: ${JSON.stringify(page)}`);
+    ids.push(...page.value.observations.map(({ inferenceId }) => inferenceId!));
+    cursor = page.value.nextCursor;
+    pages++;
+    if (page.value.coverage.reason !== 'reading') {
+      expect(page.value.coverage).toEqual({ complete: false, reason: 'native_source_history_unavailable' });
+      break;
+    }
+    if (pages === 1) {
+      await appendFile(join(folder, 'a.jsonl'), line('grew', 1));
+      await writeFile(join(folder, '0-earlier-name.jsonl'), line('appeared', 1));
+      await rm(file);
+    }
+  }
+  expect(pages).toBeGreaterThan(3);
+  // The root and its one folder: at the start and at the end.
+  expect(listings).toHaveBeenCalledTimes(4);
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(ids).toEqual(expect.arrayContaining(['grew', 'appeared', 'd-1499']));
+  expect(ids.length).toBe(4 * 1500 + 3);
+});
+
 it('pages around an oversized observation once while retaining the explicit whole-result limit', async () => {
   const { file, read } = await setup();
   const oversized = 'x'.repeat(524_288);

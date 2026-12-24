@@ -34,6 +34,9 @@ type AccountingJsonlFileFormat = Readonly<{
   /** This format replaces plain JSONL with an archive at the same logical path. */
   retainsPlainFrontierInReadView?: boolean;
 }>;
+type ListedFile = { path: string; logical: string; key: string; info?: Stats };
+/** What a paused read of a source still has to visit, so its next page doesn't list every folder again. */
+const pausedListings = new Map<string, Readonly<{ cursor: string; files: readonly ListedFile[] }>>();
 const plainJsonlPath: LogicalFilePath = path => path.endsWith('.jsonl') ? path : null;
 export type AgentAccountingJsonlProjection = Readonly<{
   state: AgentAccountingJsonlState;
@@ -246,8 +249,9 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
   try {
     const { fileFormat } = params;
     const logicalFilePath = fileFormat?.logicalFilePath ?? plainJsonlPath;
-    type File = { path: string; logical: string; key: string; info?: Stats };
-    let files: File[] | undefined;
+    let files: readonly ListedFile[] | undefined;
+    const paused = pausedListings.get(source);
+    pausedListings.delete(source);
     if (previous && !reprojects && params.invocation.changedFiles?.length) {
       const hints = [...new Set(params.invocation.changedFiles)].sort();
       const realpathIfPresent = (path: string) => realpath(path).catch((error: unknown) => {
@@ -290,17 +294,16 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         files = fileFormat ? [...new Map(logs.map(file => [file.key, file])).values()] : logs;
       }
     }
-    const needsCensus = files === undefined;
-    if (!files) {
+    const admittedFileKeys = new Set(files?.map(({ key }) => key));
+    const listSource = async (): Promise<readonly ListedFile[] | null> => {
       const inventory = await discoverAgentAccountingJsonlSource(params.roots, params.invocation.signal, logicalFilePath);
-      if (!inventory.available) return ok({ outcome: 'source_unavailable' });
-      files = inventory.files.map(path => {
+      if (!inventory.available) return null;
+      const listed = inventory.files.map(path => {
         const logical = logicalFilePath(path) ?? path;
         return { path, logical, key: hash(logical) };
       });
-    }
-    const admittedFileKeys = new Set(files.map(({ key }) => key));
-    if (needsCensus) {
+      admittedFileKeys.clear();
+      for (const { key } of listed) admittedFileKeys.add(key);
       for (const key of Object.keys(cursor.files)) {
         if (admittedFileKeys.has(key)) continue;
         // Cleanup of one native file does not invalidate witnessed append offsets
@@ -310,7 +313,18 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         cursor.incomplete = true;
         cursor.incompleteReason = 'native_source_history_unavailable';
       }
+      return listed;
+    };
+    const fromCensus = files === undefined;
+    // Files can appear, grow or go while a long read is paused, so its last page lists the source once more.
+    let continuesListing = false;
+    if (!files && previous && paused && paused.cursor === params.cursor) {
+      files = paused.files;
+      for (const { key } of files) admittedFileKeys.add(key);
+      continuesListing = true;
     }
+    files ??= await listSource() ?? undefined;
+    if (!files) return ok({ outcome: 'source_unavailable' });
     const stateReads = new Map<string, Promise<Readonly<{ state: AgentAccountingJsonlState; complete: boolean }> | null>>();
     const readingStates = new Set<string>();
     const context = { async readFileState(path: string): Promise<Readonly<{ state: AgentAccountingJsonlState; complete: boolean }> | null> {
@@ -362,9 +376,24 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         };
       }
     };
-    for (const { path, logical, key, info: observedInfo } of files) {
+    for (let index = 0; ; index++) {
       const interrupted = getAgentExternalSessionsInvocationFailure(params.invocation); if (interrupted) return interrupted;
-      const info = observedInfo ?? await stat(path); const prior = cursor.files[key];
+      if (index === files.length) {
+        if (!continuesListing) break;
+        continuesListing = false;
+        files = await listSource() ?? undefined;
+        if (!files) return ok({ outcome: 'source_unavailable' });
+        index = -1;
+        continue;
+      }
+      const { path, logical, key, info: observedInfo } = files[index]!;
+      const info = observedInfo ?? await stat(path).catch((error: unknown) => {
+        // Gone since it was listed: the last listing settles what that means for its history.
+        if (continuesListing && record(error) && error.code === 'ENOENT') return null;
+        throw error;
+      });
+      if (!info) continue;
+      const prior = cursor.files[key];
       const format = path === logical ? undefined : fileFormat;
       const archivedPlain = prior && !prior.view && format?.retainsPlainFrontierInReadView === true;
       if (prior && !archivedPlain && (prior.identity !== identity(info) || Boolean(prior.view) !== Boolean(format))) {
@@ -412,7 +441,11 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
           materializeLastRecord(frontier, lastLine);
           // A budget pause is ready work, unlike an unchanged partial tail.
           frontier.size = frontier.offset;
-          return result(true);
+          const page = result(true);
+          if (fromCensus && files && page.ok && page.value.outcome === 'advanced') {
+            pausedListings.set(source, { cursor: page.value.nextCursor, files: files.slice(index) });
+          }
+          return page;
         };
         for await (const item of completeRecords(readPath, frontier.offset, size, params.invocation.signal)) {
           const interruptedRead = getAgentExternalSessionsInvocationFailure(params.invocation); if (interruptedRead) return interruptedRead;
