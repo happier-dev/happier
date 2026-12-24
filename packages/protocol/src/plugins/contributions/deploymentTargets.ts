@@ -110,9 +110,9 @@ const DeploymentTargetDeclaredPlanV1Schema = lazyZodSchema(() => createDeploymen
 /** Declared plans in one reader's words; without a reader's own resolver, in the author's. */
 export function resolveDeploymentTargetPlansTextV1(plans: readonly z.infer<typeof DeploymentTargetDeclaredPlanV1Schema>[],
     text: (value: PluginLocalizedStringV2) => string = value => resolvePluginLocalizedStringV2Text(value)): DeploymentTargetPlanV1[] {
-    return plans.map(plan => ({ ...plan,
+    return plans.map(({ included, ...plan }) => ({ ...plan,
         facts: plan.facts.map(fact => 'price' in fact ? { ...fact, label: text(fact.label) } : { label: text(fact.label), value: text(fact.value) }),
-        ...(plan.included ? { included: plan.included.map(text) } : {}) }));
+        ...(included ? { included: included.map(text) } : {}) }));
 }
 
 const descriptorFields = () => ({
