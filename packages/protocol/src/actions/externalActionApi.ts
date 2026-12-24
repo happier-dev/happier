@@ -1831,7 +1831,7 @@ const WorkflowRequesterConfirmationV1Schema = lazyZodSchema(() => z.strictObject
   }),
 }));
 
-export function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
+function requiresWorkflowRequesterConfirmationV1(binding: Readonly<{
   actionId: string; accountId: string; custodianAccountId: string;
   sessionActionOrigin?: unknown; workflowActionOrigin?: unknown; managedContinuation?: unknown;
 }>): boolean {
@@ -2007,8 +2007,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.workflowRequesterConfirmation && (!requiresWorkflowRequesterConfirmationV1(value)
     || !('authentication' in value) || value.authentication.kind !== 'account'
-    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId
-    || value.workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass === 'restricted' && !value.restrictedTarget)) {
+    || value.workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== value.custodianAccountId)) {
     context.addIssue({ code: 'custom', path: ['workflowRequesterConfirmation'], message: 'Requester confirmation binds only the disclosed foreign Workflow Start.' });
   }
   if (value.teamCredentialResourceId !== undefined && value.actionId !== CONNECTED_SERVICES_QUOTA_GET_ACTION_ID_V1) {

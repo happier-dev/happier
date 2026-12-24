@@ -374,8 +374,6 @@ import { isMcpServerActionIdV1 } from '@happier-dev/protocol/mcp/servers/serverA
 import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
     McpServerCatalogRowMutationV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { readRestrictedTargetForAccountCustody, resolveEffectiveMachineAccessClassInTx, resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
-import { externalActionTargetsEqualV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
 import { readRestrictedRequesterAccountRefusalV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
 export type VerifiedExternalActionPrincipal = VerifiedApiTokenPrincipal
@@ -2877,34 +2875,19 @@ async function verifyCommon(
     // be cleaned up; the retained installation key must still sign it.
     const verifiesRootCustody = currentnessBody.success && effectActionId.data === binding.actionId
         && proof.path === bindExternalActionExecutionAuthorizationVerifyHttpPathV1(binding.actionId);
-    const verifiesRequesterConfirmation = verifiesRootCustody && requiresWorkflowRequesterConfirmationV1(binding);
-    function refuseRequesterConfirmation(errorCode: 'approval_stale' | 'workflow_requester_confirmation_required') {
-        return refuseExternalActionExecutionRequest('custody_before_principal', proof, {
-            ok: false, errorCode, error: errorCode, effectAttempted: false,
-        });
-    }
     if (
         !machine
         || (purpose?.kind !== 'issued-managed-acquire-native-fact' && classifyMachineAvailabilityState(machine) !== "available")
         || !machine.installationId
         || !machine.installationPublicKey
     ) {
-        if (verifiesRequesterConfirmation && binding.workflowRequesterConfirmation && !machine) {
-            return refuseRequesterConfirmation('approval_stale');
-        }
         return refuse('machine_identity');
     }
     if (!signatureCurrent) return refuse('machine_signature');
     // A deployment receipt must be signed by the computer that carries it out, not by the asking Session's.
     if (nativeTransition && !verifyBoundMachineKey()) return refuse('machine_signature');
     if (custody?.requesterAccountRefusal) return refuseExternalActionExecutionRequest('custody_before_principal', proof, custody.requesterAccountRefusal);
-    if (verifiesRequesterConfirmation) {
-        const workflowRequesterConfirmation = binding.workflowRequesterConfirmation;
-        if (!workflowRequesterConfirmation) return refuseRequesterConfirmation('workflow_requester_confirmation_required');
-        if (!await inReadSnapshot(tx => isWorkflowRequesterConfirmationCurrentInTx(tx, { ...binding, workflowRequesterConfirmation }))) {
-            return refuseRequesterConfirmation('approval_stale');
-        }
-    } else if (!binding.restrictedTarget && !binding.fullRequesterStart && verifiesRootCustody
+    if (!binding.restrictedTarget && !binding.fullRequesterStart && verifiesRootCustody
         && binding.accountId !== binding.custodianAccountId) {
         const effectiveAccessClass = await inReadSnapshot(tx => resolveEffectiveMachineAccessClassInTx(tx,
             { machineId: binding.machineId, actorAccountId: binding.accountId }));

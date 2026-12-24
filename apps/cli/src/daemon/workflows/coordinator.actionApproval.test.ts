@@ -14,7 +14,7 @@ import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { AutomationRunCauseSchema, deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol';
-import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
+import { formatWorkflowDefinitionRefV1, WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -245,11 +245,15 @@ describe('workflow built-in Action approval holds', () => {
   const alice = { kind: 'person' as const, accountId: 'alice' };
   const bob = { kind: 'person' as const, accountId: 'bob' };
   it.each([
-    { version: 'Alice saved', savedBy: alice, nested: false, held: false },
-    { version: "Alice's Agent saved", savedBy: { kind: 'agent' as const, accountId: 'alice' }, nested: false, held: false },
-    { version: 'Bob saved in the Workflow they share', savedBy: bob, nested: false, held: true },
-    { version: 'nobody is named for', savedBy: null, nested: false, held: true },
-    { version: 'stands in a Workflow inside hers', savedBy: alice, nested: true, held: true },
+    { version: 'Alice saved', savedBy: alice, nested: [], held: false },
+    { version: "Alice's Agent saved", savedBy: { kind: 'agent' as const, accountId: 'alice' }, nested: [], held: false },
+    { version: 'Bob saved in the Workflow they share', savedBy: bob, nested: [], held: true },
+    { version: 'nobody is named for', savedBy: null, nested: [], held: true },
+    { version: 'stands in a Workflow of hers inside hers', savedBy: alice, nested: [alice], held: false },
+    { version: 'stands in a Workflow of hers inside the one Bob saved', savedBy: bob, nested: [alice], held: true },
+    { version: "stands in Bob's Workflow inside hers", savedBy: alice, nested: [bob], held: true },
+    { version: "stands in a Workflow of hers that Bob's Workflow inside hers calls", savedBy: alice, nested: [bob, alice], held: true },
+    { version: 'stands in a repository file inside hers', savedBy: alice, nested: [null], held: true },
   ])("lets Alice's schedule run a webhook in a version that $version (asks: $held)", async ({ savedBy, nested, held }) => {
     let calls = 0;
     let approval: ApprovalRequestV2 | undefined;
@@ -261,9 +265,11 @@ describe('workflow built-in Action approval holds', () => {
     const workspace = { machineId: 'machine', directory: '/repo', checkoutRootPath: '/repo' };
     const calling = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, blocks: [{ kind: 'action', id: 'call', actionId: 'webhooks.call',
       input: { url: { kind: 'literal', value: 'https://hooks.example.test/run' }, body: { kind: 'literal', value: null } } }] });
-    const childId = '22222222-2222-4222-8222-222222222222';
-    const definition = nested ? WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
-      blocks: [{ kind: 'workflow', id: 'child', workflowRef: childId, input: {} }] }) : calling;
+    // The Workflows inside this one, from the outside in; the last one holds the webhook.
+    const refs = nested.map((author, index) => author ? `22222222-2222-4222-8222-22222222222${index}` : 'repo:.happier/workflows/deploy.yaml');
+    const at = (depth: number) => depth === nested.length ? calling : WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+      blocks: [{ kind: 'workflow', id: 'child', workflowRef: refs[depth], input: {} }] });
+    const definition = at(0);
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
       context: { source: { kind: 'automation', automationId: 'nightly', definitionId: '11111111-1111-4111-8111-111111111111',
         revision: { headerVersion: 2, bodyVersion: 2 }, savedBy }, inputs: {}, machineId: workspace.machineId,
@@ -271,7 +277,10 @@ describe('workflow built-in Action approval holds', () => {
         origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'nightly-run', requester: { serverId: 'home', accountId: 'alice' } } },
         authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
-        readWorkflowDefinition: async () => ({ definition: calling, sourceKey: childId }),
+        readWorkflowDefinition: async ref => {
+          const index = refs.indexOf(formatWorkflowDefinitionRefV1(ref));
+          return { definition: at(index + 1), sourceKey: refs[index]!, ...(nested[index] ? { savedBy: nested[index] } : {}) };
+        },
         readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } });
     if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
     const coordinator = createTestWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(),

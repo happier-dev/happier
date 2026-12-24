@@ -11830,8 +11830,10 @@ test walks every Action input schema and fails when another field appears.
 A Workflow Run a person started, or that a trigger they switched on started, doesn't
 get the default question for the steps they or their own Agent saved:
 `requiresDefaultApprovalFloor` reads the start the Run already carries. A version another
-person saved keeps the question, and so do steps in a Workflow inside this one or from a
-repository file, because the Run doesn't record who saved those. A Run an Agent
+person saved keeps the question, and so do steps from a repository file, which others can
+push to. Steps in a Workflow inside this one don't ask when the owner or their Agent saved
+it and every Workflow in the Run: the ones around it choose the values it gets. The Run
+keeps who saved each in `frozenChildrenSavedBy`. A Run an Agent
 started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice. An
 explicit Ask first, an approval profile and person-only Actions hold in every Run.
 Work an outside event starts (a pull request, a failed check, a plugin event) runs
@@ -11844,8 +11846,8 @@ itself counts like a schedule instead: only the Home writes its event
 other choice asks, including the Agent's own profile and explicit `null`, also inside
 an inline Workflow and when a saved trigger starts reacting to outside events.
 Known limit: a trigger that points at a saved Workflow by reference is admitted
-without reading that Workflow's profile, so an Agent's own profile saved there is
-not asked about.
+without reading that Workflow's profile. A profile an Agent saved there is not asked
+about, and an outside event starts the Workflow under it.
 Workflow selected-reference changes use the same routing owner at their existing
 child Action admission, including stored defaults, nested steps and replayed leaves.
 Deferred approval retains the original invocation's profile reference in

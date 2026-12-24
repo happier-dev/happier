@@ -1604,7 +1604,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         admittedTarget?.machineId,
         snapshot,
       );
-      if (requesterConfirmation) throw workflowError('approval_stale');
       const existingSeed = 'executionSeed' in existing.accepted ? existing.accepted.executionSeed : undefined;
       const sameSeed = existingSeed?.kind === executionAdmission?.kind
         && sameStrictJsonValue(existingSeed?.fromOccurrencePath, fromOccurrencePath)
@@ -2347,13 +2346,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         // A lost reply may already have queued the Run. Only a received client
         // refusal proves there is no new admitted work needing this custody.
         if (isConfirmedActionWriteRefusal(error)) {
-          // A concurrent winner may already need the custody for this exact Run.
-          const staleConfirmation = requesterConfirmation && (responseCode === 'approval_stale' || errorCode === 'approval_stale');
-          const noCommittedRun = staleConfirmation && await readAccepted(input.runId, args.context.signal, requesterScope.machineId)
-            .then(() => false, isNotFound);
-          if (!staleConfirmation || noCommittedRun) {
-            await deps.workflowRequesterCustody?.retire(requesterScope, { signal: args.context.signal });
-          }
+          await deps.workflowRequesterCustody?.retire(requesterScope, { signal: args.context.signal });
         }
         translateStorageError(error, { unconfirmedWrite: 'workflow_outcome_unresolved' });
       }

@@ -31,6 +31,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   source?: WorkflowAcceptedSnapshotV1['source'];
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
+  frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   invocationRecordId?: string;
   workDepth?: number;
   authorization: WorkflowAcceptedAuthorizationV1;
@@ -79,9 +80,12 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && (execution.approvalProfileId !== inheritedApprovalProfileId
       || execution.origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true);
-  // The Run doesn't record who saved a Workflow inside it or a repository file, so their steps ask as before.
-  const stepSavedByOwner = execution.sourceKey === '$root' && starter !== undefined && execution.source !== undefined
-    && execution.source.kind !== 'repo' && isWorkflowVersionOfOwner(execution.source, starter.requester.accountId);
+  // Others can change a repository file, so its steps ask. A Workflow inside this one gets its values from the
+  // Workflows around it, so its steps ask too as soon as one of them isn't the owner's.
+  const stepSavedByOwner = starter !== undefined && execution.source !== undefined && execution.source.kind !== 'repo'
+    && isWorkflowVersionOfOwner(execution.source, starter.requester.accountId)
+    && (execution.sourceKey === '$root' || execution.frozenChildrenSavedBy !== undefined
+      && Object.values(execution.frozenChildrenSavedBy).every(savedBy => savedBy?.accountId === starter.requester.accountId));
   const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
     ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
     : undefined);
@@ -213,7 +217,8 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     && leaf.sourceKey === structure.sourceKey && leaf.blockId === blockId && leaf.actionId === execution.actionId);
   if (!frozen) return null;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
-  const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey, invocationRecordId: invocation.index.id,
+  const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
+    frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
     workspace: accepted.workspaceTarget.project,
     ...(admission.run.origin.kind === 'automation' && admission.run.origin.cause
@@ -275,6 +280,7 @@ export function createWorkflowActionContextResolver(
   source?: WorkflowAcceptedSnapshotV1['source'];
   /** Where the step stands: `$root`, or the Workflow inside this one that holds it. */
   sourceKey?: string;
+  frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   invocationRecordId?: string;
   authorization: WorkflowAcceptedAuthorizationV1;
   workspace: WorkflowProjectTargetV1;

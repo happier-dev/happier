@@ -20592,6 +20592,11 @@ Workflow storage executor. Strict readers from earlier development builds
 reject the new syntax. Update Protocol, SDK declarations, the catalog publisher
 and execution readers together.
 
+An accepted snapshot names who saved each saved Workflow or repository file
+inside it in the optional `frozenChildrenSavedBy` field. A Run accepted before
+the field keeps the default question for the steps of its nested Workflows.
+Strict readers from earlier development builds reject a snapshot that has it.
+
 ## Experimental models without a confirmation (unreleased 0.3)
 
 `providers.models.experimental.confirm`, its machine request arm

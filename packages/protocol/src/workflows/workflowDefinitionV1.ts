@@ -304,6 +304,8 @@ const workflowMaterializationFields = () => ({
   authoredDefinition: WorkflowDefinitionV1Schema,
   materializedLeaves: z.array(WorkflowMaterializedLeafV1Schema),
   frozenChildren: WorkflowFrozenChildrenV1Schema,
+  /** Who saved each saved Workflow or repository file inside this one, null when nobody is named. Absent when there is none. */
+  frozenChildrenSavedBy: z.optional(z.record(WorkflowDefinitionRefV1StringSchema, z.nullable(WorkflowDefinitionSavedByV1Schema))),
   repositoryDigests: z.optional(z.record(WorkflowRepositoryRefV1Schema, WorkflowRepositoryDigestV1Schema)),
 });
 

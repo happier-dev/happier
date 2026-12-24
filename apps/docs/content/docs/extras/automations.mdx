@@ -468,8 +468,9 @@ a step creates a Session on a Machine that has one.
 In current 0.3 development source, the steps of a Workflow that you or your Agent
 saved don't ask again when you start it, or when a trigger you turned on does. A
 step still asks when you chose **Ask** for its Action or trigger, when another
-person saved the version, or when it stands in a Workflow this one calls or in a
-Workflow file from a repository. A deployment follows the choice on its trigger.
+person saved the version, or when it stands in a Workflow file from a repository.
+Steps in a Workflow this one calls run without asking too, as long as you or your
+Agent saved every Workflow in the run. A deployment follows the choice on its trigger.
 When something outside Happier starts the run, only a fixed step such as the
 command `npm test` runs without asking. A run an Agent starts on its own still
 asks for commands and webhooks.

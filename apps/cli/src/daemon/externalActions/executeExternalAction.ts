@@ -36,8 +36,7 @@ import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1S
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { projectExternalActionRunNowIdempotencyKeyV1, projectExternalActionApprovalDecisionAdmissionV1,
   projectRegistryAppUpdateAdmissionV1, projectExternalActionManagedAdmissionV1, projectExternalActionManagedAdmissionOperandV1,
-  projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1,
-  requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+  projectExternalActionContributedActionV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectDeploymentReadAdmissionV1, projectExternalActionDeploymentLinkEnvironmentIdV1,
   projectExternalActionDeploymentMetadataEnvironmentIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -426,21 +425,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     runExternalActionPhase('effect_root_currentness', input.currentMachineId, () =>
       input.verifyExecutionAuthorization!({ authorization, effectActionId: actionId.data, target,
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
-  // Verify the live disclosure before opening any requester custody. Reuse
-  // that same read when the exact receiving target is resolved below.
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const requesterConfirmation = executionAuthorization?.success ? executionAuthorization.data.binding.workflowRequesterConfirmation : undefined;
-  if (executionAuthorization?.success && requiresWorkflowRequesterConfirmationV1(executionAuthorization.data.binding)) {
-    const authorization = executionAuthorization.data;
-    if (!requesterConfirmation) return { kind: 'invalid_request', errorCode: 'workflow_requester_confirmation_required',
-      requestId: authorization.binding.requestId };
-    const current = await verifyRootCurrentness(authorization, authorization.binding.target);
-    if (input.signal?.aborted) return cancelledBeforeOpen();
-    if (!current.ok) return { kind: 'invalid_request',
-      errorCode: current.executionFailure?.errorCode ?? 'invalid_token', requestId: authorization.binding.requestId,
-      ...(current.executionFailure?.failureCause ? { failureCause: current.executionFailure.failureCause } : {}) };
-    rootAdmittedTarget = authorization.binding.target;
-  }
   const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
     && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
   if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {

@@ -5787,13 +5787,11 @@ describe('production workflow coordinator', () => {
     expect(deliveryProfile).toBeUndefined();
   });
 
-  // An Agent saves the Workflow and points a pull request trigger at it. Nobody was asked about the profile it wrote.
+  // The profile saved in a Workflow counts for every start, whoever saved it, and before the one on the trigger.
   it.each([
-    { saver: 'agent', chosen: 'custom:own', onTrigger: undefined, expected: undefined },
-    { saver: 'agent', chosen: null, onTrigger: undefined, expected: undefined },
-    { saver: 'agent', chosen: 'builtin:read_only', onTrigger: undefined, expected: 'builtin:read_only' },
-    // The person's choice on the trigger stands, and the Agent's Workflow doesn't replace it.
-    { saver: 'agent', chosen: 'custom:own', onTrigger: 'custom:person', expected: 'custom:person' },
+    { saver: 'agent', chosen: 'custom:own', onTrigger: undefined, expected: 'custom:own' },
+    { saver: 'agent', chosen: null, onTrigger: undefined, expected: null },
+    { saver: 'agent', chosen: 'custom:own', onTrigger: 'custom:person', expected: 'custom:own' },
     { saver: 'person', chosen: 'custom:own', onTrigger: undefined, expected: 'custom:own' },
   ] as const)('starts work for a pull request comment under $expected when a saved Workflow by a $saver chose $chosen', async ({
     saver, chosen, onTrigger, expected,

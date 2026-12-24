@@ -1606,9 +1606,8 @@ describe('private installed Environment secret launch transport', () => {
             expect(foreign.statusCode, foreign.body).not.toBe(200);
             expect(foreign.statusCode, foreign.body).not.toBe(401);
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
-            // Another person's computer gets no Run root until the requester confirms the disclosure.
-            await expect(read(f.owner.id, f.owner.tokenEpoch, 'deployments.environments.get'))
-                .rejects.toMatchObject({ code: 'workflow_requester_confirmation_required' });
+            // Another person's computer may carry the Run, but reads no Environment of the requester.
+            expect((await app.inject(await read(f.owner.id, f.owner.tokenEpoch, 'deployments.environments.get'))).statusCode).toBe(401);
         }, { authentication: 'real' });
     });
 
@@ -1651,8 +1650,7 @@ describe('private installed Environment secret launch transport', () => {
             expect(JSON.stringify(foreign.json())).not.toContain('"read":true');
             // A foreign custodian Machine gains no requester read under the requester's Run root.
             await db.machine.update({ where: { id: f.controller.machineId }, data: { accountId: machine.accountId } });
-            await expect(access(f.owner.id, f.owner.tokenEpoch))
-                .rejects.toMatchObject({ code: 'workflow_requester_confirmation_required' });
+            expect((await app.inject(await access(f.owner.id, f.owner.tokenEpoch))).statusCode).toBe(401);
         }, { authentication: 'real' });
     });
 

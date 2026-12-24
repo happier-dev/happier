@@ -1,5 +1,4 @@
 import {
-    readOutsideStartWorkflowApprovalProfileV1,
     resolveDefaultSessionApprovalProfileIdForSource,
     resolveWorkflowApprovalProfileSelectionV1,
     resolveWorkflowTriggerSourceKindV1,
@@ -7,8 +6,6 @@ import {
     type ApprovalProfileV1,
     type SessionOriginSourceKindV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows';
-import type { WorkflowDefinitionSavedByV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { projectWorkflowTriggerRows, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
@@ -22,8 +19,6 @@ export type WorkflowApprovalStart = Readonly<{
     sourceKind: SessionOriginSourceKindV1;
     /** The trigger's own choice is stored where this editor can't read it, so nothing may be said about it. */
     triggerUnread?: true;
-    /** Who saved the Workflow this trigger points at, null when unknown. */
-    workflowSavedBy?: WorkflowDefinitionSavedByV1 | null;
 }> & Pick<Selection, 'trigger' | 'triggerSet'>;
 
 /** What an editor knows about its workflow's starts, read once and shared by every step. `starts` is null while the triggers are unread. */
@@ -44,13 +39,11 @@ export type WorkflowApprovalReading =
 /** Run now, and each trigger that is on, as it stands in the editor. */
 export function readWorkflowApprovalStarts(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowApprovalStart[] {
     const triggerSet = set?.context;
-    const pointsAtSaved = set?.target?.kind === 'workflow' && parseWorkflowDefinitionRefV1(set.target.ref)?.kind === 'artifact';
     return [{ sourceKind: 'interactive' }, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
         sourceKind: resolveWorkflowTriggerSourceKindV1(trigger.kind, trigger.kind === 'pluginEvent' ? trigger.eventRef : undefined),
         ...(triggerSet === undefined ? {} : { triggerSet }),
         ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
         ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),
-        ...(pointsAtSaved ? { workflowSavedBy: set.sourceSavedBy ?? null } : {}),
     }))];
 }
 
@@ -79,9 +72,7 @@ export function readWorkflowApprovalReading(input: Readonly<{
     let keepsSession = 0;
     for (const start of input.starts) {
         const comesFromOutside = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: start.sourceKind }) !== undefined;
-        const counts = (profileId: string | null | undefined) => comesFromOutside && start.workflowSavedBy !== undefined
-            ? readOutsideStartWorkflowApprovalProfileV1(profileId, start.workflowSavedBy) : profileId;
-        const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, step: counts(saved.step), workflow: counts(saved.workflow) });
+        const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, ...saved });
         // Only the step's or Workflow's choice, or one shared by every trigger, is known to win over the one that can't be read.
         if (start.triggerUnread && from !== 'step' && from !== 'workflow' && from !== 'trigger') return { kind: 'varies' };
         // An existing Session keeps its own profile when this start gives it none.

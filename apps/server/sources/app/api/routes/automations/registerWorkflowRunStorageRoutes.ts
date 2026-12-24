@@ -4,7 +4,6 @@ import { DiscussionWorkflowProducerV1Schema } from '@happier-dev/protocol/discus
 import { DiscussionCreateRequestV1Schema, isDiscussionRequestWithinTransportBudgetV1 } from '@happier-dev/protocol/discussions/api';
 import { createDiscussionInTx, prepareDiscussionCreationMutationAccounts } from '@/app/discussions/mutations';
 import { statusForDiscussionFailure } from '../discussions/registerDiscussionRoutes';
-import { requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { MachineAutomationRunClaimGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WorkflowRunTriageSubjectIndexV1Schema } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { WORKFLOW_RUN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -302,14 +301,8 @@ export function registerWorkflowRunStorageRoutes(
                 case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId, authentication: readArtifactAuthentication() }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": {
                     const root = request.externalActionExecutionAuthorizationBinding;
-                    let requesterConfirmation: Parameters<typeof admitWorkflowRun>[0]['requesterConfirmation'];
-                    if (root && requiresWorkflowRequesterConfirmationV1(root)) {
-                        const workflowRequesterConfirmation = root.workflowRequesterConfirmation;
-                        if (!workflowRequesterConfirmation) {
-                            return reply.code(409).send({ error: 'workflow_requester_confirmation_required' });
-                        }
-                        requesterConfirmation = { ...root, workflowRequesterConfirmation };
-                    }
+                    const workflowRequesterConfirmation = root?.workflowRequesterConfirmation;
+                    const requesterConfirmation = root && workflowRequesterConfirmation ? { ...root, workflowRequesterConfirmation } : undefined;
                     return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, requesterConfirmation, requireOwnedAdmission: !root && !request.restrictedMachineRunAdmission, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), subjectIndex: body.subjectIndex, sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, executionAdmission: body.executionAdmission, authentication, artifactAuthentication: readArtifactAuthentication(), recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, hasCleanup: body.hasCleanup, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
                 }
                 case "invocations.record_admission":

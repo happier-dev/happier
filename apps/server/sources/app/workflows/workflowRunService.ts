@@ -55,7 +55,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, lockMachinePublicationInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { publishQueuedAutomationRuleMachineWakesInTx, publishWorkflowRunMachineWakeInTx } from './workflowRunMachineRouting';
 import { occupiesAutomationRuleSlot } from '@/app/automations/automationRunClaimEligibility';
 import { publishDeletedWorkflowRunsFollowWakesInTx, readWorkflowRunsFollowAudienceInTx } from '@/app/session/follow/changes';
@@ -104,7 +104,6 @@ import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol
 import type { WorkflowDiscussionRoundProgressV1 } from '@happier-dev/protocol/workflows';
 import type { DiscussionRoundOutcomeV1 } from '@happier-dev/protocol/discussions/models';
 import { initializeDiscussionRoundOutcomeInTx, updateDiscussionRoundOutcomeInTx } from '@/app/discussions/roundOutcome';
-import { spendWorkflowRequesterConfirmationInTx, type WorkflowRequesterConfirmedRoot } from './workflowRequesterConfirmation';
 
 type WorkflowRunState = WorkflowRunSummaryV1["state"];
 type WorkflowCustodyState = "pending" | "settled";
@@ -539,7 +538,9 @@ export async function setQueuedWorkflowRunWaitInTx(tx: Tx, params: Readonly<{
 
 export type AdmitWorkflowRunInput = Readonly<{
     accountId: string;
-    requesterConfirmation?: WorkflowRequesterConfirmedRoot;
+    /** The signed start this Run belongs to; the seal of an encrypted person's Run key names this exact Run. */
+    requesterConfirmation?: Pick<ExternalActionExecutionAuthorizationBindingV1, 'accountId' | 'machineId' | 'installationId' | 'fullRequesterStart'>
+        & Readonly<{ workflowRequesterConfirmation: NonNullable<ExternalActionExecutionAuthorizationBindingV1['workflowRequesterConfirmation']> }>;
     requireOwnedAdmission?: boolean;
     managedCreation?: SessionManagedCreationV1;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
@@ -643,13 +644,11 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
                 ...(params.visibleTeamId === undefined ? {} : { visibleTeamId: params.visibleTeamId }) } } : {}),
         }));
         const { requesterConfirmation, subjectIndex } = params;
-        if (requesterConfirmation) await lockMachinePublicationInTx(tx, params.machineId);
         if (requesterConfirmation && (requesterConfirmation.workflowRequesterConfirmation.runId !== params.runId
-            || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId
-            || !await spendWorkflowRequesterConfirmationInTx(tx, requesterConfirmation))) {
-            throw new WorkflowRunServiceError('approval_stale');
+            || requesterConfirmation.accountId !== params.accountId || requesterConfirmation.machineId !== params.machineId)) {
+            throw new WorkflowRunServiceError('invalid_input');
         }
-        const existing = requesterConfirmation ? null : await tx.automationRun.findUnique({
+        const existing = await tx.automationRun.findUnique({
             where: { id: params.runId }, select: { ...workflowRunSelect, subjectKind: true, subjectKey: true },
         });
         if (existing) {

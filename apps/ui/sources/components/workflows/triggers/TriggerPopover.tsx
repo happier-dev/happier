@@ -522,9 +522,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         : null;
     const target = needsTarget ? buildTriggerTarget(then, triggerScope) : null;
     const runDefinition = target?.kind === 'inline' ? target.definition : workflow.definition;
-    const savedBy = target?.kind === 'inline' ? undefined : workflow.savedBy;
-    const approvalHost = React.useMemo(() => ({ definition: runDefinition, ...(savedBy === undefined ? {} : { savedBy }), triggerSet: props.triggerSet }),
-        [runDefinition, savedBy, props.triggerSet]);
+    const approvalHost = React.useMemo(() => ({ definition: runDefinition, triggerSet: props.triggerSet }),
+        [runDefinition, props.triggerSet]);
     const promptDestination = useSessionReferenceTarget(
         needsTarget && then.kind === 'sendPrompt' && then.runsIn?.kind === 'session' ? then.runsIn.sessionId : '', originServerId,
     );

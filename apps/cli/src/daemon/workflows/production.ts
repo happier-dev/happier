@@ -3891,6 +3891,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(runCancelCleanup ? { cancelCleanup: true } : {}),
           materializedLeaves: accepted.materializedLeaves,
           frozenChildren: accepted.frozenChildren,
+          frozenChildrenSavedBy: accepted.frozenChildrenSavedBy,
           workDepth: accepted.workDepth,
           authorization: accepted.authorization,
           source: accepted.source,

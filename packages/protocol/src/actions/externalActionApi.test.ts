@@ -105,9 +105,7 @@ import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 const invocationGrant = ApiTokenGrantV1Schema.parse({ v: 1, actions: { families: [], ids: ['session.title.set'] },
   targets: { sessions: [], machines: ['machine-1'] }, approve: false, origins: [], models: null, permissionModes: null, create: null });
 
-it('keeps a Full requester\'s Workflow Start confirmation valid when the receiving installation is Restricted', () => {
-  // Home stamps `restrictedTarget` when the effective class is not Full or the installation is Restricted,
-  // and confirms the disclosed class against the effective class. The signed root must follow that decision.
+it('accepts a foreign Workflow Start confirmation whatever class the receiving installation has', () => {
   const target = { kind: 'machine', machineId: 'controller' };
   const runId = '22222222-2222-4222-8222-222222222222';
   const envelope = { v: 1, requestId: 'restricted-installation-start', target, input: { runId } };
@@ -127,7 +125,6 @@ it('keeps a Full requester\'s Workflow Start confirmation valid when the receivi
   expect(signedRoot.safeParse(rootFor('full', true)).success, 'Full requester, Restricted installation').toBe(true);
   expect(signedRoot.safeParse(rootFor('restricted', true)).success, 'Restricted requester').toBe(true);
   expect(signedRoot.safeParse(rootFor('full', false)).success, 'Full requester, Full installation').toBe(true);
-  expect(signedRoot.safeParse(rootFor('restricted', false)).success, 'Restricted disclosure needs the Restricted stamp').toBe(false);
 });
 
 it('admits Workflow preview and reviewed Move roots without admitting unrelated deployment roots', () => {

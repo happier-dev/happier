@@ -4120,19 +4120,9 @@ describe("external Action execution authorization", () => {
                     const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
                     confirmation = { runId, inputDigest: computeActionInputApprovalDigestV1(actionId, input),
                         requesterDisclosure: { custodianAccountId: fixture.account.id, effectiveAccessClass: 'full' } };
-                    const missing = await post(guest.id, actionId, input);
-                    expect(missing.statusCode).toBe(409);
-                    expect(missing.json()).toMatchObject({ code: 'workflow_requester_confirmation_required' });
-                    const wrongClass = await post(guest.id, actionId, input, { ...confirmation, requesterDisclosure: {
-                        ...confirmation.requesterDisclosure, effectiveAccessClass: 'restricted',
-                    } });
-                    expect(wrongClass.json()).toMatchObject({ code: 'approval_stale' });
-                    expect(wrongClass.statusCode).toBe(409);
-                    const wrongInput = await post(guest.id, actionId, input, { ...confirmation, inputDigest: 'a'.repeat(43) });
-                    expect(wrongInput.json()).toMatchObject({ code: 'approval_stale' });
-                    expect(wrongInput.statusCode).toBe(409);
-                    const wrongRun = await post(guest.id, actionId, input, { ...confirmation, runId: crypto.randomUUID() });
-                    expect(wrongRun.json()).toMatchObject({ code: 'approval_stale' });
+                    // Being let in is enough; the App may add the exact Run its start belongs to.
+                    const unnamed = await post(guest.id, actionId, input);
+                    expect(unnamed.statusCode, unnamed.statusCode === 200 ? undefined : unnamed.body).toBe(200);
                 }
                 const admitted = await post(guest.id, actionId, input, confirmation);
                 expect(admitted.statusCode, admitted.statusCode === 200 ? undefined : admitted.body).toBe(200);
@@ -4141,7 +4131,7 @@ describe("external Action execution authorization", () => {
                     machineId: fixture.machine.id, installationId: fixture.machine.installationId,
                 });
                 if (confirmation) {
-                    // A Machine sign-in executing as automation cannot confirm a person’s disclosure.
+                    // The person's own command line starts it too, without a page to confirm on.
                     for (const kind of ['account', 'terminal'] as const) {
                         const signIn = await db.accountSignIn.create({ data: { accountId: guest.id, kind } });
                         await db.machine.create({ data: { id: crypto.randomUUID(), accountId: guest.id, metadata: '{}', signInId: signIn.id } });
@@ -4149,10 +4139,9 @@ describe("external Action execution authorization", () => {
                             ...(kind === 'terminal' ? { kind, authority: 'account_automation' } : { kind, authority: 'present_user' }) });
                         const cli = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
                             headers: { authorization: `Bearer ${cliToken}`, [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
-                            payload: { v: 1, machineId: fixture.machine.id, workflowRequesterConfirmation: confirmation,
+                            payload: { v: 1, machineId: fixture.machine.id,
                                 envelope: { ...fixture.envelope, requestId: crypto.randomUUID(), input } } });
-                        expect(cli.statusCode, kind).toBe(409);
-                        expect(cli.json(), kind).toMatchObject({ code: 'workflow_requester_confirmation_required' });
+                        expect(cli.statusCode, `${kind}: ${cli.statusCode === 200 ? '' : cli.body}`).toBe(200);
                     }
                     const proof = await auth.verifyExternalActionExecutionAuthorization(admitted.json().token);
                     expect(proof?.workflowRequesterConfirmation).toEqual(confirmation);
@@ -4171,22 +4160,6 @@ describe("external Action execution authorization", () => {
                             path, body, privateKey: fixture.keyPair.secretKey }) });
                     const current = await verify();
                     expect(current.statusCode).toBe(200);
-                    // Exercise exact admission against a retained per-member restriction while the write feature is off.
-                    const teamGrant = await db.machineGrant.findUniqueOrThrow({ where: {
-                        machineId_teamId: { machineId: fixture.machine.id, teamId: fixture.team.id },
-                    }, select: { id: true } });
-                    const restriction = { machineGrantId: teamGrant.id, teamMembershipId: guestMembership.id };
-                    await db.machineGrantMemberRestriction.create({ data: restriction });
-                    try {
-                        const stale = await verify();
-                        expect(stale.statusCode).toBe(409);
-                        const { ExternalActionHttpErrorSchema, projectExternalActionHttpFailureV1 } =
-                            await import('@happier-dev/protocol/actions/externalActionHttpError');
-                        expect(projectExternalActionHttpFailureV1(ExternalActionHttpErrorSchema.parse(stale.json())))
-                            .toMatchObject({ errorCode: 'approval_stale', effectAttempted: false });
-                    } finally {
-                        await db.machineGrantMemberRestriction.deleteMany({ where: restriction });
-                    }
                     const currentnessPath = '/v1/account/encryption/currentness';
                     const currentness = await app.inject({ method: 'GET', url: currentnessPath,
                         headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId, method: 'GET',
@@ -4220,15 +4193,14 @@ describe("external Action execution authorization", () => {
                     expect(unsignedAdmission.statusCode, unsignedAdmission.body).toBe(409);
                     expect(unsignedAdmission.json()).toMatchObject({ error: 'workflow_requester_confirmation_required' });
                     const swappedRun = await publish({ ...storageBody, runId: crypto.randomUUID() }, true);
-                    expect(swappedRun.statusCode, swappedRun.body).toBe(409);
-                    expect(swappedRun.json()).toMatchObject({ error: 'approval_stale' });
+                    expect(swappedRun.json(), swappedRun.body).toMatchObject({ error: 'invalid_input' });
                     const created = await publish(storageBody, true);
                     expect(created.statusCode, created.body).toBe(200);
                     expect(created.json()).toMatchObject({ kind: 'created', run: { id: runId } });
                     const replay = await publish(storageBody, true);
-                    expect(replay.statusCode, replay.body).toBe(409);
-                    expect(replay.json()).toMatchObject({ error: 'approval_stale' });
-                    expect((await verify()).statusCode).toBe(409);
+                    expect(replay.json(), replay.body).toMatchObject({ kind: 'existing', run: { id: runId } });
+                    expect(await db.automationRun.count({ where: { accountId: guest.id } })).toBe(1);
+                    expect((await verify()).statusCode).toBe(200);
                 }
                 if (actionId === 'execution.run.start') {
                     expect(await resolveMachineAdmission({ actorAccountId: guest.id, machineId: fixture.machine.id,

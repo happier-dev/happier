@@ -483,7 +483,7 @@ describe("workflowRunService (integration)", () => {
         expect(await resolve(claim)).toEqual(refused);
     });
 
-    it('spends a foreign Workflow Start confirmation once even after Run deletion and refuses a changed class or expired lease', async () => {
+    it('makes one Run of a repeated foreign Workflow Start and refuses it for another Run or after access ends', async () => {
         const owner = await seed();
         const guest = await seed();
         const installationId = await readMachineInstallationId(owner.machineId);
@@ -509,23 +509,15 @@ describe("workflowRunService (integration)", () => {
         };
         const first = await prepare();
         await expect(admitWorkflowRun(first.confirmed)).resolves.toMatchObject({ kind: 'created' });
-        const stale = { code: 'approval_stale' };
-        await expect(admitWorkflowRun(first.confirmed)).rejects.toMatchObject(stale);
-        await db.automationRun.delete({ where: { id: first.request.runId } });
-        await expect(admitWorkflowRun(first.confirmed)).rejects.toMatchObject(stale);
-        expect(await db.automationRun.findUnique({ where: { id: first.request.runId } })).toBeNull();
+        await expect(admitWorkflowRun(first.confirmed)).resolves.toMatchObject({ kind: 'existing', run: { id: first.request.runId } });
+        expect(await db.automationRun.count({ where: { accountId: guest.accountId } })).toBe(1);
 
-        const leased = await prepare();
-        await admitWorkflowRun(leased.request);
-        await db.automationRun.update({ where: { id: leased.request.runId }, data: {
-            state: 'claimed', claimedByMachineId: owner.machineId, attempt: 1, leaseExpiresAt: new Date(0),
-        } });
-        await expect(admitWorkflowRun(leased.confirmed)).rejects.toMatchObject(stale);
-
-        const changed = await prepare();
-        await db.machine.update({ where: { id: owner.machineId }, data: { accessClass: 'restricted' } });
-        await expect(admitWorkflowRun(changed.confirmed)).rejects.toMatchObject(stale);
-        expect(await db.automationRun.findUnique({ where: { id: changed.request.runId } })).toBeNull();
+        const other = await prepare();
+        await expect(admitWorkflowRun({ ...other.request, requesterConfirmation: first.confirmed.requesterConfirmation }))
+            .rejects.toMatchObject({ code: 'invalid_input' });
+        await db.machineGrant.deleteMany({ where: { machineId: owner.machineId } });
+        await expect(admitWorkflowRun(other.confirmed)).rejects.toMatchObject({ code: 'target_unavailable' });
+        expect(await db.automationRun.findUnique({ where: { id: other.request.runId } })).toBeNull();
     });
 
     const legacyMachineShapes = ['plain_uninstalled', 'encrypted_uninstalled', 'encrypted_installed'] as const;

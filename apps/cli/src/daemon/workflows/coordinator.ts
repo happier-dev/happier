@@ -381,7 +381,7 @@ export type WorkflowActionExecutor = Readonly<{
     workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
     authorization?: WorkflowAcceptedAuthorizationV1; signal: AbortSignal }>) => Promise<ActionExecuteResult>;
   buildContext: (params: Readonly<{ runId: string; invocationRecordId?: string; authorization: WorkflowAcceptedAuthorizationV1;
-    source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string;
+    source?: WorkflowAcceptedSnapshotV1['source']; sourceKey?: string; frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
     workDepth: number; originSessionId?: string; workspace: WorkflowWorkspaceDescriptorV1;
     origin?: WorkflowAcceptedOriginV1;
     automationId?: string;
@@ -1118,6 +1118,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     executionTarget: WorkflowRunExecutionTargetV1;
     materializedLeaves: readonly WorkflowMaterializedLeafV1[];
     frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+    frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
     workDepth: number;
     authorization: WorkflowAcceptedAuthorizationV1;
     originSessionId?: string;
@@ -1153,7 +1154,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       const rootOwnerKey = deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 });
       const holds = new WorkflowReviewHolds(runId, publishActivity);
       activeHolds = holds;
@@ -1182,7 +1183,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
           collectedFailures: false,
         };
         const context = withAbortSignal({
-          runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren,
+          runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed,
           workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause,
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
@@ -1369,6 +1370,7 @@ type ExecutionContext = Readonly<{
   executionTarget: WorkflowRunExecutionTargetV1;
   materializedLeaves: readonly WorkflowMaterializedLeafV1[];
   frozenChildren: Readonly<Record<string, WorkflowDefinitionV1>>;
+  frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   sourceKey: string;
   workDepth: number;
   projectWorkspace?: WorkflowWorkspaceSource;
@@ -2775,7 +2777,7 @@ async function executeCodeBlock(
       runId: context.runId,
       invocationRecordId: admitted!.recordId,
       authorization: context.authorization,
-      source: context.source, sourceKey: context.sourceKey,
+      source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
       workDepth: context.workDepth,
       workspace,
       ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
@@ -3338,7 +3340,7 @@ async function executeActionBlock(
     const reviewVerification = await resolveWorkflowReviewVerification(leaf, runtime);
     const boardSourceReceipts: Promise<WorkflowPaidWorkSourceV1 | undefined>[] = [];
     const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
-      source: context.source, sourceKey: context.sourceKey,
+      source: context.source, sourceKey: context.sourceKey, frozenChildrenSavedBy: context.frozenChildrenSavedBy,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),

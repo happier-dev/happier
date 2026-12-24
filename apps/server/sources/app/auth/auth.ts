@@ -1,7 +1,6 @@
 import { isOriginalAccountSessionSpawnCustodyV1, isOriginalSessionInputExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ManagedTerminalEnrollmentScopeSchema, pendingManagedTerminalEnrollmentIsCurrentInTx,
     type ManagedTerminalEnrollmentScope } from "./managedTerminalEnrollment";
-import { matchesWorkflowRequesterConfirmationInputV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { CREDENTIAL_LAST_USED_UPDATE_INTERVAL_MS, createAccountSignInInTx, ensureOtherComputerSignInInTx, hasVerifiedMachineBinding, readSignedAccountSignIn, retireSignInBoundStateInTx, revokeAccountSignInInTx, readLegacyPairingId, isLegacyPairingCurrent } from "./accountSignIns";
 import { hasFullMachineCustody, type MachineDrivePolicy } from "@/app/machines/machineDriveReach";
 import { isSignedCredentialAccountCurrent, isSignedCredentialRecordCurrent } from "./signedCredentialCurrentness";
@@ -41,7 +40,6 @@ import { EmbedConfigV1Schema, StoredEmbedConfigV1Schema, type EmbedConfigV1 } fr
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-    requiresWorkflowRequesterConfirmationV1,
     type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -1068,19 +1066,6 @@ class AuthModule {
             ...(restrictedTarget ? { restrictedTarget } : {}),
             ...(selection?.fullRequesterStart ? { fullRequesterStart: true as const } : {}) };
         const workflowRequesterConfirmation = context.workflowRequesterConfirmation;
-        if (requiresWorkflowRequesterConfirmationV1({ ...input, ...bindingIdentity })) {
-            if (!workflowRequesterConfirmation || !('authentication' in input) || input.authentication.kind !== 'account'
-                || context.callerAuthority !== 'present_user') {
-                throw refuse('workflow_requester_confirmation', 'workflow_requester_confirmation_required');
-            }
-            if (!effectiveAccessClass || workflowRequesterConfirmation.requesterDisclosure.custodianAccountId !== machine.accountId
-                || workflowRequesterConfirmation.requesterDisclosure.effectiveAccessClass !== effectiveAccessClass
-                || accountEncryptionMode === 'plain' && !matchesWorkflowRequesterConfirmationInputV1(workflowRequesterConfirmation, context.input)) {
-                throw refuse('workflow_requester_confirmation', 'approval_stale');
-            }
-        } else if (workflowRequesterConfirmation) {
-            throw refuse('workflow_requester_confirmation', 'approval_stale');
-        }
         const requesterBinding = input.requesterOperationRead
             ? ExternalActionExecutionAuthorizationBindingV1Schema.safeParse({ ...input, ...bindingIdentity }) : undefined;
         if (requesterBinding?.success === false) throw refuse('binding_shape', 'invalid_envelope', { cause: requesterBinding.error });

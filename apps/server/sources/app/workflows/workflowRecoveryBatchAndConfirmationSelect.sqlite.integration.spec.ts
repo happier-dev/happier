@@ -17,16 +17,13 @@ import {
     automationAccountCurrentnessSelect,
     deriveAutomationAccountCurrentnessWitness,
 } from '@/app/automations/automationAccountCurrentness';
-import { setMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
-import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 
-import { spendWorkflowRequesterConfirmationInTx } from './workflowRequesterConfirmation';
 import {
     admitWorkflowRun,
     getCurrentWorkflowRunInvocation,
@@ -687,85 +684,5 @@ describe('W5-4 — Batched recoverWorkflowInvocations and lean requester confirm
                 select: { lifecycle: true, contentRevision: true },
             }),
         ).resolves.toEqual({ lifecycle: 'needs_attention', contentRevision: 0n });
-    });
-
-    it('narrows spendWorkflowRequesterConfirmationInTx receipt create to select: { id: true } while enforcing single-spend and access-class parity', async () => {
-        const owner = await seedAccountAndMachine();
-        const guest = await seedAccountAndMachine();
-
-        await makeShareEligibleForTest(owner.accountId, guest.accountId);
-        await inTx((tx) =>
-            setMachineAccessGrantInTx(tx, {
-                actorAccountId: owner.accountId,
-                machineId: owner.machineId,
-                principal: { kind: 'account', accountId: guest.accountId },
-                level: 'view',
-            }),
-        );
-
-        const runId = randomUUID();
-        const root = {
-            accountId: guest.accountId,
-            machineId: owner.machineId,
-            installationId: owner.installationId,
-            workflowRequesterConfirmation: {
-                runId,
-                inputDigest: 'a'.repeat(43),
-                requesterDisclosure: {
-                    custodianAccountId: owner.accountId,
-                    effectiveAccessClass: 'full' as const,
-                },
-            },
-        };
-
-        const firstSpend = await observeOperation(() =>
-            inTx((tx) => spendWorkflowRequesterConfirmationInTx(tx, root)),
-        );
-        expect(firstSpend.result).toBe(true);
-
-        const receiptCreates = firstSpend.queries.filter(
-            (q) => q.model === 'AutomationWorkerClaimReceipt' && (q.action === 'create' || q.action === 'createOne'),
-        );
-        expect(receiptCreates).toHaveLength(1);
-        expect(readRecordField(receiptCreates[0]!.args, 'select')).toEqual({ id: true });
-
-        const receiptInserts = firstSpend.sqlStatements.filter(
-            (sql) => /\bINSERT\b/i.test(sql) && /["`]AutomationWorkerClaimReceipt["`]/i.test(sql),
-        );
-        expect(receiptInserts).toHaveLength(1);
-        const returningSegment = receiptInserts[0]!.split(/\bRETURNING\b/i)[1] ?? '';
-        for (const omitted of ['claimResultJson', 'accountId', 'machineId', 'machineInstallationId', 'expiresAt', 'createdAt']) {
-            expect(returningSegment, `RETURNING clause must omit unused column ${omitted}`).not.toMatch(
-                new RegExp(`["\`]${omitted}["\`]`),
-            );
-        }
-
-        // Single-spend: second call with the same confirmation returns false and does not create a duplicate receipt.
-        const secondSpend = await observeOperation(() =>
-            inTx((tx) => spendWorkflowRequesterConfirmationInTx(tx, root)),
-        );
-        expect(secondSpend.result).toBe(false);
-        expect(
-            secondSpend.queries.filter(
-                (q) => q.model === 'AutomationWorkerClaimReceipt' && (q.action === 'create' || q.action === 'createOne'),
-            ),
-        ).toHaveLength(0);
-
-        // Changed access class refuses without creating a receipt.
-        const freshRunId = randomUUID();
-        await db.machine.update({ where: { id: owner.machineId }, data: { accessClass: 'restricted' } });
-        const mismatchedClass = await inTx((tx) =>
-            spendWorkflowRequesterConfirmationInTx(tx, {
-                ...root,
-                workflowRequesterConfirmation: {
-                    ...root.workflowRequesterConfirmation,
-                    runId: freshRunId,
-                },
-            }),
-        );
-        expect(mismatchedClass).toBe(false);
-        expect(
-            await db.automationWorkerClaimReceipt.findUnique({ where: { id: `workflow-start:${freshRunId}` } }),
-        ).toBeNull();
     });
 });

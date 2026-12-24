@@ -1,6 +1,6 @@
 import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
-import { readOutsideStartWorkflowApprovalProfileV1, resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
+import { resolveWorkflowApprovalProfileSelectionV1, workflowApprovalProfileReachesStepV1,
   workflowStepWritesIntoExistingSessionV1 } from '../actions/approvalProfiles.js';
 import { sealWorkflowTriggerEventValuesV1, type WorkflowTriggerEventOccurrenceV1 } from './workflowTriggerEventReferenceV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
@@ -711,17 +711,13 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       : input.context.source.kind === 'automation' ? input.context.source.definitionId : undefined;
   const forest = await readWorkflowDefinitionForest({ root, sourceRef, ingressContext: input.ingressContext,
     readChild: replay ? async ref => {
-      const definition = replay.snapshot.frozenChildren[formatWorkflowDefinitionRefV1(ref)];
-      return definition ? { definition } : null;
+      const key = formatWorkflowDefinitionRefV1(ref);
+      const definition = replay.snapshot.frozenChildren[key];
+      return definition ? { definition, savedBy: replay.snapshot.frozenChildrenSavedBy?.[key] } : null;
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;
   const { definitions } = forest;
-  const runSource = input.context.source;
-  const savedByOf = (sourceKey: string): WorkflowDefinitionSavedByV1 | null | undefined => sourceKey !== '$root' ? forest.childSavedBy.get(sourceKey)
-    : runSource.kind === 'saved' || runSource.kind === 'automation' && runSource.definitionId !== undefined ? runSource.savedBy ?? null
-      : runSource.kind === 'repo' ? null : undefined;
-  const outsideStart = !replay && input.context.origin?.outsideStartSourceKind !== undefined;
   if (!replay && input.sessionContentPlacement) {
     const refusal = readWorkflowSessionContentPlacementRefusal(definitions.values(), input.sessionContentPlacement);
     if (refusal) return { ok: false, error: refusal };
@@ -983,15 +979,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       }) };
     }
     const leaves = leavesOf(definition);
-    const savedBy = savedByOf(sourceKey);
-    // Decided here once, on this admission's own copy: the Run, its child Runs and a replay read what was admitted.
-    const dropUnaskedProfile = (choice: { approvalProfileId?: string | null }) => {
-      if (outsideStart && savedBy !== undefined
-        && readOutsideStartWorkflowApprovalProfileV1(choice.approvalProfileId, savedBy) === undefined) delete choice.approvalProfileId;
-    };
-    dropUnaskedProfile(definition.defaults);
-    for (const leaf of leaves) if (leaf.kind === 'step' && leaf.execution) dropUnaskedProfile(leaf.execution);
-    if (replay && sourceKey === '$root' && replay.snapshot.definition.defaults.approvalProfileId === undefined) delete definition.defaults.approvalProfileId;
     const authorityBindings: Array<{ inputName: string; targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] }> = [];
     if (purpose === 'run' || input.effects.admitSessionAuthority) {
       for (const field of authored.inputs.filter(field => field.valueType === 'json' && field.inputType
@@ -1125,7 +1112,6 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
                 if (placement.executionTarget.machineId !== input.context.machineId || placement.directory.kind !== 'path'
                   || value.kind === 'model' && value.launch.checkoutCreationDraft != null) return unavailable(leaf.id);
                 const chosenLaunch = value.kind === 'model' ? structuredClone(value.launch) : undefined;
-                if (chosenLaunch) dropUnaskedProfile(chosenLaunch);
                 const authoredModel = chosenLaunch ? readAuthoredSessionModelSelection(chosenLaunch) : undefined;
                 let role = accepted?.role;
                 let admittedPresetSecretBindingsV1 = accepted?.admittedPresetSecretBindingsV1;
@@ -1745,6 +1731,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     ...(resultDelivery ? { resultDelivery } : {}),
     triggerEventValues: sealWorkflowTriggerEventValuesV1(concrete.values(), input.admission.kind === 'trigger' ? input.admission.eventOccurrence : undefined),
     definition: concrete.get('$root'), authoredDefinition: root, materializedLeaves, frozenChildren, workDepth,
+    ...(forest.childSavedBy.size > 0 ? { frozenChildrenSavedBy: Object.fromEntries(forest.childSavedBy) } : {}),
     requiresMachineStartCapacity: workflowRequiresMachineStartCapacityV1(materializedLeaves, input.context, cause),
     targetSessionIds: deriveWorkflowDestinationsV1({ definition: concrete.get('$root')!, materializedLeaves,
       originSessionId: input.context.origin?.originSessionId }).targetSessionIds,

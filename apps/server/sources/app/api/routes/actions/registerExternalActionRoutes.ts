@@ -30,8 +30,7 @@ import { executeAdmittedHomeDomainAction, executeAdmittedWorkflowRunCancelAction
 import { executeHomeAccountRead, resolveHomeAccountRead } from './executeHomeAccountRead';
 import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { readExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
-import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1, requiresWorkflowRequesterConfirmationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isWorkflowRequesterConfirmationCurrentInTx } from '@/app/workflows/workflowRequesterConfirmation';
+import { isExternalActionHomeRelayAccountEligible, isExternalActionManagedWakeRootV1, projectExternalActionRunNowAutomationIdV1, readExternalActionPatAdmissionSurfaceV1, readForeignSessionCollectorRelaySourceV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isExactDeploymentBuildLogCarrierAdmissionV1, isSessionDeploymentTelemetryReadAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { isNewDeploymentOrBotWorkEnabled } from './actionFeatureAdmission';
@@ -462,13 +461,6 @@ async function readAdmittedRootRelay(app: Fastify, request: FastifyRequest, acti
             && request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER] !== authorization.token) return refuseRootRelay('proof_shape');
     const collectorAdmission = request.externalActionSessionCollectorAdmission;
     if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
-    if (requiresWorkflowRequesterConfirmationV1(root)) {
-        const workflowRequesterConfirmation = root.workflowRequesterConfirmation;
-        if (!workflowRequesterConfirmation) return { kind: 'refused', refusalCode: 'workflow_requester_confirmation_required' };
-        if (!await inReadSnapshot(tx => isWorkflowRequesterConfirmationCurrentInTx(tx, { ...root, workflowRequesterConfirmation }))) {
-            return { kind: 'refused', refusalCode: 'approval_stale' };
-        }
-    }
     if (authorization.requesterAccountContext) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'
             : root.fullRequesterStart ? 'full'
