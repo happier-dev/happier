@@ -1295,7 +1295,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           "slot": {
             "id": "api_key",
             "purpose": "voice.speech.transcribe",
-            "title": "Google Gemini API key"
+            "title": {
+              "fallback": "Google Gemini API key",
+              "key": "plugins.google.text.googleGeminiApiKey"
+            }
           },
           "sources": [
             {
@@ -1348,7 +1351,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "minLength": 1,
                 "type": "string"
               },
-              "title": "Model"
+              "title": {
+                "fallback": "Model",
+                "key": "bundledPlugins.shared.model"
+              }
             },
             {
               "default": "",
@@ -1360,7 +1366,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 64,
                 "type": "string"
               },
-              "title": "Language"
+              "title": {
+                "fallback": "Language",
+                "key": "bundledPlugins.shared.language"
+              }
             }
           ],
           "privacyDisclosure": {
@@ -1377,7 +1386,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           },
           "schemaVersion": 2
         },
-        "title": "Google Gemini Speech-to-Text"
+        "title": {
+          "fallback": "Google Gemini Speech-to-Text",
+          "key": "plugins.google.text.googleGeminiSpeechToText"
+        }
       },
       {
         "catalogs": [
@@ -1394,7 +1406,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           "slot": {
             "id": "api_key",
             "purpose": "voice.speech.synthesize",
-            "title": "Google Cloud API key"
+            "title": {
+              "fallback": "Google Cloud API key",
+              "key": "plugins.google.text.googleCloudApiKey"
+            }
           },
           "sources": [
             {
@@ -1446,7 +1461,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 256,
                 "type": "string"
               },
-              "title": "Voice"
+              "title": {
+                "fallback": "Voice",
+                "key": "bundledPlugins.shared.voice"
+              }
             },
             {
               "default": "",
@@ -1458,7 +1476,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "maxLength": 64,
                 "type": "string"
               },
-              "title": "Language"
+              "title": {
+                "fallback": "Language",
+                "key": "bundledPlugins.shared.language"
+              }
             },
             {
               "default": "mp3",
@@ -1483,7 +1504,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 ],
                 "type": "string"
               },
-              "title": "Audio format"
+              "title": {
+                "fallback": "Audio format",
+                "key": "bundledPlugins.shared.audioFormat"
+              }
             },
             {
               "default": 1,
@@ -1497,7 +1521,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "minimum": 0.25,
                 "type": "number"
               },
-              "title": "Speaking rate"
+              "title": {
+                "fallback": "Speaking rate",
+                "key": "plugins.google.text.speakingRate"
+              }
             },
             {
               "default": 0,
@@ -1511,7 +1538,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
                 "minimum": -20,
                 "type": "number"
               },
-              "title": "Pitch"
+              "title": {
+                "fallback": "Pitch",
+                "key": "plugins.google.text.pitch"
+              }
             }
           ],
           "privacyDisclosure": {
@@ -1537,7 +1567,10 @@ export const GOOGLE_BUNDLED_VOICE_MANIFEST = Object.freeze<BundledVoiceManifestP
           ],
           "schemaVersion": 2
         },
-        "title": "Google Cloud Text-to-Speech"
+        "title": {
+          "fallback": "Google Cloud Text-to-Speech",
+          "key": "plugins.google.text.googleCloudTextToSpeech"
+        }
       }
     ]
   },

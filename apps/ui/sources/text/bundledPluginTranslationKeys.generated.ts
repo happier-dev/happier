@@ -22,6 +22,13 @@ export type BundledPluginTranslationKey =
     | 'channels.discord.setup.description'
     | 'channels.discord.setup.submit'
     | 'channels.discord.setup.title'
+    | 'channels.email.account.imapHost'
+    | 'channels.email.account.inboxFolder'
+    | 'channels.email.account.mailbox'
+    | 'channels.email.account.sentFolder'
+    | 'channels.email.account.smtpHost'
+    | 'channels.email.account.tlsCaPem'
+    | 'channels.email.account.username'
     | 'channels.email.guide.authResults'
     | 'channels.email.guide.authserv'
     | 'channels.email.guide.exchange'
@@ -405,6 +412,25 @@ export type BundledPluginTranslationKey =
     | 'machineVercel.projectIdDescription'
     | 'machineVercel.projectRequired'
     | 'machineVercel.region'
+    | 'machineVercel.region.arn1'
+    | 'machineVercel.region.bom1'
+    | 'machineVercel.region.cdg1'
+    | 'machineVercel.region.cle1'
+    | 'machineVercel.region.cpt1'
+    | 'machineVercel.region.dub1'
+    | 'machineVercel.region.fra1'
+    | 'machineVercel.region.gru1'
+    | 'machineVercel.region.hkg1'
+    | 'machineVercel.region.hnd1'
+    | 'machineVercel.region.iad1'
+    | 'machineVercel.region.icn1'
+    | 'machineVercel.region.kix1'
+    | 'machineVercel.region.lhr1'
+    | 'machineVercel.region.pdx1'
+    | 'machineVercel.region.sfo1'
+    | 'machineVercel.region.sin1'
+    | 'machineVercel.region.syd1'
+    | 'machineVercel.region.yul1'
     | 'machineVercel.retentionDescription'
     | 'machineVercel.signIn'
     | 'machineVercel.signInTeamIdDescription'
@@ -560,12 +586,22 @@ export type BundledPluginTranslationKey =
     | 'plugins.analytics-views.actions.read-series'
     | 'plugins.analytics-views.actions.update'
     | 'plugins.analytics-views.widget.description'
+    | 'plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion'
+    | 'plugins.analyticsViews.text.createThisDataViewQuestion'
+    | 'plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion'
+    | 'plugins.analyticsViews.text.updateThisDataViewQuestion'
+    | 'plugins.antigravity.text.antigravityCliCredentialFile'
+    | 'plugins.antigravity.text.antigravityCliMacosAndLinux'
+    | 'plugins.antigravity.text.earlierHappierAntigravitySignIn'
+    | 'plugins.antigravity.text.importingSharesThisLoginWithHappierThe'
     | 'plugins.appContext.annotation.note'
     | 'plugins.appContext.annotation.refused'
     | 'plugins.appContext.annotation.save'
     | 'plugins.appContext.annotation.saved'
     | 'plugins.appContext.annotation.title'
     | 'plugins.appContext.annotation.unavailable'
+    | 'plugins.appContext.text.currentScreen'
+    | 'plugins.appContext.text.selectedEvidence'
     | 'plugins.azureDevops.account.description'
     | 'plugins.azureDevops.account.title'
     | 'plugins.azureDevops.actions.abandon.confirm.body'
@@ -742,6 +778,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.azureDevops.ui.tab.files'
     | 'plugins.azureDevops.ui.tab.overview'
     | 'plugins.azureDevops.ui.tab.policies'
+    | 'plugins.azureDevops.ui.tab.review'
     | 'plugins.azureDevops.ui.tab.threads'
     | 'plugins.azureDevops.ui.tabsLabel'
     | 'plugins.azureDevops.ui.threadReplyRow'
@@ -908,6 +945,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.bitbucket.ui.tabs.comments'
     | 'plugins.bitbucket.ui.tabs.diff'
     | 'plugins.bitbucket.ui.tabs.overview'
+    | 'plugins.bitbucket.ui.tabs.review'
     | 'plugins.channel.discord.actions.discord.choose-channel'
     | 'plugins.channel.discord.actions.discord.inspect-connection'
     | 'plugins.channel.discord.actions.discord.prepare-bot'
@@ -928,6 +966,77 @@ export type BundledPluginTranslationKey =
     | 'plugins.channel.telegram.actions.telegram.inspect-connection'
     | 'plugins.channel.telegram.actions.telegram.prepare-bot'
     | 'plugins.channel.telegram.actions.telegram.remove-webhook'
+    | 'plugins.channelDiscord.text.aChannelYourBotCanPostIn'
+    | 'plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe'
+    | 'plugins.channelDiscord.text.channel'
+    | 'plugins.channelDiscord.text.discordBot'
+    | 'plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup'
+    | 'plugins.channelDiscord.text.discordChannelMessage'
+    | 'plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications'
+    | 'plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal'
+    | 'plugins.channelDiscord.text.watchADiscordChannelForWorkflows'
+    | 'plugins.channelEmail.text.address'
+    | 'plugins.channelEmail.text.appPasswordWithResend'
+    | 'plugins.channelEmail.text.applicationClientId'
+    | 'plugins.channelEmail.text.applicationClientSecret'
+    | 'plugins.channelEmail.text.defaultsToTheMailboxAddress'
+    | 'plugins.channelEmail.text.email'
+    | 'plugins.channelEmail.text.emailImapSmtp'
+    | 'plugins.channelEmail.text.enterTheAddressResendListsAsThe'
+    | 'plugins.channelEmail.text.entraTenantIdOrDomain'
+    | 'plugins.channelEmail.text.findTheMailboxHappierSendsNotificationsTo'
+    | 'plugins.channelEmail.text.foundAutomaticallyWhenLeftEmpty'
+    | 'plugins.channelEmail.text.imapTlsPort'
+    | 'plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd'
+    | 'plugins.channelEmail.text.microsoftAppOnly'
+    | 'plugins.channelEmail.text.microsoftAppOnlyWithResend'
+    | 'plugins.channelEmail.text.passwordOrAppPassword'
+    | 'plugins.channelEmail.text.port465UsesTlsOtherPortsUse'
+    | 'plugins.channelEmail.text.receiveEmailThroughResend'
+    | 'plugins.channelEmail.text.resendApiKey'
+    | 'plugins.channelEmail.text.resendReceivingAddress'
+    | 'plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith'
+    | 'plugins.channelEmail.text.smtpSecurity'
+    | 'plugins.channelEmail.text.smtpSubmissionPort'
+    | 'plugins.channelEmail.text.theEmailAddressToNotify'
+    | 'plugins.channelEmail.text.trustThisCertificateAuthorityForBothImap'
+    | 'plugins.channelEmail.text.useAResendKeyWithAccessTo'
+    | 'plugins.channelSlack.text.aChannelTheAppIsInOr'
+    | 'plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe'
+    | 'plugins.channelSlack.text.appLevelToken'
+    | 'plugins.channelSlack.text.botAndAppTokens'
+    | 'plugins.channelSlack.text.channelOrPerson'
+    | 'plugins.channelSlack.text.chooseTheConnectedAccountContainingBothTokens'
+    | 'plugins.channelSlack.text.chooseTheSlackBotAndConversationWhose'
+    | 'plugins.channelSlack.text.conversationId'
+    | 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket'
+    | 'plugins.channelSlack.text.enterAChannelOrDirectConversationId'
+    | 'plugins.channelSlack.text.eventsApiBotToken'
+    | 'plugins.channelSlack.text.findTheSlackChannelOrPersonHappier'
+    | 'plugins.channelSlack.text.generateAnXappTokenWithConnectionsWrite'
+    | 'plugins.channelSlack.text.installTheAppAndCopyItsXoxb'
+    | 'plugins.channelSlack.text.setUpSlackChannels'
+    | 'plugins.channelSlack.text.slackBot'
+    | 'plugins.channelSlack.text.slackBotAccount'
+    | 'plugins.channelSlack.text.slackConversationMessage'
+    | 'plugins.channelSlack.text.theBotTokenAndAppLevelToken'
+    | 'plugins.channelSlack.text.theBotTokenForTheSlackApp'
+    | 'plugins.channelSlack.text.verifySlackApp'
+    | 'plugins.channelSlack.text.watchASlackConversation'
+    | 'plugins.channelSlack.text.watchASlackConversationForWorkflows'
+    | 'plugins.channelSlack.text.watchConversation'
+    | 'plugins.channelTelegram.text.aChatOrGroupYourBotIs'
+    | 'plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe'
+    | 'plugins.channelTelegram.text.chat'
+    | 'plugins.channelTelegram.text.chooseATelegramChatToWatch'
+    | 'plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications'
+    | 'plugins.channelTelegram.text.releaseTeam'
+    | 'plugins.channelTelegram.text.removeTelegramWebhookQuestion'
+    | 'plugins.channelTelegram.text.telegramBot'
+    | 'plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup'
+    | 'plugins.channelTelegram.text.telegramChatMessage'
+    | 'plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo'
+    | 'plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis'
     | 'plugins.channels.actions.binding.list-v1'
     | 'plugins.channels.actions.connection.list-v1'
     | 'plugins.channels.actions.connection.pairing-read-v1'
@@ -1895,6 +2004,76 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.webhookEndpointTransferSetupRequiredDescription'
     | 'plugins.channels.surface.webhookEndpointUrl'
     | 'plugins.channels.surface.webhookEndpointUrlCopy'
+    | 'plugins.channels.text.alertDestination'
+    | 'plugins.channels.text.cancelConversationPairing'
+    | 'plugins.channels.text.cancelConversationPairingQuestion'
+    | 'plugins.channels.text.changeConversationBindingEnabledStateQuestion'
+    | 'plugins.channels.text.channelConnectionsChanged'
+    | 'plugins.channels.text.channelFile'
+    | 'plugins.channels.text.contentFreeHintToRereadTheAuthoritative'
+    | 'plugins.channels.text.createConversationBinding'
+    | 'plugins.channels.text.createConversationBindingQuestion'
+    | 'plugins.channels.text.createConversationConnection'
+    | 'plugins.channels.text.createConversationConnectionQuestion'
+    | 'plugins.channels.text.createConversationPairingChallenge'
+    | 'plugins.channels.text.createConversationPairingChallengeQuestion'
+    | 'plugins.channels.text.deleteConversationBinding'
+    | 'plugins.channels.text.deleteConversationBindingQuestion'
+    | 'plugins.channels.text.deleteConversationConnection'
+    | 'plugins.channels.text.deleteConversationConnectionQuestion'
+    | 'plugins.channels.text.dismissConversationHistoryNotice'
+    | 'plugins.channels.text.dismissSessionConversationHistoryNotice'
+    | 'plugins.channels.text.dismissTheConversationHistoryNoticeQuestion'
+    | 'plugins.channels.text.dismissTheTranscriptHistoryNoticeQuestion'
+    | 'plugins.channels.text.externalConversations'
+    | 'plugins.channels.text.finalizeConversationPairing'
+    | 'plugins.channels.text.finalizeConversationPairingQuestion'
+    | 'plugins.channels.text.listWorkflowBindingTargets'
+    | 'plugins.channels.text.managePullRequestWatchQuestion'
+    | 'plugins.channels.text.newMessagesAlreadyContinueThisDismissesThe'
+    | 'plugins.channels.text.prepareConversationConnection'
+    | 'plugins.channels.text.pullRequestUpdates'
+    | 'plugins.channels.text.readConversationBinding'
+    | 'plugins.channels.text.readConversationBindingsBatch'
+    | 'plugins.channels.text.readDiscussionReplyDestination'
+    | 'plugins.channels.text.readSessionPullRequestLinks'
+    | 'plugins.channels.text.recordThisDeliveryDecisionQuestion'
+    | 'plugins.channels.text.resolveAmbiguousConversationDelivery'
+    | 'plugins.channels.text.resolveConversationBindingCandidates'
+    | 'plugins.channels.text.resolveConversationProviderSetup'
+    | 'plugins.channels.text.resolveConversationProviderSetupQuestion'
+    | 'plugins.channels.text.retestConversationConnection'
+    | 'plugins.channels.text.retryBlockedConversationIngress'
+    | 'plugins.channels.text.retryConversationPoll'
+    | 'plugins.channels.text.retryThisBlockedConversationInputQuestion'
+    | 'plugins.channels.text.retryThisConversationPollQuestion'
+    | 'plugins.channels.text.setConversationBindingEnabledState'
+    | 'plugins.channels.text.startConversation'
+    | 'plugins.channels.text.startThisConversationQuestion'
+    | 'plugins.channels.text.thisAppliesTheSelectedProvidersRemoteSetup'
+    | 'plugins.channels.text.thisCanChangeHowTheSelectedSession'
+    | 'plugins.channels.text.thisCancelsTheSelectedUnfinishedPairingChallenge'
+    | 'plugins.channels.text.thisChangesWhetherTheBindingMayRoute'
+    | 'plugins.channels.text.thisClearsTheSavedFailedPollState'
+    | 'plugins.channels.text.thisCreatesAShortLivedPairingChallenge'
+    | 'plugins.channels.text.thisDisablesTheConnectionAndRemovesIts'
+    | 'plugins.channels.text.thisDismissesTheNoticeNewMessagesAlready'
+    | 'plugins.channels.text.thisEnablesAPrivatelyProvedDirectConversation'
+    | 'plugins.channels.text.thisImmediatelyDisablesNewBindingEffectsWhile'
+    | 'plugins.channels.text.thisReEnablesTheSameFrozenAdmission'
+    | 'plugins.channels.text.thisRecordsWhetherYouAcceptOrDiscard'
+    | 'plugins.channels.text.thisReplacesTheSavedProviderSetupAnd'
+    | 'plugins.channels.text.thisSavesTheConnectionAndItsCurrent'
+    | 'plugins.channels.text.thisSavesTheEditedConnectionPolicyTo'
+    | 'plugins.channels.text.thisSavesTheEditedExternalConversationBinding'
+    | 'plugins.channels.text.thisSavesTheExternalConversationBindingAnd'
+    | 'plugins.channels.text.thisSendsToTheConfiguredAudienceAnd'
+    | 'plugins.channels.text.transferConversationConnection'
+    | 'plugins.channels.text.transferConversationConnectionQuestion'
+    | 'plugins.channels.text.updateConversationBinding'
+    | 'plugins.channels.text.updateConversationBindingQuestion'
+    | 'plugins.channels.text.updateConversationConnection'
+    | 'plugins.channels.text.updateConversationConnectionQuestion'
     | 'plugins.channels.title'
     | 'plugins.channels.widget.description'
     | 'plugins.channels.widget.loading'
@@ -1904,6 +2083,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.widget.summaryMany'
     | 'plugins.channels.widget.summaryOne'
     | 'plugins.channels.widget.title'
+    | 'plugins.cursor.text.allowAgentFallback'
+    | 'plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback'
+    | 'plugins.cursor.text.cursorApiEndpoint'
+    | 'plugins.cursor.text.cursorApiKey'
+    | 'plugins.cursor.text.cursorBinaryPath'
+    | 'plugins.cursor.text.cursorCli'
+    | 'plugins.cursor.text.cursorCloudEnvironment'
+    | 'plugins.cursor.text.importCursorLogin'
+    | 'plugins.cursor.text.optionalAbsolutePathToCursorAgentOr'
+    | 'plugins.cursor.text.optionalCursorAgentApiEndpointOverride'
+    | 'plugins.cursor.text.requiresTheMachineWhereYouSignedIn'
+    | 'plugins.cursor.text.signInWithCursor'
+    | 'plugins.cursor.text.useASpecificCursorBinaryWhenAuto'
+    | 'plugins.cursor.text.useTheAgentCommandWhenCursorAgent'
     | 'plugins.database.access.agents'
     | 'plugins.database.access.agentsAsk'
     | 'plugins.database.access.agentsOff'
@@ -2638,9 +2831,92 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.time.hoursAgo'
     | 'plugins.database.time.justNow'
     | 'plugins.database.time.minutesAgo'
+    | 'plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence'
+    | 'plugins.databaseWorkbench.text.audience'
+    | 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion'
+    | 'plugins.databaseWorkbench.text.database'
+    | 'plugins.databaseWorkbench.text.databaseFindingObserved'
+    | 'plugins.databaseWorkbench.text.databaseSize'
+    | 'plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion'
+    | 'plugins.databaseWorkbench.text.insights'
+    | 'plugins.databaseWorkbench.text.observeDatabaseFindings'
+    | 'plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion'
+    | 'plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion'
+    | 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion'
+    | 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion'
+    | 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe'
+    | 'plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou'
+    | 'plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion'
+    | 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe'
+    | 'plugins.deployRailway.text.cancelTheSelectedRailwayDeployment'
+    | 'plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion'
+    | 'plugins.deployRailway.text.checkTheSelectedRailwayService'
+    | 'plugins.deployRailway.text.createARailwayService'
+    | 'plugins.deployRailway.text.createRailwayEnvironment'
+    | 'plugins.deployRailway.text.createRailwayProject'
+    | 'plugins.deployRailway.text.createThisGitConnectedRailwayServiceQuestion'
+    | 'plugins.deployRailway.text.createThisRailwayEnvironmentQuestion'
+    | 'plugins.deployRailway.text.createThisRailwayProjectQuestion'
+    | 'plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion'
+    | 'plugins.deployRailway.text.deployTheReviewedCommitToRailway'
+    | 'plugins.deployRailway.text.deployThisReviewedCommitToRailwayQuestion'
+    | 'plugins.deployRailway.text.environmentName'
+    | 'plugins.deployRailway.text.githubBranch'
+    | 'plugins.deployRailway.text.linkThePreparedRailwayService'
+    | 'plugins.deployRailway.text.linkThisRailwayServiceQuestion'
+    | 'plugins.deployRailway.text.observeTheSelectedRailwayDeployment'
+    | 'plugins.deployRailway.text.railwayBillingMayApply'
+    | 'plugins.deployRailway.text.railwayCreatesThisServiceInEveryNon'
+    | 'plugins.deployRailway.text.readRailwayTargetOptions'
+    | 'plugins.deployRailway.text.readRailwayVariableMetadata'
+    | 'plugins.deployRailway.text.removeTheSelectedRailwayService'
+    | 'plugins.deployRailway.text.rollBackTheSelectedRailwayDeployment'
+    | 'plugins.deployRailway.text.rollBackToThisRailwayDeploymentQuestion'
+    | 'plugins.deployRailway.text.runsYourAppAsALongRunning'
+    | 'plugins.deployRailway.text.saveTheseVariablesToRailwayQuestion'
+    | 'plugins.deployRailway.text.serviceName'
+    | 'plugins.deployRailway.text.synchronizeTheReviewedRailwayVariables'
+    | 'plugins.deployVercel.text.addTheReviewedVercelDomain'
+    | 'plugins.deployVercel.text.addThisDomainToVercelQuestion'
+    | 'plugins.deployVercel.text.cancelTheSelectedVercelDeployment'
+    | 'plugins.deployVercel.text.cancelThisVercelDeploymentQuestion'
+    | 'plugins.deployVercel.text.createAVercelProject'
+    | 'plugins.deployVercel.text.createThisVercelProjectProviderBillingMay'
+    | 'plugins.deployVercel.text.deleteTheSelectedVercelProject'
+    | 'plugins.deployVercel.text.deleteThisVercelProjectAndItsDeploymentsQuestion'
+    | 'plugins.deployVercel.text.deployTheReviewedVercelCommit'
+    | 'plugins.deployVercel.text.deployThisReviewedCommitToVercelQuestion'
+    | 'plugins.deployVercel.text.findAMatchingVercelPreviewDeployment'
+    | 'plugins.deployVercel.text.hostingFromTheMakersOfNextJs'
+    | 'plugins.deployVercel.text.linkThePreparedVercelProject'
+    | 'plugins.deployVercel.text.linkThisVercelProjectQuestion'
+    | 'plugins.deployVercel.text.observeTheSelectedVercelDeployment'
+    | 'plugins.deployVercel.text.prepareTheSelectedVercelProject'
+    | 'plugins.deployVercel.text.promoteTheSelectedVercelDeployment'
+    | 'plugins.deployVercel.text.readTheSelectedVercelBuildLogs'
+    | 'plugins.deployVercel.text.readTheSelectedVercelDomain'
+    | 'plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs'
+    | 'plugins.deployVercel.text.readVercelTargetOptions'
+    | 'plugins.deployVercel.text.readVercelVariableMetadata'
+    | 'plugins.deployVercel.text.removeTheSelectedVercelDomain'
+    | 'plugins.deployVercel.text.removeThisDomainFromVercelQuestion'
+    | 'plugins.deployVercel.text.restoreProductionTrafficToThisVercelDeploymentQuestion'
+    | 'plugins.deployVercel.text.restoreTheSelectedVercelDeployment'
+    | 'plugins.deployVercel.text.saveTheseVariablesToVercelQuestion'
+    | 'plugins.deployVercel.text.sendProductionTrafficToThisVercelDeploymentQuestion'
+    | 'plugins.deployVercel.text.synchronizeTheReviewedVercelVariables'
+    | 'plugins.deployVercel.text.uploadTheReviewedVercelSource'
+    | 'plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion'
+    | 'plugins.deployVercel.text.vercelAccountOrTeam'
+    | 'plugins.deployVercel.text.vercelEnvironment'
+    | 'plugins.deployVercel.text.vercelProject'
+    | 'plugins.deployVercel.text.vercelProjectEnvironment'
+    | 'plugins.deployVercel.text.verifyTheSelectedVercelDomain'
     | 'plugins.design.actions.assets.add'
+    | 'plugins.design.actions.assets.add.confirm'
     | 'plugins.design.actions.assets.import'
     | 'plugins.design.actions.assets.import-repo-folder'
+    | 'plugins.design.actions.assets.import-repo-folder.confirm'
     | 'plugins.design.actions.assets.remove-background'
     | 'plugins.design.actions.code.read'
     | 'plugins.design.actions.comments.ask-agent'
@@ -2650,17 +2926,23 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.export.tokens'
     | 'plugins.design.actions.fonts.add'
     | 'plugins.design.actions.frame.put'
+    | 'plugins.design.actions.frame.put.confirm'
     | 'plugins.design.actions.guide'
     | 'plugins.design.actions.import.figma'
+    | 'plugins.design.actions.import.figma.confirm'
     | 'plugins.design.actions.layers.edit'
+    | 'plugins.design.actions.layers.edit.confirm'
     | 'plugins.design.actions.layers.find'
     | 'plugins.design.actions.layers.read'
     | 'plugins.design.actions.layout.update'
+    | 'plugins.design.actions.layout.update.confirm'
     | 'plugins.design.actions.lint'
     | 'plugins.design.actions.mix.apply'
     | 'plugins.design.actions.mix.handoff'
     | 'plugins.design.actions.modes.update'
+    | 'plugins.design.actions.modes.update.confirm'
     | 'plugins.design.actions.pages.update'
+    | 'plugins.design.actions.pages.update.confirm'
     | 'plugins.design.actions.panel.judge-candidates'
     | 'plugins.design.actions.panel.start'
     | 'plugins.design.actions.panel.summary'
@@ -2672,33 +2954,110 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.selection.read'
     | 'plugins.design.actions.settings.read'
     | 'plugins.design.actions.settings.update'
+    | 'plugins.design.actions.settings.update.confirm'
     | 'plugins.design.actions.sources.extract'
     | 'plugins.design.actions.sources.extract-checkout'
     | 'plugins.design.actions.store.adopt'
+    | 'plugins.design.actions.store.adopt.confirm'
     | 'plugins.design.actions.styles.read'
     | 'plugins.design.actions.system.attach'
     | 'plugins.design.actions.system.blend'
     | 'plugins.design.actions.system.blocks.delete'
+    | 'plugins.design.actions.system.blocks.delete.confirm'
     | 'plugins.design.actions.system.blocks.list'
     | 'plugins.design.actions.system.blocks.put'
+    | 'plugins.design.actions.system.blocks.put.confirm'
     | 'plugins.design.actions.system.list'
     | 'plugins.design.actions.template.apply'
+    | 'plugins.design.actions.template.apply.confirm'
     | 'plugins.design.actions.tokens.read'
     | 'plugins.design.actions.tokens.set'
+    | 'plugins.design.actions.tokens.set.confirm'
     | 'plugins.design.actions.turn.restore'
     | 'plugins.design.actions.viewports.update'
+    | 'plugins.design.actions.viewports.update.confirm'
     | 'plugins.design.actions.work.copy-to-account'
+    | 'plugins.design.actions.work.copy-to-account.confirm'
     | 'plugins.design.actions.work.copy-to-repo'
+    | 'plugins.design.actions.work.copy-to-repo.confirm'
     | 'plugins.design.actions.work.create'
+    | 'plugins.design.actions.work.create.confirm'
     | 'plugins.design.actions.work.duplicate'
+    | 'plugins.design.actions.work.duplicate.confirm'
     | 'plugins.design.actions.work.insert-block'
+    | 'plugins.design.actions.work.insert-block.confirm'
     | 'plugins.design.actions.work.insert-image'
+    | 'plugins.design.actions.work.insert-image.confirm'
     | 'plugins.design.actions.work.list'
     | 'plugins.design.actions.work.list-repo'
     | 'plugins.design.actions.work.read'
     | 'plugins.design.actions.work.refresh-block'
+    | 'plugins.design.actions.work.refresh-block.confirm'
     | 'plugins.design.actions.work.update'
+    | 'plugins.design.actions.work.update.confirm'
     | 'plugins.design.panelCard.description'
+    | 'plugins.design.text.aboutThoseParts'
+    | 'plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline'
+    | 'plugins.design.text.addFontQuestion'
+    | 'plugins.design.text.anyoneWithTheCurrentLinkWillSee'
+    | 'plugins.design.text.apply'
+    | 'plugins.design.text.applyThesePartsQuestion'
+    | 'plugins.design.text.askThisAgentQuestion'
+    | 'plugins.design.text.attach'
+    | 'plugins.design.text.attachDesignSystemQuestion'
+    | 'plugins.design.text.brief'
+    | 'plugins.design.text.decide'
+    | 'plugins.design.text.decideThisProposalQuestion'
+    | 'plugins.design.text.design'
+    | 'plugins.design.text.designNotes'
+    | 'plugins.design.text.designSelection'
+    | 'plugins.design.text.designStudio'
+    | 'plugins.design.text.draw'
+    | 'plugins.design.text.drawDesignsQuestion'
+    | 'plugins.design.text.engines'
+    | 'plugins.design.text.idea'
+    | 'plugins.design.text.ifTheReviewFoundItBetterIt'
+    | 'plugins.design.text.implement'
+    | 'plugins.design.text.implementThisDesignQuestion'
+    | 'plugins.design.text.implementThisUnsavedRoundQuestion'
+    | 'plugins.design.text.importAssetsQuestion'
+    | 'plugins.design.text.improveWith'
+    | 'plugins.design.text.instruction'
+    | 'plugins.design.text.itIsSavedToYourHomeAnd'
+    | 'plugins.design.text.keepImprovingThisDesignQuestion'
+    | 'plugins.design.text.nameAfterSaving'
+    | 'plugins.design.text.oneEngineRedrawsTheDesignAndThe'
+    | 'plugins.design.text.postThisCommentQuestion'
+    | 'plugins.design.text.publish'
+    | 'plugins.design.text.publishThisDesignPreviewQuestion'
+    | 'plugins.design.text.removeImageBackgroundQuestion'
+    | 'plugins.design.text.restore'
+    | 'plugins.design.text.restoreDesignVersionQuestion'
+    | 'plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent'
+    | 'plugins.design.text.reviewWith'
+    | 'plugins.design.text.reviewersCanChooseWhetherToApplyIt'
+    | 'plugins.design.text.revision'
+    | 'plugins.design.text.roundsAtMost'
+    | 'plugins.design.text.saveADesignScreenshotQuestion'
+    | 'plugins.design.text.saveAFrozenCopyOfThisVersion'
+    | 'plugins.design.text.saveTheCutoutInThisDesignWork'
+    | 'plugins.design.text.saveTheSelectedFontInThisDesign'
+    | 'plugins.design.text.saveTheSelectedMediaInThisDesign'
+    | 'plugins.design.text.saveTheseChangesToYourHome'
+    | 'plugins.design.text.saveThisDesignQuestion'
+    | 'plugins.design.text.saveThisRoundQuestion'
+    | 'plugins.design.text.screensAndDesignSystemsYouAndYour'
+    | 'plugins.design.text.sendTheCommentToTheSelectedSession'
+    | 'plugins.design.text.shareItInTheDesignDiscussion'
+    | 'plugins.design.text.shareThisProposalQuestion'
+    | 'plugins.design.text.theDesignGetsANewRevisionIn'
+    | 'plugins.design.text.theDesignSystemBreakpointsAndDesignWork'
+    | 'plugins.design.text.theseEnginesDrawFromTheBriefThe'
+    | 'plugins.design.text.thisSessionGetsARoundThatIsnt'
+    | 'plugins.design.text.thisSessionGetsTheDesignAndStarts'
+    | 'plugins.design.text.updateLinkToLatestQuestion'
+    | 'plugins.design.text.useTheSelectedRevisionForNewSessions'
+    | 'plugins.design.text.withPartsFrom'
     | 'plugins.devcontainer.actions.acquire'
     | 'plugins.devcontainer.actions.bootstrap'
     | 'plugins.devcontainer.actions.check'
@@ -2718,6 +3077,42 @@ export type BundledPluginTranslationKey =
     | 'plugins.devcontainer.actions.resize'
     | 'plugins.devcontainer.actions.runtime-install-docs'
     | 'plugins.devcontainer.actions.stream'
+    | 'plugins.devcontainer.text.anExistingDevcontainerJson'
+    | 'plugins.devcontainer.text.anyImageThisComputerCanPullFor'
+    | 'plugins.devcontainer.text.buildFrom'
+    | 'plugins.devcontainer.text.buildThisPreparedContainerImageQuestion'
+    | 'plugins.devcontainer.text.changeDevcontainerPower'
+    | 'plugins.devcontainer.text.configurationFolderOnThisComputer'
+    | 'plugins.devcontainer.text.containerImage'
+    | 'plugins.devcontainer.text.containerRuntime'
+    | 'plugins.devcontainer.text.containerScript'
+    | 'plugins.devcontainer.text.containersFromYourChosenImage'
+    | 'plugins.devcontainer.text.containsTheConfigurationAndBuildSourcesProject'
+    | 'plugins.devcontainer.text.createDevcontainer'
+    | 'plugins.devcontainer.text.deleteDevcontainer'
+    | 'plugins.devcontainer.text.deleteThisPreparedContainerImageQuestion'
+    | 'plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources'
+    | 'plugins.devcontainer.text.devcontainerConfiguration'
+    | 'plugins.devcontainer.text.devcontainerJson'
+    | 'plugins.devcontainer.text.devcontainerJsonPathOnThisComputer'
+    | 'plugins.devcontainer.text.dockerContainer'
+    | 'plugins.devcontainer.text.executeDevcontainerEnrollment'
+    | 'plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion'
+    | 'plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion'
+    | 'plugins.devcontainer.text.jsonOrJsoncRelativePathsResolveFrom'
+    | 'plugins.devcontainer.text.openADevcontainerChannel'
+    | 'plugins.devcontainer.text.prepareDevcontainerEnrollment'
+    | 'plugins.devcontainer.text.rebuildDevcontainer'
+    | 'plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed'
+    | 'plugins.devcontainer.text.resizeThisContainerQuestion'
+    | 'plugins.devcontainer.text.runsInsideTheContainerWhenItIs'
+    | 'plugins.devcontainer.text.runsTheReviewedHostAndChildSetup'
+    | 'plugins.devcontainer.text.writeDevcontainerEnrollmentPayload'
+    | 'plugins.devin.text.apiServerUrl'
+    | 'plugins.devin.text.enterpriseSeatCredential'
+    | 'plugins.devin.text.organizationServiceUserKey'
+    | 'plugins.devin.text.serviceUserApiKey'
+    | 'plugins.devin.text.signInWithDevin'
     | 'plugins.documentPreviews.archive'
     | 'plugins.documentPreviews.archiveContents'
     | 'plugins.documentPreviews.cancelled'
@@ -2752,6 +3147,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.unsupported'
     | 'plugins.documentPreviews.word'
     | 'plugins.documentPreviews.workbook'
+    | 'plugins.droid.text.factoryApiKey'
+    | 'plugins.gemini.text.geminiApiKey'
+    | 'plugins.gemini.text.googleServiceAccount'
+    | 'plugins.gemini.text.pasteTheJsonOrDropTheFile'
+    | 'plugins.gemini.text.serviceAccountJson'
     | 'plugins.github.actions.bulk.accepted'
     | 'plugins.github.actions.bulk.cancel'
     | 'plugins.github.actions.bulk.cancelConfirm'
@@ -4044,6 +4444,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.gitlab.ui.tabs.review'
     | 'plugins.gitlab.ui.tabs.reviews'
     | 'plugins.gitlab.ui.tabs.workSessions'
+    | 'plugins.google.text.googleCloudApiKey'
+    | 'plugins.google.text.googleCloudTextToSpeech'
+    | 'plugins.google.text.googleGeminiApiKey'
+    | 'plugins.google.text.googleGeminiSpeechToText'
+    | 'plugins.google.text.pitch'
+    | 'plugins.google.text.speakingRate'
+    | 'plugins.grok.text.importGrokLogin'
+    | 'plugins.grok.text.signInWithGrok'
     | 'plugins.inspector.description'
     | 'plugins.inspector.settings.showDiagnostics'
     | 'plugins.inspector.settings.showDiagnostics.description'
@@ -4133,6 +4541,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.jira.settings.typeNone'
     | 'plugins.jira.settings.typesLoading'
     | 'plugins.jira.settings.typesUnavailable'
+    | 'plugins.kimi.text.importKimiLogin'
+    | 'plugins.kimi.text.kimiRegion'
+    | 'plugins.kimi.text.signInWithKimi'
     | 'plugins.linear.actions.linear.list-issue-subjects'
     | 'plugins.linear.activity.commented'
     | 'plugins.linear.activity.empty'
@@ -4177,6 +4588,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.machine.coder.actions.install-cli'
     | 'plugins.machine.crabbox.actions.install'
     | 'plugins.machine.cua.actions.byoc-acquire'
+    | 'plugins.machine.cua.actions.byoc-acquire.confirm'
     | 'plugins.machine.cua.actions.byoc-bootstrap'
     | 'plugins.machine.cua.actions.byoc-check'
     | 'plugins.machine.cua.actions.byoc-destroy'
@@ -4433,6 +4845,310 @@ export type BundledPluginTranslationKey =
     | 'plugins.machine.vercel.actions.prepare-build'
     | 'plugins.machine.vercel.actions.prepare-destroy'
     | 'plugins.machine.vercel.actions.prepare-inspect'
+    | 'plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk'
+    | 'plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges'
+    | 'plugins.machineAgent37.text.buildThisAgent37TemplateQuestion'
+    | 'plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion'
+    | 'plugins.machineAgent37.text.linuxMachine'
+    | 'plugins.machineAgent37.text.manageThisAgent37MachineQuestion'
+    | 'plugins.machineAgent37.text.retainedDiskIncludingWhileStopped'
+    | 'plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances'
+    | 'plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping'
+    | 'plugins.machineBoat.text.boatChargesForTheBuildGuestAnd'
+    | 'plugins.machineBoat.text.buildBoatPreparedSnapshot'
+    | 'plugins.machineBoat.text.buildThisBoatSnapshotQuestion'
+    | 'plugins.machineBoat.text.changeBoatSandboxPower'
+    | 'plugins.machineBoat.text.changeThisBoatSandboxsPowerQuestion'
+    | 'plugins.machineBoat.text.checkBoatApiAccess'
+    | 'plugins.machineBoat.text.createBoatSandbox'
+    | 'plugins.machineBoat.text.createThisBoatSandboxQuestion'
+    | 'plugins.machineBoat.text.deleteBoatPreparedSnapshot'
+    | 'plugins.machineBoat.text.deleteBoatSandbox'
+    | 'plugins.machineBoat.text.deleteThisBoatSandboxQuestion'
+    | 'plugins.machineBoat.text.deleteThisBoatSnapshotQuestion'
+    | 'plugins.machineBoat.text.deletingTheSnapshotPermanentlyRemovesThePrepared'
+    | 'plugins.machineBoat.text.discoverBoatSandboxOptions'
+    | 'plugins.machineBoat.text.happierWillAlignItsNativeAutoStop'
+    | 'plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost'
+    | 'plugins.machineBoat.text.inspectBoatPreparedSnapshot'
+    | 'plugins.machineBoat.text.inspectBoatSandbox'
+    | 'plugins.machineBoat.text.prepareBoatSandboxForHappier'
+    | 'plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion'
+    | 'plugins.machineBoat.text.recoverExactBoatSandbox'
+    | 'plugins.machineBoat.text.renewBoatSandboxLifetime'
+    | 'plugins.machineBoat.text.signInWithBoat'
+    | 'plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling'
+    | 'plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots'
+    | 'plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion'
+    | 'plugins.machineCoder.text.administratorEmail'
+    | 'plugins.machineCoder.text.administratorPassword'
+    | 'plugins.machineCoder.text.administratorUsername'
+    | 'plugins.machineCoder.text.agentName'
+    | 'plugins.machineCoder.text.anArrayOfObjectsWithNameAnd'
+    | 'plugins.machineCoder.text.anotherMachineOrCloud'
+    | 'plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe'
+    | 'plugins.machineCoder.text.coderAccount'
+    | 'plugins.machineCoder.text.coderDeploymentUrl'
+    | 'plugins.machineCoder.text.createTheFirstAdministrator'
+    | 'plugins.machineCoder.text.installCoderCliOnThisComputerQuestion'
+    | 'plugins.machineCoder.text.installCoderOnAMachine'
+    | 'plugins.machineCoder.text.leaveEmptyToUseTheTemplatesActive'
+    | 'plugins.machineCoder.text.notYetChecked'
+    | 'plugins.machineCoder.text.richParameterValues'
+    | 'plugins.machineCoder.text.selectAPresetConfiguredWithNativePrebuilds'
+    | 'plugins.machineCoder.text.selectTheExactCoderAgentAnAgent'
+    | 'plugins.machineCoder.text.templateId'
+    | 'plugins.machineCoder.text.templateVersionId'
+    | 'plugins.machineCoder.text.templateVersionPresetId'
+    | 'plugins.machineCoder.text.thisMachine'
+    | 'plugins.machineCoder.text.userToken'
+    | 'plugins.machineCoder.text.whereThisTemplateRunsWorkspaces'
+    | 'plugins.machineCoder.text.workspace'
+    | 'plugins.machineCrabbox.text.coordinatorToken'
+    | 'plugins.machineCrabbox.text.coordinatorUrl'
+    | 'plugins.machineCrabbox.text.crabboxCoordinator'
+    | 'plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor'
+    | 'plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion'
+    | 'plugins.machineCrabbox.text.namespace'
+    | 'plugins.machineCua.text.buildThisPreparedCuaImageQuestion'
+    | 'plugins.machineCua.text.changeThisCuaMachinesPowerQuestion'
+    | 'plugins.machineCua.text.changeThisCuaResourcesPowerQuestion'
+    | 'plugins.machineCua.text.createThisCuaLocalMachineQuestion'
+    | 'plugins.machineCua.text.createsTheReviewedPaidNativeResource'
+    | 'plugins.machineCua.text.deleteThisCuaByocResourceQuestion'
+    | 'plugins.machineCua.text.deleteThisCuaLocalMachineQuestion'
+    | 'plugins.machineCua.text.deleteThisPreparedCuaImageQuestion'
+    | 'plugins.machineCua.text.deletesOnlyTheExactCreatedNativeResource'
+    | 'plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease'
+    | 'plugins.machineCua.text.existingNativeSetup'
+    | 'plugins.machineCua.text.installCuaOnThisComputerQuestion'
+    | 'plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir'
+    | 'plugins.machineCua.text.nativeCuaHomeDirectory'
+    | 'plugins.machineCua.text.openThisCuaChildChannelQuestion'
+    | 'plugins.machineCua.text.prepareThisCuaResourceForHappierQuestion'
+    | 'plugins.machineCua.text.resolvePrivateCuaBootstrapQuestion'
+    | 'plugins.machineCua.text.runPrivateCuaBootstrapCommandQuestion'
+    | 'plugins.machineCua.text.theExactCreatedResourceAndItsRetained'
+    | 'plugins.machineCua.text.writeThisPrivateCuaBootstrapFileQuestion'
+    | 'plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite'
+    | 'plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion'
+    | 'plugins.machineDaytona.text.daytonaAccount'
+    | 'plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains'
+    | 'plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion'
+    | 'plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared'
+    | 'plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion'
+    | 'plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion'
+    | 'plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd'
+    | 'plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile'
+    | 'plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions'
+    | 'plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion'
+    | 'plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion'
+    | 'plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion'
+    | 'plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion'
+    | 'plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion'
+    | 'plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion'
+    | 'plugins.machineDigitalocean.text.signInWithDigitalocean'
+    | 'plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion'
+    | 'plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe'
+    | 'plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd'
+    | 'plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped'
+    | 'plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet'
+    | 'plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet'
+    | 'plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged'
+    | 'plugins.machineDockerSandboxes.text.buildsADedicatedLocalGuestAndRetains'
+    | 'plugins.machineDockerSandboxes.text.changeDockerCloudSandboxPower'
+    | 'plugins.machineDockerSandboxes.text.changeDockerSandboxPower'
+    | 'plugins.machineDockerSandboxes.text.configureDockersOfficialUbuntuPackageRepositoryDocker'
+    | 'plugins.machineDockerSandboxes.text.createDockerCloudSandbox'
+    | 'plugins.machineDockerSandboxes.text.createDockerSandbox'
+    | 'plugins.machineDockerSandboxes.text.deleteDockerCloudPreparation'
+    | 'plugins.machineDockerSandboxes.text.deleteDockerCloudSandbox'
+    | 'plugins.machineDockerSandboxes.text.deleteDockerSandbox'
+    | 'plugins.machineDockerSandboxes.text.deletePreparedDockerSandboxTemplate'
+    | 'plugins.machineDockerSandboxes.text.deletesOnlyItsOwnedTemplateAndDedicated'
+    | 'plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts'
+    | 'plugins.machineDockerSandboxes.text.dockerAppliesThisLifetimeOmitToUse'
+    | 'plugins.machineDockerSandboxes.text.dockerCloud'
+    | 'plugins.machineDockerSandboxes.text.dockerId'
+    | 'plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained'
+    | 'plugins.machineDockerSandboxes.text.dockerMayBillTheBuilderSnapshotAnd'
+    | 'plugins.machineDockerSandboxes.text.dockerPackageRepository'
+    | 'plugins.machineDockerSandboxes.text.dockerStoresThisLoginInItsNative'
+    | 'plugins.machineDockerSandboxes.text.executeDockerCloudBootstrap'
+    | 'plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap'
+    | 'plugins.machineDockerSandboxes.text.hostedDockerSandboxes'
+    | 'plugins.machineDockerSandboxes.text.installDockerSandboxes'
+    | 'plugins.machineDockerSandboxes.text.nativeLifetimeSeconds'
+    | 'plugins.machineDockerSandboxes.text.ociImage'
+    | 'plugins.machineDockerSandboxes.text.openADockerSandboxChannel'
+    | 'plugins.machineDockerSandboxes.text.permanentlyDeletesItsRetainedFiles'
+    | 'plugins.machineDockerSandboxes.text.permanentlyDeletesThePreparedSnapshotAndIts'
+    | 'plugins.machineDockerSandboxes.text.prepareDockerCloudBootstrap'
+    | 'plugins.machineDockerSandboxes.text.prepareDockerCloudImage'
+    | 'plugins.machineDockerSandboxes.text.prepareDockerSandboxBootstrap'
+    | 'plugins.machineDockerSandboxes.text.prepareDockerSandboxTemplate'
+    | 'plugins.machineDockerSandboxes.text.retainedCloudStorageMayRemainBilled'
+    | 'plugins.machineDockerSandboxes.text.reviewAndApplyDockersNativePackageInstallation'
+    | 'plugins.machineDockerSandboxes.text.signInToDocker'
+    | 'plugins.machineDockerSandboxes.text.signOutOfDockerQuestion'
+    | 'plugins.machineDockerSandboxes.text.thisStopsRunningLocalDockerSandboxesAnd'
+    | 'plugins.machineDockerSandboxes.text.uploadDockerCloudBootstrapFile'
+    | 'plugins.machineDockerSandboxes.text.userInstalledSbxUnderTheDockerSubscription'
+    | 'plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile'
+    | 'plugins.machineE2b.text.buildThisE2bTemplateQuestion'
+    | 'plugins.machineE2b.text.deleteThisE2bTemplateQuestion'
+    | 'plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared'
+    | 'plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory'
+    | 'plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion'
+    | 'plugins.machineE2b.text.manageThisE2bSandboxQuestion'
+    | 'plugins.machineE2b.text.movesTheEndThatE2bSetsFor'
+    | 'plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd'
+    | 'plugins.machineE2b.text.templateIdOrAlias'
+    | 'plugins.machineFly.text.allowHappierToUseThePrivateNative'
+    | 'plugins.machineFly.text.buildThisFlyImageQuestion'
+    | 'plugins.machineFly.text.changeThisFlyMachinesPowerQuestion'
+    | 'plugins.machineFly.text.createThisFlyMachineQuestion'
+    | 'plugins.machineFly.text.deleteThisFlyMachineQuestion'
+    | 'plugins.machineFly.text.deleteThisFlyPreparedImageQuestion'
+    | 'plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder'
+    | 'plugins.machineFly.text.organization'
+    | 'plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion'
+    | 'plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion'
+    | 'plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping'
+    | 'plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd'
+    | 'plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd'
+    | 'plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe'
+    | 'plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside'
+    | 'plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo'
+    | 'plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion'
+    | 'plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate'
+    | 'plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion'
+    | 'plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion'
+    | 'plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains'
+    | 'plugins.machineFreestyle.text.manageThisFreestyleVmQuestion'
+    | 'plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd'
+    | 'plugins.machineFreestyle.text.persistentCloudVms'
+    | 'plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage'
+    | 'plugins.machineFreestyle.text.retainedStorageWhilePaused'
+    | 'plugins.machineHetzner.text.buildThisHetznerImageQuestion'
+    | 'plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion'
+    | 'plugins.machineHetzner.text.createThisHetznerServerQuestion'
+    | 'plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion'
+    | 'plugins.machineHetzner.text.deleteThisHetznerServerQuestion'
+    | 'plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion'
+    | 'plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers'
+    | 'plugins.machineHetzner.text.snapshotThisHetznerServerQuestion'
+    | 'plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe'
+    | 'plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd'
+    | 'plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered'
+    | 'plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer'
+    | 'plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd'
+    | 'plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged'
+    | 'plugins.machineLima.text.allowHappierToUseThePrivateNative'
+    | 'plugins.machineLima.text.architecture'
+    | 'plugins.machineLima.text.changeThisLimaGuestsPowerQuestion'
+    | 'plugins.machineLima.text.cpuCores'
+    | 'plugins.machineLima.text.createThisLimaGuestQuestion'
+    | 'plugins.machineLima.text.deleteThisLimaGuestQuestion'
+    | 'plugins.machineLima.text.deleteThisLimaPreparedBaseQuestion'
+    | 'plugins.machineLima.text.diskGib'
+    | 'plugins.machineLima.text.enterADiskImageUrlOrPath'
+    | 'plugins.machineLima.text.imageLocation'
+    | 'plugins.machineLima.text.installLimaOnThisComputerQuestion'
+    | 'plugins.machineLima.text.limaStore'
+    | 'plugins.machineLima.text.memoryGib'
+    | 'plugins.machineLima.text.mounts'
+    | 'plugins.machineLima.text.nativeLima2XExecutable'
+    | 'plugins.machineLima.text.openAChannelIntoThisLimaGuestQuestion'
+    | 'plugins.machineLima.text.prepareThisLimaBaseQuestion'
+    | 'plugins.machineLima.text.prepareThisLimaGuestForHappierQuestion'
+    | 'plugins.machineLima.text.qemuDiskImageTool'
+    | 'plugins.machineLima.text.resizeThisLimaGuestQuestion'
+    | 'plugins.machineLima.text.runHappierSetupInThisLimaGuestQuestion'
+    | 'plugins.machineLima.text.thisChangesTheExactManagedVmConfiguration'
+    | 'plugins.machineLima.text.thisCreatesAVmInstallsTheSelected'
+    | 'plugins.machineLima.text.thisCreatesTheReviewedVmInThe'
+    | 'plugins.machineLima.text.thisPermanentlyRemovesTheExactManagedVm'
+    | 'plugins.machineLima.text.thisPermanentlyRemovesTheExactOwnedBase'
+    | 'plugins.machineLima.text.thisRunsOneAdmittedCommandInsideThe'
+    | 'plugins.machineLima.text.thisRunsTheAdmittedSetupCommandInside'
+    | 'plugins.machineLima.text.thisWritesThePrivateSetupPayloadTo'
+    | 'plugins.machineLima.text.vmDriver'
+    | 'plugins.machineLima.text.writeThisLimaGuestsSetupFileQuestion'
+    | 'plugins.machineLume.text.changeThisLumeGuestsPowerQuestion'
+    | 'plugins.machineLume.text.createThisLumeGuestQuestion'
+    | 'plugins.machineLume.text.deleteThisLumeGuestQuestion'
+    | 'plugins.machineLume.text.deleteThisLumeImageQuestion'
+    | 'plugins.machineLume.text.downloadTheSelectedImageAndInstallThe'
+    | 'plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor'
+    | 'plugins.machineLume.text.installLumeOnThisMacQuestion'
+    | 'plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm'
+    | 'plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion'
+    | 'plugins.machineLume.text.prepareThisLumeImageQuestion'
+    | 'plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates'
+    | 'plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh'
+    | 'plugins.machineLume.text.thisStopsTheExactManagedVmAnd'
+    | 'plugins.machineMaritime.text.agentBoxDiskGb'
+    | 'plugins.machineMaritime.text.agentBoxTemplate'
+    | 'plugins.machineMaritime.text.baseImageOrSavedSnapshot'
+    | 'plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion'
+    | 'plugins.machineMaritime.text.keepAgentBoxesAwake'
+    | 'plugins.machineMaritime.text.manageThisMaritimeMachineQuestion'
+    | 'plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot'
+    | 'plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills'
+    | 'plugins.machineMaritime.text.maritimeSandbox'
+    | 'plugins.machineMaritime.text.pausedSandboxDisk'
+    | 'plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion'
+    | 'plugins.machineMaritime.text.sandboxesWithOptionalSnapshots'
+    | 'plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd'
+    | 'plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn'
+    | 'plugins.machineModal.text.approveThisModalOperationQuestion'
+    | 'plugins.machineModal.text.deleteThisModalImageQuestion'
+    | 'plugins.machineModal.text.endThisModalSandboxQuestion'
+    | 'plugins.machineModal.text.modalApiOrigin'
+    | 'plugins.machineModal.text.modalEnvironment'
+    | 'plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected'
+    | 'plugins.machineModal.text.prepareThisModalImageQuestion'
+    | 'plugins.machineModal.text.providerChargesApplyForComputeAndImage'
+    | 'plugins.machineModal.text.runCodingSessionsInModalSandboxes'
+    | 'plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis'
+    | 'plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute'
+    | 'plugins.machineModal.text.tokenId'
+    | 'plugins.machineModal.text.tokenSecret'
+    | 'plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken'
+    | 'plugins.machineRailway.text.accountApiToken'
+    | 'plugins.machineRailway.text.buildThisRailwayCheckpointQuestion'
+    | 'plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion'
+    | 'plugins.machineRailway.text.environmentId'
+    | 'plugins.machineRailway.text.manageThisRailwaySandboxQuestion'
+    | 'plugins.machineRailway.text.railwayAccount'
+    | 'plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox'
+    | 'plugins.machineRailway.text.sandboxesInYourRailwayProject'
+    | 'plugins.machineRailway.text.signInWithRailway'
+    | 'plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd'
+    | 'plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd'
+    | 'plugins.machineSsh.text.opensshFileTransfer'
+    | 'plugins.machineSsh.text.remoteHost'
+    | 'plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard'
+    | 'plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion'
+    | 'plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion'
+    | 'plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion'
+    | 'plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage'
+    | 'plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges'
+    | 'plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains'
+    | 'plugins.machineSuperserve.text.template'
+    | 'plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot'
+    | 'plugins.machineUpstashBox.text.anUpstashBoxApiKey'
+    | 'plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply'
+    | 'plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion'
+    | 'plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion'
+    | 'plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts'
+    | 'plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion'
+    | 'plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots'
+    | 'plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained'
+    | 'plugins.machineVercel.text.buildThisVercelSnapshotQuestion'
+    | 'plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot'
+    | 'plugins.machineVercel.text.savedToYourHappierAccountForDeploys'
     | 'plugins.posthog.account.description'
     | 'plugins.posthog.account.title'
     | 'plugins.posthog.auth.origin.description'
@@ -4578,11 +5294,37 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.ui.write.unsuppress'
     | 'plugins.posthog.ui.write.unsuppressed'
     | 'plugins.posthog.watch.sourceDescription'
+    | 'plugins.railway.domains.add'
+    | 'plugins.railway.domains.add.confirm'
+    | 'plugins.railway.domains.read'
+    | 'plugins.railway.domains.remove'
+    | 'plugins.railway.domains.remove.confirm'
+    | 'plugins.railway.domains.verify'
+    | 'plugins.railway.logs.build'
+    | 'plugins.railway.logs.runtime'
     | 'plugins.railway.picker.duplicateEnvironment'
     | 'plugins.railway.picker.duplicateProject'
+    | 'plugins.railway.picker.environment'
     | 'plugins.railway.picker.environmentNamePlaceholder'
+    | 'plugins.railway.picker.project'
     | 'plugins.railway.picker.projectNamePlaceholder'
+    | 'plugins.railway.picker.service'
+    | 'plugins.railway.picker.type.environment'
+    | 'plugins.railway.picker.type.project'
+    | 'plugins.railway.picker.type.service'
     | 'plugins.railway.scopeDelete.confirm.body'
+    | 'plugins.railway.scopeDelete.databases'
+    | 'plugins.railway.scopeDelete.environment.confirm'
+    | 'plugins.railway.scopeDelete.environment.delete'
+    | 'plugins.railway.scopeDelete.environment.name'
+    | 'plugins.railway.scopeDelete.environment.preview'
+    | 'plugins.railway.scopeDelete.environments'
+    | 'plugins.railway.scopeDelete.project.confirm'
+    | 'plugins.railway.scopeDelete.project.delete'
+    | 'plugins.railway.scopeDelete.project.name'
+    | 'plugins.railway.scopeDelete.project.preview'
+    | 'plugins.railway.scopeDelete.services'
+    | 'plugins.railway.scopeDelete.volumes'
     | 'plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace'
     | 'plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace'
     | 'plugins.scm.forge.github.actions.github.choose-thread'
@@ -6735,6 +7477,13 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "channels.discord.setup.description",
   "channels.discord.setup.submit",
   "channels.discord.setup.title",
+  "channels.email.account.imapHost",
+  "channels.email.account.inboxFolder",
+  "channels.email.account.mailbox",
+  "channels.email.account.sentFolder",
+  "channels.email.account.smtpHost",
+  "channels.email.account.tlsCaPem",
+  "channels.email.account.username",
   "channels.email.guide.authResults",
   "channels.email.guide.authserv",
   "channels.email.guide.exchange",
@@ -7118,6 +7867,25 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "machineVercel.projectIdDescription",
   "machineVercel.projectRequired",
   "machineVercel.region",
+  "machineVercel.region.arn1",
+  "machineVercel.region.bom1",
+  "machineVercel.region.cdg1",
+  "machineVercel.region.cle1",
+  "machineVercel.region.cpt1",
+  "machineVercel.region.dub1",
+  "machineVercel.region.fra1",
+  "machineVercel.region.gru1",
+  "machineVercel.region.hkg1",
+  "machineVercel.region.hnd1",
+  "machineVercel.region.iad1",
+  "machineVercel.region.icn1",
+  "machineVercel.region.kix1",
+  "machineVercel.region.lhr1",
+  "machineVercel.region.pdx1",
+  "machineVercel.region.sfo1",
+  "machineVercel.region.sin1",
+  "machineVercel.region.syd1",
+  "machineVercel.region.yul1",
   "machineVercel.retentionDescription",
   "machineVercel.signIn",
   "machineVercel.signInTeamIdDescription",
@@ -7273,12 +8041,22 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.analytics-views.actions.read-series",
   "plugins.analytics-views.actions.update",
   "plugins.analytics-views.widget.description",
+  "plugins.analyticsViews.text.addThisDataViewToTheBoardQuestion",
+  "plugins.analyticsViews.text.createThisDataViewQuestion",
+  "plugins.analyticsViews.text.letHappierCloudReadThisDataViewsQuestion",
+  "plugins.analyticsViews.text.updateThisDataViewQuestion",
+  "plugins.antigravity.text.antigravityCliCredentialFile",
+  "plugins.antigravity.text.antigravityCliMacosAndLinux",
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn",
+  "plugins.antigravity.text.importingSharesThisLoginWithHappierThe",
   "plugins.appContext.annotation.note",
   "plugins.appContext.annotation.refused",
   "plugins.appContext.annotation.save",
   "plugins.appContext.annotation.saved",
   "plugins.appContext.annotation.title",
   "plugins.appContext.annotation.unavailable",
+  "plugins.appContext.text.currentScreen",
+  "plugins.appContext.text.selectedEvidence",
   "plugins.azureDevops.account.description",
   "plugins.azureDevops.account.title",
   "plugins.azureDevops.actions.abandon.confirm.body",
@@ -7455,6 +8233,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.azureDevops.ui.tab.files",
   "plugins.azureDevops.ui.tab.overview",
   "plugins.azureDevops.ui.tab.policies",
+  "plugins.azureDevops.ui.tab.review",
   "plugins.azureDevops.ui.tab.threads",
   "plugins.azureDevops.ui.tabsLabel",
   "plugins.azureDevops.ui.threadReplyRow",
@@ -7621,6 +8400,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.bitbucket.ui.tabs.comments",
   "plugins.bitbucket.ui.tabs.diff",
   "plugins.bitbucket.ui.tabs.overview",
+  "plugins.bitbucket.ui.tabs.review",
   "plugins.channel.discord.actions.discord.choose-channel",
   "plugins.channel.discord.actions.discord.inspect-connection",
   "plugins.channel.discord.actions.discord.prepare-bot",
@@ -7641,6 +8421,77 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channel.telegram.actions.telegram.inspect-connection",
   "plugins.channel.telegram.actions.telegram.prepare-bot",
   "plugins.channel.telegram.actions.telegram.remove-webhook",
+  "plugins.channelDiscord.text.aChannelYourBotCanPostIn",
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe",
+  "plugins.channelDiscord.text.channel",
+  "plugins.channelDiscord.text.discordBot",
+  "plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup",
+  "plugins.channelDiscord.text.discordChannelMessage",
+  "plugins.channelDiscord.text.findTheDiscordChannelHappierSendsNotifications",
+  "plugins.channelDiscord.text.tokenIssuedByTheDiscordDeveloperPortal",
+  "plugins.channelDiscord.text.watchADiscordChannelForWorkflows",
+  "plugins.channelEmail.text.address",
+  "plugins.channelEmail.text.appPasswordWithResend",
+  "plugins.channelEmail.text.applicationClientId",
+  "plugins.channelEmail.text.applicationClientSecret",
+  "plugins.channelEmail.text.defaultsToTheMailboxAddress",
+  "plugins.channelEmail.text.email",
+  "plugins.channelEmail.text.emailImapSmtp",
+  "plugins.channelEmail.text.enterTheAddressResendListsAsThe",
+  "plugins.channelEmail.text.entraTenantIdOrDomain",
+  "plugins.channelEmail.text.findTheMailboxHappierSendsNotificationsTo",
+  "plugins.channelEmail.text.foundAutomaticallyWhenLeftEmpty",
+  "plugins.channelEmail.text.imapTlsPort",
+  "plugins.channelEmail.text.mailboxCredentialsForSecureImapReceivingAnd",
+  "plugins.channelEmail.text.microsoftAppOnly",
+  "plugins.channelEmail.text.microsoftAppOnlyWithResend",
+  "plugins.channelEmail.text.passwordOrAppPassword",
+  "plugins.channelEmail.text.port465UsesTlsOtherPortsUse",
+  "plugins.channelEmail.text.receiveEmailThroughResend",
+  "plugins.channelEmail.text.resendApiKey",
+  "plugins.channelEmail.text.resendReceivingAddress",
+  "plugins.channelEmail.text.selectAMailboxConnectedAccountConfiguredWith",
+  "plugins.channelEmail.text.smtpSecurity",
+  "plugins.channelEmail.text.smtpSubmissionPort",
+  "plugins.channelEmail.text.theEmailAddressToNotify",
+  "plugins.channelEmail.text.trustThisCertificateAuthorityForBothImap",
+  "plugins.channelEmail.text.useAResendKeyWithAccessTo",
+  "plugins.channelSlack.text.aChannelTheAppIsInOr",
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe",
+  "plugins.channelSlack.text.appLevelToken",
+  "plugins.channelSlack.text.botAndAppTokens",
+  "plugins.channelSlack.text.channelOrPerson",
+  "plugins.channelSlack.text.chooseTheConnectedAccountContainingBothTokens",
+  "plugins.channelSlack.text.chooseTheSlackBotAndConversationWhose",
+  "plugins.channelSlack.text.conversationId",
+  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket",
+  "plugins.channelSlack.text.enterAChannelOrDirectConversationId",
+  "plugins.channelSlack.text.eventsApiBotToken",
+  "plugins.channelSlack.text.findTheSlackChannelOrPersonHappier",
+  "plugins.channelSlack.text.generateAnXappTokenWithConnectionsWrite",
+  "plugins.channelSlack.text.installTheAppAndCopyItsXoxb",
+  "plugins.channelSlack.text.setUpSlackChannels",
+  "plugins.channelSlack.text.slackBot",
+  "plugins.channelSlack.text.slackBotAccount",
+  "plugins.channelSlack.text.slackConversationMessage",
+  "plugins.channelSlack.text.theBotTokenAndAppLevelToken",
+  "plugins.channelSlack.text.theBotTokenForTheSlackApp",
+  "plugins.channelSlack.text.verifySlackApp",
+  "plugins.channelSlack.text.watchASlackConversation",
+  "plugins.channelSlack.text.watchASlackConversationForWorkflows",
+  "plugins.channelSlack.text.watchConversation",
+  "plugins.channelTelegram.text.aChatOrGroupYourBotIs",
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe",
+  "plugins.channelTelegram.text.chat",
+  "plugins.channelTelegram.text.chooseATelegramChatToWatch",
+  "plugins.channelTelegram.text.findTheTelegramChatHappierSendsNotifications",
+  "plugins.channelTelegram.text.releaseTeam",
+  "plugins.channelTelegram.text.removeTelegramWebhookQuestion",
+  "plugins.channelTelegram.text.telegramBot",
+  "plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup",
+  "plugins.channelTelegram.text.telegramChatMessage",
+  "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo",
+  "plugins.channelTelegram.text.tokenIssuedByTelegramBotfatherForThis",
   "plugins.channels.actions.binding.list-v1",
   "plugins.channels.actions.connection.list-v1",
   "plugins.channels.actions.connection.pairing-read-v1",
@@ -8608,6 +9459,76 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.webhookEndpointTransferSetupRequiredDescription",
   "plugins.channels.surface.webhookEndpointUrl",
   "plugins.channels.surface.webhookEndpointUrlCopy",
+  "plugins.channels.text.alertDestination",
+  "plugins.channels.text.cancelConversationPairing",
+  "plugins.channels.text.cancelConversationPairingQuestion",
+  "plugins.channels.text.changeConversationBindingEnabledStateQuestion",
+  "plugins.channels.text.channelConnectionsChanged",
+  "plugins.channels.text.channelFile",
+  "plugins.channels.text.contentFreeHintToRereadTheAuthoritative",
+  "plugins.channels.text.createConversationBinding",
+  "plugins.channels.text.createConversationBindingQuestion",
+  "plugins.channels.text.createConversationConnection",
+  "plugins.channels.text.createConversationConnectionQuestion",
+  "plugins.channels.text.createConversationPairingChallenge",
+  "plugins.channels.text.createConversationPairingChallengeQuestion",
+  "plugins.channels.text.deleteConversationBinding",
+  "plugins.channels.text.deleteConversationBindingQuestion",
+  "plugins.channels.text.deleteConversationConnection",
+  "plugins.channels.text.deleteConversationConnectionQuestion",
+  "plugins.channels.text.dismissConversationHistoryNotice",
+  "plugins.channels.text.dismissSessionConversationHistoryNotice",
+  "plugins.channels.text.dismissTheConversationHistoryNoticeQuestion",
+  "plugins.channels.text.dismissTheTranscriptHistoryNoticeQuestion",
+  "plugins.channels.text.externalConversations",
+  "plugins.channels.text.finalizeConversationPairing",
+  "plugins.channels.text.finalizeConversationPairingQuestion",
+  "plugins.channels.text.listWorkflowBindingTargets",
+  "plugins.channels.text.managePullRequestWatchQuestion",
+  "plugins.channels.text.newMessagesAlreadyContinueThisDismissesThe",
+  "plugins.channels.text.prepareConversationConnection",
+  "plugins.channels.text.pullRequestUpdates",
+  "plugins.channels.text.readConversationBinding",
+  "plugins.channels.text.readConversationBindingsBatch",
+  "plugins.channels.text.readDiscussionReplyDestination",
+  "plugins.channels.text.readSessionPullRequestLinks",
+  "plugins.channels.text.recordThisDeliveryDecisionQuestion",
+  "plugins.channels.text.resolveAmbiguousConversationDelivery",
+  "plugins.channels.text.resolveConversationBindingCandidates",
+  "plugins.channels.text.resolveConversationProviderSetup",
+  "plugins.channels.text.resolveConversationProviderSetupQuestion",
+  "plugins.channels.text.retestConversationConnection",
+  "plugins.channels.text.retryBlockedConversationIngress",
+  "plugins.channels.text.retryConversationPoll",
+  "plugins.channels.text.retryThisBlockedConversationInputQuestion",
+  "plugins.channels.text.retryThisConversationPollQuestion",
+  "plugins.channels.text.setConversationBindingEnabledState",
+  "plugins.channels.text.startConversation",
+  "plugins.channels.text.startThisConversationQuestion",
+  "plugins.channels.text.thisAppliesTheSelectedProvidersRemoteSetup",
+  "plugins.channels.text.thisCanChangeHowTheSelectedSession",
+  "plugins.channels.text.thisCancelsTheSelectedUnfinishedPairingChallenge",
+  "plugins.channels.text.thisChangesWhetherTheBindingMayRoute",
+  "plugins.channels.text.thisClearsTheSavedFailedPollState",
+  "plugins.channels.text.thisCreatesAShortLivedPairingChallenge",
+  "plugins.channels.text.thisDisablesTheConnectionAndRemovesIts",
+  "plugins.channels.text.thisDismissesTheNoticeNewMessagesAlready",
+  "plugins.channels.text.thisEnablesAPrivatelyProvedDirectConversation",
+  "plugins.channels.text.thisImmediatelyDisablesNewBindingEffectsWhile",
+  "plugins.channels.text.thisReEnablesTheSameFrozenAdmission",
+  "plugins.channels.text.thisRecordsWhetherYouAcceptOrDiscard",
+  "plugins.channels.text.thisReplacesTheSavedProviderSetupAnd",
+  "plugins.channels.text.thisSavesTheConnectionAndItsCurrent",
+  "plugins.channels.text.thisSavesTheEditedConnectionPolicyTo",
+  "plugins.channels.text.thisSavesTheEditedExternalConversationBinding",
+  "plugins.channels.text.thisSavesTheExternalConversationBindingAnd",
+  "plugins.channels.text.thisSendsToTheConfiguredAudienceAnd",
+  "plugins.channels.text.transferConversationConnection",
+  "plugins.channels.text.transferConversationConnectionQuestion",
+  "plugins.channels.text.updateConversationBinding",
+  "plugins.channels.text.updateConversationBindingQuestion",
+  "plugins.channels.text.updateConversationConnection",
+  "plugins.channels.text.updateConversationConnectionQuestion",
   "plugins.channels.title",
   "plugins.channels.widget.description",
   "plugins.channels.widget.loading",
@@ -8617,6 +9538,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.widget.summaryMany",
   "plugins.channels.widget.summaryOne",
   "plugins.channels.widget.title",
+  "plugins.cursor.text.allowAgentFallback",
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback",
+  "plugins.cursor.text.cursorApiEndpoint",
+  "plugins.cursor.text.cursorApiKey",
+  "plugins.cursor.text.cursorBinaryPath",
+  "plugins.cursor.text.cursorCli",
+  "plugins.cursor.text.cursorCloudEnvironment",
+  "plugins.cursor.text.importCursorLogin",
+  "plugins.cursor.text.optionalAbsolutePathToCursorAgentOr",
+  "plugins.cursor.text.optionalCursorAgentApiEndpointOverride",
+  "plugins.cursor.text.requiresTheMachineWhereYouSignedIn",
+  "plugins.cursor.text.signInWithCursor",
+  "plugins.cursor.text.useASpecificCursorBinaryWhenAuto",
+  "plugins.cursor.text.useTheAgentCommandWhenCursorAgent",
   "plugins.database.access.agents",
   "plugins.database.access.agentsAsk",
   "plugins.database.access.agentsOff",
@@ -9351,9 +10286,92 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.time.hoursAgo",
   "plugins.database.time.justNow",
   "plugins.database.time.minutesAgo",
+  "plugins.databaseWorkbench.text.aCompletedDatabaseObservationContainsFindingEvidence",
+  "plugins.databaseWorkbench.text.audience",
+  "plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion",
+  "plugins.databaseWorkbench.text.database",
+  "plugins.databaseWorkbench.text.databaseFindingObserved",
+  "plugins.databaseWorkbench.text.databaseSize",
+  "plugins.databaseWorkbench.text.deprecateThisQueryRevisionQuestion",
+  "plugins.databaseWorkbench.text.insights",
+  "plugins.databaseWorkbench.text.observeDatabaseFindings",
+  "plugins.databaseWorkbench.text.saveThisQueryRevisionQuestion",
+  "plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion",
+  "plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion",
+  "plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion",
+  "plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe",
+  "plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou",
+  "plugins.databaseWorkbench.text.verifyThisQueryRevisionQuestion",
+  "plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe",
+  "plugins.deployRailway.text.cancelTheSelectedRailwayDeployment",
+  "plugins.deployRailway.text.cancelThisRailwayDeploymentQuestion",
+  "plugins.deployRailway.text.checkTheSelectedRailwayService",
+  "plugins.deployRailway.text.createARailwayService",
+  "plugins.deployRailway.text.createRailwayEnvironment",
+  "plugins.deployRailway.text.createRailwayProject",
+  "plugins.deployRailway.text.createThisGitConnectedRailwayServiceQuestion",
+  "plugins.deployRailway.text.createThisRailwayEnvironmentQuestion",
+  "plugins.deployRailway.text.createThisRailwayProjectQuestion",
+  "plugins.deployRailway.text.deleteThisRailwayServiceAndItsDeploymentsQuestion",
+  "plugins.deployRailway.text.deployTheReviewedCommitToRailway",
+  "plugins.deployRailway.text.deployThisReviewedCommitToRailwayQuestion",
+  "plugins.deployRailway.text.environmentName",
+  "plugins.deployRailway.text.githubBranch",
+  "plugins.deployRailway.text.linkThePreparedRailwayService",
+  "plugins.deployRailway.text.linkThisRailwayServiceQuestion",
+  "plugins.deployRailway.text.observeTheSelectedRailwayDeployment",
+  "plugins.deployRailway.text.railwayBillingMayApply",
+  "plugins.deployRailway.text.railwayCreatesThisServiceInEveryNon",
+  "plugins.deployRailway.text.readRailwayTargetOptions",
+  "plugins.deployRailway.text.readRailwayVariableMetadata",
+  "plugins.deployRailway.text.removeTheSelectedRailwayService",
+  "plugins.deployRailway.text.rollBackTheSelectedRailwayDeployment",
+  "plugins.deployRailway.text.rollBackToThisRailwayDeploymentQuestion",
+  "plugins.deployRailway.text.runsYourAppAsALongRunning",
+  "plugins.deployRailway.text.saveTheseVariablesToRailwayQuestion",
+  "plugins.deployRailway.text.serviceName",
+  "plugins.deployRailway.text.synchronizeTheReviewedRailwayVariables",
+  "plugins.deployVercel.text.addTheReviewedVercelDomain",
+  "plugins.deployVercel.text.addThisDomainToVercelQuestion",
+  "plugins.deployVercel.text.cancelTheSelectedVercelDeployment",
+  "plugins.deployVercel.text.cancelThisVercelDeploymentQuestion",
+  "plugins.deployVercel.text.createAVercelProject",
+  "plugins.deployVercel.text.createThisVercelProjectProviderBillingMay",
+  "plugins.deployVercel.text.deleteTheSelectedVercelProject",
+  "plugins.deployVercel.text.deleteThisVercelProjectAndItsDeploymentsQuestion",
+  "plugins.deployVercel.text.deployTheReviewedVercelCommit",
+  "plugins.deployVercel.text.deployThisReviewedCommitToVercelQuestion",
+  "plugins.deployVercel.text.findAMatchingVercelPreviewDeployment",
+  "plugins.deployVercel.text.hostingFromTheMakersOfNextJs",
+  "plugins.deployVercel.text.linkThePreparedVercelProject",
+  "plugins.deployVercel.text.linkThisVercelProjectQuestion",
+  "plugins.deployVercel.text.observeTheSelectedVercelDeployment",
+  "plugins.deployVercel.text.prepareTheSelectedVercelProject",
+  "plugins.deployVercel.text.promoteTheSelectedVercelDeployment",
+  "plugins.deployVercel.text.readTheSelectedVercelBuildLogs",
+  "plugins.deployVercel.text.readTheSelectedVercelDomain",
+  "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs",
+  "plugins.deployVercel.text.readVercelTargetOptions",
+  "plugins.deployVercel.text.readVercelVariableMetadata",
+  "plugins.deployVercel.text.removeTheSelectedVercelDomain",
+  "plugins.deployVercel.text.removeThisDomainFromVercelQuestion",
+  "plugins.deployVercel.text.restoreProductionTrafficToThisVercelDeploymentQuestion",
+  "plugins.deployVercel.text.restoreTheSelectedVercelDeployment",
+  "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion",
+  "plugins.deployVercel.text.sendProductionTrafficToThisVercelDeploymentQuestion",
+  "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables",
+  "plugins.deployVercel.text.uploadTheReviewedVercelSource",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion",
+  "plugins.deployVercel.text.vercelAccountOrTeam",
+  "plugins.deployVercel.text.vercelEnvironment",
+  "plugins.deployVercel.text.vercelProject",
+  "plugins.deployVercel.text.vercelProjectEnvironment",
+  "plugins.deployVercel.text.verifyTheSelectedVercelDomain",
   "plugins.design.actions.assets.add",
+  "plugins.design.actions.assets.add.confirm",
   "plugins.design.actions.assets.import",
   "plugins.design.actions.assets.import-repo-folder",
+  "plugins.design.actions.assets.import-repo-folder.confirm",
   "plugins.design.actions.assets.remove-background",
   "plugins.design.actions.code.read",
   "plugins.design.actions.comments.ask-agent",
@@ -9363,17 +10381,23 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.export.tokens",
   "plugins.design.actions.fonts.add",
   "plugins.design.actions.frame.put",
+  "plugins.design.actions.frame.put.confirm",
   "plugins.design.actions.guide",
   "plugins.design.actions.import.figma",
+  "plugins.design.actions.import.figma.confirm",
   "plugins.design.actions.layers.edit",
+  "plugins.design.actions.layers.edit.confirm",
   "plugins.design.actions.layers.find",
   "plugins.design.actions.layers.read",
   "plugins.design.actions.layout.update",
+  "plugins.design.actions.layout.update.confirm",
   "plugins.design.actions.lint",
   "plugins.design.actions.mix.apply",
   "plugins.design.actions.mix.handoff",
   "plugins.design.actions.modes.update",
+  "plugins.design.actions.modes.update.confirm",
   "plugins.design.actions.pages.update",
+  "plugins.design.actions.pages.update.confirm",
   "plugins.design.actions.panel.judge-candidates",
   "plugins.design.actions.panel.start",
   "plugins.design.actions.panel.summary",
@@ -9385,33 +10409,110 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.selection.read",
   "plugins.design.actions.settings.read",
   "plugins.design.actions.settings.update",
+  "plugins.design.actions.settings.update.confirm",
   "plugins.design.actions.sources.extract",
   "plugins.design.actions.sources.extract-checkout",
   "plugins.design.actions.store.adopt",
+  "plugins.design.actions.store.adopt.confirm",
   "plugins.design.actions.styles.read",
   "plugins.design.actions.system.attach",
   "plugins.design.actions.system.blend",
   "plugins.design.actions.system.blocks.delete",
+  "plugins.design.actions.system.blocks.delete.confirm",
   "plugins.design.actions.system.blocks.list",
   "plugins.design.actions.system.blocks.put",
+  "plugins.design.actions.system.blocks.put.confirm",
   "plugins.design.actions.system.list",
   "plugins.design.actions.template.apply",
+  "plugins.design.actions.template.apply.confirm",
   "plugins.design.actions.tokens.read",
   "plugins.design.actions.tokens.set",
+  "plugins.design.actions.tokens.set.confirm",
   "plugins.design.actions.turn.restore",
   "plugins.design.actions.viewports.update",
+  "plugins.design.actions.viewports.update.confirm",
   "plugins.design.actions.work.copy-to-account",
+  "plugins.design.actions.work.copy-to-account.confirm",
   "plugins.design.actions.work.copy-to-repo",
+  "plugins.design.actions.work.copy-to-repo.confirm",
   "plugins.design.actions.work.create",
+  "plugins.design.actions.work.create.confirm",
   "plugins.design.actions.work.duplicate",
+  "plugins.design.actions.work.duplicate.confirm",
   "plugins.design.actions.work.insert-block",
+  "plugins.design.actions.work.insert-block.confirm",
   "plugins.design.actions.work.insert-image",
+  "plugins.design.actions.work.insert-image.confirm",
   "plugins.design.actions.work.list",
   "plugins.design.actions.work.list-repo",
   "plugins.design.actions.work.read",
   "plugins.design.actions.work.refresh-block",
+  "plugins.design.actions.work.refresh-block.confirm",
   "plugins.design.actions.work.update",
+  "plugins.design.actions.work.update.confirm",
   "plugins.design.panelCard.description",
+  "plugins.design.text.aboutThoseParts",
+  "plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline",
+  "plugins.design.text.addFontQuestion",
+  "plugins.design.text.anyoneWithTheCurrentLinkWillSee",
+  "plugins.design.text.apply",
+  "plugins.design.text.applyThesePartsQuestion",
+  "plugins.design.text.askThisAgentQuestion",
+  "plugins.design.text.attach",
+  "plugins.design.text.attachDesignSystemQuestion",
+  "plugins.design.text.brief",
+  "plugins.design.text.decide",
+  "plugins.design.text.decideThisProposalQuestion",
+  "plugins.design.text.design",
+  "plugins.design.text.designNotes",
+  "plugins.design.text.designSelection",
+  "plugins.design.text.designStudio",
+  "plugins.design.text.draw",
+  "plugins.design.text.drawDesignsQuestion",
+  "plugins.design.text.engines",
+  "plugins.design.text.idea",
+  "plugins.design.text.ifTheReviewFoundItBetterIt",
+  "plugins.design.text.implement",
+  "plugins.design.text.implementThisDesignQuestion",
+  "plugins.design.text.implementThisUnsavedRoundQuestion",
+  "plugins.design.text.importAssetsQuestion",
+  "plugins.design.text.improveWith",
+  "plugins.design.text.instruction",
+  "plugins.design.text.itIsSavedToYourHomeAnd",
+  "plugins.design.text.keepImprovingThisDesignQuestion",
+  "plugins.design.text.nameAfterSaving",
+  "plugins.design.text.oneEngineRedrawsTheDesignAndThe",
+  "plugins.design.text.postThisCommentQuestion",
+  "plugins.design.text.publish",
+  "plugins.design.text.publishThisDesignPreviewQuestion",
+  "plugins.design.text.removeImageBackgroundQuestion",
+  "plugins.design.text.restore",
+  "plugins.design.text.restoreDesignVersionQuestion",
+  "plugins.design.text.restoreTheSelectedSnapshotAsTheCurrent",
+  "plugins.design.text.reviewWith",
+  "plugins.design.text.reviewersCanChooseWhetherToApplyIt",
+  "plugins.design.text.revision",
+  "plugins.design.text.roundsAtMost",
+  "plugins.design.text.saveADesignScreenshotQuestion",
+  "plugins.design.text.saveAFrozenCopyOfThisVersion",
+  "plugins.design.text.saveTheCutoutInThisDesignWork",
+  "plugins.design.text.saveTheSelectedFontInThisDesign",
+  "plugins.design.text.saveTheSelectedMediaInThisDesign",
+  "plugins.design.text.saveTheseChangesToYourHome",
+  "plugins.design.text.saveThisDesignQuestion",
+  "plugins.design.text.saveThisRoundQuestion",
+  "plugins.design.text.screensAndDesignSystemsYouAndYour",
+  "plugins.design.text.sendTheCommentToTheSelectedSession",
+  "plugins.design.text.shareItInTheDesignDiscussion",
+  "plugins.design.text.shareThisProposalQuestion",
+  "plugins.design.text.theDesignGetsANewRevisionIn",
+  "plugins.design.text.theDesignSystemBreakpointsAndDesignWork",
+  "plugins.design.text.theseEnginesDrawFromTheBriefThe",
+  "plugins.design.text.thisSessionGetsARoundThatIsnt",
+  "plugins.design.text.thisSessionGetsTheDesignAndStarts",
+  "plugins.design.text.updateLinkToLatestQuestion",
+  "plugins.design.text.useTheSelectedRevisionForNewSessions",
+  "plugins.design.text.withPartsFrom",
   "plugins.devcontainer.actions.acquire",
   "plugins.devcontainer.actions.bootstrap",
   "plugins.devcontainer.actions.check",
@@ -9431,6 +10532,42 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.devcontainer.actions.resize",
   "plugins.devcontainer.actions.runtime-install-docs",
   "plugins.devcontainer.actions.stream",
+  "plugins.devcontainer.text.anExistingDevcontainerJson",
+  "plugins.devcontainer.text.anyImageThisComputerCanPullFor",
+  "plugins.devcontainer.text.buildFrom",
+  "plugins.devcontainer.text.buildThisPreparedContainerImageQuestion",
+  "plugins.devcontainer.text.changeDevcontainerPower",
+  "plugins.devcontainer.text.configurationFolderOnThisComputer",
+  "plugins.devcontainer.text.containerImage",
+  "plugins.devcontainer.text.containerRuntime",
+  "plugins.devcontainer.text.containerScript",
+  "plugins.devcontainer.text.containersFromYourChosenImage",
+  "plugins.devcontainer.text.containsTheConfigurationAndBuildSourcesProject",
+  "plugins.devcontainer.text.createDevcontainer",
+  "plugins.devcontainer.text.deleteDevcontainer",
+  "plugins.devcontainer.text.deleteThisPreparedContainerImageQuestion",
+  "plugins.devcontainer.text.deletesThisContainerPreservingBindMountedSources",
+  "plugins.devcontainer.text.devcontainerConfiguration",
+  "plugins.devcontainer.text.devcontainerJson",
+  "plugins.devcontainer.text.devcontainerJsonPathOnThisComputer",
+  "plugins.devcontainer.text.dockerContainer",
+  "plugins.devcontainer.text.executeDevcontainerEnrollment",
+  "plugins.devcontainer.text.installDevContainersCliOnThisComputerQuestion",
+  "plugins.devcontainer.text.installTheContainerRuntimeOnThisComputerQuestion",
+  "plugins.devcontainer.text.jsonOrJsoncRelativePathsResolveFrom",
+  "plugins.devcontainer.text.openADevcontainerChannel",
+  "plugins.devcontainer.text.prepareDevcontainerEnrollment",
+  "plugins.devcontainer.text.rebuildDevcontainer",
+  "plugins.devcontainer.text.replacesThisContainerAndRunsTheReviewed",
+  "plugins.devcontainer.text.resizeThisContainerQuestion",
+  "plugins.devcontainer.text.runsInsideTheContainerWhenItIs",
+  "plugins.devcontainer.text.runsTheReviewedHostAndChildSetup",
+  "plugins.devcontainer.text.writeDevcontainerEnrollmentPayload",
+  "plugins.devin.text.apiServerUrl",
+  "plugins.devin.text.enterpriseSeatCredential",
+  "plugins.devin.text.organizationServiceUserKey",
+  "plugins.devin.text.serviceUserApiKey",
+  "plugins.devin.text.signInWithDevin",
   "plugins.documentPreviews.archive",
   "plugins.documentPreviews.archiveContents",
   "plugins.documentPreviews.cancelled",
@@ -9465,6 +10602,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.unsupported",
   "plugins.documentPreviews.word",
   "plugins.documentPreviews.workbook",
+  "plugins.droid.text.factoryApiKey",
+  "plugins.gemini.text.geminiApiKey",
+  "plugins.gemini.text.googleServiceAccount",
+  "plugins.gemini.text.pasteTheJsonOrDropTheFile",
+  "plugins.gemini.text.serviceAccountJson",
   "plugins.github.actions.bulk.accepted",
   "plugins.github.actions.bulk.cancel",
   "plugins.github.actions.bulk.cancelConfirm",
@@ -10757,6 +11899,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.gitlab.ui.tabs.review",
   "plugins.gitlab.ui.tabs.reviews",
   "plugins.gitlab.ui.tabs.workSessions",
+  "plugins.google.text.googleCloudApiKey",
+  "plugins.google.text.googleCloudTextToSpeech",
+  "plugins.google.text.googleGeminiApiKey",
+  "plugins.google.text.googleGeminiSpeechToText",
+  "plugins.google.text.pitch",
+  "plugins.google.text.speakingRate",
+  "plugins.grok.text.importGrokLogin",
+  "plugins.grok.text.signInWithGrok",
   "plugins.inspector.description",
   "plugins.inspector.settings.showDiagnostics",
   "plugins.inspector.settings.showDiagnostics.description",
@@ -10846,6 +11996,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.jira.settings.typeNone",
   "plugins.jira.settings.typesLoading",
   "plugins.jira.settings.typesUnavailable",
+  "plugins.kimi.text.importKimiLogin",
+  "plugins.kimi.text.kimiRegion",
+  "plugins.kimi.text.signInWithKimi",
   "plugins.linear.actions.linear.list-issue-subjects",
   "plugins.linear.activity.commented",
   "plugins.linear.activity.empty",
@@ -10890,6 +12043,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machine.coder.actions.install-cli",
   "plugins.machine.crabbox.actions.install",
   "plugins.machine.cua.actions.byoc-acquire",
+  "plugins.machine.cua.actions.byoc-acquire.confirm",
   "plugins.machine.cua.actions.byoc-bootstrap",
   "plugins.machine.cua.actions.byoc-check",
   "plugins.machine.cua.actions.byoc-destroy",
@@ -11146,6 +12300,310 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machine.vercel.actions.prepare-build",
   "plugins.machine.vercel.actions.prepare-destroy",
   "plugins.machine.vercel.actions.prepare-inspect",
+  "plugins.machineAgent37.text.agent37BillsRunningComputeAndRetainedDisk",
+  "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges",
+  "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion",
+  "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion",
+  "plugins.machineAgent37.text.linuxMachine",
+  "plugins.machineAgent37.text.manageThisAgent37MachineQuestion",
+  "plugins.machineAgent37.text.retainedDiskIncludingWhileStopped",
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances",
+  "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping",
+  "plugins.machineBoat.text.boatChargesForTheBuildGuestAnd",
+  "plugins.machineBoat.text.buildBoatPreparedSnapshot",
+  "plugins.machineBoat.text.buildThisBoatSnapshotQuestion",
+  "plugins.machineBoat.text.changeBoatSandboxPower",
+  "plugins.machineBoat.text.changeThisBoatSandboxsPowerQuestion",
+  "plugins.machineBoat.text.checkBoatApiAccess",
+  "plugins.machineBoat.text.createBoatSandbox",
+  "plugins.machineBoat.text.createThisBoatSandboxQuestion",
+  "plugins.machineBoat.text.deleteBoatPreparedSnapshot",
+  "plugins.machineBoat.text.deleteBoatSandbox",
+  "plugins.machineBoat.text.deleteThisBoatSandboxQuestion",
+  "plugins.machineBoat.text.deleteThisBoatSnapshotQuestion",
+  "plugins.machineBoat.text.deletingTheSnapshotPermanentlyRemovesThePrepared",
+  "plugins.machineBoat.text.discoverBoatSandboxOptions",
+  "plugins.machineBoat.text.happierWillAlignItsNativeAutoStop",
+  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost",
+  "plugins.machineBoat.text.inspectBoatPreparedSnapshot",
+  "plugins.machineBoat.text.inspectBoatSandbox",
+  "plugins.machineBoat.text.prepareBoatSandboxForHappier",
+  "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion",
+  "plugins.machineBoat.text.recoverExactBoatSandbox",
+  "plugins.machineBoat.text.renewBoatSandboxLifetime",
+  "plugins.machineBoat.text.signInWithBoat",
+  "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling",
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots",
+  "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion",
+  "plugins.machineCoder.text.administratorEmail",
+  "plugins.machineCoder.text.administratorPassword",
+  "plugins.machineCoder.text.administratorUsername",
+  "plugins.machineCoder.text.agentName",
+  "plugins.machineCoder.text.anArrayOfObjectsWithNameAnd",
+  "plugins.machineCoder.text.anotherMachineOrCloud",
+  "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe",
+  "plugins.machineCoder.text.coderAccount",
+  "plugins.machineCoder.text.coderDeploymentUrl",
+  "plugins.machineCoder.text.createTheFirstAdministrator",
+  "plugins.machineCoder.text.installCoderCliOnThisComputerQuestion",
+  "plugins.machineCoder.text.installCoderOnAMachine",
+  "plugins.machineCoder.text.leaveEmptyToUseTheTemplatesActive",
+  "plugins.machineCoder.text.notYetChecked",
+  "plugins.machineCoder.text.richParameterValues",
+  "plugins.machineCoder.text.selectAPresetConfiguredWithNativePrebuilds",
+  "plugins.machineCoder.text.selectTheExactCoderAgentAnAgent",
+  "plugins.machineCoder.text.templateId",
+  "plugins.machineCoder.text.templateVersionId",
+  "plugins.machineCoder.text.templateVersionPresetId",
+  "plugins.machineCoder.text.thisMachine",
+  "plugins.machineCoder.text.userToken",
+  "plugins.machineCoder.text.whereThisTemplateRunsWorkspaces",
+  "plugins.machineCoder.text.workspace",
+  "plugins.machineCrabbox.text.coordinatorToken",
+  "plugins.machineCrabbox.text.coordinatorUrl",
+  "plugins.machineCrabbox.text.crabboxCoordinator",
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor",
+  "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion",
+  "plugins.machineCrabbox.text.namespace",
+  "plugins.machineCua.text.buildThisPreparedCuaImageQuestion",
+  "plugins.machineCua.text.changeThisCuaMachinesPowerQuestion",
+  "plugins.machineCua.text.changeThisCuaResourcesPowerQuestion",
+  "plugins.machineCua.text.createThisCuaLocalMachineQuestion",
+  "plugins.machineCua.text.createsTheReviewedPaidNativeResource",
+  "plugins.machineCua.text.deleteThisCuaByocResourceQuestion",
+  "plugins.machineCua.text.deleteThisCuaLocalMachineQuestion",
+  "plugins.machineCua.text.deleteThisPreparedCuaImageQuestion",
+  "plugins.machineCua.text.deletesOnlyTheExactCreatedNativeResource",
+  "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease",
+  "plugins.machineCua.text.existingNativeSetup",
+  "plugins.machineCua.text.installCuaOnThisComputerQuestion",
+  "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir",
+  "plugins.machineCua.text.nativeCuaHomeDirectory",
+  "plugins.machineCua.text.openThisCuaChildChannelQuestion",
+  "plugins.machineCua.text.prepareThisCuaResourceForHappierQuestion",
+  "plugins.machineCua.text.resolvePrivateCuaBootstrapQuestion",
+  "plugins.machineCua.text.runPrivateCuaBootstrapCommandQuestion",
+  "plugins.machineCua.text.theExactCreatedResourceAndItsRetained",
+  "plugins.machineCua.text.writeThisPrivateCuaBootstrapFileQuestion",
+  "plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite",
+  "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion",
+  "plugins.machineDaytona.text.daytonaAccount",
+  "plugins.machineDaytona.text.daytonaChargesForSandboxResourcesStoppingRetains",
+  "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion",
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared",
+  "plugins.machineDaytona.text.keepThisDaytonaSandboxAvailableQuestion",
+  "plugins.machineDaytona.text.manageThisDaytonaSandboxQuestion",
+  "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd",
+  "plugins.machineDaytona.text.renewsTheProviderAutoStopTimerWhile",
+  "plugins.machineDaytona.text.sandboxesThatPersistBetweenSessions",
+  "plugins.machineDigitalocean.text.buildThisDigitaloceanSnapshotQuestion",
+  "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion",
+  "plugins.machineDigitalocean.text.createThisDigitaloceanDropletQuestion",
+  "plugins.machineDigitalocean.text.deleteTheseDigitaloceanPreparedResourcesQuestion",
+  "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion",
+  "plugins.machineDigitalocean.text.prepareThisDigitaloceanDropletForHappierQuestion",
+  "plugins.machineDigitalocean.text.signInWithDigitalocean",
+  "plugins.machineDigitalocean.text.snapshotThisDigitaloceanDropletQuestion",
+  "plugins.machineDigitalocean.text.thisCreatesABillableSnapshotOfThe",
+  "plugins.machineDigitalocean.text.thisCreatesABillableTemporaryDropletAnd",
+  "plugins.machineDigitalocean.text.thisCreatesTheReviewedPaidResourceStopped",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet",
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheOwnedTemporaryDroplet",
+  "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged",
+  "plugins.machineDockerSandboxes.text.buildsADedicatedLocalGuestAndRetains",
+  "plugins.machineDockerSandboxes.text.changeDockerCloudSandboxPower",
+  "plugins.machineDockerSandboxes.text.changeDockerSandboxPower",
+  "plugins.machineDockerSandboxes.text.configureDockersOfficialUbuntuPackageRepositoryDocker",
+  "plugins.machineDockerSandboxes.text.createDockerCloudSandbox",
+  "plugins.machineDockerSandboxes.text.createDockerSandbox",
+  "plugins.machineDockerSandboxes.text.deleteDockerCloudPreparation",
+  "plugins.machineDockerSandboxes.text.deleteDockerCloudSandbox",
+  "plugins.machineDockerSandboxes.text.deleteDockerSandbox",
+  "plugins.machineDockerSandboxes.text.deletePreparedDockerSandboxTemplate",
+  "plugins.machineDockerSandboxes.text.deletesOnlyItsOwnedTemplateAndDedicated",
+  "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts",
+  "plugins.machineDockerSandboxes.text.dockerAppliesThisLifetimeOmitToUse",
+  "plugins.machineDockerSandboxes.text.dockerCloud",
+  "plugins.machineDockerSandboxes.text.dockerId",
+  "plugins.machineDockerSandboxes.text.dockerMayBillRunningComputeAndRetained",
+  "plugins.machineDockerSandboxes.text.dockerMayBillTheBuilderSnapshotAnd",
+  "plugins.machineDockerSandboxes.text.dockerPackageRepository",
+  "plugins.machineDockerSandboxes.text.dockerStoresThisLoginInItsNative",
+  "plugins.machineDockerSandboxes.text.executeDockerCloudBootstrap",
+  "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap",
+  "plugins.machineDockerSandboxes.text.hostedDockerSandboxes",
+  "plugins.machineDockerSandboxes.text.installDockerSandboxes",
+  "plugins.machineDockerSandboxes.text.nativeLifetimeSeconds",
+  "plugins.machineDockerSandboxes.text.ociImage",
+  "plugins.machineDockerSandboxes.text.openADockerSandboxChannel",
+  "plugins.machineDockerSandboxes.text.permanentlyDeletesItsRetainedFiles",
+  "plugins.machineDockerSandboxes.text.permanentlyDeletesThePreparedSnapshotAndIts",
+  "plugins.machineDockerSandboxes.text.prepareDockerCloudBootstrap",
+  "plugins.machineDockerSandboxes.text.prepareDockerCloudImage",
+  "plugins.machineDockerSandboxes.text.prepareDockerSandboxBootstrap",
+  "plugins.machineDockerSandboxes.text.prepareDockerSandboxTemplate",
+  "plugins.machineDockerSandboxes.text.retainedCloudStorageMayRemainBilled",
+  "plugins.machineDockerSandboxes.text.reviewAndApplyDockersNativePackageInstallation",
+  "plugins.machineDockerSandboxes.text.signInToDocker",
+  "plugins.machineDockerSandboxes.text.signOutOfDockerQuestion",
+  "plugins.machineDockerSandboxes.text.thisStopsRunningLocalDockerSandboxesAnd",
+  "plugins.machineDockerSandboxes.text.uploadDockerCloudBootstrapFile",
+  "plugins.machineDockerSandboxes.text.userInstalledSbxUnderTheDockerSubscription",
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile",
+  "plugins.machineE2b.text.buildThisE2bTemplateQuestion",
+  "plugins.machineE2b.text.deleteThisE2bTemplateQuestion",
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared",
+  "plugins.machineE2b.text.e2bBillsRunningComputePausePreservesMemory",
+  "plugins.machineE2b.text.keepThisE2bSandboxAvailableQuestion",
+  "plugins.machineE2b.text.manageThisE2bSandboxQuestion",
+  "plugins.machineE2b.text.movesTheEndThatE2bSetsFor",
+  "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd",
+  "plugins.machineE2b.text.templateIdOrAlias",
+  "plugins.machineFly.text.allowHappierToUseThePrivateNative",
+  "plugins.machineFly.text.buildThisFlyImageQuestion",
+  "plugins.machineFly.text.changeThisFlyMachinesPowerQuestion",
+  "plugins.machineFly.text.createThisFlyMachineQuestion",
+  "plugins.machineFly.text.deleteThisFlyMachineQuestion",
+  "plugins.machineFly.text.deleteThisFlyPreparedImageQuestion",
+  "plugins.machineFly.text.flyChargesApplyWhileTheCleanBuilder",
+  "plugins.machineFly.text.organization",
+  "plugins.machineFly.text.prepareThisFlyMachineForHappierQuestion",
+  "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion",
+  "plugins.machineFly.text.stoppingResetsTheRootFilesystemWhileKeeping",
+  "plugins.machineFly.text.thisCreatesTheReviewedPaidMachineAnd",
+  "plugins.machineFly.text.thisPermanentlyDeletesTheExactMachineAnd",
+  "plugins.machineFly.text.thisRemovesTheOwnedBuilderAndThe",
+  "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside",
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo",
+  "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd",
+  "plugins.machineFreestyle.text.persistentCloudVms",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged",
+  "plugins.machineLima.text.allowHappierToUseThePrivateNative",
+  "plugins.machineLima.text.architecture",
+  "plugins.machineLima.text.changeThisLimaGuestsPowerQuestion",
+  "plugins.machineLima.text.cpuCores",
+  "plugins.machineLima.text.createThisLimaGuestQuestion",
+  "plugins.machineLima.text.deleteThisLimaGuestQuestion",
+  "plugins.machineLima.text.deleteThisLimaPreparedBaseQuestion",
+  "plugins.machineLima.text.diskGib",
+  "plugins.machineLima.text.enterADiskImageUrlOrPath",
+  "plugins.machineLima.text.imageLocation",
+  "plugins.machineLima.text.installLimaOnThisComputerQuestion",
+  "plugins.machineLima.text.limaStore",
+  "plugins.machineLima.text.memoryGib",
+  "plugins.machineLima.text.mounts",
+  "plugins.machineLima.text.nativeLima2XExecutable",
+  "plugins.machineLima.text.openAChannelIntoThisLimaGuestQuestion",
+  "plugins.machineLima.text.prepareThisLimaBaseQuestion",
+  "plugins.machineLima.text.prepareThisLimaGuestForHappierQuestion",
+  "plugins.machineLima.text.qemuDiskImageTool",
+  "plugins.machineLima.text.resizeThisLimaGuestQuestion",
+  "plugins.machineLima.text.runHappierSetupInThisLimaGuestQuestion",
+  "plugins.machineLima.text.thisChangesTheExactManagedVmConfiguration",
+  "plugins.machineLima.text.thisCreatesAVmInstallsTheSelected",
+  "plugins.machineLima.text.thisCreatesTheReviewedVmInThe",
+  "plugins.machineLima.text.thisPermanentlyRemovesTheExactManagedVm",
+  "plugins.machineLima.text.thisPermanentlyRemovesTheExactOwnedBase",
+  "plugins.machineLima.text.thisRunsOneAdmittedCommandInsideThe",
+  "plugins.machineLima.text.thisRunsTheAdmittedSetupCommandInside",
+  "plugins.machineLima.text.thisWritesThePrivateSetupPayloadTo",
+  "plugins.machineLima.text.vmDriver",
+  "plugins.machineLima.text.writeThisLimaGuestsSetupFileQuestion",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion",
+  "plugins.machineLume.text.createThisLumeGuestQuestion",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd",
+  "plugins.machineMaritime.text.agentBoxDiskGb",
+  "plugins.machineMaritime.text.agentBoxTemplate",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills",
+  "plugins.machineMaritime.text.maritimeSandbox",
+  "plugins.machineMaritime.text.pausedSandboxDisk",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn",
+  "plugins.machineModal.text.approveThisModalOperationQuestion",
+  "plugins.machineModal.text.deleteThisModalImageQuestion",
+  "plugins.machineModal.text.endThisModalSandboxQuestion",
+  "plugins.machineModal.text.modalApiOrigin",
+  "plugins.machineModal.text.modalEnvironment",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected",
+  "plugins.machineModal.text.prepareThisModalImageQuestion",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute",
+  "plugins.machineModal.text.tokenId",
+  "plugins.machineModal.text.tokenSecret",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken",
+  "plugins.machineRailway.text.accountApiToken",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion",
+  "plugins.machineRailway.text.environmentId",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion",
+  "plugins.machineRailway.text.railwayAccount",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject",
+  "plugins.machineRailway.text.signInWithRailway",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd",
+  "plugins.machineSsh.text.opensshFileTransfer",
+  "plugins.machineSsh.text.remoteHost",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains",
+  "plugins.machineSuperserve.text.template",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot",
+  "plugins.machineUpstashBox.text.anUpstashBoxApiKey",
+  "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply",
+  "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion",
+  "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion",
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts",
+  "plugins.machineUpstashBox.text.manageThisUpstashBoxSandboxQuestion",
+  "plugins.machineUpstashBox.text.retainedStorageIncludingSnapshots",
+  "plugins.machineUpstashBox.text.upstashBoxBillsActiveCpuAndRetained",
+  "plugins.machineVercel.text.buildThisVercelSnapshotQuestion",
+  "plugins.machineVercel.text.providerChargesApplyForRuntimeAndSnapshot",
+  "plugins.machineVercel.text.savedToYourHappierAccountForDeploys",
   "plugins.posthog.account.description",
   "plugins.posthog.account.title",
   "plugins.posthog.auth.origin.description",
@@ -11291,11 +12749,37 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.ui.write.unsuppress",
   "plugins.posthog.ui.write.unsuppressed",
   "plugins.posthog.watch.sourceDescription",
+  "plugins.railway.domains.add",
+  "plugins.railway.domains.add.confirm",
+  "plugins.railway.domains.read",
+  "plugins.railway.domains.remove",
+  "plugins.railway.domains.remove.confirm",
+  "plugins.railway.domains.verify",
+  "plugins.railway.logs.build",
+  "plugins.railway.logs.runtime",
   "plugins.railway.picker.duplicateEnvironment",
   "plugins.railway.picker.duplicateProject",
+  "plugins.railway.picker.environment",
   "plugins.railway.picker.environmentNamePlaceholder",
+  "plugins.railway.picker.project",
   "plugins.railway.picker.projectNamePlaceholder",
+  "plugins.railway.picker.service",
+  "plugins.railway.picker.type.environment",
+  "plugins.railway.picker.type.project",
+  "plugins.railway.picker.type.service",
   "plugins.railway.scopeDelete.confirm.body",
+  "plugins.railway.scopeDelete.databases",
+  "plugins.railway.scopeDelete.environment.confirm",
+  "plugins.railway.scopeDelete.environment.delete",
+  "plugins.railway.scopeDelete.environment.name",
+  "plugins.railway.scopeDelete.environment.preview",
+  "plugins.railway.scopeDelete.environments",
+  "plugins.railway.scopeDelete.project.confirm",
+  "plugins.railway.scopeDelete.project.delete",
+  "plugins.railway.scopeDelete.project.name",
+  "plugins.railway.scopeDelete.project.preview",
+  "plugins.railway.scopeDelete.services",
+  "plugins.railway.scopeDelete.volumes",
   "plugins.scm.forge.azure-devops.actions.triage-prepare-review-workspace",
   "plugins.scm.forge.bitbucket.actions.triage-prepare-review-workspace",
   "plugins.scm.forge.github.actions.github.choose-thread",
