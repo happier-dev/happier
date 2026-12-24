@@ -14,6 +14,13 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  // An ordinary computer's daemon runs outside the test host's jobs slice.
+  return { ...filesystem, readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+    ? Promise.resolve('0::/user.slice\n') : filesystem.readFile(...args) };
+});
+
 // Home HTTP is the boundary. Keep Axios's credential and request helpers available.
 beforeEach(() => {
   vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home GET'));
