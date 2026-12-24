@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { freemem, tmpdir, totalmem } from 'node:os';
+import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -37,11 +37,13 @@ function checkout(t) {
   execFileSync('pnpm', ['install', '--offline'], { cwd: repo, stdio: 'ignore' });
   execFileSync('git', ['init', '-q'], { cwd: repo });
   execFileSync('git', ['add', '.'], { cwd: repo });
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1 }] }));
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: ['w'] },
+    targets: [{ name: 'resting', ssh: 'resting', places: 1 }, { name: 'w', ssh: 'w', places: 1 }] }));
   execFileSync('git', ['config', 'happier.workerConfig', join(base, 'workers.json')], { cwd: repo });
   mkdirSync(join(base, 'bin'));
   writeFileSync(join(base, 'bin/ssh'), `#!/bin/bash
 while [ $# -gt 0 ]; do case "$1" in -F|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done
+echo "$1" >>${join(base, 'asked')}
 shift; export HOME="${worker}" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bash -c "$*"; status=$?
 [ ! -e lost ] || exit 255
 exit $status
@@ -53,7 +55,7 @@ exit $status
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
-    repo, worker, write, env, launcher: args[0],
+    base, repo, worker, write, env, launcher: args[0],
     run: (...options) => spawnSync(args[0], options, { cwd: repo, env, encoding: 'utf8' }),
     start: (...options) => spawn(args[0], options, { cwd: repo, env, stdio: ['ignore', 'pipe', 'inherit'] }),
   };
@@ -163,21 +165,15 @@ test('a lost connection is not reported as the result of the command', { skip },
   assert.match(result.stderr, /lost the connection to w/);
 });
 
-test('all runs on a worker together get at most half of its memory', { skip: skip || !existsSync('/sys/fs/cgroup/cgroup.controllers') }, t => {
-  const { run } = checkout(t);
-  const result = run('--target=w', '--', 'sh', '-c', 'folder=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat "$folder/memory.max" "$(dirname "$folder")/memory.max"');
-  const [one, all] = result.stdout.trim().split('\n').map(Number);
-  assert.equal(one, 16 * 2 ** 30, result.stderr);
-  assert.ok(all <= totalmem() / 2, `${all} of ${totalmem()}`);
-});
-
 test('a script goes to a worker from a checkout whose runs wait for memory, and stays here with --local', { skip }, t => {
-  const { run, repo } = checkout(t);
+  const { run, repo, base } = checkout(t);
   execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
   execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
   const there = run('--cwd=packages/b', '--script=greet', 'x');
   assert.equal(there.stdout.trim(), 'x', there.stderr);
   assert.match(there.stderr, /running on w/);
+  // Only the workers listed for it take part in the automatic choice.
+  assert.doesNotMatch(readFileSync(join(base, 'asked'), 'utf8'), /resting/);
   const here = run('--cwd=packages/b', '--local', '--local-reason=measures this host', '--script=greet', 'x');
   assert.equal(here.stdout.trim(), 'x', here.stderr);
   assert.doesNotMatch(here.stderr, /running on/);

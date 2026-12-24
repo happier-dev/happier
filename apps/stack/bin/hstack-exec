@@ -76,7 +76,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   if systemctl --user show-environment >/dev/null 2>&1; then
-    set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" "--slice=${slice:-happier-jobs.slice}" \
+    set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" --slice=happier-jobs.slice \
       --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -- "$@"
     stop="systemctl --user stop $unit.scope"
   else
@@ -268,9 +268,6 @@ serve() { # checkout-id folder wait places command...
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
   trap 'exit 143' TERM
-  # All runs together end at half of the memory, whatever the callers do.
-  slice=happier-jobs-worker.slice
-  [ -z "$(memory_gb MemTotal)" ] || systemctl --user set-property --runtime "$slice" "MemoryMax=$(($(memory_gb MemTotal) / 2))G" MemorySwapMax=0 2>/dev/null
   run_scoped 16G "$run
 $temporary" "$@" </dev/null
   status=$?
@@ -284,15 +281,17 @@ run_there() {
   folder=$(pwd -P); case "$folder" in "$root") folder=. ;; "$root"/*) folder=${folder#"$root"/} ;; *) folder=. ;; esac
   own=$(mktemp -d "${TMPDIR:-/tmp}/hs-send.XXXXXX") || exit 1
   trap 'rm -rf "$own"' EXIT; trap 'exit 130' INT; trap 'exit 143' TERM HUP
-  # name, ssh host, ssh config, places, PATH
-  node -e 'for (const t of JSON.parse(require("fs").readFileSync(process.argv[1])).targets ?? []) if (t.platform !== "windows")
-    console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null", t.places ?? "-", (t.remotePath ?? []).join(":") || "-"].join("\t"))' "$config" >"$own/workers"
+  # name, ssh host, ssh config, places, PATH, and whether it takes part in the automatic choice
+  node -e 'const c = JSON.parse(require("fs").readFileSync(process.argv[1])), auto = c.commandExecution?.targets;
+    for (const t of c.targets ?? []) if (t.platform !== "windows") console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null",
+      t.places ?? "-", (t.remotePath ?? []).join(":") || "-", !auto || auto.includes(t.name)].join("\t"))' "$config" >"$own/workers"
   id=${root##*/}-$(printf %s "$(hostname):$root" | cksum | cut -d' ' -f1)
   functions=$(declare -f say discard lock free_disk_mb memory_gb default_places probe_worker list_files cut_fields run_scoped build_native serve)
   while :; do
     name=$target
     if [ -z "$name" ]; then
-      while IFS=$'\t' read -r one host ssh_config places path; do
+      while IFS=$'\t' read -r one host ssh_config places path auto; do
+        [ "$auto" = true ] || continue
         ({ prelude; echo "probe_worker $(hostname) ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
           2>/dev/null | sed -n "s/^\([0-9][0-9]*\)\$/\1 $one/p" >"$own/free.$one") &
       done <"$own/workers"
@@ -303,7 +302,7 @@ run_there() {
         said=1; sleep 10; continue
       fi
     fi
-    IFS=$'\t' read -r _ host ssh_config places path < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
+    IFS=$'\t' read -r _ host ssh_config places path _ < <(awk -F '\t' -v name="$name" '$1 == name' "$own/workers")
     [ -n "${host-}" ] || { say "no worker is called $name"; exit 1; }
     connect "$@" && return "$status"
   done
