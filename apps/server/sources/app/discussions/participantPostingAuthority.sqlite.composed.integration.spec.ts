@@ -6,16 +6,19 @@ import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildDiscussionMutationRequestBodyV1, DiscussionCreateResponseV1Schema, DiscussionDetailsResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteResponseV1Schema, DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/discussions/participants';
+import { SESSION_LAUNCH_HEADER_V1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { auth } from '@/app/auth/auth';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { registerSessionCreateOrLoadRoute } from '@/app/api/routes/session/registerSessionCreateOrLoadRoute';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { createReadyMachineContentRootSlot, createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
+import { artifactKeyFields, sealEnrolledRecipientKey } from '@/app/deployments/deploymentAccountRecipient.testkit';
 import { db } from '@/storage/db';
 import { encrypt } from '../../../../cli/src/api/encryption';
 import { sealSessionStoredContent } from '../../../../cli/src/session/transport/encryption/sessionStoredContentCodec';
@@ -32,18 +35,18 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
     afterAll(async () => { await harness?.close(); });
 
     it.each(['plain', 'e2ee'] as const)('lets a teammate writer invite and birth their own agent, while refusing readers and foreign custody (%s)', async mode => {
-        const ownerKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
-        const writerKeys = mode === 'e2ee' ? tweetnacl.box.keyPair() : null;
         const dataKey = mode === 'e2ee' ? tweetnacl.randomBytes(32) : null;
         const envelope = (recipientPublicKey: Uint8Array) => sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy', dataKey: dataKey!,
             recipientPublicKey, randomBytes: tweetnacl.randomBytes });
         const seal = (payload: Parameters<typeof sealSessionStoredContent>[0]['payload']) => sealSessionStoredContent(dataKey
             ? { mode: 'e2ee', ctx: { encryptionKey: dataKey, encryptionVariant: 'dataKey' }, payload }
             : { mode: 'plain', ctx: null, payload });
-        const owner = await db.account.create({ data: { encryptionMode: mode,
-            ...(ownerKeys ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}) } });
-        const writer = await db.account.create({ data: { encryptionMode: mode,
-            ...(writerKeys ? createSignedAccountContentBinding(writerKeys.publicKey) : {}) } });
+        const enrolled = mode === 'e2ee' ? { owner: await createEnrolledE2eeFixtureAccount(), writer: await createRotatedE2eeAccount() } : null;
+        const owner = enrolled?.owner ?? await db.account.create({ data: { encryptionMode: mode } });
+        const writer = enrolled ? { id: enrolled.writer.accountId } : await db.account.create({ data: { encryptionMode: mode } });
+        const [ownerKeys, writerKeys] = [enrolled?.owner.content ?? null, enrolled?.writer.retiredContent ?? null];
+        const discussionKeys = dataKey ? { owner: await sealEnrolledRecipientKey(owner.id, dataKey, 'discussion'),
+            writer: await sealEnrolledRecipientKey(writer.id, dataKey, 'discussion') } : null;
         const team = await db.team.create({ data: { name: 'Doc collaborators' } });
         await db.teamMembership.createMany({ data: [
             { teamId: team.id, accountId: owner.id, role: 'owner' },
@@ -54,7 +57,7 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
                 : decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared Doc', kind: 'markdown' })),
             body: dataKey ? encrypt(dataKey, 'dataKey', { body: 'Shared passage' })
                 : decodeBase64(encodePlainArtifactStoredContent({ body: 'Shared passage' })),
-            dataEncryptionKey: ownerKeys ? envelope(ownerKeys.publicKey) : decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            ...await artifactKeyFields(mode, owner.id, dataKey ?? new Uint8Array()) });
         if (!artifact.ok) throw new Error(artifact.error);
         await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.artifact.id, teamId: team.id,
             accessLevel: 'view', createdByAccountId: owner.id } });
@@ -65,7 +68,7 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
         const tokens = new Map(await Promise.all([owner, writer].map(async account => [account.id,
             await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' })] as const)));
         const headers = (accountId: string) => ({ authorization: `Bearer ${tokens.get(accountId)}`,
-            'x-happier-account-stored-content-protocol': '2' });
+            'x-happier-account-stored-content-protocol': '4' });
         await withAuthenticatedTestApp(app => { registerDiscussionRoutes(app); registerSessionCreateOrLoadRoute(app); }, async app => {
             const content = { kind: 'doc_passage_comment' as const,
                 passage: { ...doc, range: { start: 0, end: 14 }, quote: 'Shared passage' },
@@ -73,11 +76,10 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
             const created = await app.inject({ method: 'POST', url: '/v1/discussions', headers: headers(owner.id),
                 payload: buildDiscussionMutationRequestBodyV1({ kind: 'create', creationLocalId: randomUUID(),
                     anchor: { kind: 'doc', doc }, titleContent: seal({ v: 1, title: 'Doc thread' }),
-                    ...(ownerKeys && writerKeys ? { dataEncryptionKey: encodeBase64(envelope(ownerKeys.publicKey)),
-                        expectedOwnerContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(ownerKeys.publicKey),
+                    ...(discussionKeys ? { dataEncryptionKey: discussionKeys.owner.encryptedDataKey,
+                        expectedOwnerContentPublicKeyFingerprint: discussionKeys.owner.recipientContentPublicKeyFingerprint,
                         creationEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'A'.repeat(43) },
-                        recipientKeyEnvelopes: [{ recipientAccountId: writer.id, encryptedDataKey: encodeBase64(envelope(writerKeys.publicKey)),
-                            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(writerKeys.publicKey) }] } : {}),
+                        recipientKeyEnvelopes: [discussionKeys.writer] } : {}),
                     firstMessage: { localId: randomUUID(), mentionedAccountIds: [], authoredContent: content,
                         ...(dataKey ? { requestEqualityEvidenceV1: { kind: 'e2eeTag' as const, tag: 'B'.repeat(43) } } : {}),
                         content: seal(content), replyTarget: { kind: 'doc_passage', doc } } }) });
@@ -102,7 +104,12 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
             expect(added.statusCode, added.body).toBe(200);
             expect((await invite(writer.id, { kind: 'session', sessionId: foreign.id })).statusCode).toBe(403);
             expect((await invite(writer.id, { kind: 'account', accountId: owner.id })).statusCode).toBe(403);
-            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: writer.id, metadata: '{}' } });
+            const installation = tweetnacl.sign.keyPair(), machineIds = { machineId: randomUUID(), installationId: randomUUID() };
+            // An encrypted Session starts only on an own computer that holds the Account's current key.
+            const machine = await db.machine.create({ data: { id: machineIds.machineId, accountId: writer.id, metadata: '{}',
+                installationId: machineIds.installationId, installationPublicKey: Buffer.from(installation.publicKey),
+                ...(enrolled ? { contentRootUpgradeV1: await createReadyMachineContentRootSlot({ ...machineIds, accountId: writer.id, installation,
+                    currentRecipient: enrolled.writer.currentRecipient }) } : {}) } });
             const launch = DiscussionModelParticipantLaunchV1Schema.parse({ executionTarget: { serverId: 'home', machineId: machine.id },
                 directory: { kind: 'path', path: '/repo' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
             const discussionParticipant = { discussionId, participantSlotId: randomUUID() };
@@ -112,14 +119,18 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
             expect(DiscussionInviteResponseV1Schema.parse(reserved.json())).toMatchObject({ modelParticipant: { sessionId: null } });
             expect(await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: discussionParticipant } }))
                 .toMatchObject({ createdByAccountId: writer.id });
+            const { accountScopedWriteV2At: writerWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: writer.id } });
             const birthBody = { tag: randomUUID(), metadataLayoutVersion: 1, encryptionMode: mode,
                 sharedMetadata: { ciphertext: dataKey ? encodeBase64(encrypt(dataKey, 'dataKey', { v: 1 })) : JSON.stringify({ v: 1 }) },
-                ownerMetadata: writerKeys ? sealSessionOwnerMetadataEnvelopeV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), ownerMetadata: { v: 1 },
-                    material: { type: 'dataKey', machineKey: writerKeys.secretKey }, randomBytes: tweetnacl.randomBytes })
+                ownerMetadata: enrolled ? sealSessionOwnerMetadataEnvelopeV1({ ownerMetadata: { v: 1 }, randomBytes: tweetnacl.randomBytes,
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: writerWriteV2At?.getTime() ?? null }),
+                    material: { type: 'contentRoot', contentRoot: enrolled.writer.rotatedRoot } })
                     : { t: 'plain', v: { v: 1 } },
-                dataEncryptionKey: writerKeys ? encodeBase64(envelope(writerKeys.publicKey)) : null,
+                dataEncryptionKey: enrolled && dataKey ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+                    dataKey, contentRoot: enrolled.writer.rotatedRoot, randomBytes: tweetnacl.randomBytes })) : null,
                 originKind: 'discussion', discussionParticipant, discussionParticipantLaunch: launch };
-            const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers: headers(writer.id), payload: birthBody });
+            const birth = await app.inject({ method: 'POST', url: '/v1/sessions', headers: { ...headers(writer.id),
+                [SESSION_LAUNCH_HEADER_V1]: JSON.stringify(machineIds) }, payload: birthBody });
             expect(birth.statusCode, birth.body).toBe(200);
             const bound = await db.discussionParticipant.findUniqueOrThrow({ where: { discussionId_participantSlotId: discussionParticipant } });
             expect(bound.sessionId).not.toBeNull();
@@ -131,6 +142,8 @@ describe('Doc thread executable invitations through authenticated HTTP', () => {
                 .toMatchObject({ modelParticipant: { sessionId: bound.sessionId } });
             expect((await app.inject({ method: 'POST', url: '/v1/sessions', headers: headers(owner.id), payload: birthBody })).statusCode).toBe(403);
             expect((await invite(owner.id, { kind: 'session', sessionId: foreign.id })).statusCode).toBe(200);
+            // Whoever can open the Doc may post on it (7360c067fae), so a reader is somebody the Doc is no longer shared with.
+            await db.artifactGrant.deleteMany({ where: { artifactId: artifact.artifact.id, teamId: team.id } });
             await db.discussionGrant.update({ where: { principalKind: 'team', discussionId_teamId: { discussionId, teamId: team.id } }, data: { accessLevel: 'view' } });
             const readOnly = await invite(writer.id, { kind: 'session', sessionId: own.id });
             expect(readOnly.statusCode, readOnly.body).toBe(403);

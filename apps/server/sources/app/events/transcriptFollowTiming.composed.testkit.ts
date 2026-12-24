@@ -39,7 +39,7 @@ import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import { qualifyCurrentAccountStoredContentSocket, currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { verifyCurrentExternalActionPrincipal } from '@/app/auth/externalActionExecutionAuthorization';
 import { createSessionMessage } from '@/app/session/sessionWriteService';
 import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
@@ -52,7 +52,7 @@ import { applyEnvValues, restoreEnv, snapshotEnv } from '@/testkit/env';
 import { applyLightDefaultEnv, ensureHandyMasterSecret } from '@/flavors/light/env';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { prepareE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { prepareCurrentE2eeAccountApiTokenLabel, preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { eventRouter } from './connectionEventRouter';
 import { buildNewMessageUpdate } from './eventPayloadBuilders';
 import * as sessionAccessOwner from '@/app/session/access/sessionAccess';
@@ -115,7 +115,8 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
     });
 
     const runJourney = async (version: 1 | 2, enforceStreamShape = false) => {
-        const material = version === 2 ? { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } : null;
+        const enrolled = version === 2 ? await createEnrolledE2eeFixtureAccount() : null;
+        const material = enrolled?.cliEncryption ?? null;
         const accessChecks = vi.spyOn(sessionAccessOwner, 'resolveSessionAccessForOperation');
         // Same-module lexical calls do not cross the exported resolver spy.
         // Observe their public composition entries too, forwarding real logic.
@@ -137,10 +138,9 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
         const publicationAdmissions = vi.spyOn(publicationAdmissionOwner, 'admitCurrentSessionPublication');
         const structuralAccessChecks = vi.spyOn(sessionAccessOwner, 'resolveStructuralSessionAccess');
         const audienceReads = vi.spyOn(sessionAudienceOwner, 'readCurrentSessionPublicationAudienceInTx');
-        const contentPublicKey = material ? tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey : null;
-        const owner = await db.account.create({ data: contentPublicKey
-            ? { ...createSignedAccountContentBinding(contentPublicKey), encryptionMode: 'e2ee' }
-            : { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const contentPublicKey = enrolled?.content.publicKey ?? null;
+        const owner = enrolled ? await db.account.findUniqueOrThrow({ where: { id: enrolled.id } })
+            : await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const sessionKey = material && contentPublicKey ? createMachineDataEncryptionKeyV1({ material,
             dataKeyPublicKey: contentPublicKey, randomBytes: tweetnacl.randomBytes }) : null;
         const contentContext: SessionStoredContentCryptoContext = sessionKey
@@ -184,7 +184,7 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             accountId: owner.id,
             tokenId: patId,
             label: sessionKey
-                ? await prepareE2eeAccountApiTokenLabel(owner.id, patId, 'follow harness')
+                ? await prepareCurrentE2eeAccountApiTokenLabel(owner.id, patId, 'follow harness')
                 : await preparePlainAccountApiTokenLabel(owner.id, 'follow harness'),
         });
         const serverIdentityId = await getOrCreateServerIdentityId();
@@ -348,13 +348,16 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             const request = rpc.params as ExternalActionDaemonDispatchRequest;
             stamps.dispatch = performance.now();
             const result = await runWithServerHttpBaseUrl(endpoint, () => executeExternalAction({
-                ...request, currentMachineId: machine.id, currentServerId: 'follow-test',
+                ...request, currentMachineId: machine.id, currentAccountId: owner.id, currentServerId: 'follow-test',
+                currentServerHttpBaseUrl: endpoint, isInstallationCurrent: () => true,
                 currentInstallationId: machine.installationId!, externalActionMachineRequestPrivateKey: keyPair.secretKey,
                 verifyExecutionAuthorization: async ({ authorization }) => {
                     flowAuthorizations++;
                     return Boolean(await verifyCurrentExternalActionPrincipal(authorization.binding));
                 },
-                ...(material ? { resolveEncryption: async () => ({ serverIdentityId, material }) } : {}),
+                ...(material ? { resolveEncryption: async () => ({ serverIdentityId, material,
+                    accountContentEncryption: { ...material, publicKey: contentPublicKey! },
+                    resolveAuthenticatedOwnAccountId: async () => owner.id }) } : {}),
                 resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token,
                     encryption: material && contentPublicKey ? { ...material, publicKey: contentPublicKey } : null },
                     serverApiUrl: endpoint }), executor, signal: abort.signal,
@@ -372,7 +375,8 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
                 requestId: crypto.randomUUID(), target: { kind: 'machine' as const, machineId: machine.id },
                 credentialId: pat.tokenId };
             const input = { sessionId: session.id, cursor, leaseId: 'home-follow', waitForChanges: true };
-            const envelope = material ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes })
+            const envelope = material ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee',
+                accountScopedWriteV2At: owner.accountScopedWriteV2At?.getTime() ?? null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input, material, randomBytes: tweetnacl.randomBytes })
                 : { v: 1 as const, requestId: binding.requestId, target: binding.target, input };
             stamps.httpStart = performance.now();
             return fetch(`${endpoint}/v1/actions/transcript.follow`, { method: 'POST', headers, body: JSON.stringify(envelope) })
@@ -684,10 +688,10 @@ describe(`Home Action transcript follow through real HTTP, RPC, Socket.IO and ${
             }
             if (enforceStreamShape) {
                 expect(streamCounts).toBeDefined();
-                // Connect admitted the publisher; each chunk only asks the audience owner who receives it.
+                // Connect admitted the publisher; the audience of its Session is read once and held until access changes (f623a97cc58).
                 expect(streamCounts?.structuralAccessChecks, 'Reply chunks must not reopen publisher authority').toBe(0);
                 expect(streamCounts?.accessKeyReads).toBe(0);
-                expect(streamCounts?.audienceReads).toBe(streamCounts?.publicationAdmissions);
+                expect(streamCounts?.audienceReads).toBeLessThanOrEqual(1);
             }
         } catch (error) {
             testFailed = true;

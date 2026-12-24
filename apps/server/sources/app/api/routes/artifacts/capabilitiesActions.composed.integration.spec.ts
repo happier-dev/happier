@@ -497,12 +497,15 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             return version === 'latest' || version === response.server.version
                 ? Response.json(response) : new Response(null, { status: 404 });
         });
-        const readCatalog = async () => {
+        const readCatalogRow = async () => {
             const response = await fetch(`${origin}${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, {
                 headers: { authorization: `Bearer ${token}` },
             });
             expect(response.status).toBe(200);
-            const row = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+            return McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
+        };
+        const readCatalog = async () => {
+            const row = await readCatalogRow();
             if (row.status !== 'present') throw new Error('Expected the durable MCP catalog');
             const opened = openMcpServerCatalogContentV1({ mode: 'plain', material: null, content: row.content });
             if (opened.status !== 'opened') throw new Error('Expected the MCP catalog strict consumer to open');
@@ -528,7 +531,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                     sourceId, itemId: produced.summary.itemId, version: produced.summary.version,
                 } }, inputs: { Authorization: authorization },
             };
-            const beforeMiswiring = await readCatalog();
+            const beforeMiswiring = await readCatalogRow();
             // Construct the same production MCP host without its Registry binding.
             // Only the unused Machine transport is guarded; the real store remains.
             const misboundMcpHost = createCliMcpServerActionExecuteV1({ credentials: { token, encryption: null },
@@ -544,7 +547,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             }));
             expect(await misbound.execute('mcp.servers.create', createInput, context))
                 .toMatchObject({ ok: false, errorCode: 'registry_unavailable' });
-            expect(await readCatalog()).toEqual(beforeMiswiring);
+            expect(await readCatalogRow()).toEqual(beforeMiswiring);
             const created = await executor.execute('mcp.servers.create', createInput, context);
             expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
             if (!created.ok) throw new Error('Expected the composed registry create');
