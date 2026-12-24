@@ -1,4 +1,5 @@
 import { isAxiosError } from 'axios';
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason';
 import { isSessionTranscriptKeptOutsideHomeV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import { updateMetadataWithExternalSessionObservedProgress } from './external/backgroundFollow/externalSessionBackgroundFollowMetadata';
 import type { AccountCatalog } from '../client/accountCatalogChangePlan';
@@ -736,6 +737,8 @@ export class ApiSessionClient extends EventEmitter {
     private presenceTimer: ReturnType<typeof setTimeout> | null = null;
     private presenceStopped = false;
     private closed = false;
+    /** Why the daemon is about to stop this runner, as it said just before its signal. */
+    private stopReason: SessionLifecycleStateReason | null = null;
     private localSessionRpcRetirement: Promise<(() => Promise<void>) | null> | null = null;
     /** Secrets the daemon served this Session's Agent (request-auth), held until the Session closes. */
     private readonly servedSecretReleases: Array<() => void> = [];
@@ -2156,6 +2159,7 @@ export class ApiSessionClient extends EventEmitter {
                 for (const value of values) this.servedSecretReleases.push(registerSessionTranscriptSecret(value));
             }),
             readLiveWork: bindToHostedSessionScope(async () => await readHostedSessionScope()?.readLiveWork?.() ?? null),
+            keepStopReason: reason => { this.stopReason = reason; },
             publishCapabilityNotice: bindToHostedSessionScope(async notice => {
                 if (this.closed) return false;
                 const result = await this.enqueueSessionEventCommitted({
@@ -3000,6 +3004,10 @@ export class ApiSessionClient extends EventEmitter {
     /** The daemon route for owner facts this runner can't write itself; the runtime host provides it once the Agent is open. */
     bindOwnerRuntimeFactsPublisher(publish: PublishSessionOwnerRuntimeFacts): void {
         this.ownerRuntimeFactsPublisher = publish;
+    }
+
+    getStopReason(): SessionLifecycleStateReason | null {
+        return this.stopReason;
     }
 
     hasOwnerMetadataAuthority(): boolean {

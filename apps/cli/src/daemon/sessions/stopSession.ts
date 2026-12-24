@@ -860,6 +860,18 @@ export function createStopSession(params: Readonly<{
             ? { ...capturedRemainder, processFailure: tree.processFailure } : tree;
           delete session.ownerRemainderResult;
         }
+        if (options?.lifecycleStateReason) {
+          // A signal carries no words, and a guest's own runner is the only process that can write them under the
+          // Session key. A runner that never answers is stopped after the wait Stop already grants a runner.
+          const { lifecycleStateReason: reason } = options;
+          const { handOverLocalSessionStopReason } = await import('@/session/transport/rpc/localSessionRpcChannel');
+          const taken = await observeStopPhase('reason_handover', () => handOverLocalSessionStopReason({
+            sessionId: session.happySessionId ?? normalizedSessionId, expectedHostPid: runner.pid, reason,
+            signal: AbortSignal.timeout(configuration.daemonStopSessionWaitForExitMs),
+          }));
+          if (!taken) logger.debug(`[DAEMON RUN] Session ${normalizedSessionId} runner did not take its stop reason`);
+          if (!isSignalAuthorityCurrent()) continue;
+        }
         session.stopRequestedAtMs ??= Date.now();
         // The runner lifecycle owns its established exit wait; one terminator owns every signal.
         const result = await observeStopPhase('signal_request', () => terminateTargets({

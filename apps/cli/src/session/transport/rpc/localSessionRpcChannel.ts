@@ -64,6 +64,8 @@ const TRANSCRIPT_SECRETS_PATH = '/v1/session-rpc/transcript-secrets';
 const CAPABILITY_NOTICE_PATH = '/v1/session-rpc/capability-notice';
 /** The daemon reads the live work a Session's own runner already reports to it, without any sign-in for that Session. */
 const LIVE_WORK_PATH = '/v1/session-rpc/live-work';
+/** Why the daemon is about to stop this Session's own runner process: a signal can't carry it. */
+const STOP_REASON_PATH = '/v1/session-rpc/stop-reason';
 /** Ordinary Session RPC fields, including Home request diagnostics discarded on this hop. */
 const LOCAL_PACKET_FIELDS: ReadonlySet<string> = new Set([
   'method', 'params', 'requestId', 'traceId', 'requestOrigin', 'timeoutMs', 'waitForResultOnCancel', 'authorization',
@@ -113,6 +115,8 @@ export type LocalSessionRpcTarget = Readonly<{
   publishCapabilityNotice?: (notice: SessionCapabilityNoticeV1) => Promise<boolean>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
   readLiveWork?: () => Promise<SessionInputLiveWork | null>;
+  /** Keeps why the daemon's following signal ends this Session; it starts nothing. */
+  keepStopReason?: (reason: SessionLifecycleStateReason) => void;
   /**
    * False when this runtime writes the Session's transcript but its Session RPC must keep the
    * server admission (another person's runtime of a shared Session). Restricted credential kinds
@@ -315,7 +319,8 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
     return;
   }
   if (request.method !== 'POST' || (request.url !== CALL_PATH && request.url !== CANCEL_PATH
-    && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH)) {
+    && request.url !== TRANSCRIPT_SECRETS_PATH && request.url !== CAPABILITY_NOTICE_PATH && request.url !== LIVE_WORK_PATH
+    && request.url !== STOP_REASON_PATH)) {
     reply(response, 404, { error: 'Not found', errorCode: 'local_session_unavailable' });
     return;
   }
@@ -379,6 +384,26 @@ async function handleIngressRequest(current: Ingress, request: IncomingMessage, 
       return;
     }
     reply(response, 200, { liveWork: await registered.target.readLiveWork().catch(() => null) });
+    return;
+  }
+  if (request.url === STOP_REASON_PATH) {
+    const { sessionId, reason } = (body && typeof body === 'object' ? body : {}) as { sessionId?: unknown; reason?: unknown };
+    const registered = typeof sessionId === 'string' ? current.targets.get(sessionId) : undefined;
+    if (!registered?.target.keepStopReason) {
+      reply(response, 404, { error: 'Session is not hosted on this local channel', errorCode: 'local_session_unavailable' });
+      return;
+    }
+    if (!await isTrustedCaller(registered.target, request)) {
+      reply(response, 403, { error: 'Only the daemon of this host may call it', errorCode: LOCAL_SESSION_PEER_REFUSED });
+      return;
+    }
+    const parsed = SessionLifecycleStateReasonSchema.safeParse(reason);
+    if (!parsed.success) {
+      reply(response, 400, { error: 'Invalid stop reason', errorCode: 'RPC_FORBIDDEN' });
+      return;
+    }
+    registered.target.keepStopReason(parsed.data);
+    reply(response, 200, { ok: true });
     return;
   }
   if (request.url === CANCEL_PATH) {
@@ -774,6 +799,20 @@ export async function readLocalSessionLiveWork(input: Readonly<{
   const response = await postJson(descriptor, LIVE_WORK_PATH, { sessionId: input.sessionId }, input.signal).catch(() => null);
   const parsed = SessionInputLiveWorkSchema.safeParse((response?.body as { liveWork?: unknown } | null | undefined)?.liveWork);
   return response?.status === 200 && parsed.success ? parsed.data : null;
+}
+
+/** Tell a Session's own runner process why it is about to be stopped; false when that runner didn't take it. */
+export async function handOverLocalSessionStopReason(input: Readonly<{
+  sessionId: string;
+  expectedHostPid: number;
+  reason: SessionLifecycleStateReason;
+  signal: AbortSignal;
+}>): Promise<boolean> {
+  const descriptor = readDescriptor(input.sessionId);
+  if (!descriptor || descriptor.pid !== input.expectedHostPid) return false;
+  const response = await postJson(descriptor, STOP_REASON_PATH,
+    { sessionId: input.sessionId, reason: input.reason }, input.signal).catch(() => null);
+  return response?.status === 200;
 }
 
 let localSessionRpcCallerEnabled = false;

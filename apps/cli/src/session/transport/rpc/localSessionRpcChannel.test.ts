@@ -74,7 +74,7 @@ vi.mock('socket.io-client', () => ({
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { callSessionRpc } from './sessionRpc';
-import { enableLocalSessionRpcCalls, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
+import { enableLocalSessionRpcCalls, handOverLocalSessionStopReason, readLocalSessionLiveWork, registerLocalSessionRpcTarget, registerLocalSessionTranscriptSecrets, retireGoneLocalSessionRpcHost } from './localSessionRpcChannel';
 import { bindToHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { redactTranscriptSecrets, registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
@@ -145,6 +145,7 @@ async function host(sessionId = SESSION, credentialToken = OWNER) {
     handleRequest: (request, localActionContext) => created.manager.handleRequest(request, undefined, 'local_session_channel', localActionContext),
     cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
     readTrustedCaller: async () => { trusted.reads += 1; return trusted.birth; },
+    keepStopReason: () => { throw new Error('No Stop was requested'); },
     readLiveWork: async () => ({ session: 'settled', input: 'settled' }) });
   return { ...created, retire };
 }
@@ -264,7 +265,8 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       const script = `const r=require('node:http').request({socketPath:process.argv[1],path:process.argv[3],method:'POST',
         headers:{'content-type':'application/json'}},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>{process.stdout.write(res.statusCode+' '+b)})});
         r.end(process.argv[2]);`;
-      for (const [path, posted] of [['/v1/session-rpc/call', body], ['/v1/session-rpc/live-work', JSON.stringify({ sessionId: SESSION })]]) {
+      for (const [path, posted] of [['/v1/session-rpc/call', body], ['/v1/session-rpc/live-work', JSON.stringify({ sessionId: SESSION })],
+        ['/v1/session-rpc/stop-reason', JSON.stringify({ sessionId: SESSION, reason: 'machine_access_withdrawn' })]]) {
         const child = spawn(process.execPath, ['-e', script, socketPath, posted!, path!], { stdio: ['ignore', 'pipe', 'inherit'] });
         let output = '';
         child.stdout.on('data', chunk => { output += chunk; });
@@ -626,6 +628,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
     ["a shared Session's runtime of another person", OWNER, false],
   ] as const)('%s that writes a transcript accepts the registration on its channel, while its RPC calls keep the server path', async (_label, credentialToken, rpcCalls) => {
     const servedCredential = 'dummy-request-auth-served-to-restricted-runner';
+    const stopReasons: string[] = [];
     const created = createHost();
     let sameTurnLine!: () => unknown;
     const retire = await runAddedHostedSession({ environment: process.env, workingDirectory: process.cwd(), end: () => {} }, async () => {
@@ -636,6 +639,7 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
         cancelRequest: requestId => created.manager.cancelTransportRequest(requestId),
         readTrustedCaller: async () => trusted.birth,
         readLiveWork: async () => ({ session: 'settled', input: 'active' }),
+        keepStopReason: reason => { stopReasons.push(reason); },
         registerTranscriptSecrets: bindToHostedSessionScope((values: readonly string[]) => {
           for (const value of values) registerSessionTranscriptSecret(value);
         }) });
@@ -646,6 +650,12 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       // Its daemon reads whether it is working, without that Session's sign-in; only from that exact process.
       expect(await readLocalSessionLiveWork({ sessionId: SESSION, expectedHostPid: process.pid })).toEqual({ session: 'settled', input: 'active' });
       expect(await readLocalSessionLiveWork({ sessionId: SESSION, expectedHostPid: process.pid + 1 })).toBeNull();
+      // Its daemon also says why it is about to stop it: only that daemon, and only to that exact process.
+      const stop = { sessionId: SESSION, reason: 'machine_access_withdrawn', signal: new AbortController().signal } as const;
+      expect(await handOverLocalSessionStopReason({ ...stop, expectedHostPid: process.pid })).toBe(true);
+      expect(await handOverLocalSessionStopReason({ ...stop, expectedHostPid: process.pid + 1 })).toBe(false);
+      expect(await handOverLocalSessionStopReason({ ...stop, sessionId: 'sess-not-hosted', expectedHostPid: process.pid })).toBe(false);
+      expect(stopReasons).toEqual(['machine_access_withdrawn']);
       // Its ordinary Session RPC stays on the server admission.
       await call(SESSION_RPC_METHODS.EXECUTION_RUN_LIST);
       expect(relay.calls).toBe(1);

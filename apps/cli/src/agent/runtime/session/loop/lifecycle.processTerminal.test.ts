@@ -242,3 +242,64 @@ it('sends a protected runner\'s clean exit to its daemon, which holds the owner 
     restoreHttp();
   }
 });
+
+it.each(['session host', 'own process'] as const)('tells a guest why their Session ended on another person\'s computer, and forgets it at the next start (%s)', async runner => {
+  const restoreHttp = installEmptyProjectAccountRowsHttpBoundary();
+  const base = createLifecycleParams();
+  const fixture = createMutableApiSessionClientFixture<Metadata>({ sessionId: 'session-1',
+    metadata: { ...createMetadata(), lifecycleStateReason: 'machine_access_withdrawn' } });
+  let ended: Metadata | null = null;
+  let stopReason: 'machine_access_withdrawn' | null = null;
+  const ownProcess = new EventEmitter();
+  // This runner holds the Session key only, and its daemon has no sign-in of the guest either.
+  const session = Object.assign(fixture, {
+    canWriteOwnerMetadata: () => false,
+    hasOwnerMetadataAuthority: () => false,
+    getStopReason: () => stopReason,
+    updateMetadataAsCurrentPublisher: async () => { throw new Error('Session-key writer cannot set lifecycleState'); },
+    enqueueSessionEventCommitted: base.session.enqueueSessionEventCommitted,
+    enqueueSessionTurnMutation: base.session.enqueueSessionTurnMutation,
+    endSessionAndClose: async () => { ended = fixture.getMetadataSnapshot(); await fixture.close(); },
+  });
+  const provider: AgentSessionRuntime = {
+    async send() { throw new Error('No input is queued'); },
+    watch() { return { dispose() {} }; },
+    dispose() {},
+  };
+  const runtime = createNativeAgentSessionOperations(provider, 'session-1', undefined, undefined, undefined, undefined, undefined, {
+    context: {} as AgentSessionRuntimeContext, cwd: '/tmp/project', connectedAccounts: [],
+    capabilities: { open: ['create'], delivery: ['newTurn'], cancel: false },
+    cancellation: { declared: false }, configuration: { declared: false }, compaction: { capability: null },
+  });
+  const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+    mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+  let termination: RunnerTerminationHandlerRegistration | undefined;
+  const run = runSessionLoopLifecycle({ ...base, session, runtime, hookRuntime: runtime,
+    permissionModeState: { ...base.permissionModeState, messageQueue: queue },
+    config: { ...base.config, lifecycleHooks: { createCheckpointLifecycle: () => ({}) } },
+    deps: {
+      runPermissionModePromptLoopFn: runPermissionModePromptLoop,
+      cleanupBackendRunResourcesFn: cleanupBackendRunResources,
+      registerRunnerTerminationHandlersFn: params => {
+        termination = registerRunnerTerminationHandlers({ ...params, process: ownProcess, exit() {} });
+        return termination;
+      },
+    },
+  });
+  try {
+    await vi.waitFor(() => expect(termination).toBeDefined());
+    await vi.waitFor(() => expect(fixture.getMetadataSnapshot()).not.toHaveProperty('lifecycleStateReason'));
+    if (runner === 'session host') {
+      termination!.requestTermination({ kind: 'signal', signal: 'SIGTERM', lifecycleStateReason: 'machine_access_withdrawn' });
+    } else {
+      // Its daemon says why, and signals at once: the signal itself carries nothing.
+      stopReason = 'machine_access_withdrawn';
+      ownProcess.emit('SIGTERM');
+    }
+    await termination!.whenTerminated;
+    await run;
+    expect(ended).toMatchObject({ lifecycleStateReason: 'machine_access_withdrawn' });
+  } finally {
+    restoreHttp();
+  }
+});

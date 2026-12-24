@@ -1,4 +1,3 @@
-// @happier-test-required-tools docker
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
@@ -36,7 +35,6 @@ import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { extractAssistantCandidateTextsFromDecryptedRecord } from '../../src/testkit/providers/scenarios/sessionRuntime';
-import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { rotateTestAccountRecoveryKey } from '../../src/testkit/rotateTestAccountRecoveryKey';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
@@ -89,12 +87,8 @@ async function shareMachineWithMember(onStartMint: () => void = () => {}, option
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`restricted-app-start-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'restricted-app-start-' });
   onTestFinished(() => workspace.cleanup());
-  const suppliedDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
-  const database = suppliedDatabaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
-  if (database) onTestFinished(() => database.stop());
-  const fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
-    serverEnv: { ...AUTOMATIONS, DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl,
-      ...(options.plain ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+  const fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'sqlite',
+    serverEnv: { ...AUTOMATIONS, ...(options.plain ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain' } : {}) },
     observeActionRequests: true, advertiseRequestObservationEndpoint: true, captureUpgradedMessages: true, captureRequestBody: request => request.method === 'POST' && ACTION_PATH.test(request.path),
     captureResponseBody: request => request.path === START_MINT,
@@ -536,6 +530,48 @@ it('keeps explicit Queue input pending without reopening a stopped scoped Sessio
   expect(pending.data.pending).toEqual([expect.objectContaining({ localId, requestedAction, status: 'queued' })]);
   expect(await readSession()).toMatchObject({ active: false });
   expect(await fetchAllMessages(baseUrl, token, sessionId)).not.toContainEqual(expect.objectContaining({ localId }));
+});
+
+it.each(['plain', 'encrypted'] as const)('tells a guest that their access ended, and leaves that Session readable when they have it again (%s)', async (mode) => {
+  const { accept, accountIdOf, fixture, machine, member, owner, shareFull, start } = await shareMachineWithMember(undefined, { plain: mode === 'plain' });
+  await shareFull();
+  const started = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Full-share Start'));
+  if (started.type !== 'success') throw new Error(`Full-share Start returned ${started.type}`);
+  const { sessionId } = started;
+  const readSession = () => fetchSessionV2(fixture.server.baseUrl, member.auth.token, sessionId);
+  onTestFinished(async ({ task }) => {
+    if (task.result?.state !== 'fail') return;
+    // What held the end: the work the runner reported, and what the daemon did about the removal.
+    const directory = join(machine.homeDir, 'logs');
+    for (const name of (await readdir(directory)).filter(entry => entry.endsWith('.log'))) {
+      const lines = (await readFile(join(directory, name), 'utf8')).split('\n').filter(line => /agentWork|Access-loss|machineAccessLoss|tuple mutation|SIGTERM|terminat|end reason|Runner exit|escalat/iu.test(line));
+      console.error([`Session ${sessionId}, ${name}`, ...lines.slice(-40)].join('\n'));
+    }
+  });
+  const send = async (message: string) => accept(member.executeAsPerson('session.message.send', { sessionId, message, reply: 'none' }), message);
+  await send('First message');
+  await waitFor(async () => (await readSession()).latestTurnStatus === 'completed',
+    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'the first turn ends' });
+
+  await accept(owner.executeAsPerson('machines.access.grant.remove', { ...machine.target,
+    principal: { kind: 'account', accountId: accountIdOf(member) } }), 'Access removal');
+  await waitFor(async () => !(await readSession()).active,
+    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest Session ends after the removal' });
+  // The runner's last write reaches the Home, though its person has no access any more.
+  await waitFor(async () => (await member.readSessionMetadata(sessionId)).lifecycleStateReason === 'machine_access_withdrawn',
+    { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, intervalMs: 500, context: 'the guest reads why the Session ended' });
+
+  // The computer forgot this start on purpose. With access again the guest starts anew and can still read the old Session.
+  await shareFull();
+  const next = SessionSpawnNewActionResultV1Schema.parse(await accept(start(), 'Start after access came back'));
+  expect(next).toMatchObject({ type: 'success' });
+  expect(next.type === 'success' && next.sessionId).not.toBe(sessionId);
+  expect((await readSession()).active).toBe(false);
+  expect(await member.readSessionMetadata(sessionId)).toMatchObject({ lifecycleStateReason: 'machine_access_withdrawn' });
+  const transcript = await fetchJson<{ messages?: unknown[] }>(`${fixture.server.baseUrl}/v1/sessions/${sessionId}/messages`,
+    { headers: { Authorization: `Bearer ${member.auth.token}` } });
+  expect(transcript.status).toBe(200);
+  expect(transcript.data?.messages?.length).toBeGreaterThan(0);
 });
 
 it('uses a Session on another person\'s Machine without ever handing over a post-quantum Account\'s sign-in', async () => {

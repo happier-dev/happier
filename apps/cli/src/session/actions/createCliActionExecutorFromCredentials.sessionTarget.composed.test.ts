@@ -21,6 +21,10 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
+import { SESSION_SEND_PRESENTATION } from '@/cli/commands/session/sendPresentation';
+
+/** Home names the withdrawal to the Session's own person. */
+const accessRemoved = { phase: 'session.input.committed_machine_binding', errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
 
 const network = vi.hoisted(() => ({ observe: undefined as
     ((auth: Record<string, unknown>) => ReturnType<typeof createApiSessionSocketStub>) | undefined }));
@@ -301,7 +305,7 @@ describe('original CLI Session Action delivery', () => {
                 expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
                 expect(config?.headers?.Authorization).toBe(`Bearer ${token}`);
                 if (machineUseWithdrawn) throw Object.assign(new Error('Publisher binding unavailable'), { response: {
-                    status: 403, data: { error: 'forbidden', code: 'session_input_machine_binding_unavailable' },
+                    status: 403, data: { error: 'forbidden', code: 'session_input_machine_binding_unavailable', failureCause: accessRemoved },
                 } });
                 if (role === 'viewer') throw Object.assign(new Error('Forbidden'), { response: { status: 403, data: { error: 'forbidden' } } });
                 expect(body).toMatchObject({ localId: withdrawn ? 'restored-input' : input.localId,
@@ -353,7 +357,9 @@ describe('original CLI Session Action delivery', () => {
             const result = await executor.execute(actionId, input, { surface: 'cli' });
             if (withdrawn) {
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
-                    result: { status: 'rejected', code: 'session_input_machine_binding_unavailable' } });
+                    result: { status: 'rejected', code: 'session_input_machine_binding_unavailable', failureCause: accessRemoved } });
+                expect(SESSION_SEND_PRESENTATION.classifyResult?.(result.ok ? result.result : null, { actionId })?.errorMessage)
+                    .toBe('Your access to this machine was withdrawn, so your message was not sent. Continue in a new session on a machine you can use.');
                 expect(delivered.mock.calls.map(([url]) => url)).toEqual([`https://home.test/v2/sessions/${sessionId}/pending`]);
                 expect(reads.mock.calls.filter(([url]) => new URL(url).pathname.startsWith('/v1/machines'))).toEqual([]);
                 machineUseWithdrawn = false;

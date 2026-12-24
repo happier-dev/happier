@@ -90,6 +90,13 @@ vi.mock('@/integrations/tmux/TmuxUtilities', () => ({
   },
 }));
 
+// The runner's own process is on the other side of this local socket.
+const handOverLocalSessionStopReason = vi.fn<typeof import('@/session/transport/rpc/localSessionRpcChannel').handOverLocalSessionStopReason>();
+vi.mock('@/session/transport/rpc/localSessionRpcChannel', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/session/transport/rpc/localSessionRpcChannel')>(),
+  handOverLocalSessionStopReason: (input: Parameters<typeof handOverLocalSessionStopReason>[0]) => handOverLocalSessionStopReason(input),
+}));
+
 const { createStopSession: createStopSessionOwner } = await import('./stopSession');
 const { executeTerminalHostDisposition } = await import('@/terminal/attachment/terminalHostDisposition');
 const { configuration } = await import('@/configuration');
@@ -938,6 +945,37 @@ describe('createStopSession', () => {
     await expect(stop('sess-dead-reconstructed')).resolves.toEqual({ status: 'stopped' });
     expect(killSpy).not.toHaveBeenCalled();
     expect(dispose).toHaveBeenCalledWith(attachment.handle);
+  });
+
+  it.each([
+    ['takes it', async () => true],
+    ['cannot be reached', async () => false],
+    ['never answers', async ({ signal }: { signal: AbortSignal }) => await new Promise<boolean>(resolve => {
+      if (signal.aborted) resolve(false); else signal.addEventListener('abort', () => resolve(false), { once: true });
+    })],
+  ] as const)('tells a runner of its own why it stops before the signal, and stops one that %s', async (_label, answer) => {
+    const reason = 'machine_access_withdrawn';
+    const order: unknown[] = [];
+    vi.spyOn(process, 'kill').mockImplementation((_pid, signal) => { if (signal) order.push(signal); return true; });
+    // Clock boundary: the wait Stop already grants a runner is over at once.
+    const wait = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort());
+    handOverLocalSessionStopReason.mockImplementation(async input => {
+      order.push({ sessionId: input.sessionId, expectedHostPid: input.expectedHostPid, reason: input.reason });
+      return await answer(input);
+    });
+    const stopWith = (sessionId: string, options?: Parameters<ReturnType<typeof createStopSession>>[1]) => createStopSession({
+      trackedSessionsByKey: new Map([[legacyPidSessionTrackingKey(553), { trackingKey: legacyPidSessionTrackingKey(553),
+        startedBy: 'terminal', pid: 553, happySessionId: sessionId, processStartTimeMs: 1_000, processCommandHash: 'runner-command' }]]),
+      readHostAttachmentState: async () => ({ status: 'absent' }),
+      waitForTrackedRunnersExit: async () => true,
+    })(sessionId, options);
+
+    await expect(stopWith('sess-own-process', { lifecycleStateReason: reason })).resolves.toMatchObject({ status: 'stopped' });
+    expect(order).toEqual([{ sessionId: 'sess-own-process', expectedHostPid: 553, reason }, 'SIGTERM']);
+    expect(wait).toHaveBeenCalledWith(configuration.daemonStopSessionWaitForExitMs);
+    order.length = 0;
+    await stopWith('sess-own-process');
+    expect(order).toEqual(['SIGTERM']);
   });
 
   it('force-terminates a verified runner that ignores SIGTERM before destroying its exact host', async () => {

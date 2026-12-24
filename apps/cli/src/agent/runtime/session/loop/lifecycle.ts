@@ -1455,6 +1455,14 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
   };
   publishKeepAlive();
 
+  // Another person's Session without their sign-in: this process holds the Session key only, and of the exit
+  // facts just the reason lies under that key. The App reads it once the Session has ended.
+  const writeReasonUnderSessionKey = async (reason?: SessionLifecycleStateReason): Promise<void> =>
+    await params.session.updateMetadata(({ lifecycleStateReason: _previous, ...metadata }) => ({
+      ...metadata, ...(reason ? { lifecycleStateReason: reason } : {}) }));
+  if (!params.session.hasOwnerMetadataAuthority() && params.session.getMetadataSnapshot()?.lifecycleStateReason) {
+    void writeReasonUnderSessionKey().catch(() => logger.debug('[SESSION] Earlier end reason was not cleared'));
+  }
   let closeFailedSession = false;
   const endSessionAfterProcessExit = async (cleanExit: boolean,
     lifecycleStateReason?: SessionLifecycleStateReason): Promise<void> => {
@@ -1469,6 +1477,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             applySessionLifecycleExit(metadata, lifecycleExit)),
           publishToDaemon: params.publishOwnerRuntimeFacts,
         });
+      } else if (cleanExit && lifecycleStateReason) {
+        await writeReasonUnderSessionKey(lifecycleStateReason);
       }
     } finally {
       // Metadata failure or a superseded publisher must not skip the existing
@@ -1564,7 +1574,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           // Termination ends the runtime, never the Happy session's lifecycle intent:
           // the session becomes inactive and stays resumable. Archiving is a separate
           // user-intent action owned by the session archive service.
-          await endSessionAfterProcessExit(cleanProcessExit, event.kind === 'signal' ? event.lifecycleStateReason : undefined);
+          await endSessionAfterProcessExit(cleanProcessExit, event.kind === 'signal'
+            ? event.lifecycleStateReason ?? params.session.getStopReason?.() ?? undefined : undefined);
         } finally {
           await cleanupOnce();
         }

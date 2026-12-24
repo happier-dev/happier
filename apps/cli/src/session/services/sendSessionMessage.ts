@@ -2306,6 +2306,7 @@ export async function sendSessionMessage(
       admissionResult: rejectMachineReachDeniedSessionInputV1(reachDenial),
     };
     if (admissionRejectionCode !== null) {
+      const failureCause = readHttpAdmissionFailureCause(error);
       if (followOriginal && admissionRejectionCode === 'session_input_muted') return {
         ok: true, sessionId, localId, waited: false, suppressed: true,
         receiverDelivery: { disposition: 'drop', reason: 'muted' },
@@ -2320,10 +2321,10 @@ export async function sendSessionMessage(
           ? rejectMissingOrArchivedSessionInputV1()
           : admissionRejectionCode === 'session_input_target_unavailable'
             ? rejectUnavailableSessionInputV1('session.message.pending_http_admission', {
-                failureCause: readHttpAdmissionFailureCause(error)
+                failureCause: failureCause
                   ?? projectActionFailureCauseV1(error, 'session.message.pending_http_admission'),
               })
-            : { status: 'rejected', code: admissionRejectionCode },
+            : { status: 'rejected', code: admissionRejectionCode, ...(failureCause ? { failureCause } : {}) },
       };
     }
     const errorMessage = error instanceof Error ? error.message : String(error ?? '');
