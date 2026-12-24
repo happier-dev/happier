@@ -1112,13 +1112,13 @@ export function VoiceDuringConversationSection(props: Readonly<{ voice: VoiceSet
     >
       {voice.providerId === null ? null : (
         <SettingRow
-          setting={VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound}
+          setting={VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue}
           rightElement={(
             <Switch
-              testID="settings.voice.waitingSound"
-              accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.waitingSound.titleKey)}
-              value={voice.waitingSound}
-              onValueChange={(waitingSound) => props.setVoice({ ...voice, waitingSound })}
+              testID="settings.voice.audibleWaitingCue"
+              accessibilityLabel={t(VOICE_CONVERSATIONS_SETTINGS.settings.audibleWaitingCue.titleKey)}
+              value={voice.audibleWaitingCue === true}
+              onValueChange={(audibleWaitingCue) => props.setVoice({ ...voice, audibleWaitingCue })}
             />
           )}
         />
