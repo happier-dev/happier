@@ -509,9 +509,9 @@ async function prepareLegacyOwnerMigration<M, A>(params: Readonly<{
     sharedMetadataCiphertext: await crypto.encryptPayload(sharedMetadata),
     ownerMetadataEnvelope:
       await crypto.encodeOwnerMetadata(createdOwnerMetadata.ownerMetadata),
-    agentStateCiphertext: agentState === null
-      ? null
-      : await crypto.encryptPayload(agentState),
+    // The split doesn't touch the Agent state. Its stored bytes also hold facts this
+    // client doesn't know, which its own reading would leave out.
+    agentStateCiphertext: current.agentStateCiphertext,
   };
 }
 

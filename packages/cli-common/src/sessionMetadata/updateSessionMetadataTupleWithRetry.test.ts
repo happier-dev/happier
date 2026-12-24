@@ -1331,14 +1331,14 @@ describe('updateSessionMetadataTupleWithRetry', () => {
         },
         ownerMetadata: expect.objectContaining({ t: 'plain' }),
         agentState: {
-          ciphertext: expect.stringContaining('"controlledByUser":false'),
+          ciphertext: 'agent-exact-source',
         },
       },
     });
     expect(commit).toHaveBeenLastCalledWith(expect.objectContaining({
       mode: 'owner',
       sharedMetadata: { expectedVersion: 3, ciphertext: expect.stringContaining('"After"') },
-      agentState: { expectedVersion: 5, ciphertext: expect.stringContaining('"controlledByUser":false') },
+      agentState: { expectedVersion: 5, ciphertext: 'agent-exact-source' },
     }));
     expect(result).toMatchObject({
       mode: 'owner',
@@ -1398,7 +1398,7 @@ describe('updateSessionMetadataTupleWithRetry', () => {
         `content-public-key-sha256:${'a'.repeat(64)}`,
       target: expect.objectContaining({
         agentState: {
-          ciphertext: expect.stringContaining('"controlledByUser":false'),
+          ciphertext: 'agent-exact-source',
         },
       }),
     }));
@@ -1466,7 +1466,8 @@ describe('updateSessionMetadataTupleWithRetry', () => {
     expect(patch.target.sharedMetadata.ciphertext).not.toContain('/Users/owner/private-repo');
     expect(patch.target.sharedMetadata.ciphertext).not.toContain('owner-laptop');
     expect(JSON.stringify(patch.target.ownerMetadata)).toContain('/Users/owner/private-repo');
-    expect(patch.target.agentState.ciphertext).toContain('"controlledByUser":false');
+    // The Agent state keeps its stored bytes, with whatever this client can't read in them.
+    expect(patch.target.agentState.ciphertext).toBe('agent-0.2-source');
     // The owner's complete view is unchanged by the split.
     expect(result).toMatchObject({
       mode: 'owner',
