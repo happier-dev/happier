@@ -4,7 +4,6 @@ import { ACTION_IDS } from './actionIds.js';
 import type { ActionId } from './actionIds.js';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '../auth/apiTokenGrant.js';
 import type { AutomationDefinitionDetail } from '../automations/automationApiV3.js';
-import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { createActionExecutor, type ActionExecutorContext } from './actionExecutor.js';
 import {
   normalizeActionsSettingsV1,
@@ -1281,7 +1280,7 @@ describe('isApprovalRequiredByActionsSettings', () => {
     'connectedServices.pools.switchNow',
     'connectedServices.pools.reorder',
     'connectedServices.pools.default.set',
-    ...USAGE_COACH_ACTION_IDS,
+    'usage.coach.apply',
     'widgets.item.add',
     'widgets.item.move',
     'widgets.item.rename',

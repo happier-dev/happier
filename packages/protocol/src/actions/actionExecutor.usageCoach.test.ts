@@ -2,6 +2,7 @@ import { bundledUsageModelPriceCatalog } from '../usage/usageModelPriceCatalog.j
 import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { getActionSpec, SignedRootActionIdSchema } from './actionSpecs.js';
+import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
 import { resolveCredentialActionAdmissionV1 } from './decisionAuthority.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
@@ -391,25 +392,34 @@ describe('evidence-bound Coach Action admission', () => {
                 coachSuppressions: () => coachKv(() => suppressions, value => { suppressions = value; }) },
         } as ActionExecutorDeps);
         const input = { query, evidenceKey: finding.evidenceKey, dismissed: true };
-        expect(await headless.execute('usage.coach.dismiss', input, { surface: 'cli', authority: 'account_automation' }))
+        // An Ask the person set still comes first.
+        settings = normalizeActionsSettingsV1({ v: 1, actions: { 'usage.coach.dismiss': { approvalRequiredSurfaces: ['agent'] } } });
+        expect(await headless.execute('usage.coach.dismiss', input, { surface: 'agent', authority: 'account_automation' }))
             .toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
         expect(suppressions.suppressions).toEqual([]);
 
-        const surfaces = ['cli', 'agent', 'mcp', 'api'] as const;
-        settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'usage.coach.dismiss': surfaces } });
-        for (const surface of surfaces) {
+        settings = normalizeActionsSettingsV1(null);
+        for (const surface of ['cli', 'agent', 'mcp', 'api'] as const) {
+            await headless.execute('usage.coach.dismiss', { ...input, dismissed: false }, { surface, authority: 'account_automation' });
+            expect(suppressions.suppressions).toEqual([]);
             const result = await headless.execute('usage.coach.dismiss', input,
-                { surface, authority: 'present_user' });
+                { surface, authority: 'account_automation' });
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true,
                 result: { kind: 'preference_updated', evidenceKey: finding.evidenceKey, dismissed: true } });
             expect(suppressions.suppressions).toEqual([{ kind: 'dismissed', evidenceKey: finding.evidenceKey }]);
         }
     });
-    it('admits strict evidence references and keeps remedy mutations dangerous', async () => {
-        const executor = createActionExecutor({} as ActionExecutorDeps);
-        for (const id of ['usage.coach.apply', 'usage.coach.undo'] as const) {
-            expect(getActionSpec(id as ActionId).safety).toBe('danger');
+    it('asks before an Agent applies advice, never before it hides, snoozes or undoes it', () => {
+        const settings = normalizeActionsSettingsV1(null);
+        const asks = (actionId: ActionId, surface: 'agent' | 'mcp' | 'cli') => resolveActionApprovalRouting({ actionId, spec: getActionSpec(actionId),
+            settings, input: {}, context: { surface, authority: 'account_automation' } }).required;
+        for (const surface of ['agent', 'mcp', 'cli'] as const) {
+            expect(asks('usage.coach.apply', surface)).toBe(true);
+            expect((['usage.coach.undo', 'usage.coach.dismiss', 'usage.coach.snooze'] as const).filter(id => asks(id, surface))).toEqual([]);
         }
+    });
+    it('admits strict evidence references', async () => {
+        const executor = createActionExecutor({} as ActionExecutorDeps);
         const injectedRemedy = await executor.execute('usage.coach.apply' as ActionId, {
             query, evidenceKey: 'finding', remedy: { kind: 'setting', anchor: 'injected', value: true },
         }, { surface: 'ui' });

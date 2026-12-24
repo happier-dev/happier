@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
 import { BILLING_CHECKOUT_OPEN_ACTION_ID_V1, BILLING_PLAN_CANCEL_ACTION_ID_V1, BILLING_PLAN_CHANGE_ACTION_ID_V1, BILLING_RESTORE_ACTION_ID_V1, SUPPORTER_CODE_APPLY_ACTION_ID_V1 } from './actionIds.js';
 
 describe('Usage and visual Action approval parity', () => {
@@ -15,7 +14,7 @@ describe('Usage and visual Action approval parity', () => {
     for (const id of [
       'settings.set', 'widgets.item.add', 'widgets.item.remove', 'widgets.item.inputs.set',
       'widgets.area.layout.create', 'widgets.area.layout.rename', 'widgets.area.layout.delete',
-      ...USAGE_COACH_ACTION_IDS,
+      'usage.coach.apply',
       'usage.sources.history.delete',
       'connectedServices.subscription.price.set', 'widgets.definition.saveFromSession',
       'widgets.item.network.set',
@@ -30,10 +29,8 @@ describe('Usage and visual Action approval parity', () => {
       }
     }
     expect(getActionSpec('usage.query').approval).toMatchObject({ result: 'none' });
-    for (const id of USAGE_COACH_ACTION_IDS) {
-      expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'cli' })).toBe(true);
-      expect(isHappierToolAutoApprovedByAgentLayerV1(getActionSpec(id).bindings!.mcpToolName!)).toBe(false);
-    }
+    expect(isApprovalRequiredByActionsSettings('usage.coach.apply', settings, { surface: 'cli' })).toBe(true);
+    expect(isHappierToolAutoApprovedByAgentLayerV1(getActionSpec('usage.coach.apply').bindings!.mcpToolName!)).toBe(false);
   }, 60_000);
 });
 

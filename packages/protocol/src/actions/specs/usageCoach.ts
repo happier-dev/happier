@@ -9,7 +9,7 @@ import { UsageCoachApplyInputSchema, UsageCoachApplyResultSchema, UsageCoachUndo
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 export { USAGE_COACH_ACTION_IDS, type UsageCoachActionId } from '../../usage/usageActionIdsV1.js';
-const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'required' }, safety: 'danger', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'client',
+const common = { approvalPolicy: { uiConfirmation: 'direct' }, approval: { result: 'required' }, safety: 'safe', sideEffectClass: 'write', changesAccount: true, requiredAuthority: 'account_automation', executionPlacement: 'client',
     placements: [], surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
     cli: { commands: [], acceptsServerId: true },
     inputHints: { fields: [{ path: 'query', title: 'Usage query', widget: 'json', required: true, inputType: { hostType: 'usageQuery' } },
@@ -74,13 +74,13 @@ type UsageCoachActionSchemas = {
     [USAGE_COACH_SNOOZE_ACTION_ID]: { inputSchema: typeof UsageCoachSnoozeInputSchema; outputSchema: typeof UsageCoachPreferenceResultSchema };
 };
 type UsageCoachActionSpec = {
-    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & typeof common & Readonly<UsageCoachActionSchemas[Id]>
+    [Id in keyof UsageCoachActionSchemas]: ActionSpecProjectionMetadata & Omit<typeof common, 'safety'> & Pick<PreNormalizedActionSpec, 'safety'> & Readonly<UsageCoachActionSchemas[Id]>
         & Pick<PreNormalizedActionSpec, 'requesterAccountContentDemandForInput' | 'approvalPresentation' | 'executionPlacements' | 'executionPlacementForInput'> & Readonly<{
         id: Id;
     }>;
 }[keyof UsageCoachActionSchemas];
 export const USAGE_COACH_ACTION_SPECS: readonly UsageCoachActionSpec[] = lazyActionSpecArray(() => [
-    { ...common, ...apiAccountPlacement, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy',
+    { ...common, ...apiAccountPlacement, id: USAGE_COACH_APPLY_ACTION_ID, title: 'Apply a Coach remedy', safety: 'danger',
         description: 'Re-read the exact authorized query and apply its current supported finding remedy through the canonical owner. Caller-supplied effects and confirmation flags are refused.',
         requesterAccountContentDemandForInput: () => true,
         approvalPresentation: { technicalInputPaths, inputSchema: applyReviewSchema, retainInputOnSettlement: true,
