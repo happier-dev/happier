@@ -82,16 +82,21 @@ describe('Stop attachment retirement after real runner exit', () => {
         // Genuine HTTP boundary: the canonical metadata retirement owner sees
         // a replacement attachment, rather than mocking its typed outcome.
         const responseBase = { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() } };
-        vi.spyOn(axios, 'get')
-          .mockResolvedValueOnce({ ...responseBase, data: { session: createSessionRecordFixture({
-            id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 0,
-            metadata: JSON.stringify({ path: '/repo', terminal: { mode: 'herdr', controlServiceabilityV1: {
-              v: 1, attachmentId: 'replacement-attachment', state: 'servable', observedAt: 1,
-            } } }), metadataVersion: 4, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
-          }) } })
-          .mockResolvedValueOnce({ ...responseBase, data: {
+        const session = createSessionRecordFixture({
+          id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 0,
+          metadata: JSON.stringify({ path: '/repo', terminal: { mode: 'herdr', controlServiceabilityV1: {
+            v: 1, attachmentId: 'replacement-attachment', state: 'servable', observedAt: 1,
+          } } }), metadataVersion: 4, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+        });
+        // Stop asks for both at once, so the Home answers by address, not in turn.
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+          const path = new URL(String(url)).pathname;
+          if (path === `/v2/sessions/${sessionId}`) return { ...responseBase, data: { session } };
+          if (path === '/v1/account/encryption/currentness') return { ...responseBase, data: {
             mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
-          } });
+          } };
+          throw new Error(`Unexpected Home read: ${path}`);
+        });
       }
       const stop = createStopSession({
         trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),

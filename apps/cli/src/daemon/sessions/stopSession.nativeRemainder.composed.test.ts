@@ -61,6 +61,28 @@ vi.mock('node:fs/promises', async importOriginal => {
   };
 });
 
+// The process census reads procfs synchronously, in short chunks.
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      const path = String(args[0]);
+      if (!/^\/proc\/\d+\//.test(path)) return actual.readFileSync(...args);
+      return args[1] ? native.read(path) : Buffer.from(native.read(path));
+    },
+    readlinkSync: (...args: Parameters<typeof actual.readlinkSync>) => /^\/proc\/\d+\//.test(String(args[0]))
+      ? '/fixture' : actual.readlinkSync(...args),
+    lstatSync: (...args: Parameters<typeof actual.lstatSync>) => {
+      const pid = /^\/proc\/(\d+)$/.exec(String(args[0]))?.[1];
+      if (!pid) return actual.lstatSync(...args);
+      const row = native.rows.get(Number(pid));
+      if (!row) throw Object.assign(new Error('Absent native generation'), { code: 'ENOENT' });
+      return { uid: row.uid ?? 1000 };
+    },
+  };
+});
+
 import { createStopSession } from './stopSession';
 import { createOnChildExited } from './onChildExited';
 import { createEndOwnerRemainder } from '../processes/endOwnerRemainder';
@@ -252,10 +274,11 @@ it.skipIf(process.platform !== 'linux').each([
     signals.push(pid);
     if (denyRunSignal && pid === generator) throw Object.assign(new Error('Native termination refused'), { code: 'EPERM' });
     native.rows.delete(pid);
-    if (wrapped && pid === runner) {
-      // The wrapper and foreground close normally. Detached Run disposal is
-      // not proof that either child native root has exited before host exit.
-      for (const exited of [worker, foreground, descendant]) native.rows.delete(exited);
+    if (wrapped && pid === worker) {
+      // Stop signals the reported runner; the wrapper that waits for it and the
+      // foreground close normally. Detached Run disposal is not proof that
+      // either child native root has exited before host exit.
+      for (const exited of [runner, foreground, descendant]) native.rows.delete(exited);
       for (const row of native.rows.values()) if (row.parent === worker) row.parent = 1;
     }
     // A departing runner cannot keep its children's parent-chain evidence alive.
@@ -270,9 +293,8 @@ it.skipIf(process.platform !== 'linux').each([
     });
     // Zero is a single physical probe, not a budget for asynchronous lifecycle
     // cleanup. This composition awaits retirement under the enclosing test budget.
-    if (exited && settleExit) for (const { pid } of runners) {
-      await onChildExited(pid, { reason: 'process-missing', code: null, signal: null });
-    }
+    // As in the daemon, a runner's exit settles under its tracked process, the wrapper.
+    if (exited && settleExit) await onChildExited(tracked.pid, { reason: 'process-missing', code: null, signal: null });
     return exited;
   };
   const stop = createStopSession({ trackedSessionsByKey: sessions, ownerRemainder: remainder,
@@ -342,7 +364,7 @@ it.skipIf(process.platform !== 'linux').each([
   expect([...native.rows.keys()].sort()).toEqual([process.pid, peer, ...(nestedPeer ? [peerChild] : []),
     ...(nativeRuns ? [independentRun, independentRunChild] : []), ...(denyRunSignal ? [generator] : []),
     ...(detachedFence && sharedFence ? [detached] : [])].sort());
-  expect(signals.sort()).toEqual([...(wrapped ? [runner, reviewer, generator] : [runner, foreground, generator, descendant]),
+  expect(signals.sort()).toEqual([...(wrapped ? [worker, reviewer, generator] : [runner, foreground, generator, descendant]),
     ...(detachedFence && !sharedFence ? [detached] : [])].sort());
   if (wrapped) expect(tracked.ownerRemainderCapture?.roots.map(root => root.pid)).toEqual(expect.arrayContaining([worker, reviewer, generator]));
   expect(tracked.ownerRemainderCapture?.scope).toBe('subtree');

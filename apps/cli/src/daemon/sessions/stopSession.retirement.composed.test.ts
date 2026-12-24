@@ -128,7 +128,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
                 stopEffects.push(sessionId);
                 return { status: 'stopped' };
             } }) });
-        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user' });
+        const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const machineSocket = createSocketClient(sockets.serverUrl, {
             path: '/v1/updates', autoConnect: false, reconnection: false,
             auth: { token: ownerToken, clientType: 'machine-scoped',
@@ -167,7 +167,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
         });
         const runs: ReturnType<typeof createWorkflowRunMachineTransport>[] = [];
         const createRun = async (accountId: string, originSessionId: string) => {
-            const credentials = { token: await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+            const credentials = { token: await auth.createToken(accountId, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
             const runId = randomUUID();
             const attribution = { serverId, accountId, machineId, installationId };
             const run = createWorkflowRunMachineTransport({
@@ -240,7 +240,7 @@ describe.skipIf(process.platform !== 'linux')('plain runner Stop retirement thro
     it.each(['bound', 'bound-active-turn', 'bound-terminal-turn', 'missing-retirement-binding', 'replacement-runner'] as const)(
         'makes a stopped managed Session deletable only with %s', async wiring => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+        const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
         const app = Fastify().withTypeProvider<ZodTypeProvider>();
