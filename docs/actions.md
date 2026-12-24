@@ -6596,6 +6596,18 @@ the final operands, including operands returned by Action hooks.
 Installed Agent Stop, Archive and Unarchive use a Machine held by the
 requester's Account. A share of another Account's Machine grants Machine access
 while custody stays with that Account.
+On another Account's Machine, an Agent Session's Action that declares no Machine
+admission addresses the requester's own Sessions, wherever they run. The daemon
+asks Home for no Machine signature and runs it with the requester's own sign-in
+(`runsWithGuestSessionSignIn`): status, activity and waiting, Turn cancel, Stop,
+Archive, Session settings and `machines.list`. Home answers as in the requester's
+own app, so an unshared Session of the Machine's owner is not found. The call
+stays `account_automation` with its Session caller; Off, Ask and the receiving
+Machine's own check still apply. The declaration decides this before anything is
+sent, so a refused signature is never retried this way. A requester with an
+encrypted Account keeps only the safe reads there, because that Machine cannot
+read their Off and Ask choices, and content it holds no key for is refused with
+`encryption_material_unavailable`.
 An Agent can answer permission prompts, set the permission mode, and change the
 approval reviewer only for its current Session.
 Workflow Review retains its admitted Review corpus. External MCP and plugin

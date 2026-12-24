@@ -1,4 +1,5 @@
 import { SESSION_WORKSPACE_FILE_ACTIONS } from './sessionWorkspaceFileActions';
+import { runsWithGuestSessionSignIn } from './guestSessionSignInActions';
 import { projectSessionActionIssuerRefusal } from '@/api/externalActionIssuerRefusal';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
@@ -462,13 +463,16 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // No single Machine authorization can admit that Account-wide read.
     const requesterFleetActivityRead = params.credentials !== undefined && operation.actionId === MACHINE_ACTIVITY_LIST_ACTION_ID;
     const sessionAccountCatalogRead = operation.actionId === SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 && executionPlacement === 'account';
-    const requesterAccountRead = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead || sessionAccountCatalogRead;
+    const guestSessionSignIn = params.anotherAccountSession === true && params.credentials !== undefined
+      && runsWithGuestSessionSignIn(operation.actionId, executionPlacement);
+    const usesRequesterSignIn = requesterOutputRead || requesterHistoryWorkspace !== undefined || requesterFleetActivityRead
+      || sessionAccountCatalogRead || guestSessionSignIn;
     const requiresMachineAuthorization = executionPlacement !== 'account'
       && executionPlacement !== 'client'
       && !requesterAppReview
       && !proposesPluginInstallApproval
       && !sessionOriginRpc
-      && !requesterAccountRead;
+      && !usesRequesterSignIn;
     // The Machine authorization binds the action but does not retain the Discussion
     // address. Refuse the external comment while the originating turn is still here.
     if (requiresMachineAuthorization && operation.actionId === ACTION_INVOKE_ACTION_ID_V1
@@ -619,7 +623,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         })), authority.signal) : undefined;
       if (needsCallerWorkspace && !workflowTarget) return refuse('external_authorization_preparation_failed');
       const prepare = params.prepareExternalActionAuthorization;
-      external = prepare && !proposesPluginInstallApproval && !sessionOriginRpc && !requesterAccountRead
+      external = prepare && !proposesPluginInstallApproval && !sessionOriginRpc && !usesRequesterSignIn
         // The admitted owner uses the CLI's captured Account data provider.
         // Machine-purpose proofs are not credentials for private Task KV/resources.
         && !taskDiscussion?.anchorTask
