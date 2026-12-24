@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
 import { SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -72,6 +73,10 @@ describe('ApiSessionClient injected transport', () => {
                     content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'retained pending input' } } },
                     createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
             };
+            if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+                const { localId } = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+                return { v: 1, result: { status: 'accepted', localId } };
+            }
             return activity.answer(event, payload) ?? { ok: false };
         } });
         const features = FeaturesResponseSchema.parse({ features: { sharing: { pendingQueueV2: { enabled: true } } },
@@ -772,8 +777,8 @@ describe('ApiSessionClient injected transport', () => {
         expect(client.getMachineAdmissionTransport()).toBe(machineAdmissionTransport);
         expect(mockIo.mock.calls).toHaveLength(1);
         expect(mockIo.mock.calls[0]).toEqual([
-            serverUrl,
-            expect.objectContaining({ auth: expect.objectContaining({
+            `${serverUrl}/`,
+            expect.objectContaining({ path: '/v1/updates/', auth: expect.objectContaining({
                 token, sessionId: 'scoped-session', machineId: 'exact-machine', clientType: 'session-scoped',
             }) }),
         ]);
@@ -861,6 +866,7 @@ describe('ApiSessionClient injected transport', () => {
     it('keeps worker projection reads local between connection and exact Session invalidations', async () => {
         const token = 'scoped-runtime-token';
         const serverUrl = 'https://runner-home.example.test';
+        const snapshotUrl = `${serverUrl}/v2/sessions/worker-session?projection=${SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION}`;
         const socket = createApiSessionSocketStub({ connected: true });
         mockIo.mockImplementation(() => socket);
         const row = createSessionRecordFixture({ id: 'worker-session', encryptionMode: 'plain',
@@ -868,7 +874,7 @@ describe('ApiSessionClient injected transport', () => {
             share: { accessLevel: 'edit', canApprovePermissions: false },
             manager: { sessionId: 'lead' }, origin: { kind: 'run_step' },
             agentState: null, agentStateVersion: 0 });
-        vi.mocked(axios.get).mockImplementation(async url => String(url) === `${serverUrl}/v2/sessions/worker-session`
+        vi.mocked(axios.get).mockImplementation(async url => String(url) === snapshotUrl
             ? { status: 200, data: { session: row } } : { status: 404, data: {} });
         client = new ApiSessionClient(token, createMockSession({ id: 'worker-session', encryptionMode: 'plain',
             metadataLayoutVersion: 1, manager: { sessionId: 'lead' }, origin: { kind: 'run_step' } }), {
@@ -887,11 +893,11 @@ describe('ApiSessionClient injected transport', () => {
             await expect(client.readRolePromptOrganization()).resolves.toEqual({ manager: { sessionId: 'lead' }, origin: { kind: 'run_step' } });
             socket.trigger('session', { id: 'other-relation', createdAt: 1, body: { t: 'session-changed', sessionId: 'another-session' } });
             expect(vi.mocked(axios.get).mock.calls).toHaveLength(reads);
+            // Home detaches the relation; how the Session started never changes.
             delete row.manager;
-            delete row.origin;
             socket.trigger('session', { id: 'relation-detached', createdAt: 1, body: { t: 'session-changed', sessionId: 'worker-session' } });
-            await expect(client.readRolePromptOrganization()).resolves.toEqual({});
-            expect(axios.get).toHaveBeenCalledWith(`${serverUrl}/v2/sessions/worker-session`,
+            await expect(client.readRolePromptOrganization()).resolves.toEqual({ origin: { kind: 'run_step' } });
+            expect(axios.get).toHaveBeenCalledWith(snapshotUrl,
                 expect.objectContaining({ headers: expect.objectContaining({ Authorization: `Bearer ${token}` }) }));
             expect(readStoredCredentials).not.toHaveBeenCalled();
         } finally {

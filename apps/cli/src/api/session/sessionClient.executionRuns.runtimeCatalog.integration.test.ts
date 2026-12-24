@@ -7,9 +7,9 @@ import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketH
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
-import { createMutableApiSessionClientFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createMutableApiSessionClientFixture, createPlainSessionFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { VOICE_AGENT_RUN_TRANSCRIPT_CONTRACT_VERSION } from './voiceAgentRunMetadataV1';
 import { registerSessionClientRuntimeHandlers } from './client/executionRuns/registerSessionClientRuntimeHandlers';
@@ -19,7 +19,7 @@ import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executio
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { EphemeralUpdateSchema, normalizeActionsSettingsV1, type ExecutionRunPublicState } from '@happier-dev/protocol';
 import { projectExecutionRunPublicState } from '@/agent/runtime/bridges/executionRun/publicState';
-import { SessionMetadataOwnerMigrationPatchV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataTuplePatchV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { randomUUID } from 'node:crypto';
 import { serialize } from 'node:v8';
 import axios from 'axios';
@@ -170,6 +170,8 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         v: 1 as const, workerKind: 'execution_run' as const, workerId: runId, ownerState: 'succeeded' as const,
         wake: 'finished' as const, headline: 'Worker finished', result: 'Actual retained result', canInspect: true,
       },
+      // The route every Run started by this Session records with its result.
+      wakeParent: true,
     };
     try {
       await Promise.resolve();
@@ -213,7 +215,9 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     // Serve the external Settings wire document; bootstrap must build the real
     // Account-scoped snapshot and Saved Secret operation lifetime from it.
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
-      if (new URL(String(url)).pathname !== '/v2/account/settings') {
+      const path = new URL(String(url)).pathname;
+      if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1 }) };
+      if (path !== '/v2/account/settings') {
         throw new Error(`Unexpected runtime-catalog HTTP read: ${url}`);
       }
       return { data: AccountSettingsV2GetResponseSchema.parse({
@@ -667,6 +671,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       token: runtimeToken,
       sessionId: 'runner-session',
       serverUrl: 'https://runner-home-b.example.test',
+      reason: 'session-action',
     });
     expect(sessionSocketStubState.fetchSessionsPageMock).not.toHaveBeenCalled();
     expect(sessionSocketStubState.fetchSessionsQueryPageMock).not.toHaveBeenCalled();
@@ -768,11 +773,12 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'unsupported_action' });
     expect(sessionSocketStubState.fetchSessionByIdMock).toHaveBeenCalledTimes(callsAfterAllowed);
     await registration.dispose();
+    // The Session is ending; its Account did not change, so the refusal does not name the Account.
     await expect(executor.execute('session.list', {}, {
       surface: 'agent', authority: 'account_automation', bypassApprovals: true,
       defaultSessionId: 'runner-session', sessionListAccess: 'current_session',
       runtimeAccountId: 'runtime-runner-account',
-    })).rejects.toMatchObject({ code: 'provider_authorization_changed' });
+    })).rejects.toMatchObject({ code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     expect(sessionSocketStubState.fetchSessionByIdMock).toHaveBeenCalledTimes(callsAfterAllowed);
   });
 
@@ -912,7 +918,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       { type: 'message', message: 'durable execution output' },
       expect.objectContaining({
         localId: expect.any(String),
-        provenance: { kind: 'non_dependent', source: 'external' },
+        provenance: { kind: 'non_dependent', source: 'sidechain' },
       }),
     );
 
@@ -1444,16 +1450,17 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     // Ordinary owner writes migrate this supported predecessor through the real
     // tuple owner; this fixture substitutes only the Home's HTTP CAS boundary.
     sessionSocketStubState.patchSessionMetadataEnvelopeTupleMock.mockImplementation(async (request) => {
-      const patch = SessionMetadataOwnerMigrationPatchV1Schema.parse(request.patch);
-      if (patch.target.ownerMetadata.t !== 'plain') throw new Error('Expected plain owner metadata');
+      const patch = SessionMetadataTuplePatchV1Schema.parse(request.patch);
+      if (patch.mode === 'shared_editor') throw new Error('Expected an owner metadata write');
+      const { sharedMetadata, ownerMetadata } = patch.mode === 'owner_migration' ? patch.target : patch;
+      if (ownerMetadata.t !== 'plain') throw new Error('Expected plain owner metadata');
       persistedMetadata = projectSessionOwnerCompatibilityViewV1({
-        sharedMetadata: JSON.parse(patch.target.sharedMetadata.ciphertext),
-        ownerMetadata: patch.target.ownerMetadata.v,
+        sharedMetadata: JSON.parse(sharedMetadata.ciphertext), ownerMetadata: ownerMetadata.v,
       });
       return {
         success: true, metadataLayoutVersion: 1,
-        sharedMetadata: { version: patch.source.metadata.version + 1 },
-        agentState: { version: patch.source.agentState.version + 1 },
+        sharedMetadata: { version: (patch.mode === 'owner_migration' ? patch.source.metadata.version : patch.sharedMetadata.expectedVersion) + 1 },
+        agentState: { version: 1 },
       };
     });
 
@@ -1501,13 +1508,13 @@ describe('ApiSessionClient execution-run backend wiring', () => {
       });
     });
 
-    expect(sessionSocketStubState.patchSessionMetadataEnvelopeTupleMock).toHaveBeenCalledWith({
+    expect(sessionSocketStubState.patchSessionMetadataEnvelopeTupleMock).toHaveBeenCalledWith(expect.objectContaining({
       token: 'tok', sessionId: 's1',
       patch: expect.objectContaining({
         mode: 'owner_migration',
         source: expect.objectContaining({ metadataLayoutVersion: 0, metadata: { version: 0, ciphertext: JSON.stringify(session.metadata) } }),
       }),
-    });
+    }));
     expect(client.getMetadataSnapshot()).toMatchObject({ voiceAgentRunV1: { runId: 'run_voice_1' } });
 
     await client.close();

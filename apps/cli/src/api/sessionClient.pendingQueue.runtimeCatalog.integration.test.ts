@@ -1,6 +1,8 @@
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { tmpdir } from 'node:os';
+import { reloadConfiguration } from '@/configuration';
 import axios, { AxiosError } from 'axios';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
@@ -22,7 +24,7 @@ import { SessionPendingExecutionRunAcceptedRequestV2Schema } from '@happier-dev/
 import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { admitGatewayConsumer, createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
@@ -174,13 +176,15 @@ vi.mock('socket.io-client', () => ({
     io: mockIo,
 }));
 
-vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({
+vi.mock('@/api/connection/createLoopbackReadinessProbe', async importOriginal => ({
+    ...await importOriginal<typeof import('@/api/connection/createLoopbackReadinessProbe')>(),
     createLoopbackReadinessProbe: () => async () => ({ status: 'ready' as const }),
 }));
 
 describe('ApiSessionClient pending queue materialization', () => {
     let mockSession: any;
     let previousEnableV2Changes: string | undefined;
+    let journalDirectory: string;
     const clients = new Set<ApiSessionClient>();
 
     const createClient = (session: ConstructorParameters<typeof ApiSessionClient>[1]): ApiSessionClient => {
@@ -201,7 +205,11 @@ describe('ApiSessionClient pending queue materialization', () => {
         });
     };
 
-    beforeEach(() => {
+    beforeEach(async () => {
+        // These cases share one Session id. Its saved outbox must not carry one case's writes into the next.
+        journalDirectory = await mkdtemp(join(tmpdir(), 'happier-pending-queue-'));
+        vi.stubEnv('HAPPIER_HOME_DIR', journalDirectory);
+        reloadConfiguration();
         previousEnableV2Changes = process.env.HAPPY_ENABLE_V2_CHANGES;
         process.env.HAPPY_ENABLE_V2_CHANGES = 'false';
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(currentFeatures), {
@@ -222,6 +230,9 @@ describe('ApiSessionClient pending queue materialization', () => {
         } else {
             delete process.env.HAPPY_ENABLE_V2_CHANGES;
         }
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        await rm(journalDirectory, { recursive: true, force: true });
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
     });
@@ -338,6 +349,8 @@ describe('ApiSessionClient pending queue materialization', () => {
         });
         clients.add(client);
         await waitForPendingInputContract(client, 3);
+        // Accepted input settles in order through the durable outbox.
+        await client.activateDurableMutationDelivery();
         const received: unknown[] = [];
         const target = client.bindExecutionRunPendingInput({
             recipient, sidechainId: 'chain-a', isCurrent: () => true, foregroundState: () => 'ready',
@@ -1207,6 +1220,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         }) : null;
         if (!target) client.onUserMessage(delivered);
         await waitForPendingInputContract(client, recipient ? 3 : 1);
+        await client.activateDurableMutationDelivery();
         if (target) await expect(target.materializeNextPendingMessageSafely!()).resolves.toMatchObject({ type: 'materialized', localId });
         else await expect(client.popPendingMessage()).resolves.toBe(true);
         vi.useFakeTimers();
@@ -1259,6 +1273,7 @@ describe('ApiSessionClient pending queue materialization', () => {
             const client = createClient(session);
             client.onUserMessage(() => {});
             await waitForPendingInputContract(client);
+            await client.activateDurableMutationDelivery();
             if (event === 'pending-delivery-accepted-v1') await client.popPendingMessage();
             vi.useFakeTimers();
             try {
@@ -1342,6 +1357,7 @@ describe('ApiSessionClient pending queue materialization', () => {
             initialPermissionMode: 'default',
         });
         await waitForPendingInputContract(client);
+        await client.activateDurableMutationDelivery();
         await expect(client.popPendingMessage()).resolves.toBe(true);
 
         const queued = queueState.messageQueue.queue[0]?.message;
@@ -2282,8 +2298,11 @@ describe('ApiSessionClient pending queue materialization', () => {
 
         const client = createClient(mockSession);
         await waitForPendingInputContract(client);
-        const waitPromise = client.waitForMetadataUpdate();
+        // An input consumer holds the Account socket open. Without one, connecting
+        // alone settles the wait and the push below proves nothing.
+        client.onUserMessage(vi.fn<SessionProviderInputConsumer>());
         await vi.waitFor(() => expect(userSocket.connected).toBe(true));
+        const waitPromise = client.waitForMetadataUpdate();
 
         userSocket.trigger('update', {
             id: 'update-1',

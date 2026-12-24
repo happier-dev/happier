@@ -11,8 +11,9 @@ import {
   TranscriptRawRecordV1Schema,
   buildDeterministicSessionWorkStateItemId,
 } from '@happier-dev/protocol';
-import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationBatchInputV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { readSessionWorkStateV1FromMetadata, writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { SessionRuntimeActivitySnapshotRequestSchema } from '@happier-dev/protocol/sessions/runtime/activity/transport';
 
@@ -73,6 +74,7 @@ import { initializeBackendRunSession } from '@/agent/runtime/initializeBackendRu
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createDaemonControlApp } from '@/daemon/controlServer';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher.testkit';
 import { enqueueReadySessionEventCommitted } from '@/agent/runtime/notifications/sendReadyWithPushNotification';
 import { logger } from '@/ui/logger';
@@ -105,6 +107,14 @@ function createDeferred() {
   let resolve!: () => void;
   const promise = new Promise<void>(res => { resolve = res; });
   return { promise, resolve };
+}
+
+/** Home's rows in order: adjacent rows travel in one batch, a lone row by itself. */
+function readTranscriptObservations(event: string, payload: unknown) {
+  if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) return [SessionTranscriptObservationInputSchema.parse(payload)];
+  if (event !== SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) return [];
+  return SessionTranscriptObservationBatchInputV1Schema.parse(payload).observations
+    .map(observation => SessionTranscriptObservationInputSchema.parse(observation));
 }
 
 const currentFeatures = FeaturesResponseSchema.parse({
@@ -352,6 +362,15 @@ describe('ApiSessionClient socket write readiness', () => {
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       return { status: 503, data: { error: 'unavailable' } };
     });
+    // Only a document that is gone may be left out; any other failure holds the Turn for a retry.
+    const readProjectRows = vi.mocked(axios.post).getMockImplementation();
+    if (!readProjectRows) throw new Error('Missing Project rows boundary');
+    vi.mocked(axios.post).mockImplementation(async (url, body, config) => {
+      if (new URL(String(url)).pathname !== '/v1/artifacts/read') return await readProjectRows(url, body, config);
+      return { status: 200, data: ArtifactReadBatchResponseV1Schema.parse({
+        items: ArtifactReadBatchInputV1Schema.parse(body).artifactIds.map(artifactId => ({
+          artifactId, ok: false, status: 404, error: 'artifact_not_found', retryable: false })) }) };
+    });
     const started = createDeferred();
     const release = createDeferred();
     const transcript = createSessionTranscriptHomeStub();
@@ -397,7 +416,7 @@ describe('ApiSessionClient socket write readiness', () => {
       await started.promise;
       await vi.waitFor(() => expect(prepared).toBe(true));
       expect(await pending).toMatchObject({ text: expect.stringContaining('Retained base instructions'),
-        admittedEntries: [{ outcome: 'unavailable', reason: 'unavailable' }] });
+        admittedEntries: [{ outcome: 'unavailable', reason: 'not_found' }] });
       expect(resolver.readStartupInstructions?.()).not.toBeNull();
       expect(observations).toHaveLength(1);
       expect(completedAcks).toBe(0);
@@ -456,6 +475,7 @@ describe('ApiSessionClient socket write readiness', () => {
         sessionMetadata: { mcpSelectionV1: { v: 1, managedServersEnabled: true,
           forceIncludeServerIds: ['missing-value'], forceExcludeServerIds: [] } },
         includeHappierMcpServer: false,
+        readExecutionSource: async () => ({ kind: 'local_user' }),
       })).rejects.toBeInstanceOf(SessionMutationJournalAdmissionBlockedError);
       expect(transcriptRequests).toBe(0);
       await expect(readFile(queuePath, 'utf8')).rejects.toBeDefined();
@@ -574,7 +594,13 @@ describe('ApiSessionClient socket write readiness', () => {
     vi.mocked(axios.get).mockImplementation(async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path.endsWith('/messages')) return { status: 200, data: { messages: rows, hasMore: false } };
-      if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [] } };
+      // The source's facts are read for a rule that matches against them. This one looks
+      // only at Sessions another Agent started, so it reads them and selects nobody.
+      if (path === '/v2/account/session-follow-rules') return { status: 200, data: { rules: [{
+        ruleId: 'agent-started', version: 1, receiver: { kind: 'account' }, sources: [],
+        content: { t: 'plain', v: { v: 1, enabled: true, policy: { preset: 'important' },
+          filter: normalizeSessionListFilterV1({ homeServerIds: [configuration.activeServerId], scope: 'all_accessible',
+            show: ['sessions'], startedBy: ['agents'] }) } } }] } };
       if (path === '/v2/account/session-follow-preferences') return { status: 200,
         data: { assigned: false, direct: false, team: false, group: false } };
       return get(url, options);
@@ -584,6 +610,9 @@ describe('ApiSessionClient socket write readiness', () => {
       return { status: 200, data: { ok: true, v: 1, sourceSessionId: session.id, routes: [] } };
     });
     const log = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    // Follow rules are held only while the Account's own update channel is live.
+    const accountChannel = await createRequesterCurrentnessSocketHarness();
+    const { io } = await vi.importActual<typeof import('socket.io-client')>('socket.io-client');
     const dispatcher = createSessionFollowOccurrenceDispatcher({ accountId: 'semantic-owner', credentials: { token, encryption: null },
       serverId: configuration.activeServerId, serverHttpBaseUrl: serverUrl, machineId: 'machine-1', installationId: 'installation',
       signal: new AbortController().signal, isCurrent: async () => true, subscribeInvalidation: () => () => {},
@@ -621,6 +650,8 @@ describe('ApiSessionClient socket write readiness', () => {
     } });
     const client = createClient(session, [socket], { transport: { serverId: configuration.activeServerId, serverUrl,
       createSessionSocketTransport: ({ sessionId, machineId }) => createSessionScopedSocketConnection({ token, serverUrl, sessionId, machineId }) } }, undefined, token);
+    const connect = mockIo.getMockImplementation();
+    mockIo.mockImplementation((url, options) => String(url).startsWith(accountChannel.serverUrl) ? io(url, options) : connect?.(url, options));
     const notifications = vi.spyOn(client, 'notifySessionFollowRuleMessageCommitted');
     try {
       await client.flushDurableMutationDelivery();
@@ -629,7 +660,7 @@ describe('ApiSessionClient socket write readiness', () => {
       for (const seq of [1, 2]) {
         row.latestTurnId = `completed-native-turn-${seq}`;
         const admission = producer === 'ready'
-          ? await enqueueReadySessionEventCommitted(client, row.latestTurnId)
+          ? await enqueueReadySessionEventCommitted(client, 'home_required', row.latestTurnId)
           : await client.enqueueAgentMessageCommitted('codex', { type: 'task_complete', id: row.latestTurnId }, {
             localId: `${row.latestTurnId}:task_complete`, meta: { source: 'runtime', runtimeEventKind: 'turn-complete',
               runtimeTurnId: row.latestTurnId }, provenance: { kind: 'non_dependent', source: 'external' },
@@ -644,7 +675,7 @@ describe('ApiSessionClient socket write readiness', () => {
         expect.soft(checkpoints('[Session Follow] Occurrence ingress', { status: 'completed', sourceMessageSeq: seq })).toHaveLength(1);
         expect.soft(checkpoints('[Session Follow] Dispatch checkpoint', { phase: 'facts', status: 'started' })).toHaveLength(seq);
       }
-    } finally { await client.close(); await app.close(); dispatcher.dispose(); notifications.mockRestore(); log.mockRestore(); }
+    } finally { await client.close(); await app.close(); dispatcher.dispose(); await accountChannel.close(); notifications.mockRestore(); log.mockRestore(); }
   });
 
   it('reads transcript rows only for seqs its own acknowledged writes did not cover', async () => {
@@ -659,7 +690,7 @@ describe('ApiSessionClient socket write readiness', () => {
       const path = new URL(String(url)).pathname;
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'own-acks' } };
       if (path === '/v2/changes') return { status: 200, data: { changes, nextCursor: changes.length } };
-      if (path === `/v2/sessions/${session.id}/messages`) {
+      if (path === `/v1/sessions/${session.id}/messages`) {
         messageReads += 1;
         return { status: 200, data: { messages: [], hasMore: false } };
       }
@@ -1060,7 +1091,9 @@ describe('ApiSessionClient socket write readiness', () => {
     await vi.waitFor(() => expect(expoSend).toHaveBeenCalledTimes(1));
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(expoSend).toHaveBeenCalledTimes(1);
-    expect(expoSend.mock.calls[0]?.[0]).toMatchObject([{ data: { sessionId: session.id, serverUrl, activityEventLocalId: 'semantic-original' } }]);
+    expect(expoSend.mock.calls[0]?.[0]).toMatchObject([{ data: { sessionId: session.id, activityEventLocalId: 'semantic-original' } }]);
+    // A self-hosted address never leaves for the push service.
+    expect(JSON.stringify(expoSend.mock.calls)).not.toContain(new URL(serverUrl).hostname);
     if (disposition === 'retired_publisher') {
       // The admitted fallback finished; the replaced publisher's next admission is refused.
       const evidence = client.captureSessionFollowRuleEvidence({ kind: 'message' });
@@ -1082,12 +1115,14 @@ describe('ApiSessionClient socket write readiness', () => {
     const committedAtAppend: unknown[] = [];
     let failAppend = true;
     const socket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
-      if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
-        const request = SessionTranscriptObservationInputSchema.parse(payload);
-        attempts.push(request.localId);
-        committedAtAppend.push(readSessionWorkStateV1FromMetadata(client.getMetadataSnapshot()));
+      const requests = readTranscriptObservations(event, payload);
+      if (requests.length > 0) {
+        for (const request of requests) {
+          attempts.push(request.localId);
+          committedAtAppend.push(readSessionWorkStateV1FromMetadata(client.getMetadataSnapshot()));
+        }
         if (failAppend) { failAppend = false; throw new Error('One transient transcript append failure'); }
-        originals.push(request);
+        originals.push(...requests);
       }
       return activity.answer(event, payload) ?? transcript.answer(event, payload) ?? { result: 'success' };
     } });
@@ -1174,10 +1209,9 @@ describe('ApiSessionClient socket write readiness', () => {
       session: client, pluginId: 'happier.agent.codex', contributionId: 'codex', agentId: 'codex', occurrenceId,
       isCurrent: () => true, declarations: [{ id: 'goals', itemKinds: ['goal'] }],
     });
-    const originals = () => socket.emitWithAck.mock.calls.flatMap(([event, payload]) =>
-      event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1 ? [SessionTranscriptObservationInputSchema.parse(payload)] : []);
+    const originals = () => socket.emitWithAck.mock.calls.flatMap(([event, payload]) => readTranscriptObservations(event, payload));
     let initialClearSent = false;
-    await withCodexNativeAttachFixture(async ({ openConfiguredSession, exec, directory, requests, emitNotification }) => {
+    await withCodexNativeAttachFixture(async ({ openConfiguredSession, exec, launchEnvironment, directory, requests, emitNotification }) => {
       const initial = await openConfiguredSession();
       await initial.dispose();
       const initialControls = createCodexNativeSessionControls();
@@ -1189,8 +1223,8 @@ describe('ApiSessionClient socket write readiness', () => {
           open: async () => { throw new Error('Native Goal control must not open ACP'); },
           openExecutionRunConversationV1: async () => { throw new Error('Native Goal control must not open ACP'); },
         } },
-        services: { ...createUnavailablePluginServices(), exec }, session: {
-        id: session.id, cwd: directory, activity: 'inactive' as const, providerSessionId: 'fresh-thread', connectedAccounts: [],
+        services: { ...createUnavailablePluginServices(), exec, logger: { debug() {}, info() {}, warn() {}, error() {} } }, session: {
+        id: session.id, cwd: directory, activity: 'inactive' as const, providerSessionId: 'fresh-thread', connectedAccounts: [], launchEnvironment,
       } };
       await expect(initialControls.goals.set({ objective: 'Retained B', status: 'paused' }, {
         ...base, goalSource: workState('inactive-before-reopen').publisher('goals'),
@@ -1212,12 +1246,15 @@ describe('ApiSessionClient socket write readiness', () => {
         configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 1 },
           permissionIntent: { value: 'read-only', updatedAtMs: 1 }, options: {} },
       }, nativeContext);
+      // An open Session answers its Goals through its own loaded Codex process.
+      const liveGoals = opened.goals;
+      if (!liveGoals) throw new Error('Expected the open Session to own its Goals');
       const operations = createNativeAgentSessionOperations(opened, session.id, undefined, 'fresh-thread',
         undefined, undefined, undefined, { context: nativeContext, cwd: directory, connectedAccounts: [],
           capabilities: { open: ['resume'], delivery: ['newTurn'], cancel: false,
             goals: { source: 'goals', active: { get: true, clear: true,
               set: { fields: ['objective', 'status', 'tokenBudget'], writableStatuses: ['active', 'paused', 'complete'] } } } },
-          goals: runtime.sessions.goals, cancellation: { declared: false }, configuration: { declared: false },
+          goals: liveGoals, cancellation: { declared: false }, configuration: { declared: false },
           compaction: { capability: null } });
       try {
         expect(requests.some(request => request.method === 'thread/goal/get')).toBe(true);
@@ -1234,13 +1271,12 @@ describe('ApiSessionClient socket write readiness', () => {
         unsubscribe();
         const goalContext = { ...base, session: { ...base.session, activity: 'active' as const },
           goalSource: reopenedState.publisher('goals') } satisfies AgentSessionGoalControlContext;
-        if (!runtime.sessions.goals) throw new Error('Expected native Goal controls');
-        await expect(runtime.sessions.goals.get(goalContext)).resolves.toMatchObject({ status: 'applied' });
+        await expect(liveGoals.get(goalContext)).resolves.toMatchObject({ status: 'applied' });
         await client.flush();
         expect(initialClearSent).toBe(true);
         expect(readSessionWorkStateV1FromMetadata(client.getMetadataSnapshot())).toEqual(retained);
         expect(originals()).toHaveLength(1);
-        await expect(runtime.sessions.goals.set({ objective: 'Changed C', status: 'paused' }, goalContext))
+        await expect(liveGoals.set({ objective: 'Changed C', status: 'paused' }, goalContext))
           .resolves.toMatchObject({ status: 'applied' });
         await client.flush();
         expect(originals()).toHaveLength(2);
@@ -1248,7 +1284,7 @@ describe('ApiSessionClient socket write readiness', () => {
         await vi.waitFor(() => expect(readSessionWorkStateV1FromMetadata(client.getMetadataSnapshot())?.items).toEqual([]));
         await client.flush();
         expect(originals()).toHaveLength(3);
-        await expect(runtime.sessions.goals.clear(goalContext)).resolves.toMatchObject({ status: 'applied' });
+        await expect(liveGoals.clear(goalContext)).resolves.toMatchObject({ status: 'applied' });
         await client.flush();
         expect(originals()).toHaveLength(3);
         for (const original of originals()) {
@@ -1466,14 +1502,19 @@ describe('ApiSessionClient socket write readiness', () => {
     const client = createClient(session, [socket]);
     if (field === 'metadata') await client.updateMetadata(metadata => ({ ...metadata, summary: { text: 'startup ready', updatedAt: 1 } }));
     else await client.updateAgentState(state => ({ ...state, startupReady: true }));
-    expect(axios.patch).toHaveBeenCalledWith(`${serverUrl}/v2/sessions/${session.id}`, expect.objectContaining({
+    // The split commits the Home's values unchanged; the edit follows through its own CAS.
+    expect(axios.patch).toHaveBeenCalledTimes(2);
+    expect(axios.patch).toHaveBeenNthCalledWith(1, `${serverUrl}/v2/sessions/${session.id}`, expect.objectContaining({
       mode: 'owner_migration', expectedAccountEncryptionMode: 'plain', expectedAccountContentPublicKeyFingerprint: null,
       source: expect.objectContaining({ metadataLayoutVersion: 0, metadata: { version: 0, ciphertext: JSON.stringify(session.metadata) },
         agentState: { version: 0, ciphertext: null } }),
-      target: expect.objectContaining({ metadataLayoutVersion: 1,
-        ...(field === 'metadata' ? { sharedMetadata: { ciphertext: expect.stringContaining('startup ready') } }
-          : { agentState: { ciphertext: expect.stringContaining('startupReady') } }),
-      }),
+      target: expect.objectContaining({ metadataLayoutVersion: 1 }),
+    }), expect.anything());
+    expect(JSON.stringify(vi.mocked(axios.patch).mock.calls[0])).not.toMatch(/startup ready|startupReady/u);
+    expect(axios.patch).toHaveBeenNthCalledWith(2, `${serverUrl}/v2/sessions/${session.id}`, expect.objectContaining({
+      mode: 'owner', metadataLayoutVersion: 1,
+      ...(field === 'metadata' ? { sharedMetadata: expect.objectContaining({ expectedVersion: 1, ciphertext: expect.stringContaining('startup ready') }) }
+        : { agentState: expect.objectContaining({ ciphertext: expect.stringContaining('startupReady') }) }),
     }), expect.anything());
     expect(socket.emitWithAck.mock.calls.map(([event]) => event)).not.toContain('update-metadata');
     expect(socket.emitWithAck.mock.calls.map(([event]) => event)).not.toContain('update-state');
@@ -1505,20 +1546,19 @@ describe('ApiSessionClient socket write readiness', () => {
     }
     const publisher = createSessionRuntimeModelsPublisher({ agentId: 'qwen', agentTargetKey: target.selection.agentTargetKey,
       runnerProcessIdentity: { pid: 123, processStartTimeMs: 1_000 }, session: client,
-      ...(combined ? { initialActiveTarget: target } : {}),
+      initialActiveSelection: activeSelection,
       // Native Agent observations are the external execution boundary; the real
       // Session writer, codecs, currentness and tuple transport remain beneath it.
       source: { read: () => snapshot, subscribe: listener => { listener(snapshot); return { dispose() {} }; } },
     });
     try {
       await publisher.flush();
-      const expected = combined ? 1 : 2;
       expect({ authority: authorityCount() - before.authority,
         snapshot: httpCount(`/v2/sessions/${session.id}`) - before.snapshot,
         currentness: httpCount('/v1/account/encryption/currentness') - before.currentness,
         commits: vi.mocked(axios.patch).mock.calls.length - before.commits,
-        // The second write seeds its CAS from the first write's own commit.
-      }).toEqual({ authority: expected, snapshot: 1, currentness: expected, commits: expected });
+        // The second write reuses the first one's publisher proof and Account read, and seeds its CAS from that commit.
+      }).toEqual({ authority: 1, snapshot: 1, currentness: 1, commits: combined ? 1 : 2 });
       expect(client.getMetadataSnapshot()?.sessionModelsV1).toMatchObject({ currentModelId: 'chosen',
         availableModels: [{ id: 'chosen', name: 'Chosen model' }],
         activeSelectionV1: { source: 'runtime_readback', selection: target.selection },
@@ -1592,8 +1632,8 @@ describe('ApiSessionClient socket write readiness', () => {
     }), expect.anything());
     if (closing) {
       // Only metadata drains through close: startup/effect admission is retired.
-      await expect(client.readCurrentPublisherPreconditionForStartup()).rejects.toMatchObject({ name: 'SocketAckAbortError' });
-      await expect(client.checkCurrentPublisherAuthority()).rejects.toMatchObject({ name: 'SocketAckAbortError' });
+      await expect(client.readCurrentPublisherPreconditionForStartup()).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(client.checkCurrentPublisherAuthority()).rejects.toMatchObject({ name: 'AbortError' });
     }
   });
 
