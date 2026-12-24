@@ -326,7 +326,7 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   providerSessionId: z.nullable(OpaqueIdSchema),
   openedRuntimeDescriptor: z.optional(RuntimeDescriptorV1Schema),
   awaitProviderSessionIdPersistence: z.optional(z.literal(true)),
-  /** The unused conversation the Agent no longer has; only this saved ID gives way to the new one. */
+  /** The unused conversation the Agent no longer has, or the resumed one that went on under a new ID; only this saved ID gives way. */
   replacesProviderSessionId: z.optional(OpaqueIdSchema),
   nativeExternalTranscriptSource: z.optional(ExternalSessionsSourceSchema),
   ownerRuntimeFacts: z.optional(SessionOwnerRuntimeFactsSchema),
@@ -334,10 +334,11 @@ const SessionOpenAttestOperationSchema = z.strictObject({
   path: ['openedRuntimeDescriptor'],
   message: 'An opened runtime descriptor requires a committed Session open',
 }), z.refine((operation) => !operation.awaitProviderSessionIdPersistence || (
-  operation.phase === 'commit' && operation.request.kind === 'create' && operation.providerSessionId !== null
+  operation.phase === 'commit' && operation.providerSessionId !== null
+    && (operation.request.kind === 'create' || operation.replacesProviderSessionId !== undefined)
 ), {
   path: ['awaitProviderSessionIdPersistence'],
-  message: 'Provider Session identity persistence requires a committed create with a provider Session ID',
+  message: 'Provider Session identity persistence requires a committed open with a new provider Session ID',
 }), z.refine((operation) => !operation.nativeExternalTranscriptSource || operation.awaitProviderSessionIdPersistence === true, {
   path: ['nativeExternalTranscriptSource'],
   message: 'A native conversation address requires its provider Session ID',

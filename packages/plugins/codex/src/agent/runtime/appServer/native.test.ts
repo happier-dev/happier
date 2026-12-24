@@ -206,13 +206,13 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       kind: 'resume',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
-      providerSessionId: 'thread-381',
+      providerSessionId: 'thread-1',
       runtimeDescriptorV1: {
         v: 1,
         agentId: 'codex',
         agent: {
           backendMode: 'appServer',
-          providerSessionId: 'thread-381',
+          providerSessionId: 'thread-1',
           appServerTransport: 'daemonProxy',
         },
       },
@@ -238,7 +238,7 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       agentId: 'codex',
       agent: {
         backendMode: 'appServer',
-        providerSessionId: 'thread-381',
+        providerSessionId: 'thread-1',
       },
     });
     expect(session.runtimeDescriptorV1?.agent).not.toHaveProperty('appServerTransport');
@@ -274,8 +274,8 @@ describe('createCodexNativeAppServerSessionRuntime', () => {
       kind: 'resume',
       sessionId: 'session-1',
       cwd: '/tmp/codex',
-      providerSessionId: 'thread-381',
-      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'thread-381', ...agent } },
+      providerSessionId: 'thread-1',
+      runtimeDescriptorV1: { v: 1, agentId: 'codex', agent: { backendMode: 'appServer', providerSessionId: 'thread-1', ...agent } },
     }, context);
 
     expect(session.runtimeCapabilities?.sessionCapabilities?.usageLimitRecovery).toStrictEqual(expected);

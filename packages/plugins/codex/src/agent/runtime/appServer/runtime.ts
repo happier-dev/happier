@@ -23,7 +23,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionAuthService } from '@happier-dev/plugin-sdk/sessions';
 import { readProviderReasoningEffortOption } from '@happier-dev/plugin-sdk/providers';
-import { readJsonRpcApplicationRejection } from '@happier-dev/plugin-sdk/exec/protocol-clients';
+import { readJsonRpcApplicationRejection, type JsonRpcApplicationError } from '@happier-dev/plugin-sdk/exec/protocol-clients';
 import {
   AgentInputImageUnavailableError,
   AgentRuntimeJsonValueSchema,
@@ -241,6 +241,17 @@ export class CodexAppServerResumeIdentityMismatchError extends Error {
 type CodexAppServerStartSession = (
   options?: CodexAppServerStartOrLoadOptions,
 ) => Promise<string>;
+
+/** Codex 0.180 binds a thread to the model source it started with. True when it refused to resume the thread for that reason. */
+function isCodexThreadBoundToAnotherModelSource(error: unknown, selectsModelSource: boolean): boolean {
+  const refusal = readJsonRpcApplicationRejection(error);
+  if (refusal?.method !== 'thread/resume' || refusal.providerErrorCode !== -32600 || !(error instanceof Error)) return false;
+  if (error.message.includes("Cannot change this thread's model provider from ")) return true;
+  const data = readRecord((error as JsonRpcApplicationError).data);
+  // A source that Happier never set up is the person's own Codex configuration: only a chosen source replaces it.
+  return data?.type === 'modelProviderNotConfigured'
+    && (selectsModelSource || trimStringValue(data.modelProvider)?.startsWith('happier_') === true);
+}
 
 const codexAppServerRuntimeStarters = new WeakMap<object, CodexAppServerStartSession>();
 const codexAppServerRuntimeCompletionWaiters = new WeakMap<object, () => Promise<void>>();
@@ -2987,7 +2998,7 @@ export function createCodexAppServerRuntime(
         : {}),
     };
     const requestWithPermissionFallback = async (
-      method: 'thread/start' | 'thread/resume',
+      method: 'thread/start' | 'thread/resume' | 'thread/fork',
       requestParams: Record<string, unknown>,
       target: CodexAppServerPermissionTarget,
       requestOptions?: CodexAppServerRequestOptions,
@@ -3057,18 +3068,28 @@ export function createCodexAppServerRuntime(
         throw error;
       }
     };
+    let openedThreadId = requestedThreadId;
     const resumeThread = async (nextThreadId: string): Promise<unknown> => {
       const resumeRequestOptions = { timeoutMs: null } as const;
       const recoveryReadRequestOptions = options?.importHistory === true
         ? undefined
         : { timeoutMs: readCodexAppServerResumeRecoveryTimeoutMs(readRuntimeProcessEnv()) };
-      const requestResume = () => requestWithPermissionFallback('thread/resume', {
+      const requestOpen = (method: 'thread/resume' | 'thread/fork') => requestWithPermissionFallback(method, {
         threadId: nextThreadId,
         cwd: params.directory,
         ...commonFields,
         persistExtendedHistory: true,
         excludeTurns: options?.importHistory !== true,
       }, 'thread', resumeRequestOptions);
+      const requestResume = async () => await requestOpen('thread/resume').catch(async (error: unknown) => {
+        if (!isCodexThreadBoundToAnotherModelSource(error, Boolean(params.initialProviderBinding))) throw error;
+        // Only a fork takes another source. It holds the whole conversation, so the Session goes on in it.
+        const response = await requestOpen('thread/fork');
+        const forkedId = readThreadId(response);
+        if (!forkedId || forkedId === nextThreadId) throw error;
+        openedThreadId = forkedId;
+        return response;
+      });
       try {
         return await requestResume().catch(async (error: unknown) => {
           const refusal = readJsonRpcApplicationRejection(error);
@@ -3139,7 +3160,7 @@ export function createCodexAppServerRuntime(
     if (
       strictRequestedThreadId
       && observedThreadId
-      && observedThreadId !== strictRequestedThreadId
+      && observedThreadId !== openedThreadId
     ) {
       throw new CodexAppServerResumeIdentityMismatchError(
         strictRequestedThreadId,
@@ -3147,8 +3168,8 @@ export function createCodexAppServerRuntime(
       );
     }
     const nextThreadId = strictRequestedThreadId || preserveRequestedThreadId
-      ? requestedThreadId
-      : observedThreadId ?? requestedThreadId;
+      ? openedThreadId
+      : observedThreadId ?? openedThreadId;
     if (!nextThreadId) {
       throw new Error('Codex app-server thread/start returned no thread id');
     }

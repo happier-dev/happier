@@ -14502,10 +14502,10 @@ export async function startDaemonSessionControlRuntime(
             }
             if (demand.kind === 'selected_skill_body') {
               const signal = context.signal;
-              if (!signal || !trackedSession.hostedSession) return unavailable;
+              if (!signal || !(trackedSession.hostedSession || trackedSession.startSkills)) return unavailable;
               const { readAdmittedSessionSkillBody } = await import('../agentRuntime/prepareAdmittedSessionSkills');
               const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedSessionSkillBody({
-                sessionId, bootstrap, signal, demand,
+                sessionId, bootstrap, signal, demand, startSkills: trackedSession.startSkills,
               }));
               return { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, outcome } } };
             }
@@ -14659,6 +14659,7 @@ export async function startDaemonSessionControlRuntime(
                     contributes,
                     agentHasActionChannel: attached !== undefined || (contributes?.catalogEntriesById[agentId]?.toolDelivery ?? 'unsupported') !== 'unsupported',
                     ...(params.skillStore ? { skillStore: params.skillStore } : {}),
+                    startSkills: trackedSession.startSkills,
                     ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                     ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
                   }));
@@ -15081,6 +15082,7 @@ export async function startDaemonSessionControlRuntime(
                 ...(operation.failure ? { failure: operation.failure } : {}),
                 request: operation.request,
                 providerSessionId: operation.providerSessionId,
+                ...(operation.replacesProviderSessionId ? { replacesProviderSessionId: operation.replacesProviderSessionId } : {}),
                 ...(operation.openedRuntimeDescriptor ? { openedRuntimeDescriptor: operation.openedRuntimeDescriptor } : {}),
                 onRecorded: (recorded, openedRuntimeDescriptor) => {
                   if (operation.phase === 'commit') {
@@ -15094,7 +15096,7 @@ export async function startDaemonSessionControlRuntime(
                         attachMetadataIdentityPolicy: tracked.spawnOptions?.attachMetadataIdentityPolicy ?? null,
                         reportedMetadata: tracked.happySessionMetadataFromLocalWebhook,
                       } : undefined;
-                    const providerSessionId = recorded.request.kind === 'create' ? recorded.providerSessionId : null;
+                    const providerSessionId = recorded.request.kind === 'create' || operation.replacesProviderSessionId ? recorded.providerSessionId : null;
                     const identity = tracked.hostedSession && !tracked.scopedSessionRequester && (openedRuntimeDescriptor || providerSessionId !== null)
                       ? {
                         providerSessionId,

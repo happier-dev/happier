@@ -193,6 +193,8 @@ const LifecycleSchemas = [
   lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(EventBaseSchema, {
     kind: z.literal('provider-session-id'),
     providerSessionId: ProviderIdSchema,
+    /** The resumed conversation that went on under the new id when this Session opened. */
+    replacesProviderSessionId: z.optional(ProviderIdSchema),
     /**
      * Where this Agent keeps its OWN session log for the id in this event, when
      * the runtime knows the path. MACHINE-LOCAL: it is only meaningful on the

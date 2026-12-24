@@ -61,6 +61,8 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     failure?: AgentRuntimeDaemonServiceSessionOpenAttestationV1['failure'];
     request: AgentSessionOpenRequest;
     providerSessionId: string | null;
+    /** The resumed conversation that went on under `providerSessionId`. */
+    replacesProviderSessionId?: string;
     openedRuntimeDescriptor?: RuntimeDescriptorV1;
     updateMarker?:
       typeof updateSessionMarkerAgentRuntimeSessionOpenAttestation;
@@ -101,7 +103,7 @@ export async function recordTrackedRunnerAgentSessionOpenAttestation(
     ))
     || (
       request.kind === 'resume'
-      && providerSessionId !== request.providerSessionId
+      && (input.replacesProviderSessionId ?? providerSessionId) !== request.providerSessionId
     )
   ) {
     return null;

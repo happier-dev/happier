@@ -229,6 +229,8 @@ export type AgentSessionRuntimeEvent =
       emittedAtMs: number;
       kind: 'provider-session-id';
       providerSessionId: string;
+      /** The resumed conversation that went on under the new id when this Session opened. */
+      replacesProviderSessionId?: string;
       nativeSessionLogPath?: string;
     }>
   | Readonly<AgentSessionCatalogChangedEventV1>

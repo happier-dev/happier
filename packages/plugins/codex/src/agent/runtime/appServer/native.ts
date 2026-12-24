@@ -618,6 +618,7 @@ export function createCodexNativeAppServerSessionRuntime(
   realtimeConversation?: AgentSessionRealtimeConversation,
   onDispose?: () => void | Promise<void>,
   initialMcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'],
+  resumedProviderSessionId?: string,
 ): AgentSessionRuntime {
   const { usageLimitRecovery, ...sessionCapabilities } = AGENT_DEFINITION.core.sessionCapabilities;
   return {
@@ -627,6 +628,7 @@ export function createCodexNativeAppServerSessionRuntime(
       realtimeConversation,
       onDispose,
       initialMcpToolPolicy,
+      resumedProviderSessionId,
     ) as AgentSessionRuntime,
     ...(appServer.managedSessionHooks ? { managedSessionHooks: appServer.managedSessionHooks } : {}),
     ...(appServer.controlNativeSubagent ? { controlNativeSubagent: appServer.controlNativeSubagent.bind(appServer) } : {}),
@@ -662,7 +664,11 @@ function createCodexNativeAppServerConversationRuntime(
   realtimeConversation?: AgentSessionRealtimeConversation,
   onDispose?: () => void | Promise<void>,
   initialMcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'],
+  resumedProviderSessionId?: string,
 ): AgentSessionRuntime | AgentExecutionRunConversationRuntimeV1 {
+  const providerIdentityEvent = (providerSessionId: string) => ({ kind: 'provider-session-id' as const, providerSessionId,
+    ...(resumedProviderSessionId && resumedProviderSessionId !== providerSessionId
+      ? { replacesProviderSessionId: resumedProviderSessionId } : {}) });
   const listeners = new Set<(
     event: AgentSessionRuntimeEvent | NativeExecutionRunConversationEvent,
   ) => void>();
@@ -691,8 +697,9 @@ function createCodexNativeAppServerConversationRuntime(
   });
 
   const subscription = appServer.events.subscribe((event) => {
-    const mapped = mapCodexAppServerEvent(event);
-    if (!mapped) return;
+    const reported = mapCodexAppServerEvent(event);
+    if (!reported) return;
+    const mapped = reported.kind === 'provider-session-id' ? providerIdentityEvent(reported.providerSessionId) : reported;
     if (mapped.kind === 'provider-session-id' && listeners.size === 0) {
       pendingProviderIdentity = { event: mapped, emittedAtMs: event.emittedAtMs };
       return;
@@ -709,7 +716,7 @@ function createCodexNativeAppServerConversationRuntime(
   ) ?? undefined;
   if (initialProviderSessionId) {
     pendingProviderIdentity = {
-      event: { kind: 'provider-session-id', providerSessionId: initialProviderSessionId },
+      event: providerIdentityEvent(initialProviderSessionId),
       emittedAtMs: Date.now(),
     };
   }
@@ -1209,12 +1216,14 @@ export async function openCodexNativeAppServerConversation(
     runtime.realtimeConversation,
     bindSessionCatalog?.(sessionRequest.sessionId, runtime.readCatalog),
     sessionRequest.mcpToolPolicy,
+    providerSessionId,
   );
   // A daemon-proxied resume reuses a server this open did not launch.
   const homePath = appServerTransport === 'daemonProxy' ? runtimeDescriptor?.homePath : resolveCodexHome(processEnv);
   const runtimeDescriptorV1 = buildCodexAgentRuntimeDescriptorV1({
     backendMode: 'appServer',
-    providerSessionId: providerSessionId ?? runtime.identity.read().providerSessionId,
+    // Opening can move the conversation to a thread of its own.
+    providerSessionId: runtime.identity.read().providerSessionId ?? providerSessionId,
     home: runtimeDescriptor?.home,
     homePath,
     connectedServiceId: runtimeDescriptor?.connectedServiceId,

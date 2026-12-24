@@ -75,7 +75,7 @@ function diagnostic(
     });
 }
 
-/** Check explicit resume on the first native identity; later rekeys belong to the provider. */
+/** Check explicit resume on the first native identity, unless the Agent says the resumed conversation went on under it; later rekeys belong to the provider. */
 export function readAgentSessionProviderIdentityConflict(input: Readonly<{
     expectedProviderSessionId?: string;
     providerSessionId: string | null;
@@ -84,6 +84,7 @@ export function readAgentSessionProviderIdentityConflict(input: Readonly<{
     return !input.providerSessionId
         && input.expectedProviderSessionId
         && input.event.providerSessionId !== input.expectedProviderSessionId
+        && input.event.replacesProviderSessionId !== input.expectedProviderSessionId
         ? diagnostic('agent_runtime_provider_session_conflict', input.event)
         : null;
 }

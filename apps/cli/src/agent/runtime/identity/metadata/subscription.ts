@@ -116,10 +116,11 @@ export function subscribeSessionRuntimePublicationToMetadata(params: Readonly<{
     rawProviderSessionId: unknown,
     rawNativeSessionLogPath?: unknown,
   ): void => {
-    if (params.daemonOpenIdentityPublication === 'create') {
+    const publication = params.readDaemonIdentityPublication?.();
+    const announced = readNonBlankOpaqueIdentifier(rawProviderSessionId);
+    // A resumed conversation that went on under a new id is the daemon's write too.
+    if (params.daemonOpenIdentityPublication === 'create' || (publication && publication.providerSessionId === announced)) {
       // The daemon is the only writer. The wait consumes that write's outcome.
-      const publication = params.readDaemonIdentityPublication?.();
-      const announced = readNonBlankOpaqueIdentifier(rawProviderSessionId);
       // The daemon persisted only the opening id. A newer one retires it and is not saved.
       if (publication) observeNativeIdentityPublication(announced === null || announced === publication.providerSessionId
         ? publication : { providerSessionId: announced, result: Promise.resolve({ ok: false }) });

@@ -59,7 +59,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   nativeProcessExits: readonly string[];
   resume(): Promise<unknown>;
   failRead(): void;
-  failResume(message: string, code?: number): void;
+  failResume(message: string, code?: number, data?: unknown): void;
   emitNotification(method: string, params: Record<string, unknown>): void;
   requestNativeTool(params: Record<string, unknown>): Promise<Record<string, unknown>>;
   failNextRevert(outcome: 'methodNotFound' | 'applied' | 'notApplied'): void;
@@ -164,7 +164,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   let materialized = options.initiallyMaterialized ?? false;
   let goal: Record<string, unknown> | null = null;
   let rejectRead = false;
-  let resumeFailure: { code: number; message: string } | null = null;
+  let resumeFailure: { code: number; message: string; data?: unknown } | null = null;
   let extraRootsSetOccurrence = 0;
   let turnStartOccurrence = 0;
   let revertFailure: 'methodNotFound' | 'applied' | 'notApplied' | null = null;
@@ -479,7 +479,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   try {
     await run({ runtime, requests, exec: nativeExec, launchEnvironment: configuredLaunchEnvironment, directory: root, endpoints, nativeLaunches, nativeProcessExits, emitNotification, requestNativeTool,
       failNextRevert: (outcome) => { revertFailure = outcome; },
-      failRead: () => { rejectRead = true; }, failResume: (message, code = -32000) => { resumeFailure = { code, message }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
+      failRead: () => { rejectRead = true; }, failResume: (message, code = -32000, data) => { resumeFailure = { code, message, ...(data === undefined ? {} : { data }) }; }, async openConfiguredSession(providerSessionId, mcpServers = options.mcpServers) {
       // Exec and host SDK services are genuine external boundaries; native/runtime/client logic stays real.
       const context = {
         signal: new AbortController().signal,

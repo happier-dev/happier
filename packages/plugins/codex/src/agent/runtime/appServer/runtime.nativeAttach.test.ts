@@ -3369,6 +3369,38 @@ describe('native Codex attachment preparation', () => {
       ]);
     });
   });
+  // Codex 0.180 binds a thread to its model source and refuses to resume it with another one.
+  it.skipIf(process.platform === 'win32').each([
+    ['the Session changed to another source', codexNativeRetryProviderBinding(), "failed to load configuration: Cannot change this thread's model provider from `openai` to `happier_new` on resume.", undefined],
+    ['the source it left is one of Happier', undefined, 'This chat uses model provider “happier_0123456789abcdef0123456789abcdef”, which is no longer configured. Restore this provider’s configuration to continue.',
+      { type: 'modelProviderNotConfigured', modelProvider: 'happier_0123456789abcdef0123456789abcdef' }],
+  ] as const)('goes on with the whole conversation when %s', async (_case, providerBinding, message, data) => {
+    await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
+      failResume(message, -32600, data);
+      const session = await openConfiguredSession('source-thread');
+      try {
+        const opened = requests.filter(({ method }) => ['thread/resume', 'thread/fork', 'thread/start'].includes(method));
+        expect(opened.map(({ method, params }) => [method, params.threadId])).toEqual([
+          ['thread/resume', 'source-thread'], ['thread/fork', 'source-thread'],
+        ]);
+        expect(opened[1]?.params).toEqual(opened[0]?.params);
+        expect(session.runtimeDescriptorV1).toMatchObject({ agent: { providerSessionId: 'forked-thread' } });
+        const identities: unknown[] = [];
+        session.watch(event => { if (event.kind === 'provider-session-id') identities.push(event); });
+        await vi.waitFor(() => expect(identities.at(-1)).toMatchObject({ providerSessionId: 'forked-thread', replacesProviderSessionId: 'source-thread' }));
+      } finally {
+        await session.dispose();
+      }
+    }, { providerBinding });
+  });
+  it.skipIf(process.platform === 'win32')('does not move a conversation away from a source the person removed from Codex', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
+      failResume('This chat uses model provider “my-own”, which is no longer configured. Restore this provider’s configuration to continue.',
+        -32600, { type: 'modelProviderNotConfigured', modelProvider: 'my-own' });
+      await expect(openConfiguredSession('source-thread')).rejects.toMatchObject({ code: 'agent_startup_rpc_rejected' });
+      expect(requests.some(({ method }) => method === 'thread/fork')).toBe(false);
+    });
+  });
   it.skipIf(process.platform === 'win32')('carries a conversation open elsewhere through Session startup without retrying', async () => {
     await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
       failResume('thread existing-thread already has an active writer', -32600);

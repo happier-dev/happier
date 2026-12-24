@@ -1027,9 +1027,9 @@ async function openNativeReplayFixture(
   } as never);
   expect(runtime.daemonOpenIdentityPublication).toBe(resume && !lost ? 'descriptor' : 'create');
   const unsubscribe = runtime.operations.subscribeRuntimeEvents(() => {});
-  return { codexHome, async report(providerSessionId: string, nativeSessionLogPath?: string) {
+  return { codexHome, async report(providerSessionId: string, nativeSessionLogPath?: string, replacesProviderSessionId?: string) {
     for (const listener of listeners) {
-      listener({ kind: 'provider-session-id', providerSessionId, nativeSessionLogPath,
+      listener({ kind: 'provider-session-id', providerSessionId, nativeSessionLogPath, replacesProviderSessionId,
         sequence: ++sequence, sessionId, emittedAtMs: sequence });
     }
     await Promise.all(pendingIdentityReports.splice(0));
@@ -1132,6 +1132,18 @@ it('saves the new conversation of a protected Session whose unused one is gone, 
     const metadata = await owner.readForReplay();
     expect(metadata).toMatchObject({ codexSessionId: next });
     expect(JSON.stringify(metadata)).not.toContain('gone-codex');
+  } finally {
+    await native.dispose();
+  }
+});
+
+it('saves the thread a resumed protected Session went on in for its next open', async () => {
+  const owner = await createProtectedExternalReplayFixture({ codexSessionId: replayNativeId, runtimeDescriptorV1: replayDescriptor });
+  const native = await openNativeReplayFixture(owner, replayNativeId);
+  try {
+    const next = '44444444-4444-4444-4444-444444444444';
+    await native.report(next, undefined, replayNativeId);
+    expect(await owner.readForReplay()).toMatchObject({ codexSessionId: next });
   } finally {
     await native.dispose();
   }

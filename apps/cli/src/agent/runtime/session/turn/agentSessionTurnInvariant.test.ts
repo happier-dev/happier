@@ -264,6 +264,15 @@ describe('createAgentSessionTurnInvariant', () => {
         expect(invariant.read().providerSessionId).toBe('provider-2');
     });
 
+    it('accepts the new identity of a resumed conversation only when the Agent names the one it replaces', () => {
+        const moved = (replacesProviderSessionId: string) => createAgentSessionTurnInvariant({
+            sessionId: 'session-1', expectedProviderSessionId: 'provider-1',
+        }).observe({ sequence: 1, sessionId: 'session-1', emittedAtMs: 1, kind: 'provider-session-id',
+            providerSessionId: 'provider-2', replacesProviderSessionId });
+        expect(moved('provider-1')).toMatchObject({ status: 'accepted' });
+        expect(moved('unrelated')).toMatchObject({ status: 'rejected', diagnostic: { code: 'agent_runtime_provider_session_conflict' } });
+    });
+
     it('dedupes the provider session id on the matched PAIR, so a later log-path republish is not swallowed', () => {
         // A runtime publishes its provider id as soon as it knows it, and the
         // path of that session's log only once the conversation materializes —

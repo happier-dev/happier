@@ -118,7 +118,7 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     configuration: NativeAgentSessionConfiguration;
     compaction: NativeAgentSessionCompaction;
     /** Host observer of every native session id the runtime reports. */
-    observeProviderSessionId?: (providerSessionId: string, nativeSessionLogPath: string | null) => void;
+    observeProviderSessionId?: (providerSessionId: string, nativeSessionLogPath: string | null, replacesProviderSessionId?: string) => void;
     observeProviderSessionIdOnStartup?: boolean;
 }>;
 
@@ -958,7 +958,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         }
         if (event.kind === 'provider-session-id') {
             lastProviderSessionEvent = event;
-            directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null);
+            directFacets?.observeProviderSessionId?.(event.providerSessionId, event.nativeSessionLogPath?.trim() || null, event.replacesProviderSessionId);
         }
         if (firstAssistantTextTiming
             && isForegroundTurnRuntimeTranscriptEvent(event)

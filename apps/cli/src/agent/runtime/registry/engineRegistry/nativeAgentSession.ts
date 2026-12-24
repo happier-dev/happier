@@ -2480,7 +2480,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 readServerId: () => hostRuntimeParams.session.getServerBinding().serverId, machineId: hostRuntimeParams.machineId,
                 signal, isCurrent: identity.isCurrent, resolveSourceKey: nativeSessionId => resolveAccountingSourceKey?.(nativeSessionId),
             });
-            let observeProviderSessionId: ((providerSessionId: string, nativeSessionLogPath: string | null) => void) | undefined;
+            let observeProviderSessionId: ((providerSessionId: string, nativeSessionLogPath: string | null, replacesProviderSessionId?: string) => void) | undefined;
             const hasDeclaredInstances = params.agent.richDefinition?.definition.surfaces?.externalSession.sources.some(
                 (source) => (source.instances?.length ?? 0) > 0,
             ) === true;
@@ -3454,7 +3454,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     phase,
                     request: openRequest,
                     ...outcome,
-                    providerSessionId: openRequest.kind === 'resume' ? openRequest.providerSessionId : outcome?.providerSessionId ?? null,
+                    providerSessionId: openRequest.kind === 'resume' && !outcome?.replacesProviderSessionId
+                        ? openRequest.providerSessionId : outcome?.providerSessionId ?? null,
                     signal,
                 });
             };
@@ -3726,6 +3727,25 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     void attestOpenOutcome('commit', { providerSessionId }).catch(() => {
                         if (reportedProviderSessionId === providerSessionId) reportedProviderSessionId = null;
                         logger.warn('[NativeAgentSession] Native conversation could not be recorded by the daemon', { sessionId });
+                    });
+                };
+            }
+            if (openRequest.kind === 'resume' && params.attestSessionOpen
+                && (protectedRunner || hostRuntimeParams.session.hasOwnerMetadataAuthority?.() === false)) {
+                // This runner can't save that the resumed conversation went on under a new id; the daemon can.
+                const resumedId = openRequest.providerSessionId;
+                const observeExternalIdentity = observeProviderSessionId;
+                let movedTo: string | null = null;
+                observeProviderSessionId = (providerSessionId, nativeSessionLogPath, replacedId) => {
+                    observeExternalIdentity?.(providerSessionId, nativeSessionLogPath);
+                    if (replacedId !== resumedId || movedTo !== null) return;
+                    movedTo = providerSessionId;
+                    const result = attestOpenOutcome('commit', { providerSessionId, replacesProviderSessionId: resumedId,
+                        ...(protectedRunner ? { awaitProviderSessionIdPersistence: true as const } : {}) }).then(() => ({ ok: true as const }));
+                    if (protectedRunner) hostRuntimeParams.observeDaemonIdentityPublication?.({ providerSessionId, result });
+                    void result.catch(() => {
+                        movedTo = null;
+                        logger.warn('[NativeAgentSession] The conversation\'s new id could not be recorded by the daemon', { sessionId });
                     });
                 };
             }
