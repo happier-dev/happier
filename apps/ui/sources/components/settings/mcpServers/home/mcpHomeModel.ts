@@ -6,7 +6,7 @@ import type {
   HomeOrbitTether,
 } from '@/components/atmosphere/orbit/homeOrbitScene';
 
-import type { McpServerCollectionRow } from '../collection/mcpServerCollectionModel';
+import { mcpServerPromptDelivery, type McpServerCollectionRow } from '../collection/mcpServerCollectionModel';
 import { presentCapabilityStatus, type CapabilityStatus } from '@/components/capabilities/status/capabilityStatusPresentation';
 
 import { mcpServerAttentionStatus, mcpServerMissingKeyNames, type McpSavedSecretAvailability, type McpServerSignInFact, type McpServerStatusInput } from '../status/mcpServerStatus';
@@ -80,6 +80,8 @@ export function buildMcpHome(
     signInOf: (serverId: string) => McpSignInView | null;
     savedSecretCatalog: McpSavedSecretAvailability;
     firstVisitDismissed: boolean;
+    /** The Home offers on-demand tools (`sessions.codeMode`). */
+    codeMode: boolean;
     suggestions?: readonly McpHomeSuggestionMark[];
     machineFactsOf?: (row: McpServerCollectionRow) => Pick<McpServerStatusInput, 'tests' | 'machines'>;
     previous?: McpHome;
@@ -101,12 +103,13 @@ export function buildMcpHome(
         });
     const group = server.transport === 'stdio' ? 'machine' : 'account';
     const tools = server.toolsSnapshot?.tools;
+    const tokens = mcpServerPromptDelivery(server, input.codeMode).effectivePromptTokens;
     const identity = signIn?.state === 'connected' ? signIn.identity : null;
     const missingKeys = status?.kind === 'key' ? [...mcpServerMissingKeyNames(server, input.savedSecretCatalog)] : NO_KEYS;
     const previous = previousById.get(server.id);
     if (previous?.server === server && sameStrictJsonValue(previous.signIn, signInFact, { omitUndefinedObjectMembers: true })
       && previous.missingKeys.join('\n') === missingKeys.join('\n') && previous.bindings === row.bindings && previous.title === row.title && previous.brandMark === row.brandMark
-      && previous.off === off && previous.identity === identity && previous.status?.kind === status?.kind
+      && previous.off === off && previous.tokens === tokens && previous.identity === identity && previous.status?.kind === status?.kind
       && previous.status?.detail === status?.detail && previous.status?.machineName === status?.machineName) return previous;
     return {
       id: server.id,
@@ -121,7 +124,7 @@ export function buildMcpHome(
       missingKeys,
       identity,
       toolCount: tools ? tools.length : null,
-      tokens: tools ? tools.reduce((sum, tool) => sum + tool.tokens, 0) : null,
+      tokens,
       off,
     };
   });

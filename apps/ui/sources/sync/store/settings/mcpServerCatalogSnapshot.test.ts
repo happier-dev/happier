@@ -43,7 +43,7 @@ describe('MCP scoped catalog publication', () => {
             light: { uri: 'https://example.test/light.png' }, dark: { uri: 'https://example.test/dark.png' } });
         const rows = buildMcpServerCollection({ ...before.value!, strictMode: false }, '', [], before.brandMarks);
         expect(rows.find(row => row.server.id === 'server-63')?.brandMark).toBe(before.brandMarks?.['server-63']);
-        const home = buildMcpHome({ rows, signInOf: () => null, firstVisitDismissed: true,
+        const home = buildMcpHome({ rows, signInOf: () => null, firstVisitDismissed: true, codeMode: true,
             savedSecretCatalog: { resolveReference: ref => resolveSavedSecretReference(null, [], ref) } });
         expect(home.servers.find(server => server.id === 'server-63')?.brandMark).toBe(before.brandMarks?.['server-63']);
         const notify = vi.fn();

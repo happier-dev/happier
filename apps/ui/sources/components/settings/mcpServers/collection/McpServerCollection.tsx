@@ -35,6 +35,7 @@ import {
     MCP_COLLECTION_ROUTE,
     MCP_NEW_SERVER_ROUTE,
     MCP_FOUND_ROUTE,
+    mcpServerPromptDelivery,
     mcpServerRoute,
     type McpServerCollectionRow,
 } from './mcpServerCollectionModel';
@@ -50,7 +51,7 @@ import { mcpColumnAdapter, mcpColumnFacts } from './mcpColumnAdapter';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
 import type { SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
 import { capabilityStatusLabels } from '@/components/capabilities/status/capabilityStatusPresentation';
-import { projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpServerRuleV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import type { McpServerRuleV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 
 /** The collection offers a search field only once it no longer fits at a glance. */
@@ -145,8 +146,7 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     const renderServerRow = (row: McpServerCollectionRow) => {
         const selected = rail && row.server.id === props.selectedServerId;
         const toolCount = row.server.toolsSnapshot?.tools.length;
-        const baseline = row.server.toolsSnapshot?.tools.reduce((sum, tool) => sum + tool.tokens, 0) ?? null;
-        const delivery = projectMcpToolPromptDeliveryV1(codeMode ? resolveMcpToolLoadingV1(row.server.tools) : 'every_turn', baseline);
+        const delivery = mcpServerPromptDelivery(row.server, codeMode);
         const status = statusOf(row);
         return (
             <CapabilityRow

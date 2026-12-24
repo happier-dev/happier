@@ -1,4 +1,4 @@
-import type { McpServerRuleV1, McpServerCatalogEntryV1, McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
+import { projectMcpToolPromptDeliveryV1, resolveMcpToolLoadingV1, type McpServerRuleV1, type McpServerCatalogEntryV1, type McpServersSettingsV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
 
 import { t } from '@/text';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
@@ -24,6 +24,12 @@ export type McpServerCollectionRow = Readonly<{
 
 export function mcpServerDisplayName(server: Pick<McpServerCatalogEntryV1, 'title' | 'name'>): string {
     return server.title || server.name || t('settings.mcpServersUnnamed');
+}
+
+/** What a server's tools cost each turn from its last Test; on-demand tools cost none while the Home offers that. */
+export function mcpServerPromptDelivery(server: McpServerCatalogEntryV1, codeMode: boolean) {
+    return projectMcpToolPromptDeliveryV1(codeMode ? resolveMcpToolLoadingV1(server.tools) : 'every_turn',
+        server.toolsSnapshot?.tools.reduce((sum, tool) => sum + tool.tokens, 0) ?? null);
 }
 
 /** Servers by display name, retaining the projection of unchanged admitted server/rule facts. */

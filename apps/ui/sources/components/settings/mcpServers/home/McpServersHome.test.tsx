@@ -113,6 +113,7 @@ function home(
       (input.secrets ?? []).map(id => SavedSecretSchema.parse({ id, name: id, kind: 'apiKey',
         encryptedValue: { _isSecretValue: true, value: 'test-value' }, createdAt: 1, updatedAt: 1 })), ref) },
     firstVisitDismissed: input.dismissed ?? false,
+    codeMode: true,
     suggestions: (input.suggestions ?? []).map((key) => ({
       key,
       iconUrl: null,
@@ -130,6 +131,7 @@ function homeData(servers: readonly McpServerCatalogEntryV1[], identity: string 
       ['secret-brave'].map((id) => SavedSecretSchema.parse({ id, name: id, kind: 'apiKey',
         encryptedValue: { _isSecretValue: true, value: 'test-value' }, createdAt: 1, updatedAt: 1 })), ref) },
     firstVisitDismissed: true,
+    codeMode: true,
   });
   return {
     model,
@@ -151,6 +153,7 @@ describe('MCP homepage legend (lab hm-A2)', () => {
         : kind === 'expired' ? { state: 'expired', reason: 'expired' } : null,
       savedSecretCatalog: { resolveReference: ref => resolveSavedSecretReference(null, [], ref) },
       firstVisitDismissed: true,
+      codeMode: true,
       machineFactsOf: () => ({ machines: [{ machineId: 'build', name: 'Builder', online: true }],
         tests: kind === 'cantrun' || kind === 'error' ? { build: { ok: false, errorCode: 'spawn_failed', checkedAt: 1,
           ...(kind === 'cantrun' ? { runtimeMissing: 'npx' } : {}) } } : {} }),
@@ -185,6 +188,7 @@ describe('MCP homepage Needs you (lab n:home, S30-R05)', () => {
       signInOf: (id) => (id === 'github' ? { state: 'expired', reason: 'expired' } : null) as McpSignInView | null,
       savedSecretCatalog: { resolveReference: (ref) => resolveSavedSecretReference(null, [], ref) },
       firstVisitDismissed: true,
+      codeMode: true,
     });
     const screen = await renderScreen(<McpServersHomeView home={{ ...homeData([], null), model }} />);
     const order = screen.findAll((node) => node.props?.testID === 'mcp.home.needs' || node.props?.testID === 'mcp.home.reach')
@@ -202,6 +206,7 @@ describe('MCP homepage Needs you (lab n:home, S30-R05)', () => {
         ['secret-brave'].map((id) => SavedSecretSchema.parse({ id, name: id, kind: 'apiKey',
           encryptedValue: { _isSecretValue: true, value: 'test-value' }, createdAt: 1, updatedAt: 1 })), ref) },
       firstVisitDismissed: true,
+      codeMode: true,
     });
     const screen = await renderScreen(<McpServersHomeView home={{ ...homeData([], null), model }} />);
 
@@ -232,6 +237,7 @@ describe('MCP homepage Needs you (lab n:home, S30-R05)', () => {
       signInOf: (id) => signIn[id] ?? null,
       savedSecretCatalog: { resolveReference: (ref) => resolveSavedSecretReference(null, [], ref) },
       firstVisitDismissed: true,
+      codeMode: true,
     });
     const screen = await renderScreen(<McpServersHomeView home={{ ...homeData([], null), model }} />);
     const reason = (id: string) => screen.findAll((node) => node.props?.testID === `mcp.home.needs.${id}`

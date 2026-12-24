@@ -91,6 +91,7 @@ function home(
     grants?: Readonly<Record<string, McpHomeGrant>>;
     secrets?: readonly string[];
     dismissed?: boolean;
+    codeMode?: boolean;
     suggestions?: readonly string[];
     machineFactsOf?: Parameters<typeof buildMcpHome>[0]['machineFactsOf'];
   }>,
@@ -102,6 +103,7 @@ function home(
       (input.secrets ?? []).map(id => SavedSecretSchema.parse({ id, name: id, kind: 'apiKey',
         encryptedValue: { _isSecretValue: true, value: 'test-value' }, createdAt: 1, updatedAt: 1 })), ref) },
     firstVisitDismissed: input.dismissed ?? false,
+    codeMode: input.codeMode ?? true,
     machineFactsOf: input.machineFactsOf,
     suggestions: (input.suggestions ?? []).map((key) => ({
       key,
@@ -267,6 +269,13 @@ describe('MCP homepage model (P7 U7.11, lab hm-A)', () => {
       more: 0,
     });
     expect(home({ servers: servers.slice(0, 12) }).ring.marks).toHaveLength(12);
+  });
+
+  it('counts no context for a server whose tools load on demand, unless the Home turned that off', () => {
+    const demanded = { ...entry('orders', 'local', 3), tools: { loading: 'on_demand' } } as McpServerCatalogEntryV1;
+    const servers = [demanded, entry('fetch', 'local', 2)];
+    expect(home({ servers }).present).toMatchObject({ servers: 2, tools: 5, tokens: 200 });
+    expect(home({ servers, codeMode: false }).present).toMatchObject({ tools: 5, tokens: 500 });
   });
 
   it('the first-visit line shows until dismissed or once a sign-in server exists', () => {

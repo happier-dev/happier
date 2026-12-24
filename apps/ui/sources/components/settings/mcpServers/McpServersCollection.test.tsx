@@ -1082,10 +1082,18 @@ describe('MCP servers collection and tools', () => {
         settingsState.value = { v: 1, strictMode: false, servers: [], bindings: [] };
         await refreshCatalogFixture();
         const screen = await renderInCollectionLayout(React.createElement(McpSettingsIndex), 'split');
-        expect(screen.find((node) => node.props?.testID === 'mcp.home.header' && typeof node.props?.title === 'string')!.props.title)
-            .toBe('capabilities.mcpHome.newTitle');
+        const title = () => screen.find((node) => node.props?.testID === 'mcp.home.header' && typeof node.props?.title === 'string')!.props.title;
+        expect(title()).toBe('capabilities.mcpHome.newTitle');
         expect(screen.findByTestId('mcp.home.browse')).not.toBeNull();
         expect(screen.findByTestId('mcp.home.paste')).not.toBeNull();
+        // Their first server: "Your servers now follow you" greets servers that already worked elsewhere, not this one.
+        settingsState.value = { ...settingsState.value, servers: [{
+            id: 'server-1', name: 'orders', transport: 'stdio', stdio: { command: 'node', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+        }] };
+        catalogRevision += 1;
+        await act(async () => { await refreshCatalogFixture(); });
+        await vi.waitFor(() => expect(title()).not.toBe('capabilities.mcpHome.newTitle'));
+        expect(title()).toBe('settings.mcpServers');
     });
 
     it('opens an installed plugin MCP server from Settings when the Account has no saved servers', async () => {
