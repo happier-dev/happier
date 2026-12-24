@@ -35,6 +35,8 @@ type TranscriptLocalIdBaselinePage = Readonly<{
     seq?: unknown;
     localId?: unknown;
     meta?: unknown;
+    /** The identity under which this stored row's source would replay it. */
+    replayLocalId?: string;
   }>[];
   hasMore: boolean;
   nextBeforeSeq: number | null;
@@ -70,6 +72,7 @@ export async function loadCommittedTranscriptLocalIdBaseline(params: Readonly<{
     });
     for (const row of page.messages) {
       params.observeCommittedMeta?.(row.meta, row.seq);
+      if (row.replayLocalId) localIds.add(row.replayLocalId);
       if (typeof row.localId === 'string' && row.localId.trim().length > 0) {
         localIds.add(row.localId);
         const sourceMessageId = readStreamedTranscriptSourceMessageId(row.localId, row.meta);

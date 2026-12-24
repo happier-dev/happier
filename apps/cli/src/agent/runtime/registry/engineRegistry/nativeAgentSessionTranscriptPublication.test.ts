@@ -245,8 +245,8 @@ describe('native Agent durable transcript publication', () => {
                 },
                 publish: createExternalSessionTerminalFollowProjector({
                     sessionId, agentId: 'claude',
-                    projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
-                        session: transcriptSession, provider: 'claude', event, admission, sourceReplayLocalId,
+                    projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+                        session: transcriptSession, provider: 'claude', event, admission, ...source,
                     }),
                 }),
             });

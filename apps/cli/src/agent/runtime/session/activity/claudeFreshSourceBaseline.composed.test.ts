@@ -300,8 +300,8 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
   const enqueueAgentMessageCommitted = vi.fn(async () => ({ persisted: true, delivered: true }));
   const transcript = { sessionId, enqueueAgentMessageCommitted };
   const publish = createExternalSessionTerminalFollowProjector({ sessionId, agentId: 'claude',
-    projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
-      session: transcript, provider: 'claude', event, admission, sourceReplayLocalId,
+    projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+      session: transcript, provider: 'claude', event, admission, ...source,
     }),
   });
   const sourceFollow = createHostTerminalTranscriptFollowService({

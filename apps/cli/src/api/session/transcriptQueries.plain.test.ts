@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/configuration', () => ({
-  configuration: { serverUrl: 'http://example.test', apiServerUrl: 'http://example.test' },
+  configuration: { serverUrl: 'http://example.test', apiServerUrl: 'http://example.test',
+    settingsFile: '/nonexistent/settings.json', organizationPolicy: { status: 'absent' } },
 }))
 
 vi.mock('@/ui/logger', () => ({
@@ -14,6 +15,7 @@ import { encodeBase64, encrypt } from '@/api/encryption'
 import { HttpStatusError, isAuthenticationError } from '@/api/client/httpStatusError'
 import { logger } from '@/ui/logger'
 import { buildAcpAgentMessageEnvelope } from './acpMessageEnvelope'
+import { createAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity'
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1'
 import {
   fetchCommittedTranscriptLocalIdBaseline,
@@ -78,6 +80,29 @@ describe('transcriptQueries (plaintext envelopes)', () => {
       ? { token: 't', sessionId: 's1', encryptionMode } : queryParams)
     expect(result).toEqual({ complete: true, localIds: new Set(['native-user-0', 'native-user-1']) })
   })
+
+  it.each(['plain', 'e2ee'] as const)('recognises a stored live tool row under the identity its source replays in a cold %s baseline', async encryptionMode => {
+    const live = { sessionId: 's1', turnId: 'host-turn', toolCallId: 'list-files' };
+    const replay = { sessionId: 's1', turnId: 'list-files', toolCallId: 'list-files' };
+    const rows = [null, 'child-run'].map((sidechainId, index) => {
+      const localId = createAcpToolIdentity({ ...live, sidechainId }).callLocalId;
+      const payload = buildAcpAgentMessageEnvelope({ provider: 'claude', body: { type: 'tool-call', callId: 'list-files',
+        name: 'Bash', input: {}, id: localId, ...(sidechainId ? { sidechainId } : {}) } });
+      return SessionMessageV1Schema.parse({ id: `tool-${index}`, seq: index + 1, localId, sidechainId, messageRole: 'event', createdAt: 100,
+        content: encryptionMode === 'plain' ? { t: 'plain', v: payload }
+          : { t: 'encrypted', c: encodeBase64(encrypt(queryParams.encryptionKey, queryParams.encryptionVariant, payload)) } });
+    });
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+      messages: rows, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    } } as AxiosResponse);
+    const { localIds } = await fetchCommittedTranscriptLocalIdBaseline(encryptionMode === 'plain'
+      ? { token: 't', sessionId: 's1', encryptionMode } : queryParams);
+    for (const sidechainId of [null, 'child-run']) {
+      const identity = createAcpToolIdentity({ ...replay, sidechainId });
+      expect(localIds.has(identity.callLocalId)).toBe(true);
+      expect(localIds.has(identity.resultLocalId)).toBe(false);
+    }
+  });
 
   it.each(['plain', 'e2ee'] as const)('observes persisted holder byte coverage with its Home sequence in a %s Session', async encryptionMode => {
     const coverage = { v: 1, ranges: [{ holderInstanceId: 'holder-1',

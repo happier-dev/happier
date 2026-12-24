@@ -469,9 +469,9 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
         else await commitSdkDisplay();
         const project = createExternalSessionTerminalFollowProjector({ sessionId, agentId: 'claude',
           observeSourceTranscript: async () => {},
-          projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({ session: publisher,
+          projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({ session: publisher,
             provider: 'claude', event, ...(admission ? { admission } : {}),
-            ...(sourceReplayLocalId === undefined ? {} : { sourceReplayLocalId }) }) });
+            ...source }) });
         listener = async event => { events.push(event); await project(event, { signal: new AbortController().signal, requireDelivery: true }); };
         terminalPublish = async (event, admission) => { events.push(event); await project(event, admission); };
       }

@@ -189,8 +189,8 @@ describe('Claude terminal follow projection', () => {
         const signal = new AbortController().signal;
         const publish = createExternalSessionTerminalFollowProjector({ sessionId: session.sessionId, agentId: 'claude',
             observeSourceTranscript: async () => {},
-            projectRuntimeEvent: (runtimeEvent, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
-                session, provider: 'claude', event: runtimeEvent, admission, sourceReplayLocalId }),
+            projectRuntimeEvent: (runtimeEvent, admission, source) => projectRuntimeTranscriptEvent({
+                session, provider: 'claude', event: runtimeEvent, admission, ...source }),
             materializeTranscriptMedia: async request => {
                 const result = await materializeTranscriptMedia({
                     ...request,

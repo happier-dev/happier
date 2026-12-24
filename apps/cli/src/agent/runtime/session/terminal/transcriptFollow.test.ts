@@ -82,8 +82,8 @@ describe('createHostTerminalTranscriptFollowService', () => {
             followProviderSession,
             publish: createExternalSessionTerminalFollowProjector({
                 sessionId: session.sessionId, agentId: 'claude',
-                projectRuntimeEvent: (event, admission, sourceReplayLocalId) => projectRuntimeTranscriptEvent({
-                    session, provider: 'claude', event, admission, sourceReplayLocalId,
+                projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+                    session, provider: 'claude', event, admission, ...source,
                 }),
             }),
         });
@@ -130,8 +130,8 @@ describe('createHostTerminalTranscriptFollowService', () => {
             sidechainId: null, toolCallId: 'canonical-tool' }).resultLocalId);
         const publish = createExternalSessionTerminalFollowProjector({ sessionId: session.sessionId, agentId: 'agent',
             observeSourceTranscript: async input => { observations.push(input.sourceId); },
-            projectRuntimeEvent: (event, admission, sourceReplayLocalId?: string) => projectRuntimeTranscriptEvent({
-                session, provider: 'agent', event, admission, sourceReplayLocalId,
+            projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+                session, provider: 'agent', event, admission, ...source,
             }),
         });
         const items: Extract<HostExternalTranscriptFollowEvent, { kind: 'data' }>['items'] = [
@@ -162,6 +162,37 @@ describe('createHostTerminalTranscriptFollowService', () => {
             items: [{ ...items[1], timestampMs: 20, data: { role: 'agent', content: {
                 type: 'tool-result', callId: 'native-tool', output: 'corrected result',
             } } }] });
+        expect(writes).toHaveLength(2);
+    });
+    it('does not store a live turn\'s tool call again when the source replays it, but stores the result that never arrived', async () => {
+        const writes: string[] = [];
+        const session: RuntimeTranscriptProjectionSession = {
+            sessionId: 'live-tool-replay',
+            enqueueAgentMessageCommitted: async (_provider, _body, options) => {
+                writes.push(options.localId);
+                return { persisted: true, delivered: true };
+            },
+        };
+        // The live turn names its own turn; the source log knows only the call.
+        await projectRuntimeTranscriptEvent({ session, provider: 'agent', event: {
+            kind: 'tool-call', sessionId: session.sessionId, sequence: 1, emittedAtMs: 1,
+            turnId: 'host-turn', toolCallId: 'list-files', toolName: 'Bash', input: { command: 'ls' },
+        } });
+        expect(writes).toHaveLength(1);
+        const publish = createExternalSessionTerminalFollowProjector({ sessionId: session.sessionId, agentId: 'agent',
+            projectRuntimeEvent: (event, admission, source) => projectRuntimeTranscriptEvent({
+                session, provider: 'agent', event, admission, ...source,
+            }),
+        });
+        await publish({ kind: 'data', phase: 'initial_replay', providerSessionId: 'native-session', fromCursor: null, nextCursor: 'tail', items: [
+            { id: 'source-call', localId: 'source-call', timestampMs: 10, kind: 'event',
+                data: { role: 'agent', content: { type: 'tool-call', callId: 'list-files', name: 'Bash', input: { command: 'ls' } } } },
+        ] });
+        expect(writes).toHaveLength(1);
+        await publish({ kind: 'data', phase: 'initial_replay', providerSessionId: 'native-session', fromCursor: null, nextCursor: 'tail', items: [
+            { id: 'source-result', localId: 'source-result', timestampMs: 11, kind: 'event',
+                data: { role: 'agent', content: { type: 'tool-result', callId: 'list-files', output: 'menu.txt' } } },
+        ] });
         expect(writes).toHaveLength(2);
     });
     it('forwards replay to the writer when live projection committed during admission', async () => {

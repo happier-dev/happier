@@ -14,6 +14,7 @@ import { extractSemanticTranscriptItemFromDecryptedPayload } from '@/session/ser
 import { openSessionMessageContent, SessionMessageContentError } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchEncryptedTranscriptMessagesPage, MAX_TRANSCRIPT_MESSAGES_PAGE_SIZE } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { loadCommittedTranscriptLocalIdBaseline, type CommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
+import { createReplayedAcpToolIdentity } from '@happier-dev/agent-session-host/acpToolIdentity';
 import { readStreamedTranscriptSourceMessageId } from '@happier-dev/agent-session-host/streamedTranscriptSourceMessageId';
 import { decodeTranscriptBody } from '@/session/services/transcript/transcriptBodyDecoder';
 import {
@@ -93,6 +94,17 @@ export async function fetchEarliestCommittedUserMessageLocalId(
   return (await fetchEarliestCommittedUserMessage(params))?.localId ?? null;
 }
 
+function readReplayedToolLocalId(payload: object, sessionId: string, rowSidechainId: string | null | undefined): string | null {
+  const content: unknown = Reflect.get(payload, 'content');
+  const data: unknown = content && typeof content === 'object' ? Reflect.get(content, 'data') : null;
+  if (!data || typeof data !== 'object') return null;
+  const type: unknown = Reflect.get(data, 'type');
+  const toolCallId: unknown = Reflect.get(data, 'callId');
+  if ((type !== 'tool-call' && type !== 'tool-result') || typeof toolCallId !== 'string' || !toolCallId.trim()) return null;
+  const replayed = createReplayedAcpToolIdentity({ sessionId, toolCallId, sidechainId: rowSidechainId?.trim() ? rowSidechainId : null });
+  return type === 'tool-call' ? replayed.callLocalId : replayed.resultLocalId;
+}
+
 /** Source identity lives inside the Session's mode-protected message metadata. */
 export async function fetchCommittedTranscriptLocalIdBaseline(
   params: SessionTranscriptQueryParams & Readonly<{
@@ -118,7 +130,9 @@ export async function fetchCommittedTranscriptLocalIdBaseline(
         if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
           throw createSessionTranscriptStoredContentUnavailableError();
         }
-        return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta') };
+        const replayLocalId = readReplayedToolLocalId(payload, params.sessionId, row.sidechainId);
+        return { localId: row.localId, seq: row.seq, meta: Reflect.get(payload, 'meta'),
+          ...(replayLocalId ? { replayLocalId } : {}) };
       }) };
     },
   });

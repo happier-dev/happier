@@ -18,7 +18,7 @@ import { UsageMcpBindingUsageSchema, type UsageMcpBindingIdentity } from '@happi
 import { buildSessionTranscriptMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SessionTranscriptObservationProvenanceV1, ToolNormalizationSourceV3, TurnChangeSet } from '@happier-dev/protocol';
 
-import { createAcpToolIdentity } from './acpToolIdentity.js';
+import { createAcpToolIdentity, createReplayedAcpToolIdentity } from './acpToolIdentity.js';
 import { ACP_USAGE_UPDATE_SOURCE, isNativeContextOnlyUsageObservation } from './runtimeUsageObservation.js';
 import { getAgentRuntimeInputCapability, type AgentId } from '@happier-dev/agents';
 import { emitCanonicalTurnDiffTool } from './diff/emitCanonicalTurnDiffTool.js';
@@ -541,7 +541,14 @@ async function projectRuntimeTranscriptEventNow(
   const replayLocalId = params.sourceReplayLocalId;
   if ((!replayLocalId && !params.historicalSource && !params.replayCloudTranscript)
     || event.kind !== 'tool-call' && event.kind !== 'tool-result') {
-    return projectRuntimeTranscriptEventContent(params, cancellationMarker);
+    const result = await projectRuntimeTranscriptEventContent(params, cancellationMarker);
+    if (result.projected && (event.kind === 'tool-call' || event.kind === 'tool-result')) {
+      // The source log will replay this row without its host turn.
+      const replayed = createReplayedAcpToolIdentity({ ...event, sidechainId: event.sidechainId ?? null });
+      getSessionCommittedTranscriptLocalIds(params.session)
+        .add(event.kind === 'tool-call' ? replayed.callLocalId : replayed.resultLocalId);
+    }
+    return result;
   }
   const committedLocalIds = getSessionCommittedTranscriptLocalIds(params.session);
   assertRequiredTranscriptAdmission(params.admission, event.kind);

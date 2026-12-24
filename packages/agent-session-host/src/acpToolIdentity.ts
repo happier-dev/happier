@@ -89,6 +89,11 @@ export function createAcpToolIdentity(input: AcpToolIdentityInput): AcpToolIdent
     });
 }
 
+/** A source log knows a call but not the host turn that ran it, so its replay names the call as its own turn. */
+export function createReplayedAcpToolIdentity(input: Omit<AcpToolIdentityInput, 'turnId'>): AcpToolIdentity {
+    return createAcpToolIdentity({ ...input, turnId: input.toolCallId });
+}
+
 /** Correlation for provider updates, which carry a call ID but omit its turn. */
 export function createAcpProviderCallKey(input: Pick<AcpToolIdentityInput, 'sessionId' | 'sidechainId' | 'toolCallId'>): string {
     const side = input.sidechainId;
