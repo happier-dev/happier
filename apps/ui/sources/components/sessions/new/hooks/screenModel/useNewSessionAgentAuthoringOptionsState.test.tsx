@@ -986,6 +986,19 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
         expect(mismatchedHook.getCurrent().sessionConfigOptionOverrides).toBeNull();
     });
 
+    it('keeps the skills of a draft that leaves the Agent open', async () => {
+        const target = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const capabilitySelection = { skills: { forceIncludeSkillIds: ['plugin:happier.test.seed-author/site-audit'], forceExcludeSkillIds: [] } };
+        const hook = await renderHook(() => useNewSessionAgentAuthoringOptionsState({
+            agentType: 'claude', backendTargetKey: resolveBackendTargetKeyV2(target), allowTargetlessDraftEngineSelection: true,
+            hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: { modelId: 'gpt-5.5', capabilitySelection },
+            rememberedEngineSelection: null,
+        }));
+
+        expect(hook.getCurrent().capabilitySelection).toMatchObject(capabilitySelection);
+        expect(hook.getCurrent().modelMode).not.toBe('gpt-5.5');
+    });
+
     it('reconciles mcp selection from target-scoped drafts when the selected backend changes', async () => {
         const claudeTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
         const codexTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;

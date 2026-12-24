@@ -110,8 +110,11 @@ function resolveTargetScopedAuthoringDraft(params: Readonly<{
     if (!draftBackendTargetKey) {
         if (params.allowTargetlessDraftEngineSelection === false) return null;
         if (!params.backendTargetKey) return params.draft;
-        // Automatic names no Agent, so it stays chosen under an inferred one. A draft without a choice omits the model.
-        return params.allowTargetlessDraftEngineSelection && params.draft.modelSelection === null ? { modelSelection: null } : null;
+        if (!params.allowTargetlessDraftEngineSelection) return null;
+        // Automatic, skills and MCP servers name no Agent, so they stay chosen under an inferred one. A draft without a choice omits the model.
+        const { modelSelection, capabilitySelection } = params.draft;
+        return modelSelection !== null && !capabilitySelection ? null
+            : { ...(modelSelection === null ? { modelSelection } : {}), ...(capabilitySelection ? { capabilitySelection } : {}) };
     }
     if (!params.backendTargetKey) return null;
     return backendTargetKeysMatch(draftBackendTargetKey, params.backendTargetKey) ? params.draft : null;
