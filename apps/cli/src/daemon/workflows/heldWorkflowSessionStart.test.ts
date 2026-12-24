@@ -1,20 +1,21 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
-import { createSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createSessionOwnerMetadataV1, SessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema, type SessionSecretGrantRequestV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { openWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -46,6 +47,9 @@ import { enqueueWorkflowSessionInput } from './stepExecution';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
 
 type LaunchOptions = Parameters<typeof commitDaemonLaunchSession>[0]['options'];
+/** The fields of a Session birth that the stand-in Home keeps. */
+const SessionBirthSchema = z.looseObject({ tag: z.string(), preparedFinalSessionId: z.string(), dataEncryptionKey: z.string(),
+  sharedMetadata: z.object({ ciphertext: z.string() }), ownerMetadata: SessionOwnerMetadataEnvelopeV1Schema, agentState: z.string().nullable() });
 
 const homeId = 'srv_cliFixture';
 const machineId = 'installed-machine';
@@ -80,20 +84,21 @@ async function createFixture(homeNames: keyof typeof secrets,
       contentRoot: deriveAccountContentRootV2(secrets.guest), dataKey: runDataKey, randomBytes })),
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } });
   const order: string[] = [];
-  const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, servesKeyCopy: false, grants: [] as unknown[] };
-  const births: Record<string, unknown>[] = [];
+  const home = { installationXWingPk: installed.installationXWingPk, recipientChanged: false, servesKeyCopy: false, grants: new Array<SessionSecretGrantRequestV1>() };
+  const births: z.infer<typeof SessionBirthSchema>[] = [];
   const bearers = new Set<string>();
   // The Home: it names one Session per tag and keeps what it was given.
   const rows = new Map<string, ReturnType<typeof createSessionRecordFixture>>();
   let machineEnvelope: string | null = null;
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
     capabilities: { serverIdentity: { serverIdentityId: homeId } } })), { status: 200, headers: { 'content-type': 'application/json' } })));
-  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url, sent, config) => {
     const path = new URL(String(url)).pathname;
     const bearer = String(config?.headers?.Authorization);
     if (path.endsWith('/execution-authorization')) {
       order.push('mint');
       bearers.add(bearer);
+      const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse(sent);
       expect(body.restrictedSpawnBeforeActionSelection).toEqual([]);
       return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding: {
         actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
@@ -106,6 +111,7 @@ async function createFixture(homeNames: keyof typeof secrets,
     }
     if (path === '/v1/sessions') {
       if (home.recipientChanged) return { status: 409, data: { error: 'recipient_changed' } };
+      const body = SessionBirthSchema.parse(sent);
       const existing = rows.get(body.tag);
       order.push(existing ? 'rejoin' : 'birth');
       births.push(body);
@@ -119,12 +125,13 @@ async function createFixture(homeNames: keyof typeof secrets,
       order.push('key');
       expect(bearer).toBe(`Bearer ${token('bob')}`);
       if (machineEnvelope) return { status: 409, data: { error: 'Access key already exists' } };
-      machineEnvelope = body.machineEnvelope;
+      ({ machineEnvelope } = z.object({ machineEnvelope: z.string() }).parse(sent));
       return { status: 200, data: { success: true } };
     }
-    // The Session's own process asks for its grants here too.
-    if (path.endsWith('/machine-secret-grants') && body.operation === 'read') return { status: 200, data: { ok: true, grants: [] } };
     if (path.endsWith('/machine-secret-grants')) {
+      const body = SessionSecretGrantRequestV1Schema.parse(sent);
+      // The Session's own process asks for its grants here too.
+      if (body.operation === 'read') return { status: 200, data: { ok: true, grants: [] } };
       order.push('grants');
       home.grants.push(body);
       return { status: 200, data: { ok: true, grants: [] } };
@@ -185,7 +192,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect([...f.bearers]).toEqual([`Bearer ${f.guest.token}`]);
 
       // The guest's device opens the Session with its own Account key and recognises it by the Run's key.
-      const birth = f.births[0] as { dataEncryptionKey: string; ownerMetadata: unknown; sharedMetadata: { ciphertext: string }; preparedFinalSessionId: string };
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
       const { sessionId } = first.session;
       const opened = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
         dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
@@ -393,9 +401,11 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
         dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
       if (!sessionKey) throw new Error('The guest cannot open the step Session');
-      const lent = f.home.grants[0] as { grants: [Parameters<typeof openMachineSessionSecretGrantV1>[0]['grant']] };
+      const [lent] = f.home.grants;
+      const grant = lent?.operation === 'set' ? lent.grants[0] : undefined;
+      if (!grant) throw new Error('The Home got no grant');
       const installationXWingSeed = await readOrCreateInstallationXWingSeed(f.installation);
-      const open = (key: Uint8Array | null) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant: lent.grants[0],
+      const open = (key: Uint8Array | null) => openMachineSessionSecretGrantV1({ issuer: { homeId, accountId: 'bob' }, grant,
         sessionId: started.session.sessionId, machineId, installationId: f.installation.installationId,
         installationXWingSeed, sessionCipher: key && createSessionDataKeyCipher(key) });
       expect(await open(sessionKey)).toEqual(content('fixture-work-key'));
