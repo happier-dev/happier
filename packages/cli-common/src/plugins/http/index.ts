@@ -2,7 +2,7 @@ export * from './contracts.js';
 export * from './service.js';
 export { bindHostedDeploymentBearer, createConnectedAccountHttpPurposeHost, hasExactPluginHttpCredentialScope } from './connectedAccountPurpose.js';
 export { createFetchPluginHttpRuntime } from './fetchTransport.js';
-export { readBoundedPluginHttpResponseBody, readDecodedFetchResponseHeaders } from './responseBody.js';
+export { readBoundedPluginHttpResponseBody, readDecodedFetchResponseHeaders, type FetchResponseByteStream } from './responseBody.js';
 export { acceptsRecipientOperationResponseContentType, projectRecipientOperationResponseBody } from './recipientOperationResponse.js';
 export { createProviderRedactionLease, redactPluginHttpResponse, PROVIDER_REDACTION_REPLACEMENT } from './redaction.js';
 export { redactPluginInvocationResultData } from '../registration/actionResultRedaction.js';

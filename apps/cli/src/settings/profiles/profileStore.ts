@@ -8,7 +8,8 @@ import { PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, ProfileRowsListRespons
   ProfileRowMutationV1Schema, ProfileRowMutationResponseV1Schema, sealProfileRecordContentV1,
   parseProfileRecordForMutationV1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowReadWithTransferV1Schema,
   PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema, ProfileProviderConversionResponseV1Schema,
-  type ProfileProviderConversionMutationV1, type ProfileRecordV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+  type ProfileProviderConversionMutationV1, type ProfileProviderConversionResponseV1, type ProfileRecordV1,
+  type ProfileRowMutationResponseV1, type ProfileRowMutationV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { resolveCliAccountContentStorageContext } from '@/api/client/accountKvJsonTransport';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -20,7 +21,7 @@ import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateResponseSche
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { PROFILE_TRANSFER_ROUTE_V1, ProfileTransferRowReadResponseV1Schema,
   ProfileTransferMutationV1Schema, ProfileTransferMutationResponseV1Schema,
-  type ProfileTransferMutationV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+  type ProfileTransferMutationResponseV1, type ProfileTransferMutationV1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import type { ArtifactSharingResourceV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
@@ -37,8 +38,39 @@ export class ProfileAccountTransportError extends Error {
   }
 }
 
+type ProfileStorageContext = Awaited<ReturnType<typeof resolveCliAccountContentStorageContext>>;
+type ProfileSourceSnapshot = Omit<Awaited<ReturnType<typeof readAccountSettingsV2Raw>>, 'mode' | 'writePolicy'>
+  & ProfileStorageContext & Readonly<{ writePolicy: ProfileStorageContext['admittedWritePolicy'] }>;
+type OpenedProfileRecord = Awaited<ReturnType<typeof openActiveProfileCatalogRecordV1>>;
+
+export interface CliProfileStore {
+  /** Null sends the caller to the catalog, which owns shared, built-in and transferred Profiles. */
+  readProfile(id: string): Promise<ReturnType<typeof readAdmittedProfileRecordV1>
+    | Extract<OpenedProfileRecord, { status: 'unavailable' }> | null>;
+  readProfileRecord(id: string): Promise<Exclude<OpenedProfileRecord, { status: 'catalog-required' }> | null>;
+  assertCurrent(): void;
+  prepareAttachmentConversion(): Promise<RetainedProfileAttachmentConversionV1 | undefined>;
+  readStorageContext(usage?: 'identity' | 'fresh-authority'): Promise<ProfileStorageContext>;
+  readProfileCatalog(options?: Readonly<{ migrateSkills: true }>): Promise<ProfileCatalogSnapshotV1>;
+  readProfileCatalogCapture(migrateSkills?: boolean): Promise<{ catalog: ProfileCatalogSnapshotV1; source: ProfileSourceSnapshot | null }>;
+  readSourceSnapshot(admitted?: ProfileStorageContext): Promise<ProfileSourceSnapshot>;
+  replaceSource(value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
+    expectedProfileTransferRevision: number }>): Promise<
+    | { status: 'applied'; settingsVersion: number }
+    | { status: 'conflict'; currentSettingsVersion: number }
+    | { status: 'rejected' }>;
+  mutateTransfer(mutation: ProfileTransferMutationV1): Promise<ProfileTransferMutationResponseV1>;
+  providerConversion(mutation: ProfileProviderConversionMutationV1): Promise<ProfileProviderConversionResponseV1>;
+  readCatalog(admittedCatalog?: ProfileCatalogSnapshotV1): Promise<{
+    catalog: ProfileCatalogSnapshotV1; artifactsById: ReadonlyMap<string, ArtifactSharingResourceV1> }>;
+  writeRecord(value: Readonly<{ record: ProfileRecordV1; expectedRevision: number | 'absent'; operation: Exclude<ProfileRowMutationV1['operation'], 'remove'>;
+    expectedArtifactRevision?: ArtifactRevisionV1;
+    savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileRowMutationV1['legacyCloneSource'] }>): Promise<ProfileRowMutationResponseV1>;
+  deleteRecord(value: Readonly<{ id: string; expectedRevision: number; previousDefinition: ProfileRecordV1['definition'] }>): Promise<ProfileRowMutationResponseV1>;
+}
+
 /** Captured Home/Account transport shared by Profile hydration and typed Actions. */
-export function createCliProfileStore(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>) {
+export function createCliProfileStore(input: Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>): CliProfileStore {
   const scopeKey = resolveAccountSettingsScopeKey(input.credentials);
   const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
   const assertCurrent = () => {
@@ -53,7 +85,7 @@ export function createCliProfileStore(input: Readonly<{ credentials: StoredCrede
 /** The issued invocation Account owner supplies custody, never an ambient Account or a caller-created scope pair. */
 export function createCliProfileStoreForOperation(input: Readonly<{
   operationContext: SavedSecretOperationContextV1; signal?: AbortSignal;
-}>) {
+}>): CliProfileStore {
   const context = input.operationContext;
   const scopeKey = context.readSnapshot()?.scopeKey;
   const assertCurrent = () => {
@@ -71,7 +103,7 @@ function createCapturedCliProfileStore(input: Readonly<{
   credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
   operationContext?: SavedSecretOperationContextV1;
   assertCurrent(): void; readSettingsVersion?(): number | undefined;
-}>) {
+}>): CliProfileStore {
   const base = input.serverHttpBaseUrl.replace(/\/+$/, '');
   const assertCurrent = input.assertCurrent;
   const verifyCurrent = async () => {
@@ -241,7 +273,7 @@ function createCapturedCliProfileStore(input: Readonly<{
     await verifyCurrent();
     return readAdmittedProfileRecordV1(opened.row, artifactsById);
   };
-  const store = {
+  const store: CliProfileStore = {
     readProfile,
     readProfileRecord,
     assertCurrent,
@@ -249,9 +281,8 @@ function createCapturedCliProfileStore(input: Readonly<{
     readStorageContext,
     readProfileCatalog,
     readProfileCatalogCapture,
-    readSourceSnapshot: (admitted?: Awaited<ReturnType<typeof readStorageContext>>) => readSourceSnapshot(admitted),
-    replaceSource: async (value: Readonly<{ raw: Readonly<Record<string, unknown>>; expectedVersion: number;
-      expectedProfileTransferRevision: number }>) => {
+    readSourceSnapshot,
+    replaceSource: async value => {
       const context = await readStorageContext();
       const response = await replaceAccountSettingsV2RawForOwnerCutover({ credentials: input.credentials, ...value,
         envelopeKind: context.mode === 'plain' ? 'plain' : 'encrypted', signal: input.signal, deps: {
@@ -262,14 +293,12 @@ function createCapturedCliProfileStore(input: Readonly<{
         : response.error === 'version-mismatch' ? { status: 'conflict' as const, currentSettingsVersion: response.currentVersion }
         : { status: 'rejected' as const };
     },
-    mutateTransfer: async (mutation: ProfileTransferMutationV1) => ProfileTransferMutationResponseV1Schema.parse(
+    mutateTransfer: async mutation => ProfileTransferMutationResponseV1Schema.parse(
       await request(PROFILE_TRANSFER_ROUTE_V1, ProfileTransferMutationV1Schema.parse(mutation))),
-    providerConversion: async (mutation: ProfileProviderConversionMutationV1) => ProfileProviderConversionResponseV1Schema.parse(
+    providerConversion: async mutation => ProfileProviderConversionResponseV1Schema.parse(
       await request(PROFILE_PROVIDER_CONVERSION_ROUTE_V1, ProfileProviderConversionMutationV1Schema.parse(mutation))),
     readCatalog,
-    writeRecord: async (value: Readonly<{ record: ProfileRecordV1; expectedRevision: number | 'absent'; operation: Exclude<ProfileRowMutationV1['operation'], 'remove'>;
-      expectedArtifactRevision?: ArtifactRevisionV1;
-      savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileRowMutationV1['legacyCloneSource'] }>): Promise<ReturnType<typeof ProfileRowMutationResponseV1Schema.parse>> => {
+    writeRecord: async value => {
       let record = parseProfileRecordForMutationV1({ operation: value.operation, record: value.record });
       if (value.operation === 'clone-legacy') {
         const capture = value.legacyCloneSource;
@@ -349,7 +378,7 @@ function createCapturedCliProfileStore(input: Readonly<{
         ...(value.legacyCloneSource ? { legacyCloneSource: value.legacyCloneSource } : {}),
         ...(settingsCleanup ? { settingsCleanup } : {}) });
     },
-    deleteRecord: async (value: Readonly<{ id: string; expectedRevision: number; previousDefinition: ProfileRecordV1['definition'] }>) => {
+    deleteRecord: async value => {
       const source = await readSourceSnapshot();
       const raw = removeProfilePreferenceReferencesV1(source.raw, value.id, value.previousDefinition);
       return await mutateRecord({ id: value.id, operation: 'remove', expectedRevision: value.expectedRevision, content: null,
@@ -358,5 +387,3 @@ function createCapturedCliProfileStore(input: Readonly<{
   };
   return store;
 }
-
-export type CliProfileStore = ReturnType<typeof createCliProfileStore>;

@@ -1216,7 +1216,7 @@ export async function resolveBackendRuntimeCore(params: Readonly<{
                             runtime: nativeAgentRuntime,
                             ...(executionRunContextV1 ? { executionRunContextV1 } : {}),
                             ...(adapterSelection === 'retained_agent_conversation' ? {
-                                retainedConversation: true, retainedSessionCapabilities: effectiveSessionCapabilities,
+                                retainedConversation: true, retainedSessionCapabilities: effectiveSessionCapabilities ?? undefined,
                             } : {}),
                             lease: runtimeLease,
                             options,

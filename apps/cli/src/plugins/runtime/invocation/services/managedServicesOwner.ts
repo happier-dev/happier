@@ -1,7 +1,7 @@
 import { classifyManagedProviderRequestOutage, proveManagedProviderRequestBinding } from './managedProviderRequestOutage';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
-import { readDecodedFetchResponseHeaders } from '@happier-dev/cli-common/plugins/http';
+import { readDecodedFetchResponseHeaders, type FetchResponseByteStream } from '@happier-dev/cli-common/plugins/http';
 import { resolveProjectManagedService } from './projectServiceResolution';
 import { createProjectServiceRecoveryStore } from './projectServiceRecoveryStore';
 import { createHash, randomBytes } from 'node:crypto';
@@ -2274,7 +2274,8 @@ function mergeManagedServiceRequestHeaders(
     return merged;
 }
 
-type ManagedServiceFetchResponse = Pick<Response, 'type' | 'status' | 'statusText' | 'body'> & {
+type ManagedServiceFetchResponse = Pick<Response, 'type' | 'status' | 'statusText'> & {
+    body: FetchResponseByteStream | null;
     headers: Pick<Headers, 'get' | 'forEach'>;
 };
 
@@ -2307,7 +2308,7 @@ function readManagedServiceResponseHeaders(
 }
 
 function trackManagedServiceResponseBody(input: Readonly<{
-    body: ReadableStream<Uint8Array> | null;
+    body: FetchResponseByteStream | null;
     signal: AbortSignal;
     callerSignal?: AbortSignal | null;
     observeRequestFailure?(cause: unknown, cancelled: boolean): void;

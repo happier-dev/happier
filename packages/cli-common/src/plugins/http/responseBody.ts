@@ -8,7 +8,17 @@ function createResponseTooLargeError(): PluginError {
   });
 }
 
-type BoundedFetchResponse = Pick<Response, 'body'> & { headers: Pick<Headers, 'get'> };
+/** What a host reads from a Fetch body. The platform and Undici declare different stream types for it. */
+export type FetchResponseByteStream = Readonly<{
+  cancel(reason?: unknown): Promise<void>;
+  getReader(): Readonly<{
+    read(): Promise<{ done: false; value: Uint8Array } | { done: true; value?: unknown }>;
+    cancel(reason?: unknown): Promise<void>;
+    releaseLock(): void;
+  }>;
+}>;
+
+type BoundedFetchResponse = { body: FetchResponseByteStream | null; headers: Pick<Headers, 'get'> };
 
 function hasOversizedDeclaredResponseBody(response: BoundedFetchResponse): boolean {
   const contentLength = response.headers.get('content-length');

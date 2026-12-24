@@ -510,7 +510,11 @@ export async function fetchSessionById(params: SessionByIdRequest): Promise<RawS
 
 /** Read the exact Session and installation envelope under the installed Restricted bearer. */
 export async function fetchRestrictedSessionAttachDetail(params: Pick<SessionByIdRequest,
-  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'>) {
+  'token' | 'sessionId' | 'reason' | 'resolveAuthorizationHeaders' | 'signal'>): Promise<Readonly<{
+  session: RawSessionRecord;
+  machineEnvelope: NonNullable<V2SessionByIdResponse['accessKey']>['machineEnvelope'];
+  runtimeAdmitted: boolean;
+}> | null> {
   const { resolveAuthorizationHeaders, ...request } = params;
   const result = await readSessionByIdPayload({
     ...request,
@@ -1409,6 +1413,15 @@ const SESSION_BATCH_ORIGIN = {
   callSite: 'session/transport/http/sessionsHttp.ts#fetchSessionSnapshotsBatch',
 } satisfies RequestOriginDeclaration;
 
+type SessionListPageFacts = Readonly<{
+  nextCursor: string | null;
+  hasNext: boolean;
+  metadataUpgradeRequiredCount?: number;
+}> & (
+  | SessionListAttentionContinuationV1
+  | Readonly<{ attentionNextCursor?: never; attentionHasNext?: never }>
+);
+
 export async function fetchSessionListPage(params: Readonly<{
   token: string;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -1423,15 +1436,7 @@ export async function fetchSessionListPage(params: Readonly<{
   signal?: AbortSignal;
   observeHttp?: SessionReadHttpObserver;
   requestOrigin?: RequestOriginDeclaration;
-}>): Promise<Readonly<{
-  sessions: RawCompactSessionListRow[];
-  nextCursor: string | null;
-  hasNext: boolean;
-  metadataUpgradeRequiredCount?: number;
-}> & (
-  | SessionListAttentionContinuationV1
-  | Readonly<{ attentionNextCursor?: never; attentionHasNext?: never }>
-)> {
+}>): Promise<SessionListPageFacts & Readonly<{ sessions: RawCompactSessionListRow[] }>> {
   if (params.signal?.aborted) {
     const error = new Error('Session list was cancelled');
     error.name = 'AbortError';
@@ -1655,7 +1660,7 @@ export async function fetchSessionRecordsBatch(params: Omit<SessionSnapshotBatch
  */
 export async function fetchSessionsPage(params: Omit<Parameters<typeof fetchSessionListPage>[0], 'resolveAuthorizationHeaders'> & Readonly<{
   resolveAuthorizationHeaders?: SessionListDocumentAuthorization;
-}>) {
+}>): Promise<SessionListPageFacts & Readonly<{ sessions: RawSessionRecord[] }>> {
   const serverUrl = resolveServerHttpBaseUrl();
   const page = await fetchSessionListPage(params);
   const sessions = await readSessionListDocuments({ ...params, serverUrl, rows: page.sessions });

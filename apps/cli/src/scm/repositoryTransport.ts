@@ -1,5 +1,4 @@
 import type { Readable, Writable } from 'node:stream';
-import { ReadableStream } from 'node:stream/web';
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm/operationError';
 import { resolveProcessCustodySupportExecutable } from '@/subprocess/supervision/processCustody';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';

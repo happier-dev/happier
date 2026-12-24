@@ -64,7 +64,7 @@ import { isCurrentTrackedSession, type TrackedSessionMap } from '@/daemon/sessio
 import { readTrackedRequester, runsWithoutRequesterSignIn } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
-import type { RunnerDaemonProviderTransitionPreparationV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonPluginServicesProtocol';
+import type { RunnerProviderTransitionPreparation } from '../spawn/prepareRunnerProviderTransition';
 import { recordRunningModelBinding } from './runningModelBinding';
 
 type RunnerProviderTransitionInput = NonNullable<Parameters<
@@ -104,7 +104,7 @@ getApiMachineForSessions: () => ApiMachineClient | null;
     agentId: CatalogAgentId;
     lease: Awaited<ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>>;
     launchResourceScope: ReturnType<typeof createProviderLaunchResourceScope>;
-  }>) => Promise<RunnerDaemonProviderTransitionPreparationV1>;
+  }>) => Promise<RunnerProviderTransitionPreparation>;
   runnerExecutionRunSnapshots: ReturnType<typeof createRunnerExecutionRunSnapshots>;
   acquireDaemonPluginRuntimeRegistryLease: () => ReturnType<typeof acquireAuthoritativePluginRuntimeRegistryLease>;
   createSessionManagedProviderCustodyDispatch: (scope: RunnerManagedProviderCustodyScopeV1) => Promise<RunnerManagedServicesCustodyDispatchV1>;

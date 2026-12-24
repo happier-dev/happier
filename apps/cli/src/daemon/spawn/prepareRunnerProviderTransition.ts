@@ -10,13 +10,18 @@ import { prepareDaemonProviderLaunch } from './prepareDaemonProviderLaunch';
 
 type ProviderLaunchInput = Parameters<typeof prepareDaemonProviderLaunch>[0];
 
+/** A live runner switches only between Provider connections, so its handoff always names one. */
+export type RunnerProviderTransitionPreparation = RunnerDaemonProviderTransitionPreparationV1 & Readonly<{
+    handoff: Extract<RunnerDaemonProviderTransitionPreparationV1['handoff'], { providerBinding?: never }>;
+}>;
+
 /** Prepare the Provider material a retained runner will use for a fresh native client. */
 export async function prepareRunnerProviderTransition(
     input: ProviderLaunchInput & Readonly<{
         memberLaunch: boolean;
         isolatedNativeHomeSourceRoot?: string | null;
     }>,
-): Promise<RunnerDaemonProviderTransitionPreparationV1> {
+): Promise<RunnerProviderTransitionPreparation> {
     const prepared = await prepareDaemonProviderLaunch({ ...input, externalDeploymentOnly: true });
     if (!prepared.ok) {
         const { errorCode, errorDetail } = prepared.result;
