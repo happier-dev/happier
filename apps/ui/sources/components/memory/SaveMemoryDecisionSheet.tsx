@@ -83,6 +83,12 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
   const [viewingFactId, setViewingFactId] = React.useState<string | null>(null);
   const viewing = review && review.candidates.some((entry) => entry.factId === viewingFactId) ? viewingFactId : null;
   const { binding: reviewScope } = useServerCredentialAccountScopeBinding(review?.ref.serverId);
+  // What Save answers stands above the fields: somebody who saved from the end of the form is taken there.
+  const scroll = React.useRef<React.ElementRef<typeof ScrollView> | null>(null);
+  const answered = review !== null || notice !== null || unattached !== null;
+  React.useEffect(() => {
+    if (answered) scroll.current?.scrollTo({ y: 0, animated: false });
+  }, [answered, notice]);
 
   const expiryOptions = React.useMemo(
     (): ReadonlyArray<SegmentedChoiceOption<Expiry>> => [
@@ -119,6 +125,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
         </View>
       </View>
       <ScrollView
+        ref={scroll}
         style={styles.scroll}
         contentContainerStyle={styles.body}
         keyboardShouldPersistTaps="handled"

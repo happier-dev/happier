@@ -22,11 +22,11 @@ const seedWithReason = (source: CoordinationMessageRefV1) => ({
   reason: 'Backoff ran out too early.',
 });
 
-async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn()) {
+async function mount(fixture: Awaited<ReturnType<typeof createMemoryDecisionHomeFixture>>, onSaved = vi.fn(), createNodeMock?: (element: React.ReactElement) => unknown) {
   const source: CoordinationMessageRefV1 = { kind: 'discussion',
     discussion: { serverId: fixture.serverId, discussionId: 'discussion-1' }, messageId: 'committed-source' };
   const seed = seedWithReason(source);
-  const screen = await renderScreen(<SaveMemoryDecisionForm seed={seed} onClose={vi.fn()} onSaved={onSaved} />);
+  const screen = await renderScreen(<SaveMemoryDecisionForm seed={seed} onClose={vi.fn()} onSaved={onSaved} />, createNodeMock ? { createNodeMock } : undefined);
   return { screen, onSaved, source };
 }
 
@@ -138,6 +138,21 @@ describe('Save as decision from a Discussion message', () => {
         expect(after.topics.find(topic => topic.title === 'archive')?.facts).toContainEqual(before.index[0]);
       } finally { await reopened.screen.unmount(); }
     } finally { await f.home.dispose(); }
+  });
+
+  it('goes to the duplicate review above the fields when Save asks which one to keep', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    const first = await mount(f);
+    await save(first.screen);
+    await first.screen.unmount();
+    const scrollTo = vi.fn();
+    const { screen } = await mount(f, vi.fn(), () => ({ scrollTo }));
+    try {
+      scrollTo.mockClear();
+      await save(screen);
+      expect(screen.findByTestId('save-memory-decision.duplicate')).toBeTruthy();
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ y: 0 }));
+    } finally { await screen.unmount(); await f.home.dispose(); }
   });
 
   it('opens the saved fact a duplicate review names, then Back keeps the typed decision and chosen effect', async () => {
