@@ -17,7 +17,8 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/cli-common/path';
-import { dirname } from 'node:path';
+import { lstat } from 'node:fs/promises';
+import { dirname, sep } from 'node:path';
 import {
     startDirectoryTopologyWatchers,
     type DirectoryTopologyWatchTarget,
@@ -376,25 +377,46 @@ export function createExternalSessionObservationReconciler(
         if (disposed || !resource.active || resourcesByKey.get(resource.key) !== resource) return;
         for (const record of resource.accounting) {
             if (!record.active) continue;
-            let change = input;
-            if (input.changedFile && !record.watchedFiles.has(input.changedFile)) {
-                // Directory delivery can discover a new file before its rename
-                // notification (or after that notification was missed). It is
-                // topology work for this demand, not an ignorable named write.
+            const { changedFile } = input;
+            if (changedFile && !record.watchedFiles.has(changedFile)) {
                 const roots = record.demand.watchFileChanges?.topologyDirectories ?? [];
-                let parent = dirname(input.changedFile);
+                let parent = dirname(changedFile);
                 while (!roots.includes(parent) && dirname(parent) !== parent) parent = dirname(parent);
-                if (!roots.includes(parent)) continue;
-                change = { ...input, reason: 'topology_changed' };
+                if (roots.includes(parent)) void notifyUnknownPath(resource, record, changedFile);
+                continue;
             }
-            if (!change.changedFile) record.unreadChanges = null;
-            else record.unreadChanges?.add(change.changedFile);
-            try {
-                record.demand.onChange(change);
-            } catch {
-                // A consumer cannot prevent the shared source invalidation.
-            }
+            deliverAccountingChange(record, input, !changedFile);
         }
+    };
+
+    const deliverAccountingChange = (
+        record: AccountingRecord,
+        change: Parameters<ExternalSessionAccountingSourceDemand['onChange']>[0],
+        readAll: boolean,
+    ): void => {
+        if (readAll) record.unreadChanges = null;
+        else if (change.changedFile) record.unreadChanges?.add(change.changedFile);
+        try {
+            record.demand.onChange(change);
+        } catch {
+            // A consumer cannot prevent the shared source invalidation.
+        }
+    };
+
+    /**
+     * A name this demand does not know. Agents write tool output and temporary
+     * files beside their logs all the time, and discovering a source again lists
+     * its whole tree. A single file is therefore a named change; only a folder, a
+     * link or the loss of a folder with known files can move other files.
+     */
+    const notifyUnknownPath = async (resource: ResourceRecord, record: AccountingRecord, changedFile: string): Promise<void> => {
+        const kind = await lstat(changedFile).then(
+            info => info.isFile() ? 'file' : 'structure',
+            (error: NodeJS.ErrnoException) => error.code === 'ENOENT' || error.code === 'ENOTDIR' ? 'gone' : 'structure');
+        if (disposed || !record.active || !resource.active) return;
+        const lostFolder = kind === 'gone' && [...record.watchedFiles].some(file => file.startsWith(changedFile + sep));
+        deliverAccountingChange(record,
+            { reason: kind === 'structure' || lostFolder ? 'topology_changed' : 'file_changed', changedFile }, lostFolder);
     };
 
     const notifyAccountingForObservation = (

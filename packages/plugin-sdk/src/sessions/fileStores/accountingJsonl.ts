@@ -254,7 +254,11 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
       let roots: ReturnType<typeof resolveRoots> | undefined;
       const observed = await Promise.all(hints.map(async hint => {
         const logical = logicalFilePath(hint);
-        if (logical === null) return null;
+        if (logical === null) {
+          // Another kind of file, there or gone again, holds no records. A folder may.
+          const info = await lstatIfPresent(hint);
+          return !info || info.isFile() ? undefined : null;
+        }
         const key = hash(logical);
         const newName = !Object.hasOwn(previous.files, key);
         if (newName && !params.roots.some(root => isCanonicalAbsolutePathInsideRoot(root, hint))) return null;
@@ -272,8 +276,11 @@ export async function readAgentAccountingJsonlSource(params: Readonly<{
         }
         return { path, logical, key, info };
       }));
-      // Removal, directory changes and unrecognized paths need a census.
-      if (observed.every(entry => entry !== null)) files = fileFormat ? [...new Map(observed.map(file => [file.key, file])).values()] : observed;
+      // A removed log and a directory change need a census.
+      if (observed.every(entry => entry !== null)) {
+        const logs = observed.filter(entry => entry !== undefined);
+        files = fileFormat ? [...new Map(logs.map(file => [file.key, file])).values()] : logs;
+      }
     }
     const needsCensus = files === undefined;
     if (!files) {

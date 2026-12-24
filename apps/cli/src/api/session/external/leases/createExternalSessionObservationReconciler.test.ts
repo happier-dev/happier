@@ -123,7 +123,7 @@ describe('createExternalSessionObservationReconciler', () => {
             expect(second.readObservation()).toHaveProperty('changedFiles', [path]);
             const newFile = join(directory, 'new.jsonl');
             await writeFile(newFile, '{"owned":"created"}\n');
-            await vi.waitFor(() => expect(changes).toContainEqual({ reason: 'topology_changed', changedFile: newFile }));
+            await vi.waitFor(() => expect(changes).toContainEqual({ reason: 'file_changed', changedFile: newFile }));
             expect(first.readObservation().changedFiles).toContain(newFile);
             expect(second.readObservation().changedFiles).toContain(newFile);
             await first.dispose();
@@ -135,7 +135,11 @@ describe('createExternalSessionObservationReconciler', () => {
         }
     });
 
-    it('requests source discovery for a named file outside the accounting snapshot', async () => {
+    it('asks for source discovery only when an unknown path can change which files belong to the source', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'external-accounting-structure-'));
+        const path = (name: string) => join(directory, name);
+        await mkdir(path('new-session'));
+        await writeFile(path('tool-output.txt'), 'output');
         let targets: readonly DirectoryTopologyWatchTarget[] = [];
         const received: Parameters<ExternalSessionAccountingSourceDemand['onChange']>[0][] = [];
         const reconciler = createExternalSessionObservationReconciler({
@@ -144,18 +148,28 @@ describe('createExternalSessionObservationReconciler', () => {
         });
         const accounting = await reconciler.registerAccountingSource({
             resource: resource(), source: { kind: 'fixture' }, changeObservation: 'watch_file_changes',
-            watchFileChanges: { files: ['/fixture/known.jsonl'], topologyDirectories: ['/fixture'] },
+            watchFileChanges: { files: [path('known.jsonl'), join(path('removed-session'), 'known.jsonl')], topologyDirectories: [directory] },
             onChange: change => { received.push(change); },
         });
         try {
-            targets[0]!.onFileChange!('/fixture/known.jsonl');
-            targets[0]!.onFileChange!('/fixture/new-sibling.jsonl');
-            targets[0]!.onFileChange!('/fixture-sibling/unrelated.jsonl');
-            expect(received).toEqual([
-                { reason: 'file_changed', changedFile: '/fixture/known.jsonl' },
-                { reason: 'topology_changed', changedFile: '/fixture/new-sibling.jsonl' },
-            ]);
-        } finally { await accounting.dispose(); await reconciler.dispose(); }
+            targets[0]!.onFileChange!(path('known.jsonl'));
+            targets[0]!.onFileChange!(`${directory}-sibling/unrelated.jsonl`);
+            await targets[0]!.onStructuralChange(path('gone.tmp'));
+            await targets[0]!.onStructuralChange(path('tool-output.txt'));
+            await targets[0]!.onStructuralChange(path('new-session'));
+            await targets[0]!.onStructuralChange(path('removed-session'));
+            await vi.waitFor(() => expect(received).toHaveLength(5));
+            expect(received).toEqual(expect.arrayContaining([
+                { reason: 'file_changed', changedFile: path('known.jsonl') },
+                { reason: 'file_changed', changedFile: path('tool-output.txt') },
+                { reason: 'file_changed', changedFile: path('gone.tmp') },
+                { reason: 'topology_changed', changedFile: path('new-session') },
+                { reason: 'topology_changed', changedFile: path('removed-session') },
+            ]));
+        } finally {
+            await accounting.dispose(); await reconciler.dispose();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
     it('filters accounting file changes to each demand and stops delivery on disposal', async () => {
         const fileCallbacks = new Map<string, (file: string) => void>();

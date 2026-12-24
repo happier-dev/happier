@@ -1,4 +1,4 @@
-import { appendFile, lstat, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, lstat, mkdir, mkdtemp, opendir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -7,7 +7,7 @@ import { readAgentAccountingJsonlSource } from './accountingJsonl.js';
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
-  return { ...filesystem, lstat: vi.fn(filesystem.lstat), realpath: vi.fn(filesystem.realpath), stat: vi.fn(filesystem.stat) };
+  return { ...filesystem, lstat: vi.fn(filesystem.lstat), opendir: vi.fn(filesystem.opendir), realpath: vi.fn(filesystem.realpath), stat: vi.fn(filesystem.stat) };
 });
 
 const roots: string[] = [];
@@ -77,6 +77,44 @@ it('rereads the whole source once when its projection changes, without reporting
   expect(await advance(corrected.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
   const before = await advance(corrected.cursor, undefined, undefined, 'next');
   expect(await advance(before.cursor, undefined, undefined, 'later')).toMatchObject({ ids: ['appended', 'first'], coverage: lost });
+});
+
+it('lists the source again only for a change that can add or remove a log', async () => {
+  const { root, file, read } = await setup();
+  const first = await read();
+  if (!first.ok || first.value.outcome !== 'advanced') throw new Error('Expected initial page');
+  const { nextCursor } = first.value;
+  const listings = vi.mocked(opendir);
+  const listed = async (...changed: string[]) => {
+    listings.mockClear();
+    const result = await read(nextCursor, changed);
+    return { result, listed: listings.mock.calls.length > 0 };
+  };
+  const unchanged = { ok: true, value: { outcome: 'unchanged' } };
+
+  const output = join(root, 'tool-output.txt');
+  await writeFile(output, 'output');
+  await expect(listed(output, join(root, 'second.jsonl.tmp'))).resolves.toEqual({ result: unchanged, listed: false });
+
+  // A log that got its real name last, together with the name it had before.
+  const second = join(root, 'second.jsonl');
+  await writeFile(`${second}.tmp`, line('second', 20));
+  await rename(`${second}.tmp`, second);
+  await expect(listed(`${second}.tmp`, second)).resolves.toMatchObject({ listed: false,
+    result: { ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'second' }] } } });
+  await rm(second);
+
+  // Only the folder is named; its log is found.
+  const folder = join(root, 'helpers');
+  await mkdir(folder);
+  await writeFile(join(folder, 'third.jsonl'), line('third', 30));
+  await expect(listed(folder)).resolves.toMatchObject({ listed: true,
+    result: { ok: true, value: { outcome: 'advanced', observations: [{ inferenceId: 'third' }] } } });
+  await rm(folder, { recursive: true });
+
+  await rm(file);
+  await expect(listed(file)).resolves.toMatchObject({ listed: true,
+    result: { ok: true, value: { outcome: 'advanced', coverage: { reason: 'native_source_history_unavailable' } } } });
 });
 
 it('pages around an oversized observation once while retaining the explicit whole-result limit', async () => {
