@@ -2338,6 +2338,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.shapeHiddenTitle'
     | 'plugins.database.insights.shareLabel'
     | 'plugins.database.insights.sinceLastLook'
+    | 'plugins.database.insights.sinceLastLookWithNew'
     | 'plugins.database.insights.sinceLookTitle'
     | 'plugins.database.insights.size'
     | 'plugins.database.insights.sourceEmpty'
@@ -4245,6 +4246,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.machine.e2b.actions.put-file'
     | 'plugins.machine.e2b.actions.reconcile'
     | 'plugins.machine.e2b.actions.renew'
+    | 'plugins.machine.e2b.fields.size'
     | 'plugins.machine.fly.actions.acquire'
     | 'plugins.machine.fly.actions.bootstrap'
     | 'plugins.machine.fly.actions.check'
@@ -9014,6 +9016,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.shapeHiddenTitle",
   "plugins.database.insights.shareLabel",
   "plugins.database.insights.sinceLastLook",
+  "plugins.database.insights.sinceLastLookWithNew",
   "plugins.database.insights.sinceLookTitle",
   "plugins.database.insights.size",
   "plugins.database.insights.sourceEmpty",
@@ -10921,6 +10924,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.machine.e2b.actions.put-file",
   "plugins.machine.e2b.actions.reconcile",
   "plugins.machine.e2b.actions.renew",
+  "plugins.machine.e2b.fields.size",
   "plugins.machine.fly.actions.acquire",
   "plugins.machine.fly.actions.bootstrap",
   "plugins.machine.fly.actions.check",
