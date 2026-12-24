@@ -177,6 +177,10 @@ type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
  */
 export function deploymentFailureTitle(failure: DeploymentReceiptFailureV1 | null, operation: ReceiptOperation = 'deploy'): string {
   if (failure?.code === 'deployment_activation_not_observed') return t('projects.deployments.failureInterrupted');
+  // A platform records every failed deploy here, a broken build included, so only a health check's own code names one.
+  if (failure?.phase === 'observe' && operation !== 'teardown' && !failure.code.includes('health')) {
+    return deploymentFailureTitle(null, operation);
+  }
   switch (operation) {
     // A rollback brings back a version that served before, so it never reads as "the new version" or "the deploy".
     case 'rollback':

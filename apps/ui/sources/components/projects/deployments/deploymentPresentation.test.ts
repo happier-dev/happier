@@ -172,6 +172,12 @@ describe('receipt titles name the operation the receipt records', () => {
         expect(new Set(titles).size).toBe(operations.length);
     });
 
+    it.each(['deploy', 'rollback'] as const)('a %s that failed at its platform names a health check only when one failed', (operation) => {
+        const title = (code: string) => deploymentFailureTitle({ code, phase: 'observe' }, operation);
+        expect(title('deployment_failed')).toBe(deploymentFailureTitle(null, operation));
+        expect(title('deployment_health_check_failed')).not.toBe(title('deployment_failed'));
+    });
+
     it.each(['running', 'succeeded', 'failed', 'cancelled'] as const)('%s: running the serving release again reads as a deploy, not a roll back', (state) => {
         const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
         const older = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'older', predecessorDeploymentId: 'serving' });
