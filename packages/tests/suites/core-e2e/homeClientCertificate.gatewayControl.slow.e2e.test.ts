@@ -1,19 +1,24 @@
-import { mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { createHappierSocket } from '@happier-dev/sync-client/socket/createHappierSocket';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { z } from 'zod';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
 import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import type { EnvOverrides } from '../../src/testkit/env';
+import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import {
+  readFakeClaudeRuntimeContinuityEvidence, releaseFakeClaudeRuntimeContinuityTurn, waitForFakeClaudeRuntimeContinuityEffect,
+} from '../../src/testkit/providers/fakeClaudeContinuity';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { createSession } from '../../src/testkit/sessions';
+import { createSession, fetchSessionV2 } from '../../src/testkit/sessions';
 import { attachSocketEventCollector } from '../../src/testkit/socketEventCollector';
 import { createStrictHomeGatewayFixture } from '../../src/testkit/tls/strictHomeGateway';
 import { connectToStrictHomeGateway } from '../../src/testkit/tls/strictHomeGatewayClient';
@@ -205,9 +210,10 @@ test('Plan 2 F2 declines the unnormalized Traefik field and permits independent 
   }
 });
 
-test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects after daemon restart', async () => {
+/** Connects a new computer to the protected Home and signs it in, through its own CLI. */
+async function signInComputer(name: string, clientCertificate: { chainPath: string; keyPath: string }) {
   const { gateway, home, protectedHome } = requireSourceHome();
-  const machineDir = join(testDir, 'machine-journey');
+  const machineDir = join(testDir, name);
   const cliHomeDir = join(machineDir, 'home');
   await mkdir(cliHomeDir, { recursive: true, mode: 0o700 });
   const env = {
@@ -229,7 +235,7 @@ test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects a
 
   const added = await cli('discover', [
     'server', 'add', '--name', 'Strict QA Home', '--server-url', protectedHome,
-    '--client-certificate', gateway.identities.A.chainPath, '--client-key', gateway.identities.A.keyPath,
+    '--client-certificate', clientCertificate.chainPath, '--client-key', clientCertificate.keyPath,
     '--no-use',
   ]);
   expect(added).toMatchObject({ ok: true, kind: 'server_add' });
@@ -242,7 +248,24 @@ test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects a
   const login = await cli('register', ['auth', 'recovery-key', 'login', '--secrets-json-stdin'],
     JSON.stringify({ v: 1, secrets: { recoveryKey: formatRecoveryKey(auth.accountSigningSeed) } }),
   );
-  expect(login).toMatchObject({ ok: true, data: { machineId: expect.any(String) } });
+  const { machineId } = z.object({ machineId: z.string().min(1) }).parse(login.data);
+  const startDaemon = (label: string, extraEnv: EnvOverrides = {}) => startTestDaemon({
+    testDir: join(machineDir, label), happyHomeDir: cliHomeDir,
+    requireMachineControlReady: true,
+    env: {
+      ...env,
+      HAPPIER_SERVER_URL: protectedHome,
+      HAPPIER_WEBAPP_URL: gateway.origins.protected,
+      HAPPIER_HOME_DIR: cliHomeDir,
+      ...extraEnv,
+    },
+  });
+  return { auth, cli, machineDir, machineId, startDaemon };
+}
+
+test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects after daemon restart', async () => {
+  const { gateway, protectedHome } = requireSourceHome();
+  const { startDaemon } = await signInComputer('machine-journey', gateway.identities.A);
 
   const port = Number(new URL(protectedHome).port);
   const countUpgrades = async () => (await gateway.observations()).filter(event =>
@@ -254,21 +277,82 @@ test('Plan 1 F5 discovers a protected Home, registers a Machine and reconnects a
   ).length;
   for (const phase of ['initial', 'reconnect']) {
     const previousUpgrades = await countUpgrades();
-    const daemon = await startTestDaemon({
-      testDir: join(machineDir, phase), happyHomeDir: cliHomeDir,
-      requireMachineControlReady: true,
-      env: {
-        ...env,
-        HAPPIER_SERVER_URL: protectedHome,
-        HAPPIER_WEBAPP_URL: gateway.origins.protected,
-        HAPPIER_HOME_DIR: cliHomeDir,
-      },
-    });
+    const daemon = await startDaemon(phase);
     try {
       expect(daemon.state.machineControlReady).toBe(true);
     } finally {
       await daemon.stop();
     }
     await expect.poll(countUpgrades).toBeGreaterThan(previousUpgrades);
+  }
+});
+
+test('a running Session finishes its turn once and uses the renewed certificate files from the next request on', async () => {
+  const { gateway, home, protectedHome } = requireSourceHome();
+  const filesDir = join(testDir, 'renewed-files');
+  await mkdir(filesDir, { recursive: true, mode: 0o700 });
+  const files = { chainPath: join(filesDir, 'client.pem'), keyPath: join(filesDir, 'client.key') };
+  const install = async (identity: typeof files) => {
+    await copyFile(identity.chainPath, `${files.chainPath}.new`);
+    await copyFile(identity.keyPath, `${files.keyPath}.new`);
+    await rename(`${files.chainPath}.new`, files.chainPath);
+    await rename(`${files.keyPath}.new`, files.keyPath);
+  };
+  await install(gateway.identities.A);
+  const { auth, cli, machineDir, machineId, startDaemon } = await signInComputer('renewal-journey', files);
+
+  const releaseFile = join(machineDir, 'finish-turn');
+  const agent = await createIsolatedFakeClaudeControlShim({
+    testDir: join(machineDir, 'agent'), logFullStdin: true, captureEnvironmentKeys: [],
+    scenario: 'daemon-runtime-continuity', runtimeContinuityReleaseFile: releaseFile,
+  });
+  const port = Number(new URL(protectedHome).port);
+  const observedSchema = z.object({ port: z.number(), peer: z.string(), transport: z.string(), status: z.number() });
+  const requests = async () => (await gateway.observations()).map(event => observedSchema.parse(event))
+    .filter(event => event.port === port && event.transport === 'http');
+  const turnStatus = async (sessionId: string) =>
+    (await fetchSessionV2(home.baseUrl, auth.token, sessionId)).latestTurnStatus;
+
+  const daemon = await startDaemon('daemon', {
+    HAPPIER_CLAUDE_PATH: agent.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: agent.configDir,
+  });
+  try {
+    const created = await cli('create-session', [
+      'session', 'create', '--path', machineDir, '--machine-id', machineId, '--agent', 'claude',
+      '--permission-mode', 'read-only', '--terminal-json', '{"mode":"plain"}', '--prompt', 'Answer before the renewal', '--wait',
+    ]);
+    expect(created).toMatchObject({ ok: true, kind: 'session_create' });
+    const sessionId = z.object({ session: z.object({ id: z.string() }) }).parse(created.data).session.id;
+    const history = async (label: string) =>
+      JSON.stringify((await cli(label, ['session', 'history', sessionId, '--limit', '50'])).data);
+    expect(await history('history-before')).toContain('FAKE_CLAUDE_OK_1');
+
+    const marker = 'DAEMON_RUNTIME_CONTINUITY_HOLD_renewal';
+    expect(await cli('send-held-turn', ['session', 'send', sessionId, marker])).toMatchObject({ ok: true });
+    await waitForFakeClaudeRuntimeContinuityEffect({ logPath: agent.logPath, promptMarker: marker });
+    await waitFor(async () => await turnStatus(sessionId) === 'in_progress', { context: 'the held turn is running' });
+    expect(new Set((await requests()).filter(event => event.status !== 400).map(event => event.peer))).toEqual(new Set(['A']));
+
+    await install(gateway.identities.B);
+    const beforeRelease = (await requests()).length;
+    await releaseFakeClaudeRuntimeContinuityTurn(releaseFile);
+    // Read from the Home itself, so that every new gateway request comes from the computer.
+    await waitFor(async () => await turnStatus(sessionId) === 'completed', { context: 'the held turn finishes' });
+    await waitFor(async () => (await requests()).length > beforeRelease, { context: 'the computer sends its next request' });
+    expect(new Set((await requests()).slice(beforeRelease).map(event => `${event.peer} ${event.status < 400}`)))
+      .toEqual(new Set(['B true']));
+
+    const after = await history('history-after');
+    expect(after.split('FAKE_CLAUDE_OK_2').length - 1).toBe(1);
+    const { userPromptPreviews } = await readFakeClaudeRuntimeContinuityEvidence(agent.logPath);
+    expect(userPromptPreviews.filter(text => text.includes(marker))).toHaveLength(1);
+
+    expect(await cli('send-after-renewal', ['session', 'send', sessionId, 'Answer after the renewal', '--wait']))
+      .toMatchObject({ ok: true });
+    // Each agent process counts its own turns, so a third one means the same process went on.
+    expect(await history('history-final')).toContain('FAKE_CLAUDE_OK_3');
+  } finally {
+    await releaseFakeClaudeRuntimeContinuityTurn(releaseFile);
+    await daemon.stop();
   }
 });
