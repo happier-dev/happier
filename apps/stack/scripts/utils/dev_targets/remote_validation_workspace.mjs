@@ -57,7 +57,8 @@ async function prepareTypecheckBatch({ repoDir, componentRelativeDirs, batchRead
 function usesAuthoredTranslations(repoDir, component, config, uiAssetPreparation) {
   const known = (component === 'apps/cli' && (config === 'vitest.config.ts' || config === 'vitest.source.integration.config.ts'))
     || (component === 'apps/ui' && config === 'vitest.config.ts' && uiAssetPreparation === 'source-modules-authored')
-    || (component === 'packages/tests' && config === 'vitest.core.slow.config.ts');
+    // Every packages/tests config resolves UI source through vitest.uiProductionHooks.ts, without platform siblings.
+    || (component === 'packages/tests' && /^vitest(?:\.[\w-]+)*\.config\.ts$/u.test(config ?? ''));
   return known && existsSync(join(repoDir, component, config));
 }
 

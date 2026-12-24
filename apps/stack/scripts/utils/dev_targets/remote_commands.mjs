@@ -950,8 +950,10 @@ export function directVitestSelection(args, component, { readOnly = false } = {}
 
 // Only a direct run rooted in the prepared package has an unambiguous config.
 export function resolveDirectVitestConfig(args, component, cwd = component) {
-  if (cwd !== component) return;
-  return packageVitestFacts(args, component)?.config;
+  const facts = directVitestFacts(args, cwd);
+  if (!facts || facts.resolverOverride !== '0' || facts.workspace || facts.binaryContext?.workspace
+    || posix.join(facts.component, facts.managerCwd.replaceAll('\\', '/')) !== component) return;
+  return facts.config;
 }
 
 export function resolveExactTreeRunnerPlacement(commandArgs, options) {
@@ -3732,10 +3734,8 @@ export async function runRemoteCommandPolicyCli(argv = process.argv.slice(2)) {
       const policy = await resolvePackageCommandPolicy(commandArgs, { repoRoot, cwd });
       // Only the original argv can select a config. A script alias may have
       // inherited its runner's preparation policy but still change its root.
-      if (FOCUSED_TEST_ADMISSION_CLASSES.includes(policy.heavyClass)) {
-        const directory = normalizeCommandPath(isAbsolute(cwd) ? relative(repoRoot, cwd) : cwd);
-        policy.vitestConfig = resolveDirectVitestConfig(commandArgs, policy.component, directory) ?? '';
-      }
+      const directory = normalizeCommandPath(isAbsolute(cwd) ? relative(repoRoot, cwd) : cwd);
+      policy.vitestConfig = resolveDirectVitestConfig(commandArgs, policy.component, directory) ?? '';
       output(Object.entries(policy).map(([key, value]) => `policy_${key}=${posixQuote(value)}`).join('\n') + '\n');
       return 0;
     }

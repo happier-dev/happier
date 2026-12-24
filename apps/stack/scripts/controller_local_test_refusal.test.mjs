@@ -236,6 +236,7 @@ test('a direct test repeats the source preparation only after one of its recorde
 import { appendFileSync, writeFileSync } from 'node:fs';
 const record = process.argv.find(value => value.startsWith('--record='));
 appendFileSync(${JSON.stringify(prepared)}, 'x');
+await new Promise(resolve => setTimeout(resolve, 2000));
 if (record) writeFileSync(record.slice('--record='.length), ${JSON.stringify(input + '\n')});\n`);
   await mkdir(join(checkout, 'apps/ui/bin'), { recursive: true });
   // The fixture borrows this checkout's installation.
@@ -256,6 +257,13 @@ if (record) writeFileSync(record.slice('--record='.length), ${JSON.stringify(inp
   assert.equal(await run(), 'xx', 'an input changed');
   await rm(input);
   assert.equal(await run(), 'xxx', 'an input disappeared');
+  await writeFile(input, 'three');
+  assert.equal(await run(), 'xxxx');
+  await writeFile(input, 'four');
+  // Runs that start together wait for one preparation: each would use the same gigabytes.
+  const together = [1, 2].map(() => once(direct(['--cwd=apps/ui', '--', './bin/vitest', 'run', 'a.test.ts'], {}, spawn), 'exit'));
+  assert.deepEqual(await Promise.all(together), [[0, null], [0, null]]);
+  assert.equal(await readFile(prepared, 'utf8'), 'xxxxx', 'one preparation served both');
 });
 
 test('--worker sends a whole group to the workers with the open edits of the checkout', { skip: process.platform !== 'linux' }, async t => {

@@ -786,18 +786,28 @@ mark_public_typecheck_dispatch() {
   esac
 }
 
+direct_test_is_prepared() {
+  [ -s "$direct_test_record" ] && direct_test_changed=$(tr '\n' '\0' < "$direct_test_record" \
+    | xargs -0 sh -c 'record=$1; shift; exec find "$@" -newer "$record" -print -quit' - "$direct_test_record" 2>/dev/null) \
+    && [ -z "$direct_test_changed" ]
+}
+
 # Runs the preparation unless the files it read and produced last time are all unchanged.
 prepare_direct_test() {
   direct_test_record=$repo_root/.git/direct-tests/prepared-$(printf '%s ' "$@" | cksum | tr ' ' -)
-  if [ -s "$direct_test_record" ] && direct_test_changed=$(tr '\n' '\0' < "$direct_test_record" \
-    | xargs -0 sh -c 'record=$1; shift; exec find "$@" -newer "$record" -print -quit' - "$direct_test_record" 2>/dev/null) \
-    && [ -z "$direct_test_changed" ]; then return 0; fi
+  if direct_test_is_prepared; then return 0; fi
+  # Runs that need the same preparation wait for the first one's.
+  if command -v flock >/dev/null 2>&1; then
+    exec 6>"$direct_test_record.lock" && flock 6 || return 1
+    if direct_test_is_prepared; then exec 6>&-; return 0; fi
+  fi
   # The record gets the time before the preparation, so an edit made meanwhile counts as new.
   direct_test_start=$(date +%s.%N)
-  "$@" "--record=$direct_test_record.$$" || return $?
+  "$@" "--record=$direct_test_record.$$" 6>&- || return $?
   if [ -s "$direct_test_record.$$" ]; then
     touch -d "@$direct_test_start" "$direct_test_record.$$" && mv -f "$direct_test_record.$$" "$direct_test_record"
   fi
+  exec 6>&-
 }
 
 # Keep one preparation argv for both ordinary validation and a sparse

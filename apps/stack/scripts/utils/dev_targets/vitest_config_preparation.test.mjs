@@ -51,6 +51,22 @@ test('selected sibling CLI configs receive the same source preparation as the pr
   }
 });
 
+// Without the config, the preparation compiles every locale map (about 4 GB) for a test that never loads one.
+test('a direct test names its Vitest config from any folder and in every admission class', () => {
+  const config = (cwd, ...args) => {
+    const result = spawnSync(process.execPath, [policyOwner, '--package-policy', repoRoot, join(repoRoot, cwd), ...args],
+      { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
+    assert.equal(result.status, 0, result.stderr);
+    return /^policy_vitestConfig='([^']*)'$/mu.exec(result.stdout)?.[1];
+  };
+  const run = ['exec', 'vitest', 'run'];
+  assert.equal(config('.', 'pnpm', '--dir', 'apps/cli', ...run, 'src/api/accountProfile.test.ts'), 'vitest.config.ts');
+  assert.equal(config('apps/stack', 'pnpm', '-C', '../ui', ...run, '--config', 'vitest.integration.config.ts', 'sources/a.test.ts'),
+    'vitest.integration.config.ts');
+  assert.equal(config('packages/tests', 'node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts',
+    'suites/core-e2e/runtimeFinish.externalRows.slow.e2e.test.ts'), 'vitest.core.slow.config.ts');
+});
+
 test('CLI source-only collection stays within the approved literal files', async t => {
   const fixture = await createTempFixture(t, { prefix: 'vitest-cli-exact-collection-' });
   const cwd = fixture.path('apps/cli');

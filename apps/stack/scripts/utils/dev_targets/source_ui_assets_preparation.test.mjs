@@ -516,7 +516,8 @@ test('focused Node configs use authored translations while retaining generated U
   const unit = 'vitest.config.ts';
   const integration = 'vitest.source.integration.config.ts';
   const slow = 'vitest.core.slow.config.ts';
-  for (const [component, config] of [[cli, unit], [cli, integration], [core, slow], ['apps/ui', unit]]) {
+  const fast = 'vitest.core.fast.config.ts';
+  for (const [component, config] of [[cli, unit], [cli, integration], [core, slow], [core, fast], ['apps/ui', unit]]) {
     put(fixture.path(component, config), readFileSync(new URL(`../../../../../${component}/${config}`, import.meta.url)));
   }
   const prepare = async (componentRelativeDir, args, env = process.env) => prepareRemoteValidationWorkspace({
@@ -536,6 +537,7 @@ test('focused Node configs use authored translations while retaining generated U
     [cli, ['pnpm', 'exec', 'vitest', 'run', 'src/daemon/agentRuntime/nativeSessionMessaging.composed.test.ts']],
     [cli, ['vitest', 'run', '--config', integration]],
     [core, ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config=./' + slow]],
+    [core, ['pnpm', 'exec', 'vitest', 'run', '--config', fast]],
   ]) {
     await prepare(component, args);
     assert.equal(existsSync(map), false);
