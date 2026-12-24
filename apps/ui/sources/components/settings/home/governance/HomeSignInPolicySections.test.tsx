@@ -175,7 +175,7 @@ describe('SignInPolicyEditor', () => {
         expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
     });
 
-    it('names this Home inline at the row it widens, then resends the same document confirmed', async () => {
+    it('asks inline before anyone may create an account, then resends the same document confirmed', async () => {
         const { screen, serverId, projection } = await renderEditor();
         harness.answer(serverId, POLICY_PATH, {
             select: (input) => ((input as { confirmWidening?: unknown }).confirmWidening === true
@@ -194,9 +194,7 @@ describe('SignInPolicyEditor', () => {
         expect(vi.mocked(Modal.confirm)).not.toHaveBeenCalled();
         const card = textUnder(screen.findByTestId('home-policy-auth-widening:admission'));
         expect(card).toContain('homeGovernance.signInPolicy.widening.titleAnyone');
-        expect(card).toContain('homeGovernance.signInPolicy.widening.exposureAnyone(host=https://home-a.example)');
-        expect(card).toContain('homeGovernance.signInPolicy.widening.unchanged');
-        expect(card).toContain('homeGovernance.signInPolicy.widening.recorded');
+        expect(card).toContain('homeGovernance.signInPolicy.widening.exposureAnyone');
         expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1);
 
         await screen.pressByTestIdAsync('home-policy-auth-widening-confirm');
@@ -214,25 +212,23 @@ describe('SignInPolicyEditor', () => {
         await waitForHomeGovernance(() => expect(screen.findByTestId('home-policy-auth-widening:admission')).toBeNull());
     });
 
-    it('names the method a widening turns on at its row, and keeps the draft untouched when the owner declines', async () => {
+    it('keeps the draft untouched when the owner decides against letting anyone in', async () => {
         const { screen, serverId, revealed } = await renderEditor();
         harness.answer(serverId, POLICY_PATH, { status: 409, body: { error: 'home_policy_widening_unconfirmed' } });
 
-        await screen.pressByTestIdAsync('home-policy-auth-method:github');
-        expect(screen.findByTestId('home-policy-auth-method:github-switch')?.props.value).toBe(true);
+        await screen.pressByTestIdAsync('home-policy-auth-admission:self_service');
         await screen.pressByTestIdAsync('home-policy-auth-save');
 
         await waitForHomeGovernance(() => expect(harness.requestsFor(POLICY_PATH).length).toBeGreaterThan(0));
-        await vi.waitFor(() => expect(screen.findByTestId('home-policy-auth-widening:github')).not.toBeNull(), CARD_WAIT);
-        expect(revealed).toEqual(['home-policy-auth-save.host', 'home-policy-auth-widening:github.host']);
-        expect(textUnder(screen.findByTestId('home-policy-auth-widening:github'))).toContain('homeGovernance.signInPolicy.widening.titleMethod(method=GitHub)');
+        await vi.waitFor(() => expect(screen.findByTestId('home-policy-auth-widening:admission')).not.toBeNull(), CARD_WAIT);
+        expect(revealed).toEqual(['home-policy-auth-save.host', 'home-policy-auth-widening:admission.host']);
         await screen.pressByTestIdAsync('home-policy-auth-widening-cancel');
         await waitForHomeGovernance(() => expect(renderedControlIsDisabled(screen.findByTestId('home-policy-auth-save'))).toBe(false));
         // Declining writes nothing more and says nothing more: the owner chose not to.
-        expect(screen.findByTestId('home-policy-auth-widening:github')).toBeNull();
+        expect(screen.findByTestId('home-policy-auth-widening:admission')).toBeNull();
         expect(harness.requestsFor(POLICY_PATH)).toHaveLength(1);
         expect(vi.mocked(Modal.alertAsync)).not.toHaveBeenCalled();
-        expect(screen.findByTestId('home-policy-auth-method:github-switch')?.props.value).toBe(true);
+        expect(renderedTabIsSelected(screen.findByTestId('home-policy-auth-admission:self_service'))).toBe(true);
     });
 
     it('shows a method the deployment fixes read-only with its key, and leads one that needs its sign-in app to where it is set', async () => {

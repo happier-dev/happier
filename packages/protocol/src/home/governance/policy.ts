@@ -226,9 +226,9 @@ export const HomeGovernancePolicySetInputV1Schema = lazyZodSchema(() => z.strict
   identityNetworkPolicy: z.optional(z.nullable(HomeIdentityNetworkPolicyV1Schema)),
   sessionDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
   /**
-   * The owner saw and accepted the consequence of widening sign-in, admission or
-   * storage policy. A widening patch without it is refused with
-   * `home_policy_widening_unconfirmed` and changes nothing; narrowing needs none.
+   * The owner accepted that anyone who knows the address can create an account. A patch
+   * that lifts the limit on new accounts without it is refused with
+   * `home_policy_widening_unconfirmed` and changes nothing; every other change needs none.
    */
   confirmWidening: z.optional(z.literal(true)),
 }).check(z.refine((input) => input.teamCreationPolicy !== undefined

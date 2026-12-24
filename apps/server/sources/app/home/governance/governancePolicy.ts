@@ -9,6 +9,7 @@ import { db, isPrismaErrorCode } from "@/storage/db";
 import { compareHomeAuthenticationPolicyMethodsInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { checkHomeAuthenticationPolicyRetainsLoginRoutesInTx } from "@/app/auth/methods/effectiveAccountLoginMethods";
 import { isAuthEmailDeliveryReady } from "@/app/auth/email/resolveAuthEmailDelivery";
+import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/github/restrictions";
 import { validateManagedIdentityNetworkPolicyForSave } from "@/app/auth/providers/managed/managedIdentityNetworkPolicyValidation";
 import { isHomeTeamProviderPolicyWithinDeploymentCeiling } from "@/app/auth/providers/teamProviderDeploymentCeiling";
 import { getActivePrismaRuntime } from "@/storage/prisma";
@@ -162,7 +163,7 @@ export type HomeGovernancePolicySetResult =
     | Readonly<{ status: "invalid_policy" }>
     | Readonly<{ status: "refused"; code: Extract<HomeGovernanceErrorCodeV1, "managed_default_machine_not_member_usable"> | CertificatePolicyRefusal }>
     /**
-     * The patch widens sign-in, admission or storage policy without `confirmWidening`; nothing was
+     * The patch lets anyone create an account without `confirmWidening`; nothing was
      * written. The route admits that operand only from a present person (never automation authority).
      */
     | Readonly<{ status: "widening_unconfirmed" }>;
@@ -249,7 +250,24 @@ function storagePolicyWidens(
 
 type AuthenticationPolicyAssessment =
     | Readonly<{ valid: false; code?: CertificatePolicyRefusal }>
-    | Readonly<{ valid: true; widens: boolean }>;
+    | Readonly<{ valid: true; widens: boolean; opensToAnyone: boolean }>;
+
+/** Whether new accounts are limited to invited people, or to nobody. */
+function limitsNewAccounts(policy: HomeAuthenticationPolicyV1 | null | undefined): boolean {
+    return policy?.admission === "invitation_only" || policy?.admission === "closed";
+}
+
+/**
+ * Whether somebody nobody vouches for can create an account: with only a key, with any email
+ * address, or with any GitHub account.
+ */
+function anyoneCanSignUp(decisions: readonly EffectiveAuthMethodDecision[], env: NodeJS.ProcessEnv): boolean {
+    const github = resolveGitHubAuthRestrictionsFromEnv(env);
+    const open = new Set(["key_challenge", "email_password",
+        ...(github.allowedUsers.length + github.allowedOrgs.length === 0 ? ["github"] : [])]);
+    return decisions.some((decision) => open.has(decision.id)
+        && decision.actions.some((action) => action.id === "provision" && action.enabled));
+}
 
 /**
  * Whether this Home could still be used under the prospective policy, and whether it widens.
@@ -262,7 +280,9 @@ type AuthenticationPolicyAssessment =
  * mode, or — through the auth-domain stranding owner — takes away the last
  * current login route of an Account that has one.
  *
- * It widens (§3.4 bound 5, the owner must confirm) when any sign-in action or
+ * It opens to anyone (§3.4 bound 5, the owner must confirm) when new accounts stop being
+ * limited, or when anyone can sign up who could not before: that lets strangers in. Any other widening is the owner's own Save and is only
+ * recorded. It widens when any sign-in action or
  * Account mode is offered that the current decision does not offer, when the
  * sign-in service comes back, or when the stored storage policy protects less.
  * Both answers come from the one effective decision owner, current against
@@ -324,7 +344,10 @@ async function assessAuthenticationPolicyChangeInTx(
         || addsAny(provisionModeKeys(currentDecisions), provisionModeKeys(effective.decisions))
         || (!signInServiceOn(current.status === "ready" ? current.signInService : null) && signInServiceOn(effective.signInService))
         || storagePolicyWidens(env, storedPolicy.authentication, policy);
-    return { valid: true, widens };
+    const opensToAnyone = (storedPolicy.authentication.status === "narrowed"
+        && limitsNewAccounts(storedPolicy.authentication.policy) && !limitsNewAccounts(policy))
+        || (!anyoneCanSignUp(currentDecisions, env) && anyoneCanSignUp(effective.decisions, env));
+    return { valid: true, widens, opensToAnyone };
 }
 
 /** The audit contract owns which policy fields a change records. */
@@ -427,8 +450,7 @@ export async function setHomeGovernancePolicyInTx(
         if (!assessment.valid) return assessment.code
             ? { status: "refused", code: assessment.code }
             : { status: "invalid_policy" };
-        // §3.4 bound 5: widening is the owner's confirmed decision, never a side effect of a save.
-        if (assessment.widens && input.patch.confirmWidening !== true) return { status: "widening_unconfirmed" };
+        if (assessment.opensToAnyone && input.patch.confirmWidening !== true) return { status: "widening_unconfirmed" };
         widening = assessment.widens;
     }
 

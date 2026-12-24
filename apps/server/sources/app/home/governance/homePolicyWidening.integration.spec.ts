@@ -140,18 +140,14 @@ describe("Home policy in both directions", () => {
         expect(options.anonymousSignup).toEqual({ enabled: false, fixedBy: "AUTH_ANONYMOUS_SIGNUP_ENABLED" });
     });
 
-    it("refuses a widening save without the owner's confirmation and writes nothing", async () => {
+    it("asks only before anyone may create an account, and writes nothing until then", async () => {
         const owner = await createOwner();
         await expect(save(owner, MTLS_CAPABLE_ENV, {
             expectedRevision: 0,
             authenticationPolicy: { v: 1, admission: "invitation_only" },
         })).resolves.toMatchObject({ status: "applied", policy: { revision: 1 } });
 
-        for (const authenticationPolicy of [
-            { v: 1 as const, admission: "self_service" as const },
-            { v: 1 as const, admission: "invitation_only" as const, enabledMethodIds: ["key_challenge", "mtls"] },
-            null,
-        ]) {
+        for (const authenticationPolicy of [{ v: 1 as const, admission: "self_service" as const }, null]) {
             await expect(save(owner, MTLS_CAPABLE_ENV, { expectedRevision: 1, authenticationPolicy }))
                 .resolves.toEqual({ status: "widening_unconfirmed" });
         }
@@ -159,13 +155,62 @@ describe("Home policy in both directions", () => {
             .resolves.toEqual({ revision: 1 });
         await expect(db.homeAdministrationEvent.count()).resolves.toBe(1);
 
+        // Turning a sign-in method on is the owner's Save; Activity still says that it lets more people in.
         await expect(save(owner, MTLS_CAPABLE_ENV, {
             expectedRevision: 1,
-            confirmWidening: true,
-            authenticationPolicy: { v: 1, admission: "self_service" },
+            authenticationPolicy: { v: 1, admission: "invitation_only", enabledMethodIds: ["key_challenge", "mtls"] },
         })).resolves.toMatchObject({ status: "applied", policy: { revision: 2 } });
         const latest = await db.homeAdministrationEvent.findFirstOrThrow({ orderBy: { at: "desc" } });
         expect(latest).toMatchObject({ action: "home.policy.set", actorAccountId: owner, summary: { revision: 2, widening: true } });
+
+        await expect(save(owner, MTLS_CAPABLE_ENV, {
+            expectedRevision: 2,
+            confirmWidening: true,
+            authenticationPolicy: { v: 1, admission: "self_service" },
+        })).resolves.toMatchObject({ status: "applied", policy: { revision: 3 } });
+    });
+
+    it("asks before sign-up opens to anyone while new accounts were never limited", async () => {
+        const owner = await createOwner();
+        const env = { ...MTLS_CAPABLE_ENV, AUTH_ANONYMOUS_SIGNUP_ENABLED: undefined };
+        for (const admission of [undefined, "self_service" as const]) {
+            const revision = admission === undefined ? 0 : 2;
+            const base = { v: 1 as const, ...(admission ? { admission } : {}) };
+            await expect(save(owner, env, {
+                expectedRevision: revision, authenticationPolicy: { ...base, anonymousSignup: false },
+            })).resolves.toMatchObject({ status: "applied" });
+            await expect(save(owner, env, {
+                expectedRevision: revision + 1, authenticationPolicy: { ...base, anonymousSignup: true },
+            })).resolves.toEqual({ status: "widening_unconfirmed" });
+            // A certificate lets in only the people the company gave one.
+            await expect(save(owner, env, {
+                expectedRevision: revision + 1,
+                authenticationPolicy: { ...base, anonymousSignup: false, enabledMethodIds: ["key_challenge", "mtls"] },
+            })).resolves.toMatchObject({ status: "applied" });
+        }
+    });
+
+    it("asks before anyone with a GitHub account can sign up, not when GitHub is limited to chosen people", async () => {
+        const owner = await createOwner();
+        const env = {
+            ...MTLS_CAPABLE_ENV, AUTH_ANONYMOUS_SIGNUP_ENABLED: "0", AUTH_SIGNUP_PROVIDERS: "github",
+            GITHUB_CLIENT_ID: "id", GITHUB_CLIENT_SECRET: "secret", GITHUB_REDIRECT_URL: "https://home.test/v1/oauth/github/callback",
+        };
+        const github = { v: 1 as const, enabledMethodIds: ["key_challenge", "mtls", "github"] };
+        await expect(save(owner, env, {
+            expectedRevision: 0, authenticationPolicy: { v: 1, enabledMethodIds: ["key_challenge", "mtls"] },
+        })).resolves.toMatchObject({ status: "applied" });
+        await expect(save(owner, env, { expectedRevision: 1, authenticationPolicy: github }))
+            .resolves.toEqual({ status: "widening_unconfirmed" });
+        await expect(save(owner, { ...env, AUTH_GITHUB_ALLOWED_USERS: "octocat" }, { expectedRevision: 1, authenticationPolicy: github }))
+            .resolves.toMatchObject({ status: "applied" });
+    });
+
+    it("asks before a stored policy that can't be read is replaced by an open one", async () => {
+        const owner = await createOwner();
+        await db.homeGovernancePolicy.create({ data: { id: "home", revision: 1, authenticationPolicy: { v: 99 } } });
+        await expect(save(owner, MTLS_CAPABLE_ENV, { expectedRevision: 1, authenticationPolicy: null }))
+            .resolves.toEqual({ status: "widening_unconfirmed" });
     });
 
     it("saves a narrowing without a confirmation", async () => {
@@ -202,11 +247,6 @@ describe("Home policy in both directions", () => {
 
         await expect(save(owner, env, {
             expectedRevision: 0,
-            authenticationPolicy: { v: 1, storagePolicy: "optional" },
-        })).resolves.toEqual({ status: "widening_unconfirmed" });
-        await expect(save(owner, env, {
-            expectedRevision: 0,
-            confirmWidening: true,
             authenticationPolicy: { v: 1, storagePolicy: "optional" },
         })).resolves.toMatchObject({ status: "applied" });
 
@@ -249,7 +289,7 @@ describe("Home policy in both directions", () => {
             await expect(save(owner, requestEnv, {
                 expectedRevision: 1,
                 authenticationPolicy: { v: 1, storagePolicy: "plaintext_only" },
-            })).resolves.toEqual({ status: "widening_unconfirmed" });
+            })).resolves.toMatchObject({ status: "applied" });
         } finally {
             clearRuntimeHomeBaseEnv();
         }

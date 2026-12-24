@@ -864,10 +864,10 @@ export default {
           label: 'Policies & laptops',
           icon: 'lock',
           title: 'Set who can join, and lock down company laptops',
-          text: 'Policies decide who joins and how data is stored, and ask before widening either. One policy file pins company laptops to your Home.',
+          text: 'Policies decide who joins and how data is stored, and ask before letting just anyone in. One policy file pins company laptops to your Home.',
           pic: {
             ...HC_POLICIES,
-            alt: 'Home Policies with a confirmation before widening join or encryption rules.',
+            alt: 'Home Policies with a question before anyone may create an account.',
           },
         },
       ],

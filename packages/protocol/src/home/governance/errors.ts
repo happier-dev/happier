@@ -37,7 +37,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_policy_invalid',
   'managed_default_machine_not_member_usable',
   /**
-   * The patch widens sign-in, admission or storage policy and did not carry
+   * The patch lets anyone create an account and did not carry
    * `confirmWidening: true`. Nothing was written; confirm and resend.
    */
   'home_policy_widening_unconfirmed',

@@ -38,7 +38,6 @@ import {
 } from './homeGovernanceLabels';
 import { HomeConsequenceNotice } from './HomeConsequenceNotice';
 import { HomeRevealOnAppear } from './HomeRevealOnAppear';
-import { homePolicyWideningCopy, type HomePolicyWideningIntent } from './homePolicyWidening';
 
 type AccountMode = 'plain' | 'e2ee';
 type StoragePolicy = HomeStoragePolicy;
@@ -53,7 +52,6 @@ const ACCOUNT_MODE_SET_MODES: Readonly<Record<AccountModeSet, readonly AccountMo
     both: ['e2ee', 'plain'],
     plain: ['plain'],
 };
-const STORAGE_STRICTNESS: Readonly<Record<StoragePolicy, number>> = { required_e2ee: 0, optional: 1, plaintext_only: 2 };
 
 /**
  * The Home's stored sign-in document as an editable value.
@@ -167,54 +165,8 @@ function storagePolicyView(draft: SignInPolicyDraft, options: HomeAuthentication
     return draft.storagePolicy ?? storage.pending ?? storage.running;
 }
 
-/**
- * What the draft widens, for the confirmation's words only. The Home alone
- * decides whether a save widens anything; this just names the outcome it asks
- * about, most consequential first.
- */
-function wideningIntentFor(
-    before: SignInPolicyDraft,
-    after: SignInPolicyDraft,
-    options: HomeAuthenticationOptionsV1,
-    rows: readonly AuthenticationMethod[],
-): HomePolicyWideningIntent {
-    if (after.admission === 'self_service' && before.admission !== 'self_service') return { kind: 'admission_anyone' };
-    const offered = new Set(options.methods.map((method) => method.id));
-    const beforeOn = new Set(onMethodIds(rows, before, offered));
-    const turnedOn = rows.find((method) => offered.has(method.id) && methodOn(method, after) && !beforeOn.has(method.id));
-    if (turnedOn) return { kind: 'method', methodId: turnedOn.id, methodName: turnedOn.displayName ?? turnedOn.id };
-    if (anonymousSignupView(after, options) && !anonymousSignupView(before, options)) return { kind: 'anonymous_signup' };
-    const storageBefore = storagePolicyView(before, options);
-    const storageAfter = storagePolicyView(after, options);
-    const storageWidened = storageBefore !== null && storageAfter !== null
-        && STORAGE_STRICTNESS[storageAfter] > STORAGE_STRICTNESS[storageBefore];
-    const plainAdded = accountModesView(after, options).includes('plain') && !accountModesView(before, options).includes('plain');
-    if (storageWidened || plainAdded) return { kind: 'unencrypted' };
-    if (after.admission === 'invitation_only' && before.admission === 'closed') return { kind: 'admission_invited' };
-    return { kind: 'other' };
-}
-
 function sameDraft(a: SignInPolicyDraft, b: SignInPolicyDraft): boolean {
     return JSON.stringify(a) === JSON.stringify(b);
-}
-
-/** Where the widening card sits: under the row whose change widens, or above Save when no one row does. */
-type WideningAnchor = 'admission' | 'anonymous' | 'encryption' | 'form' | `method:${string}`;
-
-function wideningAnchor(intent: HomePolicyWideningIntent): WideningAnchor {
-    switch (intent.kind) {
-        case 'admission_anyone':
-        case 'admission_invited':
-            return 'admission';
-        case 'method':
-            return `method:${intent.methodId}`;
-        case 'anonymous_signup':
-            return 'anonymous';
-        case 'unencrypted':
-            return 'encryption';
-        case 'other':
-            return 'form';
-    }
 }
 
 /** The Home's typed refusals of a save that turns a method off: said at that method's row. */
@@ -224,12 +176,6 @@ const METHOD_WITHDRAWAL_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 type MethodRefusal = Readonly<{ methodId: string; title: string; body: string }>;
-
-type PendingWidening = Readonly<{
-    anchor: WideningAnchor;
-    copy: ReturnType<typeof homePolicyWideningCopy>;
-    resolve: (confirmed: boolean) => void;
-}>;
 
 function problemActionsDescription(method: AuthenticationMethod): string | undefined {
     const lines = method.actions
@@ -292,9 +238,9 @@ function accountModeSetDescription(set: AccountModeSet): string {
  *
  * The Home decides in both directions inside the deployment's locks: a row the
  * deployment fixes is shown read-only with its key, a method the deployment
- * cannot run says what it lacks. Whether a save widens anything is the Home's
- * answer too; when it does, the save asks once (lab `hcPolicies-W`) and resends
- * the same document confirmed. Narrowing saves straight away.
+ * cannot run says what it lacks. Before a save lets anyone create an account, the
+ * Home asks once and the same document is sent again confirmed; any other save is
+ * applied straight away.
  */
 export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     props: Readonly<{
@@ -313,17 +259,17 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
     const [draft, setDraft] = React.useState<SignInPolicyDraft | null>(null);
     const [saving, setSaving] = React.useState(false);
     const [admissionOpen, setAdmissionOpen] = React.useState(false);
-    const [widening, setWidening] = React.useState<PendingWidening | null>(null);
+    const [askingWidening, setAskingWidening] = React.useState(false);
     const [refusal, setRefusal] = React.useState<MethodRefusal | null>(null);
-    const wideningRef = React.useRef<PendingWidening | null>(null);
+    const wideningRef = React.useRef<((confirmed: boolean) => void) | null>(null);
     const operationInFlightRef = React.useRef<symbol | null>(null);
 
-    /** Settles the owner's answer to the Home's widening question, once. */
+    /** Settles the owner's answer to letting anyone create an account, once. */
     const answerWidening = React.useCallback((confirmed: boolean) => {
-        const pending = wideningRef.current;
+        const answer = wideningRef.current;
         wideningRef.current = null;
-        setWidening(null);
-        pending?.resolve(confirmed);
+        setAskingWidening(false);
+        answer?.(confirmed);
     }, []);
     const selected = draft ?? committed;
     const editable = context.projection.capabilities.manageAuthentication
@@ -384,20 +330,14 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
         operationInFlightRef.current = operationIdentity;
         setSaving(true);
         try {
-            const intent = wideningIntentFor(committed, draft, options, methodRows);
             const outcome = await setHomeAuthenticationPolicies({
                 scope: context.scope,
                 expectedRevision: context.projection.policy.revision,
                 authenticationPolicy: documentFromDraft(draft),
-                // The Home refused it as widening: ask inline, at the row that widens (lab `hcPolicies-W`).
+                // The Home asks before anyone may create an account: inline, under that choice.
                 confirmWidening: () => new Promise<boolean>((resolve) => {
-                    const pending: PendingWidening = {
-                        anchor: wideningAnchor(intent),
-                        copy: homePolicyWideningCopy(intent, homeAddress),
-                        resolve,
-                    };
-                    wideningRef.current = pending;
-                    setWidening(pending);
+                    wideningRef.current = resolve;
+                    setAskingWidening(true);
                 }),
             });
             if (operationInFlightRef.current !== operationIdentity) return;
@@ -410,7 +350,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                 context.requestApproval?.(outcome.artifactId);
                 return;
             }
-            // The owner declined the widening: nothing was written and the draft stays theirs.
+            // The owner said no: nothing was written and the draft stays theirs.
             if (outcome.failure.code === 'home_policy_widening_unconfirmed') return;
             if (outcome.failure.code === 'home_policy_revision_conflict') {
                 await Modal.alertAsync(t('homeGovernance.revisionConflictTitle'), t('homeGovernance.revisionConflictBody'));
@@ -458,12 +398,11 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
         && storageSelected !== storage.running;
     const recommendedTab = selected.recommendedProvisioningMode ?? 'inherited';
     const recommendationFits = selected.recommendedProvisioningMode === null || modes.includes(selected.recommendedProvisioningMode);
-    const wideningCard = (anchor: WideningAnchor) => (widening?.anchor === anchor ? (
+    const wideningCard = askingWidening ? (
         <HomeConsequenceNotice
-            key={`widening:${anchor}`}
-            testID={`home-policy-auth-widening:${anchor.replace(/^method:/, '')}`}
-            title={widening.copy.title}
-            lines={widening.copy.lines}
+            testID="home-policy-auth-widening:admission"
+            title={t('homeGovernance.signInPolicy.widening.titleAnyone')}
+            lines={[t('homeGovernance.signInPolicy.widening.exposureAnyone'), homeAddress]}
             revealOnAppear
             actions={(
                 <View style={styles.formActions}>
@@ -477,13 +416,13 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     <RoundButton
                         testID="home-policy-auth-widening-confirm"
                         size="small"
-                        title={widening.copy.confirm}
+                        title={t('homeGovernance.signInPolicy.widening.confirmAnyone')}
                         onPress={() => answerWidening(true)}
                     />
                 </View>
             )}
         />
-    ) : null);
+    ) : null;
 
     const refusalCard = (methodId: string) => (refusal?.methodId === methodId ? (
         <HomeConsequenceNotice
@@ -540,7 +479,6 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                                     />
                                 ) : undefined}
                             />
-                            {wideningCard(`method:${method.id}`)}
                             {refusalCard(method.id)}
                             </React.Fragment>
                         );
@@ -578,7 +516,6 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             )}
                             showChevron={false}
                         />
-                        {wideningCard(`method:${method.id}`)}
                         {refusalCard(method.id)}
                         </React.Fragment>
                     );
@@ -656,7 +593,7 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     onChange={(admission) => patch({ admission })}
                     disabled={!interactive}
                 />}</SettingAnchor>
-                {wideningCard('admission')}
+                {wideningCard}
                 {typeof certificateAutoProvision === 'boolean' ? (
                     <HomeCertificateAccountCreationRow
                         serverId={context.scope.serverId}
@@ -688,7 +625,6 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                         showChevron={false}
                     /></SettingAnchor>
                 ) : null}
-                {wideningCard('anonymous')}
             </ItemGroup>
 
             <ItemGroup
@@ -747,14 +683,12 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                     onChange={(mode) => patch({ recommendedProvisioningMode: mode === 'inherited' ? null : mode })}
                     disabled={!interactive}
                 /></SettingAnchor> : null}
-                {wideningCard('encryption')}
             </ItemGroup>
 
-            {/* Save appears with an edit and leaves with it, as on Sign-in providers; a widening
-                question or a pending approval keeps this closing group while it is asked. */}
-            {editable && (dirty || saving || widening?.anchor === 'form' || context.approvalPending) ? (
+            {/* Save appears with an edit and leaves with it, as on Sign-in providers; a
+                pending approval keeps this closing group while it is asked. */}
+            {editable && (dirty || saving || context.approvalPending) ? (
                 <ItemGroup surface="none">
-                    {wideningCard('form')}
                     {dirty || saving ? <HomeRevealOnAppear testID="home-policy-auth-save" nearest><SectionButtonRow>
                         <RoundButton
                             testID="home-policy-auth-cancel"
@@ -768,8 +702,8 @@ export const SignInPolicyEditor = React.memo(function SignInPolicyEditor(
                             testID="home-policy-auth-save"
                             size="small"
                             title={t('common.save')}
-                            // Waiting on the owner's answer to the widening card is not a spinner.
-                            loading={saving && widening === null}
+                            // Waiting on the owner's answer is not a spinner.
+                            loading={saving && !askingWidening}
                             disabled={!dirty || !valid || saving}
                             onPress={() => { void save(); }}
                         /></SettingAnchor>

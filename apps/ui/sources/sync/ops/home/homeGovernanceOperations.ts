@@ -313,7 +313,7 @@ export function setHomeTeamsVisibleToMembers(params: Readonly<{
  * Callers still receive the same compare-and-set conflict and refresh behavior
  * as Team creation; this is a typed surface over that owner, not another writer.
  *
- * Only the Home decides whether a patch widens sign-in, admission or storage
+ * Only the Home decides whether a patch lets anyone create an account
  * (plan `2026-09-26-home-owner-console` §3.4). The patch is sent as is; when the
  * Home refuses it with `home_policy_widening_unconfirmed` (nothing written),
  * `confirmWidening` asks the person and, on yes, the identical patch is resent
