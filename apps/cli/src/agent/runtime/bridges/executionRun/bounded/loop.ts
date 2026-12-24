@@ -657,9 +657,23 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const answeredTurnId = readUnansweredTurnId();
     const publishReply = answeredTurnId ? args.publishInputReply : undefined;
     const publishFinalLine = !streamed || shouldEmitFinalSidechainMessageWhenStreamed;
+    let storingError: ReturnType<typeof createExecutionRunTranscriptCustodyError> | undefined;
+    /** The work is done: a row this computer can't store is reported beside the result, not instead of it. */
+    const storeAnswer = async (store: () => Promise<void>): Promise<void> => {
+      try {
+        await store();
+      } catch (error) {
+        if (backendCtrl.cancelled) throw error;
+        storingError = createExecutionRunTranscriptCustodyError();
+        logger.warn('[ExecutionRuns] A finished answer could not be stored in the transcript', {
+          runId, code: projectExecutionRunError(error, { runId }).code,
+        });
+      }
+    };
     if (shouldMaterializeInTranscript && (!publishReply || completion.status === 'failed') && publishFinalLine) {
       const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
-      await args.sendAcp(args.parentProvider, { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined);
+      await storeAnswer(() => args.sendAcp(args.parentProvider,
+        { type: 'message', message: sidechainMessage, sidechainId }, meta ? { meta } : undefined));
     }
 
     await backendCtrl.streamWriter?.flushAll({ reason: 'turn-end' });
@@ -715,19 +729,21 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     if (answeredTurnId && publishReply) {
-      let result: Parameters<typeof publishReply>[0]['result'];
-      if (completion.status === 'failed') {
-        result = { kind: 'failed' };
-      } else if (!shouldMaterializeInTranscript) {
-        result = { kind: 'terminal_no_result' };
-      } else if (streamed && (recoveredTurnOpen || streamedAnswer) && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
-        if (!streamedAnswer?.localId) throw createExecutionRunTranscriptCustodyError();
-        result = { kind: 'streamed', localId: streamedAnswer.localId, ...(streamedAnswer.awaitsHome ? { awaitsHome: true } : {}) };
-      } else {
-        const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
-        result = { kind: 'message', text: sidechainMessage, ...(meta ? { meta } : {}) };
-      }
-      await publishReply({ turnId: answeredTurnId, finishedAtMs, result });
+      await storeAnswer(async () => {
+        let result: Parameters<typeof publishReply>[0]['result'];
+        if (completion.status === 'failed') {
+          result = { kind: 'failed' };
+        } else if (!shouldMaterializeInTranscript) {
+          result = { kind: 'terminal_no_result' };
+        } else if (streamed && (recoveredTurnOpen || streamedAnswer) && (!publishFinalLine || backendCtrl.sidechainStreamBuffer.trim() === sidechainMessage)) {
+          if (!streamedAnswer?.localId) throw createExecutionRunTranscriptCustodyError();
+          result = { kind: 'streamed', localId: streamedAnswer.localId, ...(streamedAnswer.awaitsHome ? { awaitsHome: true } : {}) };
+        } else {
+          const meta = projectSideQuestionTranscriptMeta(args.runs?.get(runId));
+          result = { kind: 'message', text: sidechainMessage, ...(meta ? { meta } : {}) };
+        }
+        await publishReply({ turnId: answeredTurnId, finishedAtMs, result });
+      });
     }
 
     await args.finishRun(
@@ -736,7 +752,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
         status: completion.status,
         summary: completion.summary,
         finishedAtMs,
-        ...(completionError ? { error: completionError } : {}),
+        ...(completionError ? { error: completionError }
+          : storingError ? { error: { code: storingError.code, message: storingError.message } } : {}),
       },
       {
         output: completion.toolResultOutput,

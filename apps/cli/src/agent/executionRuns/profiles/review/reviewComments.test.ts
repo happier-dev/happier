@@ -1807,6 +1807,47 @@ describe('canonical review Run comments', () => {
     });
   });
 
+  it.each([{ kind: 'kept', attached: true }, { kind: 'one-task', attached: false }])(
+    'keeps the finished answer of a $kind review whose Review record is refused', async ({ attached }) => {
+    return runWithScmAccountScope('account', async () => {
+    const boundary = createPlainAccountArtifactHttpBoundary();
+    const records = createReviewRecordPortV1(createAcknowledgedAccountArtifactTransport(
+      createAccountArtifactStore({ credentials: boundary.credentials, getAccountEncryptionMode: async () => 'plain' }),
+    ));
+    const { reviewRound } = await records.start({ reviewId: 'refused-record-review', title: 'Review',
+      subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: ['claude'], startedAt: 1 });
+    vi.mocked(axios.post).mockImplementation(async () => ({ status: 403, data: { error: 'Forbidden' } }));
+    const initial: ExecutionRunState = { ...run(), sessionId: attached ? 'session-1' : null,
+      runClass: attached ? 'long_lived' : 'bounded', retentionPolicy: attached ? 'resumable' : 'ephemeral',
+      intentInput: { reviewReviewerId: 'claude', reviewRound, reviewRoundSettlement: 'execution' },
+    };
+    const runs = new Map([[initial.runId, initial]]);
+    const reviewComments = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute: transport(), reviewRecords: records });
+    const output = { reviewOutcome: 'complete' as const, summary: 'Nothing to change.', overviewMarkdown: 'Nothing to change.',
+      findings: [], questions: [], assumptions: [] };
+    const written: string[] = [];
+    const sendAcp: Parameters<typeof finishExecutionRun>[0]['sendAcp'] = async (_provider, body) => { written.push(body.type); };
+    if (attached) {
+      const controller = { kind: 'backend', cancelled: false } as ExecutionRunBackendController;
+      await publishExecutionRunTurn({ runId: initial.runId, turnId: 'review-turn', controller,
+        controllers: new Map([[initial.runId, controller]]), runs, rawText: JSON.stringify(output),
+        finishedAtMs: 2, parentProvider: 'claude', reviewComments, sendAcp });
+    } else {
+      await finishExecutionRun({
+        runId: initial.runId, next: { status: 'succeeded', finishedAtMs: 2, summary: output.summary }, toolResult: { output },
+        structuredMeta: { kind: 'review_findings.v2', payload: { ...output,
+          runRef: { runId: initial.runId, callId: initial.callId, backendId: 'claude' }, generatedAtMs: 2 } },
+        runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp,
+        enqueueMarkerWrite: async (_runId, write) => { await write(); }, terminalMarkerWritePromises: terminalWrites, reviewComments,
+      });
+    }
+    expect(runs.get(initial.runId)).toMatchObject({ status: attached ? 'running' : 'succeeded', summary: output.summary,
+      latestToolResult: { summary: output.summary }, error: { code: 'update_failed' } });
+    // The answer still reaches the conversation.
+    if (attached) expect(written).toEqual(['message']);
+    });
+  });
+
   it.each(['failed', 'cancelled', 'timeout'] as const)('retains the launch fingerprint on a %s review without claiming materialization', async (status) => {
     return runWithScmAccountScope('account', async () => {
     const initial = run();

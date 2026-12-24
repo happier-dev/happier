@@ -1696,6 +1696,9 @@ and its state and its parent's report keep that answer; the custody failure is
 recorded beside it as the Run's `error`. A Run that did not succeed
 reports the custody failure. The Session's next host writes the missing result
 row under the same row id, so the Run's call in the conversation ends too.
+The same holds for an answer to a message, a one-task Run's last line and a
+review's record: a refused write stands beside the finished answer, which still
+reaches the conversation. No such failure ends the parent Session.
 Previously observed provider output remains eligible for journal recovery. Retained child-completion cards use the same local custody boundary
 and release the child while their delivery to Home continues. Stop joins a
 finalization already acquiring custody and observes its settled result.

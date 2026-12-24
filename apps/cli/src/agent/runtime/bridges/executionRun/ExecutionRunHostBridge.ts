@@ -3788,7 +3788,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           await this.commitRunCompletionMarker(runId, controller, turnId, finishedAtMs);
         }
       : undefined;
-    return executeBoundedBackendRun({
+    // No caller waits for this. The Run already holds its ending; an error nobody takes would end the whole Session.
+    await executeBoundedBackendRun({
       ...(publishInputReply ? { publishInputReply } : {}),
       ...(controller?.kind === 'backend'
         ? { attachFollowUpInput: () => this.attachBoundedRunSessionInput(runId, controller, true) } : {}),
@@ -3802,6 +3803,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       boundedTimeoutMs: this.resolveBoundedTimeoutMs(args.params),
       finishRun: this.finishRun.bind(this),
       onPublicStateUpdated: this.emitPublicStateUpdated.bind(this),
+    }).catch((error: unknown) => {
+      logger.warn('[EXECUTION RUN] An ended background Run could not store everything', { runId, code: projectExecutionRunError(error, { runId }).code });
     });
   }
 

@@ -1,3 +1,4 @@
+import { mkdir, rename, rmdir } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () =>
@@ -10,6 +11,7 @@ vi.mock('node:fs', async importOriginal => {
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { resolveExecutionRunInteractionAffordances, type ExecutionRunPublicState, type ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import { resolveSessionClientDurableMutationOutboxPath } from '@/api/session/client/transport/mutations/sessionClientDurableMutationPersistence';
 import { OTHER_DEVICE_HEADER, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 import { createNativeSessionBoundary } from './testkit/nativeSessionContext';
 
@@ -419,6 +421,49 @@ it.each([
             deliveryStatus: { status: 'blocked', reason: 'session_input_target_unavailable' } }]), { timeout: 90_000 });
         expect(task.native.inputs).toHaveLength(1);
     });
+});
+
+it('keeps the finished answer when this computer cannot store the last message\'s answer', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({}, async task => {
+        await task.send('also check the links');
+        task.native.complete(answer('First draft.'));
+        await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+        await task.accepted('also check the links');
+        const path = resolveSessionClientDurableMutationOutboxPath(task.fixture.session.sessionId);
+        // A folder in the outbox file's place refuses every write to it.
+        await rename(path, `${path}.saved`).catch(() => undefined);
+        await mkdir(path);
+        try {
+            task.native.complete(answer('Links checked.'));
+            await task.waitForEnd();
+        } finally {
+            await rmdir(path);
+        }
+        expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'Links checked.',
+            error: { code: 'execution_run_transcript_custody_unavailable' } });
+    });
+});
+
+it('leaves the Session running when a task fails while this computer cannot store anything', { timeout: 90_000 }, async () => {
+    const escaped: unknown[] = [];
+    const observe = (reason: unknown) => { escaped.push(reason); };
+    await withHandedOffTask({}, async task => {
+        const path = resolveSessionClientDurableMutationOutboxPath(task.fixture.session.sessionId);
+        await rename(path, `${path}.saved`).catch(() => undefined);
+        await mkdir(path);
+        process.on('unhandledRejection', observe);
+        try {
+            task.native.fail();
+            await task.waitForEnd();
+            await new Promise(resolve => setTimeout(resolve, 200));
+        } finally {
+            process.off('unhandledRejection', observe);
+            await rmdir(path);
+        }
+        expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'failed' });
+    });
+    // An error nobody takes ends the whole Session.
+    expect(escaped).toEqual([]);
 });
 
 it('offers no message box for a task that owes one fixed answer, and refuses a message at once', { timeout: 90_000 }, async () => {

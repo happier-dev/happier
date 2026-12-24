@@ -128,6 +128,7 @@ export async function finishExecutionRun(args: Readonly<{
     ? { ...args.toolResult, output: redactTerminalProse(args.toolResult.output) } : args.toolResult;
   let structuredMeta = inputStructuredMeta;
   let terminalizationError: unknown = null;
+  let reviewRecordError: unknown;
   let profile: ExecutionRunIntentProfile | undefined;
   try {
     profile = args.profileCatalog
@@ -193,15 +194,21 @@ export async function finishExecutionRun(args: Readonly<{
   if (!reusesPublishedResult || updated.status !== 'succeeded' || updated.summary !== existing.summary) {
     try { await args.reviewComments?.settleRound(updated); }
     catch (error) {
-      terminalizationError ??= error;
+      logger.warn('[ExecutionRun] The Review record of an ended Run could not be stored', { runId: updated.runId });
       const issue = readExecutionRunRuntimeIssue(error);
-      if (updated.error && issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
-        // Surface the Review access issue while retaining the original Run failure.
-        updated = { ...updated, error: { ...updated.error, runtimeIssueV1: issue } };
+      if (updated.status === 'succeeded') {
+        // The review is done: keep its answer and report beside it that its record was not stored.
+        updated = { ...updated, error: projectExecutionRunError(error, { runId: args.runId }) };
+      } else {
+        reviewRecordError = error;
+        if (updated.error && issue?.code === PAIRING_CONTENT_RELINK_REQUIRED) {
+          // Surface the Review access issue while retaining the original Run failure.
+          updated = { ...updated, error: { ...updated.error, runtimeIssueV1: issue } };
+        }
       }
     }
   }
-  // Required comment, Review record and transcript writes precede terminal observation.
+  // Comment, Review record and transcript writes precede terminal observation.
   if (args.runs.get(args.runId)?.promoted === true) updated = { ...updated, promoted: true };
   const shouldPublishTranscriptMarker = profile && shouldPublishExecutionRunTranscriptMarker(profile, {
     sessionId: updated.sessionId, launchOrigin: updated.launch?.launchOrigin,
@@ -321,6 +328,7 @@ export async function finishExecutionRun(args: Readonly<{
   });
 
   if (terminalizationError) throw terminalizationError;
+  if (reviewRecordError) throw reviewRecordError;
   return true;
   } finally {
     args.terminalMarkerWritePromises.delete(args.runId);

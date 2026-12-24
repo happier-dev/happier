@@ -18,6 +18,7 @@ import { readScmDiffSummaryIntent } from './kinds/scmDiffSummary/readScmDiffSumm
 import { buildExecutionRunProfileStartParams } from './profileStart';
 import type { AgentRuntimeDiagnosticDataV1 } from '@happier-dev/protocol/runtime/agentRuntimeDiagnosticV1';
 import { createExecutionRunDiagnosticError, projectExecutionRunError, readExecutionRunErrorMessage } from './errors';
+import { logger } from '@/ui/logger';
 
 /** One host publisher for retained structured turns, independent of input transport. */
 export async function publishExecutionRunTurn(args: Readonly<{
@@ -77,12 +78,19 @@ export async function publishExecutionRunTurn(args: Readonly<{
   const materializationError = readReviewFindingsMaterializationError(projected.materialization);
   completion = { ...completion, toolResultOutput: projected.toolResult.output,
     toolResultMeta: projected.toolResult.meta, structuredMeta: projected.structuredMeta };
+  let turnError = materializationError;
   if (!args.started && (completion.status === 'succeeded' || completion.status === 'failed')) {
-    await args.reviewComments?.settleRound({ ...run,
-      status: materializationError ? 'failed' : completion.status, finishedAtMs: args.finishedAtMs,
-      ...(materializationError ? { error: materializationError } : {}),
-      summary: completion.summary, latestToolResult: completion.toolResultOutput,
-      ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) });
+    try {
+      await args.reviewComments?.settleRound({ ...run,
+        status: materializationError ? 'failed' : completion.status, finishedAtMs: args.finishedAtMs,
+        ...(materializationError ? { error: materializationError } : {}),
+        summary: completion.summary, latestToolResult: completion.toolResultOutput,
+        ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}) });
+    } catch (error) {
+      // The turn's answer stands; its Review record is reported beside it.
+      logger.warn('[ExecutionRun] The Review record of a finished turn could not be stored', { runId: args.runId });
+      turnError ??= projectExecutionRunError(error, { runId: args.runId });
+    }
   }
   if (completion.nextInput && projected.structuredMeta?.kind === 'review_findings.v2') {
     const payload = ReviewFindingsV2Schema.safeParse(projected.structuredMeta.payload);
@@ -128,7 +136,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
   );
   const successfulCurrentPublication = !args.started
     && completion.structuredMeta !== undefined && !hasPublicationNotice
-    && !materializationError;
+    && !turnError;
   const clearPreviousOperationError = successfulCurrentPublication && (latest.error?.code === 'execution_run_send_outcome_unknown'
     || (completion.status === 'succeeded' && completion.structuredMeta?.kind === EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
       && !diagnostic && ScmDiffSummaryResultErrorCodeSchema.safeParse(latest.error?.code).success));
@@ -137,7 +145,7 @@ export async function publishExecutionRunTurn(args: Readonly<{
     summary: completion.summary,
     latestToolResult: completion.toolResultOutput,
     ...(publicationRefusal.success ? { error: { code: publicationRefusal.data, message: completion.summary } } : {}),
-    ...(materializationError ? { error: materializationError } : {}),
+    ...(turnError ? { error: turnError } : {}),
     ...(completion.structuredMeta ? { structuredMeta: completion.structuredMeta } : {}),
     ...(completion.updatedIntentInput !== undefined ? { intentInput: completion.updatedIntentInput } :
       completion.nextInput ? { intentInput: completion.nextInput.intentInput } : {}),

@@ -20,6 +20,7 @@ import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } fr
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunPublicState } from '../publicState';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
+import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { reloadConfiguration } from '@/configuration';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { createExecutionRunControllerMessageHandler } from '../messages/sessionStateEmission';
@@ -369,6 +370,48 @@ describe('executeBoundedBackendRun', () => {
           result: { kind: 'json', value: { changed: true } },
         },
       });
+    });
+
+    it.each(['the answer to a message', 'the last line'] as const)('keeps a finished answer when storing %s is refused once', async refused => {
+      const text = JSON.stringify({ summary: 'The links are fine.', deliverables: [] });
+      const state: ExecutionRunState = {
+        runId: 'run-kept', callId: 'call-kept', sidechainId: 'side-kept', sessionId: 'session-kept', depth: 0,
+        intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+        instructions: 'Check the links.', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+        runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
+      };
+      let ctrl!: ExecutionRunBackendController;
+      ctrl = createController(createRuntime({
+        async deliverInput() {
+          ctrl.buffer = text;
+          return { status: 'admitted' as const };
+        },
+        async waitForTurnCompletion() {
+          if (refused === 'the answer to a message') ctrl.lastInputTurn = { turnId: 'message-turn', inputIds: ['message'], state: 'completed' };
+        },
+      }), 'child-kept');
+      const runs = new Map([[state.runId, state]]);
+      const controllers = new Map([[state.runId, ctrl]]);
+      let refusals = 0;
+      const refuseOnce = async () => { if (refusals++ === 0) throw createExecutionRunTranscriptCustodyError(); };
+      const stored: string[] = [];
+      const sendAcp: Parameters<typeof executeBoundedBackendRun>[0]['sendAcp'] = async (_provider, body) => {
+        if (body.type === 'message') await refuseOnce();
+        stored.push(body.type);
+      };
+      await executeBoundedBackendRun({
+        ...state, params: state, runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null,
+        ...(refused === 'the answer to a message' ? { publishInputReply: refuseOnce } : {}),
+        finishRun: async (runId, next, toolResult, structuredMeta) => {
+          await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
+            parentProvider: 'codex', sendAcp, terminalMarkerWritePromises: new Map(), enqueueMarkerWrite: async () => {} });
+        },
+      });
+      expect(refusals).toBe(1);
+      expect(runs.get(state.runId)).toMatchObject({ status: 'succeeded', summary: 'The links are fine.',
+        error: { code: 'execution_run_transcript_custody_unavailable' } });
+      // The result row, which the store took again, is written as for any finished Run.
+      expect(stored).toEqual(['tool-result']);
     });
 
     it('does not resume an interrupted replacement after its job timed out', async () => {
