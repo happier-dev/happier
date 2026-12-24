@@ -13014,7 +13014,10 @@ Sessions, background agents, direct Workflow Actions and child Workflows consume
 A selected approval profile takes precedence in step, Workflow, trigger order, except
 that a trigger's `builtin:external_restricted` holds against every other choice but Read
 only. The profile's own Require still applies. Delivery to an existing Session keeps that Session's
-settings. Where strangers can write to the event's source, saving without the choice
+settings. If the trigger asks first and that Session's mode goes beyond Default, the step first creates an
+approval for `session.message.send` under the request id `<input local id>:session-message-ask`. The step
+sends the input after a yes; an approval replay with that id returns `accepted` and sends nothing. A client
+from before this rule that replays it sends the message itself. Where strangers can write to the event's source, saving without the choice
 returns `trigger_stranger_choice_required`. A trigger that still holds no choice asks,
 unless its step or Workflow has its own profile, and records the source `outside_start`.
 

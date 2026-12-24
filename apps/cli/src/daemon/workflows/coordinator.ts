@@ -36,7 +36,8 @@ import { resolveWorkflowCanvasDiscussionCreation } from './workflowCanvasDiscuss
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readWorkflowInvocationActionApprovalV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
@@ -938,6 +939,11 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       }
       if (isAdmittedReachRefusal(record)) {
         // The Run's admitted Machine reach is frozen in its accepted authorization: no recovery of this Run can pass it.
+        return new WorkflowLeafFailure('failed', code, true);
+      }
+      if ((code === 'approval_rejected' || code === 'approval_unavailable') && record.blockKind === 'step' && record.execution?.kind === 'action'
+        && record.execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+        // The person said no to this message, or it is no longer the one they allowed. A Run kept open for it would hold back the trigger's next Runs.
         return new WorkflowLeafFailure('failed', code, true);
       }
       // A persisted definitive leaf failure remains collectable after process
@@ -4106,9 +4112,12 @@ async function executeStepBlock(
   const executionInput: MaterializedWorkflowStepInput = { ...input,
     ...(replyParent ? { discussionReplyTo: replyParent } : {}) };
   let durableExecution = admitted.execution;
+  const inputAskRequestId = deriveWorkflowSessionInputAskRequestIdV1({ purpose: 'invocation', runId: context.runId, invocationRecordId: admitted.recordId });
+  const isInputAsk = (execution: NonNullable<WorkflowProgressEnvelopeV1['execution']>) => execution.kind === 'action'
+    && execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && execution.actionRequestId === inputAskRequestId;
   const onOriginInputOffered: Parameters<WorkflowStepExecutor>[0]['onOriginInputOffered'] = isOriginInput ? async (correspondence, renderedText) => {
       if (correspondence.sessionId !== context.originSessionId
-        || (durableExecution && !sameStrictJsonValue(durableExecution, correspondence))) {
+        || (durableExecution && !isInputAsk(durableExecution) && !sameStrictJsonValue(durableExecution, correspondence))) {
         throw new Error('workflow_invocation_fact_conflict');
       }
       assertWorkflowAbortSignal(context);
@@ -4306,7 +4315,7 @@ async function executeStepBlock(
         assertWorkflowAbortSignal(context);
         if (!isOriginInput && (admitted.lifecycle === 'pending' || admitted.lifecycle === 'waiting_for_capacity' || admitted.lifecycle === 'admitting'
           || (admitted.lifecycle === 'waiting_for_approval' && admitted.execution?.kind === 'action'
-            && admitted.execution.actionId === 'discussion.invite'))) {
+            && (admitted.execution.actionId === 'discussion.invite' || isInputAsk(admitted.execution))))) {
           try {
             admitted = await context.deps.store.commitFact({ key, lifecycle: 'admitting',
               ...(workspaceForAdmission ? { workspace: workspaceForAdmission } : {}),
@@ -4417,7 +4426,9 @@ async function executeStepBlock(
           const startupHold = executionTarget.kind === 'session' && incoming.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && incoming.actionRequestId === creationKey && incoming.localInputId === creationKey
             && incoming.input.creationKey === creationKey && readWorkflowInvocationActionApprovalV1(incoming) !== null;
-          const approvalHold = invitationHold || detachedStartHold || startupHold;
+          const inputHold = executionTarget.kind === 'session' && isInputAsk(incoming)
+            && approval.success && approval.data.actionId === incoming.actionId;
+          const approvalHold = invitationHold || detachedStartHold || startupHold || inputHold;
           const invitationToStartup = currentExecution?.kind === 'action' && currentExecution.actionId === 'discussion.invite'
             && incoming.actionId === 'session.spawn_new' && incoming.actionRequestId === creationKey
             && currentExecution.localInputId === creationKey && incoming.input.creationKey === creationKey;

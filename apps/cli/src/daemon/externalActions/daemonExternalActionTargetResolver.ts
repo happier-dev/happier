@@ -23,7 +23,8 @@ import type {
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { assertNonEscalatingPermissionMode, resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { EXECUTION_RUN_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { EXECUTION_RUN_SEND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
 import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApprovalWorkflowCallerToInputV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
@@ -176,8 +177,12 @@ export function createDaemonApprovalExecutionOriginCurrentness(input: Readonly<{
       else reportStale?.(reason);
       return false;
     };
-    // Only a message to a retained Run is found through its record; any other step's request id names the step itself.
-    const retainedInvocationRecordId = origin.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1 ? origin.workflowInvocationRecordId : undefined;
+    // A step's message to a retained Run or an existing Session is found through its record; any other step's request id names the step itself.
+    const stepRecordId = origin.workflowInvocationRecordId;
+    const retainedInvocationRecordId = origin.actionId === EXECUTION_RUN_SEND_ACTION_ID_V1
+      || origin.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && stepRecordId !== undefined && origin.caller.kind === 'workflowRun'
+        && origin.requestId === deriveWorkflowSessionInputAskRequestIdV1({ purpose: 'invocation', runId: origin.caller.runId, invocationRecordId: stepRecordId })
+      ? stepRecordId : undefined;
     const readApprovedWorkflowInvocation = async (runId: string, context: ActionExecutorContext, actionId: string) => {
       const invocationRecordId = retainedInvocationRecordId;
       if (invocationRecordId && !replayArtifactId) return null;

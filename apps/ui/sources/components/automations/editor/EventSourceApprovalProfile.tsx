@@ -30,8 +30,8 @@ export function EventSourceApprovalProfile({ scope, value, strangersCanWrite, on
         : overridden === 'workflow' ? t('workflows.triggers.guided.profile.applies.runsFollowWorkflowInstead', { profile: name })
             : overridden === 'trigger' ? t('workflows.triggers.guided.profile.applies.runsFollowTriggersInstead', { profile: name })
                 : appliedId === undefined ? undefined : t('workflows.triggers.guided.profile.applies.runsFollowProfile', { profile: name });
-    // The choice is for the work a run starts; a Session that already existed keeps its own.
-    const keepsSession = writesIntoExistingSession && value != null
+    // A profile rules the work a run starts; a Session that already existed keeps its own. "Ask me" reaches that Session too.
+    const keepsSession = writesIntoExistingSession && value != null && value !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
         && resolveWorkflowApprovalProfileSelectionV1({ workflow, triggerSet, trigger: value, writesIntoExistingSession }).from !== 'workflow'
         ? t('workflows.triggers.guided.profile.applies.triggerKeepsSession') : undefined;
     const prefix = testID ?? 'automation-event-approval-profile';

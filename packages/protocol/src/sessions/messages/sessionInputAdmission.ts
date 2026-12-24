@@ -664,6 +664,14 @@ export function deriveWorkflowSessionInputLocalIdV2(workflow: SessionInputWorkfl
   return localId;
 }
 
+/**
+ * The request a step makes when a person must allow its message first. The yes itself sends nothing: the step then
+ * sends its own input, with the files and mentions a message Action can't carry.
+ */
+export function deriveWorkflowSessionInputAskRequestIdV1(workflow: SessionInputWorkflowV2): string {
+  return `${deriveWorkflowSessionInputLocalIdV2(workflow)}:session-message-ask`;
+}
+
 const SessionInputProtectedCommonV2Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(2),
   producer: z.literal('workflow'),

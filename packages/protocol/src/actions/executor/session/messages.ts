@@ -2,7 +2,7 @@ import { SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1 } from '../../actionIds.js
 import { SessionAgentTransitionRequestV1Schema } from '../../../sessions/agentTransition.js';
 import { resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult } from '../resultProjection.js';
-import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputAdmissionRejectionCodeV1Schema, derivePluginSessionInputLocalIdV1, stripSessionInputProtectedMeta, SESSION_MESSAGE_PROVENANCE_META_KEY } from '../../../sessions/messages/sessionInputAdmission.js';
+import { PluginSessionInputAttachmentsV1Schema, PluginSessionInputSourceV1Schema, PluginSessionUserTextAuthoredFieldSchemasV1, SessionInputAdmissionRejectionCodeV1Schema, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputAskRequestIdV1, deriveWorkflowSessionInputLocalIdV2, stripSessionInputProtectedMeta, SESSION_MESSAGE_PROVENANCE_META_KEY } from '../../../sessions/messages/sessionInputAdmission.js';
 import { resolveSubagentLaunchStructuredSend } from '../../../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../../../messages/structured/subagentCommandV1.js';
 import { PendingRequestedActionV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
@@ -118,6 +118,12 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
           const providerConnectionIdRaw = Object.prototype.hasOwnProperty.call(data, 'providerConnectionId')
             ? data.providerConnectionId
             : undefined;
+          const stepInput = actionCaller.kind === 'workflowRun' && ctx.approvedActionReplay?.artifactId
+            ? ctx.workflowSessionInput : undefined;
+          if (stepInput && ctx.actionRequestId === deriveWorkflowSessionInputAskRequestIdV1(stepInput)) {
+            // The step that asked is waiting to send this itself, with what a message can't carry.
+            return { ok: true, result: { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(stepInput) } };
+          }
           const { permissionModeOverride, sessionInputSource } = sessionMessageSendAdmission;
           const input = parsed.data as AdmittedActionInputById['session.message.send'];
           const modelSelection = 'message' in input && 'modelSelection' in input ? input.modelSelection : undefined;

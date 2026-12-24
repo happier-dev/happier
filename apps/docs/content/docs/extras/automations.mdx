@@ -509,6 +509,12 @@ A profile chosen on the trigger doesn't change them. If the step or its Workflow
 chooses a different profile, including your approval settings, delivery reports the
 mismatch.
 
+In current 0.3 development source, a trigger set to **Ask me before it changes
+something** also covers such a step. If the Session makes changes without asking,
+you see the whole message of each step first, with the names of attached files, mentions and
+reviews. After you allow it, it is sent once. If you reject it, the run ends and the
+trigger stays on. A Session that asks by itself gets the message straight away.
+
 For example, a Workflow for new issues in a public repository, set to **Ask me before
 it changes something**, asks in Runs before its Agent pushes a branch and opens the
 pull request. If a check fails later, the follow-up goes to the Session that opened

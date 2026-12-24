@@ -19,7 +19,7 @@ import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/ac
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { SessionContinuationInspectionV1Schema } from '@happier-dev/protocol/sessions/agentTransition';
 import type { WorkflowAccountRunActionDeps, WorkflowProgressEnvelopeV1, WorkflowMaterializedLeafV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionErrorClassV1';
 import { ActionOperationCompletionOutputV1Schema, resumeActionCompletionV1, readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
@@ -599,8 +599,8 @@ export function createWorkflowInvocationRecoveryObserver(params: Readonly<{
               ...(input.signal ? { signal: input.signal } : {}) });
           } };
         }
-        if (input.progress.blockKind === 'step' && execution.actionId === 'discussion.invite' && approval.kind === 'completed') {
-          // A reserved slot is not a Session or a completed Workflow input.
+        if (input.progress.blockKind === 'step' && (execution.actionId === 'discussion.invite' || execution.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) && approval.kind === 'completed') {
+          // An allowed message still waits for its step to send it. A reserved slot is not a Session or a completed Workflow input.
           // Rejoin the original step's ordinary creation/admission owner.
           return input.terminalParent || input.cancellationRequested ? { kind: 'stopped', code: 'cancelled' }
             : { kind: 'unresolved', code: 'workflow_native_startup_ready' };

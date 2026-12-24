@@ -34,7 +34,7 @@ import {
 import { resolveWorkflowSessionLaunch } from './sessionStepLaunch';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -81,6 +81,7 @@ import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/
 import type { SessionSpawnNewSelectionV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createDiscussionActionDeps } from '@/discussions/discussionActionDeps';
+import { askBeforeSessionStepInput, describeSessionStepAsk, readHeldSessionStepAsk, sessionStepAsksFirst, settleSessionStepAsk } from './sessionStepAsk';
 import { projectWorkflowSessionReviewResult, readWorkflowSessionReviewStep, type WorkflowSessionReviewInput } from './reviewSessionStep';
 import { DiscussionInviteResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
@@ -729,6 +730,8 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
   /** Frozen role block rendered by ORC's canonical role renderer. */
   resolveRoleInstructions?: (params: Parameters<WorkflowStepExecutor>[0]) => string | undefined;
   workDepth?: number;
+  /** Asks the person before a trigger strangers can write to reaches a Session that changes things by itself. */
+  action?: WorkflowActionExecutor;
   /** The host publishes correlated structured Review output before storing the step result. */
   materializeReview?: (input: WorkflowSessionReviewInput) => Promise<WorkflowStepExecutionResult>;
   prepareConversation: (params: Parameters<WorkflowStepExecutor>[0]) => Promise<PreparedWorkflowSessionConversation>;
@@ -755,7 +758,15 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     cancel: cancelSessionInput,
     ...deps.sessionInput,
   };
-  const execute: WorkflowStepExecutor = async (params) => {
+  const execute = async (params: Parameters<WorkflowStepExecutor>[0], allowed?: Readonly<{ input: unknown }>): Promise<WorkflowStepExecutionResult> => {
+    const held = readHeldSessionStepAsk(params);
+    if (held) {
+      if (!deps.action) return { kind: 'needs_attention', code: 'approval_unavailable' };
+      const unanswered = await settleSessionStepAsk(deps.action, params, deps.workDepth ?? 0, held);
+      if (unanswered) return unanswered;
+      const { execution: _asked, ...invocation } = params.invocation;
+      return await execute({ ...params, invocation }, { input: held.input });
+    }
     const onAgentTurnStarted = params.onAgentTurnStarted;
     const observeSessionInput: typeof observeWorkflowSessionInputResult = onAgentTurnStarted
       ? input => sessionInput.observe({ ...input,
@@ -996,6 +1007,40 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           { kind: 'object' }, { kind: 'object' }, 'conversation_workspace_mismatch');
       }
     }
+    const runtime = prepared.existing?.runtimeSnapshot;
+    const modelSelection = readAuthoredSessionModelSelection(params.execution);
+    const trackedTeamModelSelection = runtime?.teamModelSelection;
+    const selectedControls = runtime ? resolveSessionRuntimeSnapshot({
+      incomingOptions: { directory: params.workspace.directory,
+        permissionMode: requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) ?? undefined : undefined,
+        permissionModeUpdatedAt: params.execution.permissionModeUpdatedAt, modelSelection: modelSelection ?? undefined },
+      trackedSpawnOptions: { directory: params.workspace.directory,
+        ...(runtime.permissionMode ? { permissionMode: runtime.permissionMode.value, permissionModeUpdatedAt: runtime.permissionMode.updatedAt } : {}),
+        ...(trackedTeamModelSelection
+          ? { modelSelection: trackedTeamModelSelection }
+          : {}),
+      },
+      ...(trackedTeamModelSelection ? {} : { trackedModelSelection: runtime.modelSelection }),
+    }).snapshot : null;
+    const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
+      ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
+      roleInstructions: deps.resolveRoleInstructions?.(params) });
+    const permissionMode = params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling;
+    if (!params.observationOnly && params.step.inputMode !== 'none' && prepared.existing
+      // Without a mode of its own the input runs in the Session's.
+      && sessionStepAsksFirst(params, prepared.existing, (prepared.inputPath === 'origin_session' ? null : permissionMode) ?? runtime?.permissionMode?.value)) {
+      const shown = describeSessionStepAsk(params, prepared.existing.sessionId, text);
+      if (allowed) {
+        // The yes is for the message the person saw, and only for that one.
+        if (!sameStrictJsonValue(allowed.input, shown)) return { kind: 'failed', code: 'approval_unavailable' };
+      } else {
+        if (!deps.action) return { kind: 'failed', code: 'approval_context_unavailable' };
+        await params.beforeInputAdmission(text);
+        assertWorkflowAdmissionSignal(params.signal);
+        const unanswered = await askBeforeSessionStepInput(deps.action, params, deps.workDepth ?? 0, shown);
+        if (unanswered) return unanswered;
+      }
+    }
     let conversation: Awaited<ReturnType<typeof deps.materializeConversation>>;
     const explicitExisting = params.conversationBinding?.kind === 'existing_session'
       || params.execution.conversation?.kind === 'existing_session';
@@ -1041,10 +1086,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
         // This row commit is the producer offer. ORC pulls it into the
         // origin's one input queue; no Session Pending item is written here.
         try {
-          await onOriginInputOffered({ kind: 'session', sessionId: prepared.existing.sessionId, localInputId: localId },
-            renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
-              ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
-              roleInstructions: deps.resolveRoleInstructions?.(params) }));
+          await onOriginInputOffered({ kind: 'session', sessionId: prepared.existing.sessionId, localInputId: localId }, text);
         } catch (error) {
           if (params.signal?.aborted && classifyWorkflowAbort(params.signal) !== 'interrupted') {
             await cancelAcceptedInput(prepared.existing.sessionId, localId);
@@ -1070,24 +1112,6 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       await params.onSessionReady!({ kind: 'session_ready', sessionId: conversation.sessionId });
       return { kind: 'completed', result: '' };
     }
-    const runtime = prepared.existing?.runtimeSnapshot;
-    const modelSelection = readAuthoredSessionModelSelection(params.execution);
-    const trackedTeamModelSelection = runtime?.teamModelSelection;
-    const selectedControls = runtime ? resolveSessionRuntimeSnapshot({
-      incomingOptions: { directory: params.workspace.directory,
-        permissionMode: requestedPermissionCeiling ? parsePermissionIntentAlias(requestedPermissionCeiling) ?? undefined : undefined,
-        permissionModeUpdatedAt: params.execution.permissionModeUpdatedAt, modelSelection: modelSelection ?? undefined },
-      trackedSpawnOptions: { directory: params.workspace.directory,
-        ...(runtime.permissionMode ? { permissionMode: runtime.permissionMode.value, permissionModeUpdatedAt: runtime.permissionMode.updatedAt } : {}),
-        ...(trackedTeamModelSelection
-          ? { modelSelection: trackedTeamModelSelection }
-          : {}),
-      },
-      ...(trackedTeamModelSelection ? {} : { trackedModelSelection: runtime.modelSelection }),
-    }).snapshot : null;
-    const text = renderWorkflowSessionStepInput({ input: params.input, result: params.step.result,
-      ...(params.step.decisionMode !== undefined ? { decisionMode: params.step.decisionMode } : {}),
-      roleInstructions: deps.resolveRoleInstructions?.(params) });
     if (params.observationOnly) {
       const localId = deriveWorkflowSessionInputLocalIdV2({
         purpose: 'invocation', runId: params.runId,
@@ -1158,7 +1182,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       mentions: params.input.references,
       attachments: params.input.attachments,
       machineAdmissionTransport: conversation.machineAdmissionTransport,
-      permissionMode: params.execution.permissionMode === null ? null : selectedControls?.permissionMode?.value ?? requestedPermissionCeiling,
+      permissionMode,
       incomingResumeOptions: workflowSessionResumeOptions(params.execution, modelSelection),
       ...(params.authorization.sourceAuthority
         ? { sourceAuthority: params.authorization.sourceAuthority }
@@ -1222,7 +1246,7 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
       : { kind: 'needs_attention', code: observed.code };
     return settleObservedInput(conversation.sessionId, admission.localId, observed.result, observed.replyOutcome);
   };
-  return execute;
+  return async params => await execute(params);
 }
 
 export type ProductionWorkflowConversationOwner = Readonly<{

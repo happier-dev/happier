@@ -227,6 +227,29 @@ describe('exact Workflow recovery observation', () => {
       expect(replacementReads).toBe(0);
     }
   });
+  it.each(['executed', 'rejected'] as const)('leaves an allowed message to its step after a restart (%s)', async status => {
+    const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: 'run-1',
+      invocationRecordId: progress.logicalInvocationRecordId });
+    const actionRequestId = `${localInputId}:session-message-ask`;
+    const input = { sessionId: 'session-1', message: 'Please fix this' };
+    const request = { v: 2, status, createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent' }, requestedSurface: 'agent',
+      summary: 'Send a message', actionId: 'session.message.send', actionArgs: input, approval: { flow: 'deferred', result: 'optional' },
+      decision: { kind: status === 'executed' ? 'approve' : 'reject', decidedAtMs: 2, authority: 'present_user' },
+      ...(status === 'executed' ? { execution: { executedAtMs: 3, ok: true, result: { status: 'accepted', localId: localInputId } } } : {}),
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home', serverIdentityId: 'srv_home',
+        accountId: 'owner', machineId: 'machine-1', sessionId: 'session-1', actionId: 'session.message.send', requestId: actionRequestId,
+        caller: { kind: 'workflowRun', runId: 'run-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } };
+    const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null },
+      machineId: 'machine-1', actionExecutor: { execute: async actionId => {
+        if (actionId !== 'approval.request.get') throw new Error('Only the approval is read');
+        return { ok: true, result: { artifactId: 'question', request } };
+      } } });
+    const asked: WorkflowProgressEnvelopeV1 = { ...progress, execution: { kind: 'action', actionId: 'session.message.send', actionRequestId, localInputId, input,
+      output: { kind: 'approval_request_created', artifactId: 'question', actionId: 'session.message.send' } } };
+    // Allowed is not sent: reporting it completed would skip the message.
+    expect(await observe({ progress: asked, run: { id: 'run-1' }, terminalParent: false, cancellationRequested: false }))
+      .toEqual(status === 'executed' ? { kind: 'unresolved', code: 'workflow_native_startup_ready' } : { kind: 'failed', code: 'approval_rejected' });
+  });
   it.each(['terminal', 'active', 'wrong_run', 'read_failed'] as const)('reconciles the existing post-stop Run read without another recovery trigger (%s)', async outcome => {
     let stopped = false;
     const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null },

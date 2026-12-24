@@ -1,6 +1,6 @@
 import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -390,6 +390,68 @@ it.each(['manual', 'schedule', 'event', 'channel'] as const)('retains the trigge
   expect(await coordinate()({ runId, attempt: 0, expectedRevision: storage.run().revision,
     accountCurrentness: claim.accountCurrentness, acceptedEnvelope: storage.acceptedEnvelope()! })).toMatchObject({ state: 'succeeded' });
   expect(effects).toBe(1);
+});
+
+it.each(['approve', 'reject'] as const)('asks once before a trigger writes into a Session that changes things by itself, and follows the answer after a restart (%s)', async decision => {
+  let approval: ApprovalRequestV2 | undefined;
+  let questions = 0;
+  const sentByAction = vi.fn();
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    isApprovalExecutionOriginCurrent: async () => true, sessionSendMessage: sentByAction,
+    approvalsCreate: async ({ request }) => { questions++; approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'message-question' }; },
+    approvalsGet: async () => approval ?? null,
+    approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+  });
+  const sent: unknown[] = [];
+  const execution = productionExecution({ enqueue: async request => { sent.push(request.text);
+    return { status: 'accepted', localId: deriveWorkflowSessionInputLocalIdV2(request.workflow) }; },
+  observe: async ({ sessionId, localId }) => ({ ok: true, sessionId, localId, result: { kind: 'final_text', text: 'done' } }) });
+  const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'automation', automationId: 'automation-1' } });
+  const witness = { mode: 'plain' as const, version: 1, contentKeyFingerprint: null };
+  // Each call is a new daemon process: only the sealed Run survives.
+  const coordinate = () => createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
+    workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+    resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+    resolveAccountEncryption: async () => ({ kind: 'available', witness }),
+    isAcceptedAuthorizationCurrent: async () => true, resolveMaterializationHost: productionMaterializationHost,
+    prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+    execution: { ...execution, serverIdentityId: 'srv_home',
+      resolveExistingSessionConversation: async ({ sessionId }) => ({ sessionId, machineId, directory: '/repo',
+        runtimeSnapshot: { permissionMode: { value: 'yolo', updatedAt: 1 } } }),
+      action: { executor, buildContext: async input => ({ ...buildWorkflowActionContext(input), serverId: 'server-1',
+        serverIdentityId: 'srv_home', runtimeAccountId: accountId }),
+      observeRun: async () => { throw new Error('No execution Run'); } } },
+  });
+  const triggerId = AutomationTriggerIdSchema.parse('trigger-private-pr');
+  const evidence = buildAutomationConversationOccurrenceEvidenceV1({ accountMode: 'plain', bindingId: 'github-pr-notices',
+    occurrenceId: 'review-comment-1', occurredAt: 1, caller: { pluginId: 'happier.github', contributionLocalId: 'conversation/run', machineId },
+    sender: { principalId: 'github:user:7' }, text: 'Please fix this', resultDelivery: { kind: 'none' },
+    hostEvidence: { bindingId: 'github-pr-notices', triggerId, triggerRevision: 0, triggerKind: 'prComment', sessionId: 'session-1',
+      pullRequest: { repository: 'owner/repo', number: 42 }, observationActorPrincipalId: 'github:user:7',
+      actor: { principalId: 'github:user:7', repositoryWriteAccess: true } } });
+  expect(await coordinate()({ runId, attempt: 0, expectedRevision: 0, automationId: 'automation-1', scopeSessionId: 'session-1',
+    accountCurrentness: witness, causeWorkDepth: 0, automationCause: AutomationRunCauseSchema.parse({ kind: 'conversation', triggerId,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1(evidence), occurredAt: 1 }),
+    automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+    triggerDefinitionEnvelope: JSON.stringify({ t: 'plain', v: { v: 1,
+      binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'prComment' },
+      definition: { kind: 'prComment', pullRequest: { repository: 'owner/repo', number: 42 },
+        defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } } }),
+    definitionEnvelope: JSON.stringify({ t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [{ ...onlyStep,
+        execution: { conversation: { kind: 'existing_session', sessionId: 'session-1', machineId } } }] } } }),
+  })).toMatchObject({ state: 'paused', reason: 'approval_required' });
+  expect(sent).toEqual([]);
+  expect(approval).toMatchObject({ status: 'open', actionId: 'session.message.send', actionArgs: { sessionId: 'session-1', message: 'work' } });
+  await executor.execute('approval.request.decide', { artifactId: 'message-question', decision },
+    { surface: 'ui', authority: 'present_user', runtimeAccountId: accountId, serverId: 'server-1', serverIdentityId: 'srv_home' });
+  await storage.execute({ operation: 'resume', runId, expectedRevision: storage.run().revision });
+  const settled = await coordinate()({ runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: witness,
+    acceptedEnvelope: storage.acceptedEnvelope()! });
+  expect(settled).toMatchObject(decision === 'approve' ? { state: 'succeeded' } : { state: 'failed', reason: 'approval_rejected' });
+  expect(sent).toEqual(decision === 'approve' ? ['work'] : []);
+  expect(questions).toBe(1);
+  expect(sentByAction).not.toHaveBeenCalled();
 });
 
 it.each([

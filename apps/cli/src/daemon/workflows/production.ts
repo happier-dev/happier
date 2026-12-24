@@ -107,6 +107,7 @@ import {
   createWorkflowCoordinator,
   WorkflowControlBoundary,
   workflowInvocationKey,
+  type WorkflowActionExecutor,
   type WorkflowCoordinatorInvocation,
   type WorkflowCoordinatorResult,
   type WorkflowCoordinatorStore,
@@ -2101,7 +2102,7 @@ export type WorkflowProductionExecutionDeps = Readonly<{
       quoteBoardDigest?: NonNullable<NonNullable<ActionExecutorDeps['reportsBoardDigest']>['quote']>;
     }>;
   }>;
-  action?: import('./coordinator').WorkflowActionExecutor;
+  action?: WorkflowActionExecutor;
 }>;
 
 export function createWorkflowRunPushNotificationClient(credentials: Pick<StoredCredentials, 'token' | 'encryption'>): PushNotificationClient {
@@ -3597,7 +3598,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...(claim.signal ? { signal: claim.signal } : {}),
       }) : null;
     const automationId = currentRun.origin.kind === 'automation' ? currentRun.origin.automationId : undefined;
-    const action = params.execution.action;
+    const action = params.execution.action && { ...params.execution.action,
+      buildContext: async (execution: Parameters<WorkflowActionExecutor['buildContext']>[0]) =>
+        await params.execution.action!.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }) };
     let paidWorkSettlementFailure: Error | undefined;
     const settlementSignal = claim.storageSignal;
     // Stop ends the Action's work signal while the worker still owns settlement.
@@ -3638,10 +3641,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       store: durableStore,
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
-      ...(action ? { action: {
-        ...action,
-        buildContext: async execution => await action.buildContext({ ...execution, ...(automationId === undefined ? {} : { automationId }) }),
-      } } : {}),
+      ...(action ? { action } : {}),
       ...(workflowActionUsesStepAdmissionWitness(currentRun, accepted) ? {
         resolveActionStepWitness: ({ recordId, context: actionContext }) => {
           if (runCancelCleanup) return undefined;
@@ -3756,6 +3756,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           credentials: params.execution.credentials,
           workDepth: accepted.workDepth,
           resolveRoleInstructions,
+          ...(action ? { action } : {}),
           materializeReview: async input => {
             const context = await detachedRunDeps.buildActionContext({ ...input.params, workDepth: accepted.workDepth });
             const services = await params.execution.detachedRun.actionExecutor.resolveReviewServices?.(context);
