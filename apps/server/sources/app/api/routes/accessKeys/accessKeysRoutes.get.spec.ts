@@ -61,6 +61,7 @@ describe("accessKeysRoutes GET /v1/access-keys/:sessionId/:machineId", () => {
             accessKey: {
                 data: "encrypted-key",
                 dataVersion: 3,
+                machineEnvelope: null,
                 createdAt: 1000,
                 updatedAt: 2000,
             },

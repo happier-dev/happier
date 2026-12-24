@@ -51,7 +51,7 @@ export function createAuthenticatedTestApp(
             : "account_automation";
         const authMachineId = request.headers["x-test-auth-machine-id"];
         request.authMachineId = typeof authMachineId === "string" ? authMachineId : null;
-        request.authTokenLegacy = false;
+        request.authTokenLegacy = request.headers["x-test-auth-token-legacy"] === "true";
         const authenticationEvidence = request.headers["x-test-authentication-evidence"];
         if (typeof authenticationEvidence === "string") {
             request.authTokenAuthenticationEvidence = JSON.parse(authenticationEvidence);

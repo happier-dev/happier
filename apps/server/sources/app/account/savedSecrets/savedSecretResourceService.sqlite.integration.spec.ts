@@ -1420,7 +1420,7 @@ describe("Saved Secret resource service (SQLite integration)", () => {
         const owner = await db.account.create({ data: material.account, select: { id: true } });
         const id = 'opaque-inline-profile';
         const record = { v: 1 as const, id, definition: { kind: 'inline' as const, profile: {
-            v: 2 as const, id, name: 'Opaque inline', extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
+            v: 3 as const, id, name: 'Opaque inline', extraEnvironmentVariables: [], defaultPermissionModeByTargetKey: {},
             defaultPersistenceModeByTargetKey: {}, compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
         } }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} };
         const content = sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(4) }, record });

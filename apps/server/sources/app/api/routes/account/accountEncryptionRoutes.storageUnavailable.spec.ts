@@ -4,7 +4,7 @@ import { installDbModuleMock } from '../../testkit/dbMocks';
 
 const accountFindUnique = vi.fn();
 // Substitute the persistent connection, retaining real Account reads and HTTP error projection.
-installDbModuleMock({ db: { account: { findUnique: accountFindUnique } } });
+installDbModuleMock({ db: { account: { findUnique: accountFindUnique }, $transaction: () => accountFindUnique() } });
 
 const { createAuthenticatedTestApp } = await import('../../testkit/sqliteFastify');
 const { registerAccountEncryptionRoutes } = await import('./registerAccountEncryptionRoutes');

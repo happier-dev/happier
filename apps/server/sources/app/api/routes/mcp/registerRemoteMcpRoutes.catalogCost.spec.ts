@@ -1,5 +1,6 @@
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { describe, expect, it, vi } from "vitest";
 import { remoteMcpTestRequest } from "./remoteMcpTestWire";
 
@@ -13,8 +14,7 @@ import type { ExternalActionDaemonDispatcher } from "@/app/api/socket/externalAc
 
 function createMinimalAuthedApp(dispatch?: ExternalActionDaemonDispatcher): AppFastify {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     typed.decorate("authenticate", async (request: any) => {
         request.userId = "acct_cost_contract";
@@ -164,9 +164,6 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             }));
             expect(coldRes.statusCode).toBe(200);
             const coldBytes = Buffer.byteLength(coldRes.body, "utf8");
-            // Before reused:'ref', tools/list was ~15.2 MB (two schemas alone > 7.2 MB).
-            expect(coldBytes).toBeLessThan(7_000_000);
-
             const coldJson = coldRes.json() as {
                 jsonrpc: string;
                 id: string;
@@ -174,6 +171,8 @@ describe("registerRemoteMcpRoutes catalog cost contracts", () => {
             };
             expect(coldJson.id).toBe("req-cold");
             expect(coldJson.result.tools.length).toBeGreaterThan(500);
+            // Per tool, so a growing catalog passes and an inlined schema does not (12 kB each before reused:'ref').
+            expect(coldBytes / coldJson.result.tools.length).toBeLessThan(8_000);
 
             // Previously 4.27 MB and 2.98 MB due to inline schema explosion.
             const connectedCfg = coldJson.result.tools.find(

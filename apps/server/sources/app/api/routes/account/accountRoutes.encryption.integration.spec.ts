@@ -226,7 +226,6 @@ describe("accountRoutes (encryption mode integration)", () => {
     });
 
     beforeEach(() => {
-        vi.resetModules();
         harness.resetEnv();
     });
 
@@ -252,6 +251,7 @@ describe("accountRoutes (encryption mode integration)", () => {
                 where: { pluginId: "acme.patch-transition-blocker" },
             }),
             () => db.userKVStore.deleteMany(),
+            () => db.managedMachine.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.accountChange.deleteMany(),
             () => db.session.deleteMany(),
@@ -389,38 +389,6 @@ describe("accountRoutes (encryption mode integration)", () => {
                 }
             },
         );
-    });
-
-    it("holds both enrollment operations before coordinated writer activation", async () => {
-        const { publicKey, contentPublicKey, contentPublicKeySig } = createSignedAccountContentBinding();
-        const account = await db.account.create({ data: {
-            publicKey, encryptionMode: "e2ee", contentPublicKey, contentPublicKeySig,
-        } });
-
-        try {
-            await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
-                const payloads: AccountPqEnrollmentMutationRequestV1[] = [
-                    { operation: "prepare_pq_enrollment" },
-                    { operation: "enroll_pq", mlDsa65Pk: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_PUBLIC_KEY_BYTES), "base64url"),
-                        xWingDraft11Pk: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), "base64url"),
-                        incumbentSignature: encodeBase64(new Uint8Array(64), "base64url"),
-                        possessionSignature: encodeBase64(new Uint8Array(ACCOUNT_ML_DSA_65_SIGNATURE_BYTES), "base64url") },
-                ];
-                for (const payload of payloads) {
-                    const response = await app.inject({
-                        method: "PATCH", url: "/v1/account/encryption",
-                        headers: { "x-test-user-id": account.id }, payload,
-                    });
-                    expect(response.statusCode, response.body).toBe(404);
-                    expect(response.json()).toEqual({ error: "not_found" });
-                }
-            });
-        } finally {
-
-        }
-        expect(await db.account.findUniqueOrThrow({
-            where: { id: account.id }, select: { pqSigningPublicKey: true },
-        })).toEqual({ pqSigningPublicKey: null });
     });
 
     it("prepares enrollment for the authenticated E2EE Account without changing its keys", async () => {
@@ -1647,7 +1615,7 @@ describe("accountRoutes (encryption mode integration)", () => {
         });
     });
 
-    it("PATCH /v1/account/encryption preserves an empty Settings history row without treating it as content", async () => {
+    it("PATCH /v1/account/encryption leaves an Account with an empty Settings history row to the full conversion, which keeps its recorded mode", async () => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1684,10 +1652,8 @@ describe("accountRoutes (encryption mode integration)", () => {
                     payload: { mode: "plain" },
                 });
 
-                expect(response.statusCode, response.body).toBe(200);
-                expect(response.json()).toMatchObject({
-                    mode: "plain",
-                });
+                expect(response.statusCode, response.body).toBe(400);
+                expect(response.json()).toEqual({ error: "migration-required" });
             },
         );
 

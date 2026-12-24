@@ -66,30 +66,8 @@ describe("accessKeysRoutes PUT /v1/access-keys/:sessionId/:machineId", () => {
         expect(res).toEqual({ success: true, version: 3 });
     });
 
-    it("returns version-mismatch when expectedVersion differs from current", async () => {
-        dbMocks.db.accessKey.findUnique.mockResolvedValueOnce({ dataVersion: 7, data: "d7" });
-
-        const route = createRouteTestBuilder({
-            method: "PUT",
-            path: "/v1/access-keys/:sessionId/:machineId",
-            registerRoutes(app) {
-                accessKeysRoutes(app as any);
-            },
-        });
-
-        const { response: res, reply } = await route.invoke(
-            { userId: "u1", params: { sessionId: "s1", machineId: "m1" }, body: { data: "dX", expectedVersion: 2 } },
-        );
-
-        expect(dbMocks.db.accessKey.updateMany).not.toHaveBeenCalled();
-        expect(reply.statusCode).toBe(200);
-        expect(res).toEqual({ success: false, error: "version-mismatch", currentVersion: 7, currentData: "d7" });
-    });
-
-    it("re-fetches and returns version-mismatch on CAS miss (count=0)", async () => {
-        dbMocks.db.accessKey.findUnique
-            .mockResolvedValueOnce({ dataVersion: 2, data: "d2" })
-            .mockResolvedValueOnce({ dataVersion: 9, data: "d9" });
+    it("returns the current version and data when expectedVersion is no longer current", async () => {
+        dbMocks.db.accessKey.findUnique.mockResolvedValueOnce({ dataVersion: 9, data: "d9" });
         dbMocks.db.accessKey.updateMany.mockResolvedValueOnce({ count: 0 });
 
         const route = createRouteTestBuilder({
@@ -109,7 +87,7 @@ describe("accessKeysRoutes PUT /v1/access-keys/:sessionId/:machineId", () => {
     });
 
     it("returns 404 when CAS miss re-fetch finds no access key", async () => {
-        dbMocks.db.accessKey.findUnique.mockResolvedValueOnce({ dataVersion: 2, data: "d2" }).mockResolvedValueOnce(null);
+        dbMocks.db.accessKey.findUnique.mockResolvedValueOnce(null);
         dbMocks.db.accessKey.updateMany.mockResolvedValueOnce({ count: 0 });
 
         const route = createRouteTestBuilder({

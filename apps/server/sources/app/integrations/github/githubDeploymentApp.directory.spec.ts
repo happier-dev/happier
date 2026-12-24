@@ -37,9 +37,7 @@ function httpError(status: number, headers: Record<string, unknown> = {}) {
 describe("deployment GitHub App directory page operations", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.app.mockImplementation(() => ({
-            octokit: { request: mocks.appRequest },
-        }));
+        mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
         mocks.appRequest.mockImplementation(async (route: string) => route.startsWith("GET ")
             ? okResponse({
                 id: 42,
@@ -51,7 +49,7 @@ describe("deployment GitHub App directory page operations", () => {
                 suspended_at: null,
             })
             : okResponse({ token: "installation-token" }));
-        mocks.octokit.mockImplementation(() => ({ request: mocks.request }));
+        mocks.octokit.mockImplementation(function () { return { request: mocks.request }; });
         mocks.request.mockResolvedValue(okResponse([]));
     });
 

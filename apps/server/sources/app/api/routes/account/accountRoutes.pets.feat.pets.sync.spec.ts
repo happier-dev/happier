@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { PET_ANIMATION_ROWS_V1, PET_ATLAS_V1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
+import { initFilesLocalFromEnv, loadFiles } from "@/storage/blob/files";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { inspectPetAtlasWithSharp } from "@/app/pets/accountPetLibraryValidation";
@@ -59,6 +60,11 @@ describe("accountRoutes pets.sync routes", () => {
             () => db.account.deleteMany(),
         ]);
     });
+
+    async function loadPrivateFiles(): Promise<void> {
+        initFilesLocalFromEnv(process.env);
+        await loadFiles();
+    }
 
     async function createSpritesheetPng(): Promise<Buffer> {
         const raw = Buffer.alloc(PET_ATLAS_V1.width * PET_ATLAS_V1.height * 4);
@@ -152,6 +158,7 @@ describe("accountRoutes pets.sync routes", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: privateFilesDir,
         });
+        await loadPrivateFiles();
         await createAccount("account-1");
         const { accountRoutes } = await import("./accountRoutes");
         const app = createAuthenticatedTestApp();
@@ -213,6 +220,7 @@ describe("accountRoutes pets.sync routes", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: privateFilesDir,
         });
+        await loadPrivateFiles();
         await db.account.create({ data: { id: "account-1", encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
         const material = { type: "dataKey", machineKey: new Uint8Array(32).fill(3) } as const;
         const { accountRoutes } = await import("./accountRoutes");
@@ -280,6 +288,7 @@ describe("accountRoutes pets.sync routes", () => {
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: privateFilesDir,
         });
+        await loadPrivateFiles();
         await createAccount("account-1");
         const spritesheet = await createSpritesheetPng();
 
@@ -341,6 +350,7 @@ describe("accountRoutes pets.sync routes", () => {
             HAPPIER_FEATURE_PETS_SYNC__ENABLED: "1",
             HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: privateFilesDir,
         });
+        await loadPrivateFiles();
         await createAccount("account-1");
         const { accountRoutes } = await import("./accountRoutes");
         const app = createAuthenticatedTestApp();

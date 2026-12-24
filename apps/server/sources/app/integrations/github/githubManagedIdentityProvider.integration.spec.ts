@@ -44,8 +44,8 @@ describe("managed GitHub identity provider", () => {
             initEncrypt: true,
         });
         github.defaults.mockReturnValue(github.octokit);
-        github.app.mockImplementation(() => ({ octokit: { request: github.appRequest } }));
-        github.octokit.mockImplementation(() => ({ request: github.installationRequest }));
+        github.app.mockImplementation(function () { return { octokit: { request: github.appRequest } }; });
+        github.octokit.mockImplementation(function () { return { request: github.installationRequest }; });
     });
     afterAll(async () => await harness.close());
 

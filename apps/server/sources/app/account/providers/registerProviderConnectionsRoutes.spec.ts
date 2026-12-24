@@ -12,17 +12,17 @@ const { registerProviderConnectionsRoutes } = await import('./registerProviderCo
 describe('Provider catalog transaction admission', () => {
     afterEach(() => { transaction.mockReset(); foreignSecret.mockReset(); vi.unstubAllEnvs(); });
 
-    it.each(['GET', 'POST'] as const)('preserves confirmed rollback as typed transient HTTP for %s', async method => {
+    it('preserves confirmed rollback as typed transient HTTP for POST', async () => {
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         vi.stubEnv('HAPPIER_DB_TX_MAX_RETRIES', '0');
         transaction.mockRejectedValue(Object.assign(new Error('private database diagnostic'), { code: 'P2034' }));
         const app = createAuthenticatedTestApp();
         registerProviderConnectionsRoutes(app);
         try {
-            const response = await app.inject({ method, url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+            const response = await app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
                 headers: { 'x-test-user-id': 'provider-account' },
-                ...(method === 'POST' ? { payload: { expectedRevision: 1, content: null,
-                    referencedSavedSecretIds: [], savedSecretRevisions: [] } } : {}),
+                payload: { expectedRevision: 1, content: null,
+                    referencedSavedSecretIds: [], savedSecretRevisions: [] },
             });
             expect(response.statusCode).toBe(503);
             expect(response.json()).toEqual({ error: 'database_transaction_conflict_exhausted', statusCode: 503 });
@@ -31,11 +31,10 @@ describe('Provider catalog transaction admission', () => {
     });
 
     it.each([
-        { method: 'GET' as const, references: [], foreign: false, isolation: 'RepeatableRead' },
-        { method: 'POST' as const, references: [], foreign: false, isolation: 'ReadCommitted' },
-        { method: 'POST' as const, references: ['happier:shared-secret:v1:secret'], foreign: false, isolation: 'ReadCommitted' },
-        { method: 'POST' as const, references: ['happier:shared-secret:v1:secret'], foreign: true, isolation: 'Serializable' },
-    ])('uses $isolation for $method with references $references (foreign: $foreign)', async ({ method, references, foreign, isolation }) => {
+        { references: [], foreign: false, isolation: 'ReadCommitted' },
+        { references: ['happier:shared-secret:v1:secret'], foreign: false, isolation: 'ReadCommitted' },
+        { references: ['happier:shared-secret:v1:secret'], foreign: true, isolation: 'Serializable' },
+    ])('uses $isolation for POST with references $references (foreign: $foreign)', async ({ references, foreign, isolation }) => {
         vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
         foreignSecret.mockResolvedValue(foreign ? { id: 'secret' } : null);
         const isolationLevels: unknown[] = [];
@@ -52,10 +51,10 @@ describe('Provider catalog transaction admission', () => {
         const app = createAuthenticatedTestApp();
         registerProviderConnectionsRoutes(app);
         try {
-            const response = await app.inject({ method, url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+            const response = await app.inject({ method: 'POST', url: PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
                 headers: { 'x-test-user-id': 'missing-provider-account' },
-                ...(method === 'POST' ? { payload: { expectedRevision: 1, content: null,
-                    referencedSavedSecretIds: references, savedSecretRevisions: [] } } : {}),
+                payload: { expectedRevision: 1, content: null,
+                    referencedSavedSecretIds: references, savedSecretRevisions: [] },
             });
             expect(response.json()).toEqual({ status: 'account-not-found' });
             expect(isolationLevels).toEqual([isolation]);

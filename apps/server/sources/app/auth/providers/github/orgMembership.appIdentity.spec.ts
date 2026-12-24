@@ -21,8 +21,8 @@ describe("GitHub authentication App identity", () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.defaults.mockReturnValue(mocks.octokit);
-        mocks.octokit.mockImplementation(() => ({ request: mocks.installationRequest }));
-        mocks.app.mockImplementation(() => ({ octokit: { request: mocks.appRequest } }));
+        mocks.octokit.mockImplementation(function () { return { request: mocks.installationRequest }; });
+        mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
         mocks.appRequest.mockResolvedValue({ data: { token: "installation-token" } });
         mocks.installationRequest.mockResolvedValue({ status: 204 });
     });

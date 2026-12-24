@@ -89,7 +89,7 @@ afterAll(() => {
 
 beforeEach(() => {
     vi.clearAllMocks();
-    mocks.app.mockImplementation(() => ({ octokit: { request: mocks.appRequest } }));
+    mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
     mocks.appRequest.mockImplementation(async (route: string) => route.startsWith("GET ")
         ? {
             data: {
@@ -105,7 +105,7 @@ beforeEach(() => {
         : { data: { token: "installation-token" } });
     mocks.updateInstallation.mockResolvedValue({});
     mocks.updateSource.mockResolvedValue({});
-    mocks.octokit.mockImplementation(() => ({ request: mocks.request }));
+    mocks.octokit.mockImplementation(function () { return { request: mocks.request }; });
     mocks.request.mockResolvedValue({
         data: [{ id: 101, login: "octocat" }],
         headers: { link: '<https://api.github.com/orgs/acme/members?page=2>; rel="next"' },

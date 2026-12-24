@@ -1,16 +1,18 @@
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import Fastify from 'fastify';
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 
 import { decodeBase64, encodeBase64, openBoxBundle } from '@happier-dev/protocol';
 
 import { registerConnectedServiceOauthExchangeRoutes } from './registerConnectedServiceOauthExchangeRoutes';
 
+vi.mock('@/app/net/outboundIdentityFetch', () => import('@/testkit/outboundFetchViaGlobalFetch'));
+
 function createTestApp() {
   const app = Fastify({ logger: false });
-  app.setValidatorCompiler(validatorCompiler);
-  app.setSerializerCompiler(serializerCompiler);
+  enableSchemaValidation(app);
   const typed = app.withTypeProvider<ZodTypeProvider>() as any;
   typed.decorate('authenticate', async () => {});
   registerConnectedServiceOauthExchangeRoutes(typed);
@@ -47,17 +49,12 @@ describe('registerConnectedServiceOauthExchangeRoutes', () => {
   it('exchanges openai-codex tokens and returns a decryptable bundle', async () => {
     const app = createTestApp();
 
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        id_token: 'id.token.value',
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        expires_in: 60,
-        token_type: 'Bearer',
-      }),
-      text: async () => '',
+    const fetchMock = vi.fn(async () => Response.json({
+      id_token: 'id.token.value',
+      access_token: 'access-token',
+      refresh_token: 'refresh-token',
+      expires_in: 60,
+      token_type: 'Bearer',
     }));
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 
@@ -130,18 +127,13 @@ describe('registerConnectedServiceOauthExchangeRoutes', () => {
   it('exchanges claude-subscription tokens and requires a state', async () => {
     const app = createTestApp();
 
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        access_token: 'access-token',
-        refresh_token: 'refresh-token',
-        expires_in: 60,
-        token_type: 'Bearer',
-        scope: 'email',
-        account: { email_address: 'test@example.com', uuid: 'acct-1' },
-      }),
-      text: async () => '',
+    const fetchMock = vi.fn(async () => Response.json({
+      access_token: 'access-token',
+      refresh_token: 'refresh-token',
+      expires_in: 60,
+      token_type: 'Bearer',
+      scope: 'email',
+      account: { email_address: 'test@example.com', uuid: 'acct-1' },
     }));
     vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
 

@@ -38,7 +38,7 @@ import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, splitProviderSettingsV1 } from 
 const record = {
     v: 1, id: 'profile-a', enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
     definition: { kind: 'inline', profile: {
-        v: 2, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
+        v: 3, id: 'profile-a', name: 'Example', extraEnvironmentVariables: [],
         defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {},
         compatibilityByTargetKey: {}, createdAt: 1, updatedAt: 1,
     } },

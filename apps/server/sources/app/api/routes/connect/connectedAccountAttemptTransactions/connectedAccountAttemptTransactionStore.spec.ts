@@ -32,13 +32,13 @@ describe("listPendingConnectedAccountAttemptTransactions cost contract", () => {
                 $queryRaw: async () => [{ statement_timeout: "0" }],
                 $executeRaw: async () => 0,
                 $executeRawUnsafe: async () => 0,
-                $queryRawUnsafe: async () => [],
+                $queryRawUnsafe: async () => [{ id: "acct-1" }],
                 account: {
                     findUnique: async () => ({
                         encryptionMode: "plain",
                         publicKey: null,
-                        signingKeyFingerprint: null,
-                        contentKeyFingerprint: null,
+                        contentPublicKey: null,
+                        contentPublicKeySig: null,
                     }),
                 },
                 repeatKey: {

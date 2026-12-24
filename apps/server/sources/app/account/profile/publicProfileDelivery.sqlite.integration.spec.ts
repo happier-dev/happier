@@ -284,7 +284,7 @@ describe('anonymous public-profile delivery', () => {
             }
             const shield = await app.inject({ method: 'GET', url: '/@missing_profile/badge/tokens.json' });
             expect(shield.statusCode).toBe(200);
-            expect(shield.json()).toEqual({ schemaVersion: 1, label: 'Happier', message: 'Profile unavailable', color: '6c6c70', isError: true });
+            expect(shield.json()).toEqual({ schemaVersion: 1, label: 'Happier', message: 'Profile unavailable', color: '5C5C5C', isError: true });
             for (const [path, width, height] of [['/card.png?theme=dark', 495, 195], ['/og.png?v=old', 1200, 630]] as const) {
                 const image = await app.inject({ method: 'GET', url: `/@missing_profile${path}`, headers: { 'if-none-match': '*' } });
                 expect(image.statusCode, path).toBe(200);

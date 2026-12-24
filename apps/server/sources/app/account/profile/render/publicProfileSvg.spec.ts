@@ -100,9 +100,10 @@ describe('fixed public profile assets', () => {
             ['日本語', 'cjk', 'Noto Sans CJK SC'], ['مرحبا', 'arabic', 'Noto Sans Arabic'], ['👩🏽‍💻', 'emoji', 'Noto Emoji'],
         ] as const) {
             const svg = await renderPublicProfileSvg(published(false, name), { ...options, kind: 'card' });
-            const firstImage = svg.match(/href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
-            expect(firstImage, name).not.toBeNull();
-            const actual = Buffer.from(privacyKit.decodeBase64(firstImage![1]!));
+            // The name sits at y 25; the images before it are the planet layers.
+            const nameImage = svg.match(/<image x="24" y="25"[^>]*href="data:image\/png;base64,([A-Za-z0-9+/=]+)"/);
+            expect(nameImage, name).not.toBeNull();
+            const actual = Buffer.from(privacyKit.decodeBase64(nameImage![1]!));
             const font = await readPublicProfileFont(face);
             const expected = await sharp({ text: {
                 text: `<span foreground="${options.palette.light.foreground}" font_family="${family}" fallback="false">${name}</span>`,

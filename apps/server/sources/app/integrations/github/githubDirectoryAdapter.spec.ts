@@ -17,9 +17,9 @@ import { readPurposeNarrowedGitHubDirectoryPage } from "./githubDirectoryAdapter
 describe("GitHub directory operation boundary", () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        mocks.app.mockImplementation(() => ({ octokit: { request: mocks.appRequest } }));
+        mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
         mocks.appRequest.mockResolvedValue({ data: { token: "installation-token" } });
-        mocks.octokit.mockImplementation(() => ({ request: mocks.request }));
+        mocks.octokit.mockImplementation(function () { return { request: mocks.request }; });
         mocks.request.mockResolvedValue({ data: [], headers: {} });
     });
 

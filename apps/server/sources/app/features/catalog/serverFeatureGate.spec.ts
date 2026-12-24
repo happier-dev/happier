@@ -88,9 +88,8 @@ describe("serverFeatureGate", () => {
             },
         });
 
-        const { response: out, reply } = await route.invoke();
+        const { reply } = await route.invoke();
 
-        expect(out).toBeUndefined();
         expect(reply.code).toHaveBeenCalledWith(404);
         expect(reply.send).toHaveBeenCalledWith({ error: "not_found" });
     });

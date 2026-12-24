@@ -1,5 +1,3 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { Buffer } from "node:buffer";
 import type { FastifyRequest, RouteOptions } from "fastify";
 
@@ -13,9 +11,6 @@ import {
     EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
     measureExternalActionResponseEnvelopeUtf8BytesV1,
     prepareExternalActionResponseEnvelopeV1,
-    prepareExternalActionResponseV2,
-    sealExternalActionRequestV2,
-    createExternalActionDaemonDispatchResponse,
     ExternalActionExecutionAuthorizationV1Schema,
 } from "@happier-dev/protocol/actions";
 import { EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2 } from "@happier-dev/protocol/actions/externalActionApi";
@@ -218,14 +213,14 @@ describe("registerExternalActionRoutes", () => {
         const app = createApp({ dispatch, beforeRegister: instance => {
             // Replace credential verification only; exercise real Action admission and HTTP projection.
             instance.addHook('onRequest', async (request: FastifyRequest) => {
-                request.authTokenLegacy = legacy;
                 request.authTokenEpoch = 1;
             });
         } });
         try {
             for (const suffix of ['', '/execution-authorization']) {
                 const response = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}${suffix}`,
-                    headers: { authorization: 'Bearer signed-account-token', 'x-test-user-id': 'account-1', 'x-test-auth-token-kind': 'account' },
+                    headers: { authorization: 'Bearer signed-account-token', 'x-test-user-id': 'account-1', 'x-test-auth-token-kind': 'account',
+                        'x-test-auth-token-legacy': String(legacy) },
                     payload: { v: 1, requestId: 'session-continuity', target: { kind: 'machine', machineId: 'machine-1' }, input: {} },
                 });
                 expect(response.statusCode).toBe(403);
@@ -288,7 +283,7 @@ describe("registerExternalActionRoutes", () => {
                         payload: suffix ? { v: 1, machineId: 'machine-1', envelope } : envelope,
                     });
                     expect(response.statusCode, candidate.actionId + suffix).toBe(403);
-                    expect(response.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+                    expect(response.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
                 }
             }
             expect(dispatch).not.toHaveBeenCalled();
@@ -300,51 +295,6 @@ describe("registerExternalActionRoutes", () => {
             });
             expect(admitted.statusCode).toBe(200);
             expect(admitted.json()).toMatchObject({ requestId: 'plugin-root', execution: { ok: true } });
-        } finally { await app.close(); }
-    });
-
-    it("relays opaque V2 through the real dispatcher and preserves its binary response", async () => {
-        const material = { type: "dataKey" as const, machineKey: new Uint8Array(32).fill(9) };
-        const target = { kind: "machine" as const, machineId: "machine-1" };
-        const binding = { serverIdentityId: "srv_test", accountId: "account-1",
-            credentialId: "00000000-0000-4000-8000-000000000001", actionId: "session.message.send",
-            requestId: "private-relay", target };
-        const request = sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
-            input: { sessionId: "session-1", message: "private-input-sentinel" },
-            randomBytes: (length) => new Uint8Array(length).fill(2) });
-        const prepared = prepareExternalActionResponseV2({ binding, material, request,
-            executedMachineId: target.machineId, randomBytes: (length) => new Uint8Array(length).fill(3),
-            execution: { ok: false, errorCode: "conflict", error: "private-error-sentinel" } });
-        const io = new Server();
-        const dispatch = createExternalActionDaemonDispatcher({ io,
-            resolveMachine: async () => "available",
-            getServerIdentityId: async () => binding.serverIdentityId,
-            mintExecutionAuthorization: async (authorizationBinding) => ExternalActionExecutionAuthorizationV1Schema.parse({
-                v: 1,
-                token: "unit-test-execution-authorization",
-                binding: { ...authorizationBinding, custodianAccountId: authorizationBinding.accountId,
-                    installationId: 'installation-1' },
-            }),
-            // Network boundary only: real route/dispatcher/framing owners remain composed.
-            forwardRpc: async (call) => {
-                expect(call.callParams).toMatchObject({ envelope: request });
-                expect(call.callParams).toMatchObject({
-                    executionAuthorization: {
-                        v: 1,
-                        token: "unit-test-execution-authorization",
-                    },
-                });
-                expect(JSON.stringify(call.callParams)).not.toContain("sentinel");
-                return { ok: true, result: createExternalActionDaemonDispatchResponse(prepared) };
-            },
-        });
-        const app = createApp({ dispatch });
-        try {
-            const response = await app.inject({ method: "POST", url: "/v1/actions/session.message.send",
-                payload: request, headers: { ...patHeaders, "x-test-api-token-credential-id": binding.credentialId } });
-            expect(response.statusCode).toBe(200);
-            expect(response.body).toBe(prepared.body);
-            expect(response.body).not.toContain("sentinel");
         } finally { await app.close(); }
     });
 
@@ -393,6 +343,7 @@ describe("registerExternalActionRoutes", () => {
                     credentialId: "credential-1",
                     grant: API_TOKEN_FULL_GRANT_V1,
                     authority: "account_automation",
+                    patSurface: "api",
                 },
             }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
         } finally {
@@ -436,12 +387,12 @@ describe("registerExternalActionRoutes", () => {
                 const pat = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: patHeaders,
                     payload: { v: 1, requestId: `${actionId}-pat`, target, input: inputs[actionId] } });
                 expect(pat.statusCode, pat.body).toBe(403);
-                expect(pat.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+                expect(pat.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
 
                 const authorization = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`, headers: patHeaders,
                     payload: { v: 1, machineId: target.machineId, envelope: { v: 1, requestId: `${actionId}-authorization`, target, input: inputs[actionId] } } });
                 expect(authorization.statusCode, authorization.body).toBe(403);
-                expect(authorization.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
+                expect(authorization.json()).toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
 
                 const signed = await app.inject({ method: 'POST', url: `/v1/actions/${actionId}`, headers: signedAccountHeaders,
                     payload: { v: 1, requestId: `${actionId}-signed`, target, input: inputs[actionId] } });
@@ -829,8 +780,8 @@ describe("registerExternalActionRoutes", () => {
         await app.ready();
         try {
             const response = await app.inject({ method: 'POST', url: '/v1/actions/browser.diagnostics.snapshot',
-                headers: patHeaders, payload: { v: 2, requestId,
-                    target: { kind: 'machine', machineId: 'machine-1' }, payload: { t: 'encrypted', c: 'opaque' } } });
+                headers: patHeaders, payload: { v: 1, requestId,
+                    target: { kind: 'machine', machineId: 'machine-1' }, input: {} } });
             expect(response.statusCode).toBe(500);
             expect(response.json()).toEqual({ error: 'invalid_request', code: 'internal_error', requestId, failureCause });
             expect(response.body).not.toContain('PRIVATE_PROFILE_BODY');

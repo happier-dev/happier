@@ -35,8 +35,8 @@ describe("managed GitHub App outbound transport", () => {
         githubMocks.appRequest.mockReset();
         githubMocks.installationRequest.mockReset();
         githubMocks.defaults.mockReturnValue(githubMocks.octokit);
-        githubMocks.app.mockImplementation(() => ({ octokit: { request: githubMocks.appRequest } }));
-        githubMocks.octokit.mockImplementation(() => ({ request: githubMocks.installationRequest }));
+        githubMocks.app.mockImplementation(function () { return { octokit: { request: githubMocks.appRequest } }; });
+        githubMocks.octokit.mockImplementation(function () { return { request: githubMocks.installationRequest }; });
         githubMocks.appRequest.mockResolvedValue({
             data: {
                 id: 301,

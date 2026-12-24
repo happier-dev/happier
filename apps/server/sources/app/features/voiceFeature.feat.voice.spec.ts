@@ -10,7 +10,8 @@ describe("features/voiceFeature", () => {
         expect(result.capabilities?.voice).toMatchObject({ configured: true, provider: hostedRealtimeBridgeProviderId });
     });
 
-    it.each(Object.keys(hostedVoiceBridgeTestEnv))("requires %s for hosted Voice while keeping local Voice available", key => {
+    // The internal secret belongs to the callback listener, which a split-role Home runs elsewhere.
+    it.each(["VOICE_BRIDGE_WS_URL", "VOICE_BRIDGE_SIGNING_SECRET"])("requires %s for hosted Voice while keeping local Voice available", key => {
         const result = resolveVoiceFeature({
             HAPPIER_FEATURE_VOICE__ENABLED: "true",
             ...hostedVoiceBridgeTestEnv,
