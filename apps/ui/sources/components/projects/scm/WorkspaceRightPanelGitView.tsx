@@ -151,6 +151,9 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             commitStrategy: scmCommitStrategy,
         });
     }, [scmCommitStrategy, scmWriteEnabled, scope.rootPath, scope.workspace, snapshot]);
+    // An action the repository doesn't offer isn't shown, so it needs no reason either.
+    const remoteHint = [pullPreflight, pushPreflight]
+        .flatMap((preflight) => preflight.allowed || preflight.reason === 'feature_unsupported' ? [] : [preflight.message])[0] ?? null;
     const leaseTarget = resolveForceWithLeaseTarget(snapshot);
     const forceWithLeasePreflight = evaluateScmOperationPreflight({
         intent: 'push', scmWriteEnabled, sessionPath: scope.rootPath, snapshot,
@@ -588,7 +591,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
             <SourceControlRemoteActionsRail
                 theme={theme}
                 actions={remoteActions}
-                hint={!pullPreflight.allowed ? pullPreflight.message : !pushPreflight.allowed ? pushPreflight.message : null}
+                hint={remoteHint}
             />
             <WorkspaceScmOutcomeLine
                 scope={scope}

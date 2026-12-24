@@ -14,7 +14,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
-const { machineScmCommitCreate, machineScmRemotePush, machineScmPullRequestOpenOrReuse, machineScmStashCreate } = await import('./machineScm');
+const { machineScmCommitCreate, machineScmRemotePush, machineScmPullRequestOpenOrReuse, machineScmStashCreate, machineScmStatusSnapshot } = await import('./machineScm');
 let serverId: string;
 
 beforeEach(async () => {
@@ -52,6 +52,18 @@ describe('SCM mutation transport outcomes', () => {
         expect(rpc.mock.calls.map(([request]) => ({ method: request.method, target: request.payload.target, machineId: request.machineId })))
             .toEqual([RPC_METHODS.SCM_BACKEND_DESCRIBE, RPC_METHODS.SCM_COMMIT_CREATE]
                 .map(method => ({ method, target: workspace, machineId: 'controller' })));
+    });
+    it('offers only the Git work a folder on a server can do', async () => {
+        const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',
+            controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/repo' } as const;
+        const capabilities = createScmCapabilities({ readStatus: true, readLog: true, writeCommit: true, writeRemotePush: true,
+            writeDiscard: true, writeInclude: true, writeRemotePull: true, writeRemoteFetch: true, writeBranchCheckout: true, writeStash: true });
+        rpc.mockResolvedValue({ success: true, snapshot: { capabilities } });
+        const local = await machineScmStatusSnapshot('controller', { cwd: '/repo' }, { serverId });
+        expect(local).toMatchObject({ snapshot: { capabilities } });
+        const managed = await machineScmStatusSnapshot('controller', { cwd: '/repo' }, { serverId, workspace });
+        expect(managed).toMatchObject({ snapshot: { capabilities: { readStatus: true, readLog: true, writeCommit: true, writeRemotePush: true,
+            writeDiscard: false, writeInclude: false, writeRemotePull: false, writeRemoteFetch: false, writeBranchCheckout: false, writeStash: false } } });
     });
     it('returns the managed Project source recovery from the exact Push admission', async () => {
         const workspace = { v: 2, kind: 'managed', serverId, workspaceId: 'remote-project', managedId: 'guest',

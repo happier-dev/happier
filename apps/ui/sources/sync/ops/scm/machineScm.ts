@@ -81,6 +81,7 @@ import type {
     ScmWorktreeRemoveResponse,
     ScmWorkEvidenceReadRequest,
     ScmWorkEvidenceReadResponse,
+    ScmCapabilities,
 } from '@happier-dev/protocol/scm';
 import { SCM_OPERATION_ERROR_CODES, ScmLogListResponseSchema, ScmHistoryEntriesResponseSchema } from '@happier-dev/protocol/scm';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -110,6 +111,44 @@ import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 
 const SCM_DIFF_COMMIT_TIMEOUT_MS = 120_000;
+
+const SCM_WRITE_CAPABILITY_METHODS = {
+    writeInclude: RPC_METHODS.SCM_CHANGE_INCLUDE,
+    writeExclude: RPC_METHODS.SCM_CHANGE_EXCLUDE,
+    writeDiscard: RPC_METHODS.SCM_CHANGE_DISCARD,
+    writeCommitUndoLast: RPC_METHODS.SCM_COMMIT_UNDO_LAST,
+    writeBackout: RPC_METHODS.SCM_COMMIT_BACKOUT,
+    writeBranchCreate: RPC_METHODS.SCM_BRANCH_CREATE,
+    writeBranchCheckout: RPC_METHODS.SCM_BRANCH_CHECKOUT,
+    writeBranchMerge: RPC_METHODS.SCM_BRANCH_MERGE,
+    writeBranchRebase: RPC_METHODS.SCM_BRANCH_REBASE,
+    writeBranchOperationControl: RPC_METHODS.SCM_BRANCH_OPERATION_CONTINUE,
+    writeBranchOperationSkip: RPC_METHODS.SCM_BRANCH_OPERATION_SKIP,
+    writeConflictResolution: RPC_METHODS.SCM_CONFLICT_MARK_RESOLVED,
+    writeRemoteAdd: RPC_METHODS.SCM_REMOTE_ADD,
+    writeRemoteSetUrl: RPC_METHODS.SCM_REMOTE_SET_URL,
+    writeRemoteRemove: RPC_METHODS.SCM_REMOTE_REMOVE,
+    writeRemoteFetch: RPC_METHODS.SCM_REMOTE_FETCH,
+    writeRemotePull: RPC_METHODS.SCM_REMOTE_PULL,
+    writeRemotePublish: RPC_METHODS.SCM_REMOTE_PUBLISH,
+    writePullRequestCreate: RPC_METHODS.SCM_PULL_REQUEST_OPEN_OR_REUSE,
+    writePullRequestCheckout: RPC_METHODS.SCM_PULL_REQUEST_CHECKOUT,
+    writePullRequestPrepareWorktree: RPC_METHODS.SCM_PULL_REQUEST_PREPARE_WORKTREE,
+    writePullRequestRunStacked: RPC_METHODS.SCM_PULL_REQUEST_RUN_STACKED,
+    writeRepositoryInit: RPC_METHODS.SCM_REPOSITORY_INIT,
+    writeHostingRepositoryPublish: RPC_METHODS.SCM_HOSTING_REPOSITORY_PUBLISH,
+    writeRepositoryRemoveIndexLock: RPC_METHODS.SCM_REPOSITORY_REMOVE_INDEX_LOCK,
+    writeStash: RPC_METHODS.SCM_STASH_APPLY,
+    writeStashCreate: RPC_METHODS.SCM_STASH_CREATE,
+    worktreeCreate: RPC_METHODS.SCM_WORKTREE_CREATE,
+} as const satisfies Partial<Record<keyof ScmCapabilities, string>>;
+
+/** The repository can do more than a folder on a server is served; what `runMachineScmRpc` would refuse isn't offered. */
+function managedWorkspaceScmCapabilities(capabilities: ScmCapabilities): ScmCapabilities {
+    const unsupported = Object.entries(SCM_WRITE_CAPABILITY_METHODS)
+        .filter(([, method]) => !supportsManagedWorkspaceScmRpcMethod(method));
+    return { ...capabilities, ...Object.fromEntries(unsupported.map(([capability]) => [capability, false])) };
+}
 
 export type MachineScmCallOptions = Readonly<{
     workspace?: WorkspaceScopeBase['workspace'];
@@ -321,7 +360,9 @@ export async function machineScmStatusSnapshot(
     request: ScmStatusSnapshotRequest,
     options?: MachineScmCallOptions,
 ): Promise<ScmStatusSnapshotTransportResponse | ScmRpcFailure> {
-    return await callMachineScm<ScmStatusSnapshotTransportResponse, ScmStatusSnapshotRequest>(machineId, RPC_METHODS.SCM_STATUS_SNAPSHOT, request, options);
+    const response = await callMachineScm<ScmStatusSnapshotTransportResponse, ScmStatusSnapshotRequest>(machineId, RPC_METHODS.SCM_STATUS_SNAPSHOT, request, options);
+    if (!options?.workspace || !('snapshot' in response) || !response.snapshot?.capabilities) return response;
+    return { ...response, snapshot: { ...response.snapshot, capabilities: managedWorkspaceScmCapabilities(response.snapshot.capabilities) } };
 }
 
 export async function machineScmDiffFile(

@@ -241,6 +241,17 @@ describe('project Git presentation', () => {
         expect(splitStreamingRevealTextParts).not.toHaveBeenCalled();
     });
 
+    it('gives no reason for a pull the repository does not offer beside an available push', async () => {
+        storage.getState().updateWorkspaceScmSnapshot(scope, { ...snapshot,
+            capabilities: { ...snapshot.capabilities, writeRemotePush: true },
+            branch: { ...snapshot.branch, upstream: 'origin/main', ahead: 1 } });
+        const { WorkspaceRightPanelGitView } = await import('./WorkspaceRightPanelGitView');
+        const screen = await renderScreen(<WorkspaceRightPanelGitView {...scope} onOpenFile={() => {}} />);
+        expect(screen.findHostByTestId('scm-update-remote-action-push')).not.toBeNull();
+        expect(screen.findHostByTestId('scm-update-remote-action-pull')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('not supported');
+    });
+
     it('keeps the observed force-with-lease action available when the branch is behind', async () => {
         storage.getState().updateWorkspaceScmSnapshot(scope, {
             ...snapshot,
