@@ -4,6 +4,7 @@ import { resolveExecutableCommand, resolveWindowsCommandInvocation } from '@happ
 import type { AcpCatalogCommandV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 
 import { buildHappyCliSubprocessLaunchSpec } from '@/utils/spawnHappyCLI';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
@@ -126,7 +127,12 @@ export async function resolveDaemonTerminalLaunch(
           })
         : resolveAgentCliLaunchSpecForRuntime(runtimeSpec, { processEnv: deps.env, platform: deps.platform });
       if (!launch) throw new AgentLoginLaunchError('agent_cli_missing');
-      return { file: launch.command, args: [...launch.args, ...declaration.args], ...initialInput };
+      // A separated member's own installation can't be asked here; their sign-in keeps the declared arguments.
+      const loginArgs = deps.memberLaunch ? null : await readCurrentCatalogHook(launchRequest.agentId, async entry =>
+        await (await entry.getCliAuthSpec?.())?.resolveLoginArgs?.({ args: declaration.args, processEnv: deps.env ?? process.env, cwd: deps.cwd }))
+        // Opening the sign-in matters more than the version's own arguments.
+        .catch(() => null);
+      return { file: launch.command, args: [...launch.args, ...(loginArgs ?? declaration.args)], ...initialInput };
     }
     case 'session_attach':
       return resolveHappierCli(['attach', launchRequest.sessionId]);

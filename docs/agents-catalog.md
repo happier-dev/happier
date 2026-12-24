@@ -1666,6 +1666,12 @@ tools, and continues to own command resolution, process lifetime, cancellation,
 environment, and bounds. Claude, Codex, Kiro, and OpenCode are current positive
 consumers; no host table or private aggregate selects this behavior.
 
+When a CLI's versions need different arguments for a declared `loginLaunches`
+entry, the entry may add `cliAuth.resolveLoginArgs`, which gets the declared
+arguments and the same command service. If it fails, the declared arguments are
+used; a member with their own separated installation always gets those. OpenCode
+is the current consumer.
+
 Background consumers run only probes explicitly declared safe for noninteractive
 checks. Spawn admission supplies the final child environment to the host-owned
 credential and command probes, after profile, Connected Service and Provider

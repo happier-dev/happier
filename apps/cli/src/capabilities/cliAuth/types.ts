@@ -45,4 +45,6 @@ export type CliAuthSpec = Readonly<{
     /** Host-owned containing probe budget; never exposed to Agent callbacks. */
     timeoutMs?: number;
   }>) => Promise<CliAuthStatusDraft>;
+  /** The declared sign-in arguments as the installed version needs them. */
+  resolveLoginArgs?: (input: Readonly<{ args: readonly string[]; processEnv: NodeJS.ProcessEnv; cwd?: string }>) => Promise<readonly string[]>;
 }>;

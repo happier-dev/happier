@@ -21,11 +21,26 @@ export function extractOpenCodeCliAuthAccountLabel(stdout: string): string | nul
   return email && email.length > 0 ? email : null;
 }
 
+type RunOpenCodeCommand = (args: readonly string[]) => Promise<Readonly<{ ok: boolean; stdout: string }>>;
+
+async function readInstalledDialect(runCommand: RunOpenCodeCommand) {
+  const version = await runCommand(['--version']);
+  return version.ok ? readOpenCodeCliVersionDialect(version.stdout) : null;
+}
+
+/** An unreadable version keeps the plain command: version 1 has no such option and would refuse to sign in. */
+export async function resolveOpenCodeLoginArgs(params: Readonly<{
+  args: readonly string[];
+  runCommand: RunOpenCodeCommand;
+}>): Promise<readonly string[]> {
+  const dialect = await readInstalledDialect(params.runCommand);
+  return dialect ? [...params.args, ...openCodeOneOffCommandArgs(dialect)] : params.args;
+}
+
 export async function detectOpenCodeCliAuthStatus(params: Readonly<{
-  runCommand: (args: readonly string[]) => Promise<Readonly<{ ok: boolean; stdout: string }>>;
+  runCommand: RunOpenCodeCommand;
 }>): Promise<OpenCodeCliAuthProbeResult> {
-  const version = await params.runCommand(['--version']);
-  const dialect = version.ok ? readOpenCodeCliVersionDialect(version.stdout) : null;
+  const dialect = await readInstalledDialect(params.runCommand);
   // Either guess can do harm: without the V2 flag running conversations are interrupted, V1 refuses it.
   if (!dialect) return { state: 'unknown', reason: 'probe_failed', source: 'command' };
   const command = await params.runCommand(['auth', 'list', ...openCodeOneOffCommandArgs(dialect)]);
@@ -46,7 +61,9 @@ export async function detectOpenCodeCliAuthStatus(params: Readonly<{
     command.stdout.matchAll(/\b(\d+)\s+(?:credentials?|environment variables?)\b/giu),
     (match) => Number(match[1]),
   );
-  const emptyInventory = inventoryCounts.length > 0 && inventoryCounts.every((count) => count === 0);
+  // OpenCode 2 has no counts and says so in a sentence.
+  const emptyInventory = (inventoryCounts.length > 0 && inventoryCounts.every((count) => count === 0))
+    || /\bno authenticated integrations\b/iu.test(command.stdout);
   if (!command.stdout.trim() || emptyInventory) {
     return {
       state: 'logged_out',

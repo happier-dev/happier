@@ -7,7 +7,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { AGENT_DEFINITION } from './agent/definition.js';
-import { detectOpenCodeCliAuthStatus } from './agent/cli/auth.js';
+import { detectOpenCodeCliAuthStatus, resolveOpenCodeLoginArgs } from './agent/cli/auth.js';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { readOpenCodeMcpConfigServers } from './agent/mcp/discovery.js';
 import {
@@ -274,6 +274,11 @@ export const OPENCODE_PLUGIN = definePlugin({
               args,
               timeoutMs: 6_000,
             }),
+          }),
+        resolveLoginArgs: async ({ args: loginArgs, runDeclaredSystemToolCommand }) =>
+          await resolveOpenCodeLoginArgs({
+            args: loginArgs,
+            runCommand: async args => await runDeclaredSystemToolCommand({ toolId: OPEN_CODE_SYSTEM_TOOL_ID, args, timeoutMs: 6_000 }),
           }),
       },
       cliSessionCommand: {

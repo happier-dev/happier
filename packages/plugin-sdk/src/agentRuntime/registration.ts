@@ -377,6 +377,18 @@ export type AgentCliAuthContributionV1 = Readonly<{
       timeoutMs?: number;
     }>): Promise<AgentCliAuthCommandResultV1>;
   }>): Promise<AgentCliAuthStatusV1> | AgentCliAuthStatusV1;
+  /**
+   * The arguments the installed version of the CLI needs for a declared `auth.loginLaunches` entry.
+   * Provide it only when they differ between versions. When it fails, the host uses the declared ones.
+   */
+  resolveLoginArgs?(input: Readonly<{
+    args: readonly string[];
+    runDeclaredSystemToolCommand(input: Readonly<{
+      toolId: string;
+      args: readonly string[];
+      timeoutMs?: number;
+    }>): Promise<AgentCliAuthCommandResultV1>;
+  }>): Promise<readonly string[]> | readonly string[];
 }>;
 
 /**

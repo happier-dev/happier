@@ -38,7 +38,7 @@ import { type PluginSystemToolContributionV1 } from '@happier-dev/protocol/plugi
 
 import { probeAcpCatalogs, probeAcpSessionControls } from '@/capabilities/probes/probeAcpCatalogs';
 import type { PreflightSessionControlsProbeAdapter, PreflightSessionControlsProbeParams } from '@/capabilities/probes/preflightSessionControlsProbeAdapterTypes';
-import type { CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
+import type { CliAuthNativeExecution, CliAuthSpec, CliAuthStatusDraft } from '@/capabilities/cliAuth/types';
 import type {
     CatalogAgentId,
     ConnectedServiceStateSharingDescriptor,
@@ -703,6 +703,55 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
         }
     }
     const admittedSystemTools = params.systemTools.filter((tool) => admittedSystemToolIds.has(tool.id));
+    const createCommandRunner = ({ processEnv, cwd, timeoutMs: probeTimeoutMs, nativeExecution }: Readonly<{
+        processEnv: NodeJS.ProcessEnv;
+        cwd?: string;
+        timeoutMs?: number;
+        nativeExecution?: CliAuthNativeExecution;
+    }>): Parameters<AgentCliAuthContributionV1['detectAuthStatus']>[0]['runDeclaredSystemToolCommand'] => {
+        const executableEnvironment = Object.freeze(Object.fromEntries(
+            Object.entries(processEnv).filter(
+                (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+        ));
+        const systemToolExec = createProviderScopedStableExecService({
+            ...((nativeExecution?.agentIsolation ?? params.agentIsolation)
+                ? { agentIsolation: nativeExecution?.agentIsolation ?? params.agentIsolation } : {}),
+            cwd: nativeExecution?.cwd ?? cwd ?? sessionWorkingDirectory(),
+            environment: executableEnvironment,
+            systemTools: admittedSystemTools,
+            agentId: params.agentId,
+            runtimeSpec: params.runtimeSpec,
+            agentCliSystemTool: params.agentCliSystemTool,
+            signal: nativeExecution ? AbortSignal.any([nativeExecution.signal,
+                ...(params.retirementSignal ? [params.retirementSignal] : [])]) : params.retirementSignal,
+            isOccurrenceCurrent: params.isCurrent,
+        });
+        const unavailable = () => ({
+            ok: false,
+            stdout: '',
+            stderr: '',
+            exitCode: null,
+        });
+        return async ({ toolId, args, timeoutMs }) => {
+            try {
+                const execution = await systemToolExec.run({
+                    executable: { kind: 'systemTool', id: toolId },
+                    args: [...args],
+                    env: executableEnvironment,
+                    timeoutMs: timeoutMs ?? probeTimeoutMs,
+                });
+                const result = readPreflightCommandResult(execution);
+                return params.isCurrent() ? {
+                    ...result,
+                    ok: result.ok && execution.termination.requestedBy.kind === 'none',
+                } : unavailable();
+            } catch {
+                return unavailable();
+            }
+        };
+    };
+    const resolveLoginArgs = params.cliAuth.resolveLoginArgs;
     const authSpec = Object.freeze<CliAuthSpec>({
             binaryNames: [
                 params.cli.executable.binaryName,
@@ -711,7 +760,7 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
             isSafeForBackgroundChecks: isPluginAgentCliAuthBackgroundCheckSafe(params.cli),
             ...(params.cliAuth.observesLocalCredentials ? { observesLocalCredentials: true as const } : {}),
             ...(params.cliAuth.signInState ? { signInState: params.cliAuth.signInState } : {}),
-            detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs: probeTimeoutMs, nativeExecution, sessionSource }): Promise<CliAuthStatusDraft> => {
+            detectAuthStatus: async ({ processEnv = sessionProcessEnvironment(), cwd, timeoutMs, nativeExecution, sessionSource }): Promise<CliAuthStatusDraft> => {
                 if (!params.isCurrent()) {
                     return { state: 'unknown', reason: 'probe_failed' };
                 }
@@ -722,50 +771,10 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                 // Agent-specific home overrides. Default-home file presence cannot
                 // override its result for the final launch environment.
                 if (staticCredential?.source === 'env') return staticCredential;
-                const executableEnvironment = Object.freeze(Object.fromEntries(
-                    Object.entries(processEnv).filter(
-                        (entry): entry is [string, string] => typeof entry[1] === 'string',
-                    ),
-                ));
-                const systemToolExec = createProviderScopedStableExecService({
-                    ...((nativeExecution?.agentIsolation ?? params.agentIsolation)
-                        ? { agentIsolation: nativeExecution?.agentIsolation ?? params.agentIsolation } : {}),
-                    cwd: nativeExecution?.cwd ?? cwd ?? sessionWorkingDirectory(),
-                    environment: executableEnvironment,
-                    systemTools: admittedSystemTools,
-                    agentId: params.agentId,
-                    runtimeSpec: params.runtimeSpec,
-                    agentCliSystemTool: params.agentCliSystemTool,
-                    signal: nativeExecution ? AbortSignal.any([nativeExecution.signal,
-                        ...(params.retirementSignal ? [params.retirementSignal] : [])]) : params.retirementSignal,
-                    isOccurrenceCurrent: params.isCurrent,
-                });
-                const unavailable = () => ({
-                    ok: false,
-                    stdout: '',
-                    stderr: '',
-                    exitCode: null,
-                });
                 try {
                     const status = await params.cliAuth.detectAuthStatus({
                         ...(sessionSource ? { sessionSource } : {}),
-                        runDeclaredSystemToolCommand: async ({ toolId, args, timeoutMs }) => {
-                            try {
-                                const execution = await systemToolExec.run({
-                                    executable: { kind: 'systemTool', id: toolId },
-                                    args: [...args],
-                                    env: executableEnvironment,
-                                    timeoutMs: timeoutMs ?? probeTimeoutMs,
-                                });
-                                const result = readPreflightCommandResult(execution);
-                                return params.isCurrent() ? {
-                                    ...result,
-                                    ok: result.ok && execution.termination.requestedBy.kind === 'none',
-                                } : unavailable();
-                            } catch {
-                                return unavailable();
-                            }
-                        },
+                        runDeclaredSystemToolCommand: createCommandRunner({ processEnv, cwd, timeoutMs, nativeExecution }),
                     });
                     return params.isCurrent()
                         ? status
@@ -774,6 +783,9 @@ export function projectAgentCliAuthCatalogEntry(params: Readonly<{
                     return { state: 'unknown', reason: 'probe_failed' };
                 }
             },
+            ...(resolveLoginArgs ? { resolveLoginArgs: async ({ args, processEnv, cwd }) =>
+                await resolveLoginArgs({ args, runDeclaredSystemToolCommand: createCommandRunner({ processEnv, cwd }) }),
+            } satisfies Pick<CliAuthSpec, 'resolveLoginArgs'> : {}),
     });
     return Object.freeze({ getCliAuthSpec: async () => authSpec });
 }

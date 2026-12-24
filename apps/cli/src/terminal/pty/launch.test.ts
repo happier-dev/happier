@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 
 import { prepareAgentSignIn } from '@/capabilities/cliAuth/agentSignIn';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 import { resolveDaemonTerminalLaunch } from './launch';
 
@@ -135,4 +137,25 @@ describe('resolveDaemonTerminalLaunch', () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32').each([
+    // Version 2 otherwise starts its background service, which interrupts running conversations. Version 1 refuses the flag.
+    { version: 'echo opencode v2.6.7', args: ['auth', 'login', '--standalone'] },
+    { version: 'echo 1.19.6', args: ['auth', 'login'] },
+    { version: 'exit 1', args: ['auth', 'login'] },
+  ])('signs OpenCode in with the arguments its installed version needs ($version)', async ({ version, args }) => {
+    const dir = await mkdtemp(join(tmpdir(), 'opencode-login-'));
+    const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.opencode'] } });
+    try {
+      const file = join(dir, 'opencode');
+      await writeFile(file, `#!/bin/sh\n${version}\n`, { mode: 0o755 });
+      const env = { ...process.env, HAPPIER_OPENCODE_PATH: file };
+      await expect(resolveDaemonTerminalLaunch({ kind: 'agent_login', agentId: 'opencode' }, { env, cwd: dir }))
+        .resolves.toMatchObject({ file, args });
+    } finally {
+      await runtime.dispose();
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

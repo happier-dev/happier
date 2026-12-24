@@ -42,6 +42,13 @@ describe('OpenCode CLI auth helpers', () => {
     })).resolves.toMatchObject({ state: 'logged_out', reason: 'missing_credentials', accountLabel: null });
   });
 
+  it('reports missing credentials when OpenCode 2 has no sign-in', async () => {
+    // OpenCode 2.6.7 prints this sentence and exits with 0.
+    await expect(detectOpenCodeCliAuthStatus({
+      runCommand: async args => args[0] === '--version' ? { ok: true, stdout: 'opencode v2.6.7' } : { ok: true, stdout: 'No authenticated integrations\n' },
+    })).resolves.toMatchObject({ state: 'logged_out', reason: 'missing_credentials' });
+  });
+
   it.each([
     '┌  Credentials ~/.local/share/opencode/auth.json\n│  ●  OpenAI oauth\n└  1 credential\n',
     '┌  Credentials ~/.local/share/opencode/auth.json\n└  0 credentials\n┌  Environment\n│  ●  OpenAI OPENAI_API_KEY\n└  1 environment variable\n',
