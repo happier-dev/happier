@@ -136,7 +136,7 @@ describe('Fill editor', () => {
     await f.press(f.kind('Linear'));
     expect(f.patches.at(-1)).toEqual({
       background:
-        'linear-gradient(180deg, var(--sc-card) 0%, var(--sc-card) 100%)',
+        'linear-gradient(180deg, var(--sc-card) 0%, transparent 100%)',
     });
     expect(f.row().textContent).toContain('Linear · 180°');
     await f.press(
@@ -146,7 +146,7 @@ describe('Fill editor', () => {
     );
     expect(f.patches.at(-1)).toEqual({
       background:
-        'linear-gradient(45deg, var(--sc-card) 0%, var(--sc-card) 100%)',
+        'linear-gradient(45deg, var(--sc-card) 0%, transparent 100%)',
     });
     await typeInto(
       f.dialog()!.querySelector<HTMLInputElement>('input[aria-label="Angle"]')!,
@@ -154,17 +154,17 @@ describe('Fill editor', () => {
     );
     expect(f.patches.at(-1)).toEqual({
       background:
-        'linear-gradient(212deg, var(--sc-card) 0%, var(--sc-card) 100%)',
+        'linear-gradient(212deg, var(--sc-card) 0%, transparent 100%)',
     });
     await f.press(f.kind('Conic'));
     expect(f.patches.at(-1)).toEqual({
       background:
-        'conic-gradient(from 212deg at 50% 50%, var(--sc-card) 0%, var(--sc-card) 100%)',
+        'conic-gradient(from 212deg at 50% 50%, var(--sc-card) 0%, transparent 100%)',
     });
     await f.press(f.kind('Radial'));
     expect(f.patches.at(-1)).toEqual({
       background:
-        'radial-gradient(circle at 50% 50%, var(--sc-card) 0%, var(--sc-card) 100%)',
+        'radial-gradient(circle at 50% 50%, var(--sc-card) 0%, transparent 100%)',
     });
     expect(f.dialog()!.querySelector('input[aria-label="Angle"]')).toBeNull();
     await f.press(f.kind('Solid'));

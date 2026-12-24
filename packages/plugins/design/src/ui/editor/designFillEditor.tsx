@@ -236,7 +236,7 @@ function DesignFillEditor({
           end: { x: 0, y: 1 },
           stops: [
             { color: firstColor, at: 0 },
-            { color: firstColor, at: 100 },
+            { color: 'transparent', at: 100 },
           ],
         },
         180,
