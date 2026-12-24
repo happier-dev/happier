@@ -1448,7 +1448,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Work another person asked for writes only where their Session takes part, or in the Discussion that asked;
     // the Account's other Discussions are its owner's, also for a document comment, a Workflow step or a filed Ask.
     const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
-    if (!publishes && !(otherPersonRefusal && (actionId === 'doc.comment.reply' || actionId === 'doc.edit.propose'))) return null;
+    // A suggested edit changes no text until a person accepts it in the document.
+    const proposes = actionId === 'doc.edit.propose';
+    if (!publishes && !proposes && !(otherPersonRefusal && actionId === 'doc.comment.reply')) return null;
     const returned = ctx.discussionReplyReturn;
     if (returned && 'kind' in returned) {
       const publication = readRecord(input);
@@ -1471,6 +1473,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (!publisherSessionId && !otherPersonRefusal) return null;
     // The Session's speaking policy covers what it says itself.
     const speaks = publishes && Boolean(answeringSessionId);
+    const proposesItself = proposes && Boolean(answeringSessionId) && !ctx.approvedActionReplay;
+    if (proposes && !proposesItself && !otherPersonRefusal) return null;
     if (!deps.discussionAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const publication = readRecord(input);
     let discussionId = publishes ? publication.discussionId : readRecord(publication.discussionRef
@@ -1487,23 +1491,28 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         discussionId = opened.data.discussion.id;
       }
       const origin = ctx.actionRequestAttributionV1?.origin;
-      if (!speaks && origin?.kind === 'discussion' && origin.discussion.discussionId === discussionId) return null;
+      if (!speaks && !proposesItself && origin?.kind === 'discussion' && origin.discussion.discussionId === discussionId) return null;
       if (!publisherSessionId) return otherPersonRefusal;
       rawRoster = await deps.discussionAction({ actionId: 'discussion.participants.list',
         input: { discussionId }, context: ctx,
         ...(ctx.signal ? { signal: ctx.signal } : {}) });
     } catch (error) {
+      if (proposesItself) return otherPersonRefusal;
       const failure = normalizeActionExecutorThrownError(error);
       return { ok: false, ...failure };
     }
     const failure = readActionFailureEnvelope(rawRoster);
-    if (failure) return failure;
+    if (failure) return proposesItself ? otherPersonRefusal : failure;
     const roster = DiscussionParticipantsListResponseV1Schema.safeParse(rawRoster);
     if (!roster.success || roster.data.discussionId !== discussionId) {
       return invalidActionOutputFailure(roster.success ? undefined : roster.error);
     }
     const participant = roster.data.participants.find(entry => entry.participant.kind === 'session'
       ? entry.participant.sessionId === publisherSessionId : 'sessionId' in entry && entry.sessionId === publisherSessionId);
+    if (proposesItself && participant && participant.answerPolicy !== 'reads_only' && participant.answerPolicy !== 'drafts_for_approval') {
+      return { ok: true, discussionId: roster.data.discussionId, answerPolicy: participant.answerPolicy, informationalReturn: false, reviewedInDocument: true };
+    }
+    if (proposesItself && !participant) return otherPersonRefusal;
     if (participant && !speaks) return null;
     const exactReturn = matchesDiscussionSessionReturn(actionId, publication, ctx, publisherSessionId, discussionId);
     const informationalReturn = Boolean(exactReturn && returned?.workflow
@@ -5191,10 +5200,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         && review.inputDigest === computeActionInputApprovalDigestV1(actionId, admittedInput));
       discussionDraftReviewRequired = discussionPolicy.answerPolicy === 'drafts_for_approval' && !reviewed;
       // A completed answer to its sole original question can use the safe default.
+      // So can a suggested edit in a thread the Session takes part in: accepting it is the person's decision.
       // Explicit Settings Require, the receiving Session profile and private draft review still apply.
-      discussionAnswerNeedsProfileReview = discussionPolicy.exactPersonDiscussionAnswer === true
+      const needsNoSecondDecision = discussionPolicy.exactPersonDiscussionAnswer === true || discussionPolicy.reviewedInDocument === true;
+      discussionAnswerNeedsProfileReview = needsNoSecondDecision
         && ctx.approvalProfileId !== null && ctx.approvalProfile?.resolution.status !== 'available';
-      if (discussionPolicy.informationalReturn || discussionPolicy.exactPersonDiscussionAnswer && !discussionAnswerNeedsProfileReview) {
+      if (discussionPolicy.informationalReturn || needsNoSecondDecision && !discussionAnswerNeedsProfileReview) {
         contextualSafety = 'safe';
       }
       if (discussionDraftReviewRequired && options?.approvalReplay) {

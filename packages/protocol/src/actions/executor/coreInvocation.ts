@@ -16,6 +16,7 @@ import type { WidgetSurfaceReadV1 } from '../../widgets/actionsV1.js';
 export type DiscussionPublicationPolicy = Readonly<{
   ok: true; discussionId: string; answerPolicy: DiscussionAnswerPolicyV1; informationalReturn: boolean;
   exactPersonDiscussionAnswer?: true;
+  reviewedInDocument?: true;
 }> | ActionExecuteFailure | null;
 
 export type PreparedCoreAdmission = Readonly<{

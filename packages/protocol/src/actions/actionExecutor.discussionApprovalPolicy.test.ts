@@ -606,6 +606,16 @@ describe('Discussions another person\'s work may write in', () => {
     expect(await outside.executor.execute(actionId, sent, { ...asked('alice'), ...caller })).not.toMatchObject(refusal);
   });
 
+  it.each([['when_addressed', false], ['drafts_for_approval', true], ['reads_only', true]] as const)(
+    'a suggested edit in a document thread asks first when the Session takes part as %s: %s', async (policy, asks) => {
+      const thread = harness(policy);
+      const result = await thread.executor.execute('doc.edit.propose', { target: comment.target, discussionRef: discussion, localId: 'proposal',
+        baseRevision: comment.target.revision, before: 'Text', after: 'New text', reason: 'Asked for' }, { ...asked('alice'), approvalProfileId: null });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(Boolean(thread.stored())).toBe(asks);
+      expect(thread.publications).toHaveLength(asks ? 0 : 1);
+    });
+
   it('lets a Workflow step answer the Discussion the request came from', async () => {
     const h = harness();
     h.setPolicy(null);
