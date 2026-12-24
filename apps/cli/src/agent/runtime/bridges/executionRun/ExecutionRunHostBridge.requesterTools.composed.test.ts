@@ -211,6 +211,7 @@ const startSessionInDaemon = (readFixture: () => Fixture, spawned: Parameters<Ac
     defaultSessionId: session.sessionId, runtimeAccountId: 'alice', serverId: 'home', bypassApprovals: true,
     ...(operation.executionRun ? { runtimeRunId: operation.executionRun.runId, runtimeRunOccurrenceId: operation.executionRun.occurrenceId } : {}),
     ...(witness.agentStartCaller ? { actionCaller: witness.agentStartCaller } : {}),
+    ...(witness.actionRequestAttributionV1 ? { actionRequestAttributionV1: witness.actionRequestAttributionV1 } : {}),
     callerPermissionMode: witness.callerPermissionMode ?? null, causalPermissionAuthority: witness.causalPermissionAuthority ?? null,
     sessionInputSource: { sourceSessionId: session.sessionId, sourceTurnId: witness.turnId, via: 'action' } });
 } });
@@ -446,6 +447,20 @@ it.each([
   } });
 }, 120_000);
 
+/** A guest starts a Run in the App: Home admits them on the owner's computer. */
+const startAsGuestInApp = async ({ rpc, session, requesterWorkAttributionV1: owner }: Fixture, start: Readonly<Record<string, unknown>>) => {
+  const signed = retainVerifiedExternalActionRequester({ isCurrent: async () => true, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'guest-start', binding: { accountId: 'guest', custodianAccountId: owner.accountId, admittedMachineRole: 'manage',
+      authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_admitted_home',
+      machineId: owner.machineId, installationId: owner.installationId, actionId: 'execution.run.start', requestId: 'guest-start',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: session.sessionId } } }) });
+  const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { sessionId: session.sessionId, ...start, modelSelection: null, connectedServices: null }, {
+    verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' }, rpcContext: { callerInputAuthorization: signed, machineAdmission: { actorAccountId: 'guest', custodianAccountId: owner.accountId,
+      machineId: owner.machineId, installationId: owner.installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } });
+  expect(raw, JSON.stringify(raw)).toMatchObject({ runId: expect.any(String) });
+  return (raw as { runId: string }).runId;
+};
+
 const ownerAccounts = { v: 2 as const, bindingsByServiceId: {
   'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'profile' as const, profileId: 'owner-work' } } };
 
@@ -460,7 +475,7 @@ it.each([
   await withAdmittedSessionRun({ resume: true, agentNativeHome: true, tools: accountTools, parentMetadata: { machineId: 'admitted-machine' },
     connectedAccounts: request => { accounts.push({ runId: request.runId, connectedServices: request.connectedServices }); return { ACME_ACCOUNT: 'owner-work' }; },
     registerHomeRoutes, async run(fixture) {
-    const { session, agentIdentity, rpc, requesterWorkAttributionV1: owner } = fixture;
+    const { agentIdentity, rpc } = fixture;
     const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: agentIdentity }, instructions: 'Tidy up.',
       permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
     const children: Awaited<ReturnType<typeof call>>[] = [];
@@ -482,17 +497,7 @@ it.each([
       ({ runId } = JSON.parse(reply.text) as { runId: string });
       await agent.close();
     } else {
-      // Started in the App: Home admits the guest on the owner's computer.
-      const signed = retainVerifiedExternalActionRequester({ isCurrent: async () => true, authorization: ExternalActionExecutionAuthorizationV1Schema.parse({
-        v: 1, token: 'guest-start', binding: { accountId: 'guest', custodianAccountId: owner.accountId, admittedMachineRole: 'manage',
-          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: 'srv_admitted_home',
-          machineId: owner.machineId, installationId: owner.installationId, actionId: 'execution.run.start', requestId: 'guest-start',
-          requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'session', sessionId: session.sessionId } } }) });
-      const raw = await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_START, { sessionId: session.sessionId, ...start, modelSelection: null, connectedServices: null }, {
-        verifiedPeerAuthority: 'present_user', localActionContext: { surface: 'rpc', authority: 'present_user' }, rpcContext: { callerInputAuthorization: signed, machineAdmission: { actorAccountId: 'guest', custodianAccountId: owner.accountId,
-          machineId: owner.machineId, installationId: owner.installationId, role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true } });
-      expect(raw, JSON.stringify(raw)).toMatchObject({ runId: expect.any(String) });
-      ({ runId } = raw as { runId: string });
+      runId = await startAsGuestInApp(fixture, start);
     }
     await vi.waitFor(async () => { expect([failures, await rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
       { signal: new AbortController().signal, callerAuthority: 'present_user' } as never)]).toMatchObject([[], {
@@ -524,6 +529,45 @@ it.each([
       const asked = { actionRequestAttributionV1: { requester: { accountId: taker } } };
       expect(run).toMatchObject({ admittedAccountId: starter, launch: asked });
       expect(child).toMatchObject({ admittedAccountId: childOwner, launch: asked });
+    } finally { await agent.close(); }
+  } });
+}, 240_000);
+
+it.each([
+  { taker: 'guest', person: 'the guest' },
+  { taker: 'alice', person: 'the owner' },
+])('a guest\'s own Run can\'t start a Run outside the Session, and a new Session names who asked, when $person asks', async ({ taker }) => {
+  const spawned: Parameters<ActionExecutorDeps['sessionSpawnNew']>[0][] = [];
+  let fixture!: Fixture;
+  await withAdmittedSessionRun({ resume: true, agentNativeHome: true, prepareAccountRoleOverrides: true, tools: startSessionInDaemon(() => fixture, spawned),
+    parentMetadata: { machineId: 'admitted-machine' }, registerHomeRoutes,
+    registerArtifactHome: (home, { accountId }) => { registerPlainArtifactRoutes(home, accountId); }, async run(current) {
+    fixture = current;
+    const start = { intent: 'delegate', backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, instructions: 'Tidy up.',
+      permissionMode: 'yolo', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' };
+    const detached: Awaited<ReturnType<typeof call>>[] = [];
+    let session: Awaited<ReturnType<typeof call>> | undefined;
+    let turns = 0;
+    const failures = serveRunAgents(fixture, async tools => {
+      if (++turns !== 2) return;
+      detached.push(await call(tools, 'execution.run.start', { ...start, sessionId: null }),
+        await call(tools, 'execution.run.ensure_or_start', { sessionId: null, start }));
+      session = await call(tools, 'session.spawn_new', { creationKey: 'from-a-guests-run', directory: { kind: 'managed' } });
+    });
+    const runId = await startAsGuestInApp(fixture, start);
+    await vi.waitFor(async () => { expect([failures, await fixture.rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, { runId },
+      { signal: new AbortController().signal, callerAuthority: 'present_user' } as never)]).toMatchObject([[], {
+      run: { status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } } }]); }, { timeout: 60_000, interval: 500 });
+    const agent = await openSessionAgent(fixture, taker, 'turn-2');
+    try {
+      const sent = await call(agent.client, 'execution.run.send', { runId, message: 'Go on.', resume: true, localInputId: 'second' });
+      expect(sent, sent.text).toMatchObject({ isError: false });
+      await vi.waitFor(() => { expect([failures, session]).toEqual([[], expect.anything()]); }, { timeout: 60_000 });
+      // A Session's tools reach only that Session's Runs, whoever asks.
+      expect(detached).toEqual([0, 1].map(() => ({ isError: true, text: expect.stringContaining('execution_run_scope_mismatch') })));
+      expect(session, session?.text).toMatchObject({ isError: false });
+      expect(spawned).toMatchObject([{ manager: { sessionId: fixture.session.sessionId }, context: {
+        actionRequestAttributionV1: { requester: { accountId: taker } } } }]);
     } finally { await agent.close(); }
   } });
 }, 240_000);
