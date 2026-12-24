@@ -48,7 +48,7 @@ describe('Action failure presentation', () => {
     });
     it("tells a guest that this Agent's Sessions move only between their own computers", () => {
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'handoff_guest_unsupported',
-            error: 'An OpenCode conversation can only be moved from and to your own computer.' }))
+            error: 'An OpenCode conversation can only be moved from and to your own computer.' }, 'Fallback'))
             .toBe(t('sessionHandoff.failure.guestAgent'));
     });
 
