@@ -1518,10 +1518,10 @@ describe('usage dashboard derivations', () => {
     });
 
     describe('buildUsageEfficiency (E-3 headlines)', () => {
-        const overview = (input: number, cacheRead: number, total: number) => ({
+        const overview = (input: number, cacheRead: number, total: number, cacheWrite = 0) => ({
             totalTokens: total,
             totalCost: 0,
-            tokenBreakdown: { input, output: 0, reasoning: 0, cacheRead, cacheWrite: 0, total },
+            tokenBreakdown: { input, output: 0, reasoning: 0, cacheRead, cacheWrite, total },
             costBreakdown: { total: 0 },
             reportCount: 0,
             eventCount: 0,
@@ -1531,7 +1531,7 @@ describe('usage dashboard derivations', () => {
             costSource: 'legacy' as const,
         });
 
-        it('computes cache-hit rate as cacheRead / (input + cacheRead) and $/Mtok as effectiveUsd / total × 1e6', () => {
+        it('computes cache-hit rate as cacheRead / all input sent and $/Mtok as effectiveUsd / total × 1e6', () => {
             const efficiency = buildUsageEfficiency(overview(300, 100, 500), {
                 mode: 'auto', effectiveUsd: 5, currency: 'USD', source: 'provider_reported',
             });
@@ -1539,6 +1539,10 @@ describe('usage dashboard derivations', () => {
             // 5 / 500 × 1e6 = 10,000
             expect(efficiency.costPerMtokUsd).toBeCloseTo(10_000);
             expect(efficiency.currency).toBe('USD');
+            // Input written to the cache missed it, as Coach counts it.
+            expect(buildUsageEfficiency(overview(100, 900, 2000, 1000), {
+                mode: 'auto', effectiveUsd: 5, currency: 'USD', source: 'provider_reported',
+            }).cacheHitRatePct).toBeCloseTo(45);
         });
 
         it('returns null (never 0 or NaN) when the basis is missing', () => {
