@@ -18,13 +18,14 @@ import { presentSessionTeamCredentialDenial } from '../presentation/sessionTeamC
 import { presentSessionAgentAuthRequired } from '../presentation/sessionAgentAuthRequiredPresentation';
 import { formatSessionFailureLine, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '../presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionStartFailureNotice } from '../startFailure/sessionStartFailureNotice';
-import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
+import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import {
-    prepareUserTextMessageTitleBody,
+    prepareUserTextMessageBody,
     readableMessageText,
     type UserTextMessageDisplayOptions,
 } from './userMessageDisplayText';
 export {
+    prepareUserTextMessageBody,
     readableMessageText,
     readableMessageTextWithReferences,
     readSessionReactionWakeDisplayText,
@@ -60,14 +61,6 @@ export function resolveTranscriptMessageDisplayText(
     }
     const text = unsupportedContentText ?? prepared.text;
     return { text, unsupportedContentText, isVoiceAgentTurn };
-}
-
-/** A user message as a person reads it, with the reason a check declined an Action in words. */
-export function prepareUserTextMessageBody(
-    message: UserTextMessage,
-    options: UserTextMessageDisplayOptions = {},
-): ReturnType<typeof prepareUserTextMessageTitleBody> {
-    return prepareUserTextMessageTitleBody(message, options, presentAutomaticCheckReason);
 }
 
 /** The host's failure line ends in the bare code when the Agent gave no words (`runtimeFailureTranscript`). */

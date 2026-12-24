@@ -1,6 +1,6 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Message } from '@happier-dev/session-core/messages';
-import { prepareUserTextMessageTitleBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { t } from '@/text';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
@@ -28,13 +28,11 @@ export function formatSessionFirstMessageTitle(text: string, voice: boolean): st
     return title.charAt(0).toLocaleUpperCase() + title.slice(1).toLocaleLowerCase();
 }
 
-type PresentDeclineReason = Parameters<typeof prepareUserTextMessageTitleBody>[2];
-
-function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined, presentDeclineReason: PresentDeclineReason): string | null {
+function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined): string | null {
     if (!messages) return null;
     for (const message of messages) {
         if (message.kind !== 'user-text') continue;
-        const text = prepareUserTextMessageTitleBody(message, {}, presentDeclineReason).text;
+        const text = prepareUserTextMessageBody(message).text;
         return text === null ? null : formatSessionFirstMessageTitle(text,
             readConversationTurnOriginV1FromMessageMeta(message.meta)?.channel === 'realtime_conversation');
     }
@@ -43,9 +41,7 @@ function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined,
 
 export function readSessionDisplayTitleField(
     session: SessionMetadataCarrier | null | undefined,
-    transient?: Readonly<{ messages?: ReadonlyArray<Message>; fallbackTitle?: string | null;
-        /** Says why a check declined an Action; its wording is loaded by the caller, not by every selector. */
-        presentDeclineReason?: PresentDeclineReason }>,
+    transient?: Readonly<{ messages?: ReadonlyArray<Message>; fallbackTitle?: string | null }>,
 ): Readonly<{
     value: string | null;
     updatedAt: number | null;
@@ -71,7 +67,7 @@ export function readSessionDisplayTitleField(
         // A transient prompt title never replaces an explicit name or revives unreadable metadata.
         // A fallback title is an already projected readable title: keep it as written.
         value: (presentedValue ? readableMessageText(presentedValue) : null) || (metadata && !normalizeTransientTitleText(metadata.name)
-            ? readFirstUserMessageTitle(transient?.messages, transient?.presentDeclineReason) ?? (transient?.fallbackTitle?.trim() || null)
+            ? readFirstUserMessageTitle(transient?.messages) ?? (transient?.fallbackTitle?.trim() || null)
             : null),
         updatedAt: typeof summary?.updatedAt === 'number' && Number.isFinite(summary.updatedAt)
             ? summary.updatedAt

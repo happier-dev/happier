@@ -20,7 +20,7 @@ import { readDeploymentRefusal } from './deploymentActionOutcome';
 import type { DeploymentFailureRecoveryPresentationV1, DeploymentRefusalRequestV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { readDeploymentFailureRecoveryText, readDeploymentRefusalRecoveryText } from './deploymentRecoveryText';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
-import { getStorage } from '@/sync/domains/state/storageStore';
+import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { isMachineOnline } from '@/utils/sessions/machineUtils';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -857,7 +857,9 @@ function nameRecoveryMachine<T extends DeploymentFailureRecoveryPresentationV1>(
 }
 
 function recoveryMachineLabel(machineId: string): string | null {
-  const state = getStorage().getState();
+  // Through the bridge: Session rows read these texts while the store itself is still loading.
+  const state = readRegisteredStorageState();
+  if (!state) return null;
   // The refusal belongs to the Account in view; its Machine resolves in that Home's inventory.
   return getSettledMachineDisplayName(resolveServerScopedMachine(state, state.profileScope?.serverId ?? null, machineId));
 }

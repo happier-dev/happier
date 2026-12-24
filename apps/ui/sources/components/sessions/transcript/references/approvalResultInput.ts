@@ -23,8 +23,8 @@ export function readApprovalResultArtifactId(
 /**
  * The Agent reads the result payload. The transcript and queued row use the receipt text, and a
  * successful trigger add also carries its saved result for the transcript's Automation card.
- * The caller says how a declined check's reason reads: that wording loads the approval screens, and
- * the store reads receipts too.
+ * The caller says how a declined check's reason reads: that wording loads the approval screens and
+ * the store, and the store reads receipts too.
  * Null for every other message, including a person's own words that happen to look like a payload.
  */
 export function readApprovalResultReceipt(

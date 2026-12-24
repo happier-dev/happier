@@ -1,3 +1,4 @@
+import '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { t } from '@/text';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 

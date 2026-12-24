@@ -31,6 +31,7 @@ import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailableMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
+import { registerDeclineReasonPresenter } from '@/components/sessions/transcript/userMessageDisplayText';
 import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './approvalFailurePresentation';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
@@ -291,6 +292,7 @@ export function presentAutomaticCheckReason(reason: string | null | undefined): 
     const presented = presentActionFailureOutcome({ error: text, errorCode: text }, 'workflowCheck').reason;
     return presented && presented !== text ? presented : null;
 }
+registerDeclineReasonPresenter(presentAutomaticCheckReason);
 
 /** The same failure reason and diagnostic projection for direct Actions and settled approvals. */
 export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics, scope?: 'deployment' | 'workflowCheck', fallbackReason?: string) {

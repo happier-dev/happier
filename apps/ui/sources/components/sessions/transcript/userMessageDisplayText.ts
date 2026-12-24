@@ -57,6 +57,14 @@ export function formatSessionReactionWakeDisplayText(
         : t('committedMessageActions.reacted', items);
 }
 
+type PresentDeclineReason = Parameters<typeof readApprovalResultReceiptText>[1];
+let presentDeclineReason: PresentDeclineReason = () => null;
+
+/** The approval wording says here how a declined check's reason reads, instead of being imported. */
+export function registerDeclineReasonPresenter(present: PresentDeclineReason): void {
+    presentDeclineReason = present;
+}
+
 function readHostOnboardingDisplayText(meta: unknown): string | null {
     const provenance = readSessionMessageProvenance(meta, 'stored');
     if (provenance?.kind !== 'host' || provenance.producer !== 'hostOnboarding') return null;
@@ -68,15 +76,12 @@ function readHostOnboardingDisplayText(meta: unknown): string | null {
 }
 
 /**
- * Pure user-text body preprocessing for session-title selectors and, through
- * `prepareUserTextMessageBody` in `messageDisplayText`, for everything a person reads. Kept separate
- * from failure presentation so store/state selectors do not pull presentation or modal graphs into
- * `storageStore`; the caller supplies the words for why a check declined an Action.
+ * A user message as a person reads it: Session titles, the transcript and every list. Failure
+ * presentation stays out of here, because the store reads titles and that wording reads the store.
  */
-export function prepareUserTextMessageTitleBody(
+export function prepareUserTextMessageBody(
     message: UserTextMessage,
     options: UserTextMessageDisplayOptions = {},
-    presentDeclineReason: Parameters<typeof readApprovalResultReceiptText>[1] = () => null,
 ): PreparedTranscriptMessageBody {
     const isLegacyVoiceAgentTurn = parseHappierMetaEnvelope(message.meta)?.kind === 'voice_agent_turn.v1';
     const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
