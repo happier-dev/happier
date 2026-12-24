@@ -483,8 +483,9 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                         { key: new Date(bucketMs).toISOString(), value: 5, partial: true },
                     ] } },
                 }),
-                expect.objectContaining({ kind: 'text', text: expect.stringContaining('(to date)') }),
             ]));
+            // The chart marks its open period itself; no loose line repeats it.
+            expect(document.root.children.filter((child: { kind: string; text?: string }) => child.text?.includes('(to date)'))).toEqual([]);
             expect(reads).toEqual(['second-viewer']);
             expect(queryInputs).toEqual([query]);
             await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, binding.input, bindRequester('withdrawn-viewer')))

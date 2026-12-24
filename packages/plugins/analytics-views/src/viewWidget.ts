@@ -64,7 +64,7 @@ type AnalyticsViewChart = Readonly<{
 function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiDeclarativeNodeV2[], label: string, chart: AnalyticsViewChart, axis: 'period' | 'category') {
     const rows: Array<AnalyticsViewChart['rows'][number]> = [];
     const partial = chart.rows.some(row => row.partial);
-    // Reserve room for the source coverage and partial-period labels before filling rows.
+    // Reserve room for the source coverage label before filling rows.
     const more: PluginUiDeclarativeNodeV2 = { kind: 'text', text: chart.hasMore
         ? 'More results are available from the source.' : 'Some results are unavailable.' };
     const children: PluginUiDeclarativeNodeV2[] = [title, {
@@ -72,7 +72,7 @@ function renderChart(title: PluginUiDeclarativeNodeV2, about: readonly PluginUiD
         data: { kind: 'value', value: { rows } }, rows: ['rows'],
         x: { path: ['key'], type: 'string', ...(axis === 'period' ? { period: true as const } : {}) }, y: { path: ['value'], type: 'number' },
         ...(partial ? { partial: { field: { path: ['partial'], type: 'boolean' as const }, label: '(to date)' } } : {}),
-    }, ...(partial ? [{ kind: 'text' as const, text: `${label} (to date)` }] : []), more, ...about];
+    }, more, ...about];
     const document = widgetDocument(children);
     let { bytesRemaining, valuesRemaining } = documentBudget(document);
     for (const point of chart.rows) {
