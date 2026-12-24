@@ -160,6 +160,9 @@ export function buildOpenCodePermissionApprovalRequest(
     subject: {
       kind: 'tool',
       name: toolName,
+      // Only the call's own request shares its transcript row. Another request of the same call, such as a
+      // command's directory access, keeps its own id, because the host keeps one request per id.
+      ...(ask.toolInput && ask.toolCallId ? { toolCallId: ask.toolCallId } : {}),
       // The native permission envelope owns routing and reply identity. Host
       // tool policy and presentation consume its operands, not that envelope.
       // The call's own input is what will run. A shell request's resources are its parsed subcommands, and

@@ -2254,6 +2254,9 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
           // A new launch invalidates older history reads without ending the child's approvals.
           providerNativeChildSessions.set(providerNativeChildSessionId, { ...child });
         }
+      } else if (!isTerminalOpenCodeToolPartStatus(part.state.status)) {
+        // A permission request names this call; its input is what the person approves.
+        nativeToolParts.set(readOpenCodeToolCallKey(part), part);
       }
       if (providerNativeChildSessionId) {
         await refreshProviderNativeChildSessions(

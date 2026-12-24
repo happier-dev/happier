@@ -146,6 +146,35 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
   }
 });
 
+it('shows a command as one row, whether the person is asked or a Session answer covers it', () => withOpenCodeEngine(async engine => {
+  const { vendor } = engine;
+  const conversation = await openSession(engine, 'First message');
+  const commandRows = () => {
+    const { rows, agentState } = conversation.readTranscriptSources();
+    const opened = createReducer();
+    reducer(opened, rows, agentState, [], { mainHistoryStartLoaded: true });
+    return [...opened.messages.values()].flatMap(({ tool }) => tool ? [tool] : []);
+  };
+  const command = { name: 'Bash', input: { command: 'touch notes.txt' } };
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    const asked = vendor.askForTool(command);
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 5_000 });
+    expect(commandRows()).toMatchObject([{ state: 'running', permission: { status: 'pending' } }]);
+    await conversation.answer('approved_for_session');
+    expect(await asked).toBe('allowed');
+    expect(await vendor.askForTool(command)).toBe('allowed');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(commandRows()).toMatchObject([
+      { state: 'completed', permission: { status: 'approved' } },
+      { state: 'completed', permission: { status: 'approved' } },
+    ]);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
 it('shows a question as one row with its answer, live and after reopening', () => withOpenCodeEngine(async engine => {
   const { vendor } = engine;
   const conversation = await openSession(engine, 'First message');
