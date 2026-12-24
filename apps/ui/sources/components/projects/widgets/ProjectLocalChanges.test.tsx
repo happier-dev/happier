@@ -548,7 +548,6 @@ describe('Project Local Changes', () => {
     });
     it('renders managed Scripts unavailable alongside Checkouts on Overview', async () => {
         const { ProjectBuiltinWidgetBody } = await import('./ProjectBuiltinWidgetBody');
-        const { UnavailableInstalledWidget } = await import('@/components/widgets/InstalledWidgetSurface');
         const { WidgetGlanceRow } = await import('@/components/widgets/glance/WidgetGlanceRow');
         const { workspaceAddressFromRefV2 } = await import('@happier-dev/protocol/workspaces/workspaceRefResolutionV1');
         const checkout = { v: 2 as const, kind: 'managed' as const, id: 'managed-scripts', serverId: runtime.serverId,
@@ -567,8 +566,7 @@ describe('Project Local Changes', () => {
             <ProjectBuiltinWidgetBody id="project_scripts" checkout={checkout} workspace={workspace} testID="managed-scripts" />
             <ProjectBuiltinWidgetBody id="project_checkouts" checkout={checkout} workspace={workspace} testID="managed-checkouts" />
         </DestinationInstanceHost></runtime.Wrapper>);
-        expect(screen.findAllByType(UnavailableInstalledWidget).map(node => node.props.unresolved)).toContainEqual({
-            state: 'unavailable', reasonCode: 'widget_type_unavailable' });
+        expect(screen.findHostByTestId('project-server-folder-unavailable')).not.toBeNull();
         expect(screen.findAllByType(WidgetGlanceRow).find(node => node.props.testID === 'managed-checkouts.checkout:managed-sibling')
             ?.props.title).toBe('guest-branch');
         expect(boundary.navigate).not.toHaveBeenCalled();

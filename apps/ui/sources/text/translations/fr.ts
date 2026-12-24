@@ -21289,6 +21289,7 @@ settingsSession: {
         scriptsEmpty: "Aucun script trouvé",
         scriptsPartial: "Certaines définitions de scripts n’ont pas pu être inspectées",
         scriptsUnavailable: "Impossible de lire les scripts",
+        serverFolderUnavailable: "Les scripts et serveurs de développement ne sont pas disponibles pour un dossier sur un serveur. Utilisez son terminal.",
         noProjectFile: "Pas encore de fichier de projet",
         noProjectFileBody: ({ count }: { count: number }) => (count === 0 ? `Happier n’a rien trouvé d’exécutable dans ce checkout. Crée un fichier de projet, ou laisse un agent configurer tout le projet.` : count === 1 ? `Happier a trouvé 1 élément exécutable dans ce checkout en lisant ses fichiers. Rien ne s’exécute tant que tu ne choisis pas, ou laisse un agent configurer tout le projet.` : `Happier a trouvé ${count} éléments exécutables dans ce checkout en lisant ses fichiers. Rien ne s’exécute tant que tu ne choisis pas, ou laisse un agent configurer tout le projet.`),
         scriptsFound: ({ count, files }: { count: number; files: string }) => (count === 1 ? `1 script trouvé dans ${files}. Rien ne s’exécute tant que tu ne choisis pas.` : `${count} scripts trouvés dans ${files}. Rien ne s’exécute tant que tu ne choisis pas.`),

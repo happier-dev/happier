@@ -22,6 +22,7 @@ import { useRepositoryTreeBrowserState } from '@/hooks/workspaces/files/reposito
 import { useWorkspaceRepositoryDirectoryRevision } from '@/hooks/workspaces/files/useWorkspaceRepositoryDirectoryRevision';
 import type { SessionPaneUrlDetailsTarget } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { UnavailableInstalledWidget } from '@/components/widgets/InstalledWidgetSurface';
 import { WorkspaceFileDetailsView } from '@/components/workspaces/files/details/WorkspaceFileDetailsView';
 import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
@@ -169,8 +170,7 @@ function ScriptsBody(props: Props): React.ReactElement {
     const { href, router } = navigation;
     const openScripts = React.useCallback(() => router.push(href('scripts') as Parameters<typeof router.push>[0]), [href, router]);
     const workspace = resolveProjectScriptsWorkspace(props.workspace);
-    if (!workspace) return <UnavailableInstalledWidget
-        unresolved={{ state: 'unavailable', reasonCode: 'widget_type_unavailable' }} testID={props.testID} />;
+    if (!workspace) return <ServerFolderUnavailableState size="line" />;
     return <ProjectScriptsBody workspace={workspace} presentation="widget" onOpenScripts={openScripts} testID={props.testID} />;
 }
 

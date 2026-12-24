@@ -6,6 +6,7 @@ import { LocalServicesSurfaceHost } from '@/components/sessions/localServices';
 import { createProjectServicePlacementRenderer } from './ProjectServicePlacementControls';
 import { isProjectServiceTargetFromSource } from './projectServiceSource';
 import { ProjectServicePlacementObservationProvider } from './projectServicePlacementObservation';
+import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { useProjectDefinitionInspection } from '@/components/projects/projectSetup/useProjectDefinitionInspection';
 import { describeProjectCommandSource, findProjectInvocation } from '@/components/projects/projectSetup/projectScriptPresentation';
 import type { DescribeServiceDeclaration } from '@/sync/domains/local/services/serviceRow';
@@ -76,6 +77,7 @@ export function ProjectRightPanelServicesView(props: ProjectRightPanelServicesVi
     }, [inspection.read, placementSource]);
     const renderServicePlacement = React.useMemo(() => createProjectServicePlacementRenderer(placementSource, declarations),
         [declarations, placementSource]);
+    if (props.workspaceRefId && !props.machineId) return <ServerFolderUnavailableState />;
     const body = (
         <ProjectCommandOutputHost scopeId={props.outputScopeId}>
             <LocalServicesSurfaceHost

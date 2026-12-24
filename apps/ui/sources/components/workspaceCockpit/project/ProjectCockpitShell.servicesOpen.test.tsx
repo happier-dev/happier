@@ -41,4 +41,14 @@ describe('Project Services Browser destination', () => {
         expect(runtime.pane.scopeState?.details.tabs).toEqual([expect.objectContaining({ kind: 'browser-view',
             resource: expect.objectContaining({ target: target.browserTarget }) })]);
     });
+
+    it.each(['services', 'scripts'] as const)('says a folder on a server has no %s, and names the terminal', async surface => {
+        const { ProjectCockpitShell } = await import('./ProjectCockpitShell');
+        const screen = await renderScreen(<runtime.Wrapper><ProjectCockpitShell
+            workspaceRef={{ v: 2, kind: 'managed', id: 'wr_server', serverId: runtime.serverId, managedId: 'attached', projectKey: 'project',
+                controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/home/coder/repo', createdAtMs: 1 }}
+            scopeId="project:wr_server" activeRootPath="/home/coder/repo" surface={surface} isFocused onSelectRootPath={() => {}}
+        /></runtime.Wrapper>);
+        expect(screen.findByTestId('project-server-folder-unavailable')).toBeTruthy();
+    });
 });

@@ -50,9 +50,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useServicesOpenInBrowser } from '@/components/sessions/localServices/useServicesOpenInBrowser';
 import { ProjectRightPanelBrowserView } from './browser/ProjectRightPanelBrowserView';
 import { ProjectRightPanelServicesView } from './services/ProjectRightPanelServicesView';
+import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectWidgetsPane } from './ProjectOverviewWidgets';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ProjectFilesPaneSurface } from './surfaces/ProjectBrowseFilesSurface';
 import { PaneHeaderSlotProvider, PaneHeaderSlotScope } from '@/components/appShell/panes/paneHeaderSlot';
 import { ProjectGitSurface } from './surfaces/ProjectGitSurface';
@@ -598,7 +598,7 @@ function ProjectRightPanelContent(props: ProjectRightPanelProps & Readonly<{
                         <RetainedPanelSurface isActive={activeTab === 'scripts'} testID="project-rightpanel-surface-scripts">
                             <React.Suspense fallback={<PaneLoadingFallback />}>
                                 {scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} presentation="rail" testID="project-rightpanel-scripts" outputScopeId={props.scopeId} />
-                                    : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} testID="project-rightpanel-scripts-unavailable" />}
+                                    : <ServerFolderUnavailableState />}
                             </React.Suspense>
                         </RetainedPanelSurface>
                     ) : null}

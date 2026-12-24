@@ -1,7 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { t } from '@/text';
 
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { ProjectDetailsMainPanel } from '@/components/projects/detail/ProjectDetailsMainPanel';
@@ -11,6 +9,7 @@ import { ProjectGitSurface } from '@/components/projects/detail/surfaces/Project
 import { ProjectTerminalSurface } from '@/components/projects/detail/surfaces/ProjectTerminalSurface';
 import { ProjectRightPanelBrowserView } from '@/components/projects/detail/browser/ProjectRightPanelBrowserView';
 import { ProjectRightPanelServicesView } from '@/components/projects/detail/services/ProjectRightPanelServicesView';
+import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectContextBody } from '@/components/projects/context/ProjectContextBody';
 import { ProjectMemoryBody } from '@/components/projects/memory/ProjectMemoryBody';
@@ -230,7 +229,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
     if (props.surface === 'scripts') {
         const scriptsWorkspace = checkoutWorkspace ? resolveProjectScriptsWorkspace(checkoutWorkspace) : null;
         return scriptsWorkspace ? <ProjectScriptsBody workspace={scriptsWorkspace} testID="project-scripts-screen" onOpenServices={openServices} outputScopeId={props.scopeId} />
-            : <SurfaceStateCard testID="project-scripts-unavailable" kind="unavailable" title={t('common.unavailable')} />;
+            : <ServerFolderUnavailableState />;
     }
 
     if (props.surface === 'context') {

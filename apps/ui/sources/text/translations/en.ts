@@ -23919,6 +23919,7 @@ const enProjects = {
       scriptsEmpty: "No scripts found",
       scriptsPartial: "Some script definitions could not be inspected",
       scriptsUnavailable: "Couldn’t read scripts",
+      serverFolderUnavailable: 'Scripts and dev servers aren’t available for a folder on a server. Use its terminal instead.',
       addTo: ({ dashboard, area }: { dashboard: string; area: string }) => `Add to ${dashboard} · ${area}`,
       mainArea: "main area",
       sideArea: "side area",
