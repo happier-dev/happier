@@ -1,14 +1,15 @@
 import type { ActionExecuteFailure, HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/types';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { OpenProjectInputV1Schema,
   type OpenProjectInputV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import { invokeReviewedProjectOpen } from '@/workspaces/activation/invokeReviewedProjectOpen';
 import { buildSessionProjectFilesSourceOpenInputV1, needsEnrolledSessionProjectFilesOpenV1,
   SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
-import { readSessionPlacementProjectFilesV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
+import { readSessionPlacementProjectFilesV1, type SessionManagedTargetPlacementV1, type SessionPlacementSelectionV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { computeWorkspaceSyncPolicyDigest, createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { buildWorkspaceSyncMaterializationOpenInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
-import type { ManagedWorkspaceRefV2, WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { SessionProjectFilesOriginV1, SessionManagedGitCheckoutV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
@@ -69,22 +70,46 @@ export async function resolveSessionProjectFiles(input: Readonly<{
   return { ok: true, projectFiles: { ...choice, source: repository, branch } };
 }
 
+type CopiedProjectFiles = Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
+
+/** A folder without a repository has no ignore rules to select by: all of it is the chosen folder. */
+function selectWholeFolder<T extends CopiedProjectFiles>(projectFiles: T): T {
+  const { policyDigest: _digest, ...chosen } = projectFiles.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
+  const policy = { ...chosen, selection: 'all_files' as const };
+  return { ...projectFiles, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } };
+}
+
+/** Opens the folder a sandbox on this computer copies from and names what of it is copied. */
+export async function openSandboxCopySource(input: Readonly<{
+  placement: SessionPlacementSelectionV1;
+  projectFiles?: ResolvedSessionProjectFilesV1;
+  invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
+  signal?: AbortSignal;
+}>): Promise<Pick<SessionManagedTargetPlacementV1, 'projectFilesSourceWorkspace' | 'projectFiles'>> {
+  const { projectFiles } = input;
+  const opened = await prepareSessionProjectFilesSource(input);
+  if (!opened.ok) throw createActionExecuteFailureError(opened);
+  return {
+    ...(isManagedWorkspaceRefV2(opened.sourceWorkspace) ? {} : { projectFilesSourceWorkspace: opened.sourceWorkspace }),
+    ...(projectFiles ? { projectFiles: opened.noRepository && (projectFiles.kind === 'copy_once' || projectFiles.kind === 'sync')
+      ? selectWholeFolder(projectFiles) : projectFiles } : {}),
+  };
+}
+
 /** Enrolled and retained native destinations use the same admitted Project Open child. */
 export async function prepareSessionProjectFilesTarget(input: Readonly<{
   sourceWorkspace: WorkspaceAddressV2;
   sourceNoRepository?: true;
   executionTarget: SessionExecutionTargetV1;
   targetDirectory: string;
-  projectFiles?: Extract<SessionProjectFilesV1, { kind: 'copy_once' | 'sync' }>;
+  projectFiles?: CopiedProjectFiles;
   targetManaged?: Pick<ManagedWorkspaceRefV2, 'managedId' | 'controller'>;
   invokeReviewedChild?: HostReviewedChildPortV1['invoke'];
   signal?: AbortSignal;
 }>): ReturnType<typeof invokeReviewedProjectOpen> {
-  const choice = input.projectFiles ?? { kind: 'copy_once' as const };
-  const { policyDigest: _digest, ...chosen } = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
-  // A folder without a repository has no ignore rules to select by: all of it is the chosen folder.
-  const policy = input.sourceNoRepository ? { ...chosen, selection: 'all_files' as const } : chosen;
-  const contentPolicy = { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) };
+  const chosen = input.projectFiles ?? { kind: 'copy_once' as const };
+  const choice = input.sourceNoRepository ? selectWholeFolder(chosen) : chosen;
+  const contentPolicy = choice.contentPolicy ?? createDefaultWorkspaceContentPolicyV1();
   return invokeReviewedProjectOpen({ request: buildWorkspaceSyncMaterializationOpenInputV1({
     serverId: input.executionTarget.serverId, source: input.sourceWorkspace,
     targetMachineId: input.executionTarget.machineId, targetPath: input.targetDirectory,

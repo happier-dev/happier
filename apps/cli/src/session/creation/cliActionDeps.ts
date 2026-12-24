@@ -3,7 +3,6 @@ import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterW
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createActionExecuteFailureError, isActionExecuteFailure, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isResolvedSessionProjectFilesV1, readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
 import { isJsonObject, sameStrictJsonValue, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -21,7 +20,7 @@ import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessio
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
-import { prepareSessionProjectFilesSource } from './prepareEnrolledSessionProjectFiles';
+import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
 import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -1415,13 +1414,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         ? { ...baseCorrespondence, externalActionRequestDigest: signedActionBinding.requestEnvelopeDigest }
         : baseCorrespondence;
       /** The folder this computer copies into a sandbox, opened now. */
-      const openProjectFilesSource = async () => {
-        if (!sessionPlacement || !projectFilesSource) return undefined;
-        const opened = await prepareSessionProjectFilesSource({ placement: sessionPlacement,
-          invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}) });
-        if (!opened.ok) throw createActionExecuteFailureError(opened);
-        return isManagedWorkspaceRefV2(opened.sourceWorkspace) ? undefined : opened.sourceWorkspace;
-      };
+      const openProjectFilesSource: Parameters<typeof createSpawnedSession>[0]['openProjectFilesSource'] = async chosen =>
+        sessionPlacement && projectFilesSource ? await openSandboxCopySource({ placement: sessionPlacement,
+          ...(chosen ? { projectFiles: chosen } : {}),
+          invokeReviewedChild: context?.hostReviewedChild?.invoke, ...(signal ? { signal } : {}) }) : {};
       const prepareSessionIsolation: Parameters<typeof createSpawnedSession>[0]['prepareSessionIsolation'] = async () => {
         if (!isolationDecision.ok) throw isolationDecision.error;
         const isolation = isolationDecision.value;
@@ -1493,8 +1489,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         }) : undefined;
         if (resolvedProjectFiles && !resolvedProjectFiles.ok) throw createActionExecuteFailureError(resolvedProjectFiles);
         const concreteProjectFiles = resolvedProjectFiles?.projectFiles;
-        const projectFilesSourceWorkspace = acquired && concreteProjectFiles?.kind !== 'git_clone'
-          ? await openProjectFilesSource() : undefined;
+        const openedSource = acquired && concreteProjectFiles?.kind !== 'git_clone'
+          ? await openProjectFilesSource(concreteProjectFiles) : undefined;
         const nativeSandbox = acquired ? acquired.nativeSandbox : resolveNativeSandbox();
         // The sandbox replaces a target the start named, so only the sandbox is kept as the Session's place.
         const { managedTargetPlacement: _named, ...recipeWithoutNamedTarget } = correspondence.recipe;
@@ -1515,8 +1511,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(acquired ? { managedTargetPlacement: {
             managedId: acquired.managedCreation.managedId, workspaceRoot: normalizedDirectory,
             ...(projectFilesSource ? { projectFilesSource } : {}),
-            ...(projectFilesSourceWorkspace ? { projectFilesSourceWorkspace } : {}),
-            ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}) } } : {}),
+            ...(concreteProjectFiles ? { projectFiles: concreteProjectFiles } : {}), ...openedSource } } : {}),
           ...(nativeSandbox !== undefined ? { nativeSandbox } : {}),
         };
       };

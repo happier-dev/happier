@@ -176,7 +176,8 @@ export type CreateSpawnedSessionParams = Readonly<import('@happier-dev/protocol'
     nativeSandbox?: 'on' | 'off';
   }> | undefined>;
   /** Opens the folder a sandbox copies from; a retry needs it when the first copy failed before recording it. */
-  openProjectFilesSource?: () => Promise<import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1 | undefined>;
+  openProjectFilesSource?: (projectFiles: import('@happier-dev/protocol/machines/machineIsolationV1').ResolvedSessionProjectFilesV1 | undefined) =>
+    Promise<Pick<import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionManagedTargetPlacementV1, 'projectFilesSourceWorkspace' | 'projectFiles'>>;
   /** Retain only the admitted creator's read capability; never resume launch or input. */
   observeSessionBirth?: NonNullable<import('@happier-dev/protocol/actions').ActionExecutorContext['operationAcceptance']>['observeSessionBirth'];
   /** Informational origin persisted only by the fresh canonical creator. */
@@ -1298,7 +1299,7 @@ async function createSpawnedSessionInTransportScope(
           const restoredPlacement = restorePlacement && managedCreation && params.directory !== undefined ? placementFromManagedCreation(
             { managedCreation, projectFilesSource, projectFilesOrigin, projectFiles }, params.directory) : undefined;
           const reopenedSource = restoredPlacement?.projectFilesSource && !projectFilesOrigin && projectFiles?.kind !== 'git_clone'
-            ? await params.openProjectFilesSource?.() : undefined;
+            ? await params.openProjectFilesSource?.(restoredPlacement.projectFiles) : undefined;
           applyIsolation({
             sessionCreationCorrespondence: { ...params.sessionCreationCorrespondence, recipe: {
               ...recipe,
@@ -1310,8 +1311,7 @@ async function createSpawnedSessionInTransportScope(
               ...(restoreNativeSandbox ? { nativeSandboxOrigin: retained.data.recipe.nativeSandboxOrigin,
                 configuration: withSessionNativeSandbox(recipe.configuration, nativeSandbox) ?? null } : {}),
             } },
-            ...(restoredPlacement ? { managedTargetPlacement: { ...restoredPlacement,
-              ...(reopenedSource ? { projectFilesSourceWorkspace: reopenedSource } : {}) } } : {}),
+            ...(restoredPlacement ? { managedTargetPlacement: { ...restoredPlacement, ...reopenedSource } } : {}),
             ...(restoreNativeSandbox && nativeSandbox !== undefined ? { nativeSandbox } : {}),
           });
         }

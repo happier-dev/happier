@@ -337,7 +337,7 @@ describe('canonical Session creation admission', () => {
       return { type: 'success', sessionId: unstarted.id };
     });
     fetchSessionById.mockResolvedValue({ ...unstarted, active: true, archivedAt: null, runtimeActivityRevision: 1 });
-    const request = { ...params, openProjectFilesSource: async () => sourceWorkspace, prepareSessionIsolation: async () => {
+    const request = { ...params, openProjectFilesSource: async () => ({ projectFilesSourceWorkspace: sourceWorkspace }), prepareSessionIsolation: async () => {
       allocations += 1;
       return { sessionCreationCorrespondence: correspondence,
         managedTargetPlacement: { managedId: managedCreation.managedId, workspaceRoot: '/repo',

@@ -11,7 +11,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
-import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
+import { openSandboxCopySource, prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 
 const target = { serverId: 'home', machineId: 'remote' };
@@ -123,6 +123,16 @@ describe('enrolled remote Session Project files', () => {
     const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     expect(requests[1]).toMatchObject({ materialization: { workspaceAction: { kind: 'copy_once',
       contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } });
+  });
+
+  it.each([true, false])('names what a sandbox on this computer copies (folder without a repository: %s)', async noRepository => {
+    const opened = await openSandboxCopySource({ projectFiles: { kind: 'copy_once' },
+      placement: { kind: 'machine', target, projectFilesSource: source },
+      invokeReviewedChild: async () => ({ ok: true, result: { kind: 'opened', workspace: sourceWorkspace,
+        directory: source.directory, setup: 'notRequired', ...(noRepository ? { noRepository: true } : {}) } }) });
+    expect(opened).toMatchObject({ projectFilesSourceWorkspace: sourceWorkspace, projectFiles: { kind: 'copy_once' } });
+    expect(opened.projectFiles).toEqual(noRepository
+      ? { kind: 'copy_once', contentPolicy: expect.objectContaining({ selection: 'all_files' }) } : { kind: 'copy_once' });
   });
 
   it('materializes a guest copy on its controller and retains the guest for Bring changes back', async () => {
