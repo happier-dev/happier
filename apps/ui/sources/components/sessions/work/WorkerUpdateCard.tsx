@@ -48,6 +48,7 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
+import { useSessionWorkSources } from './sessionWorkSources';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
@@ -101,15 +102,15 @@ export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Rea
         ? [{ id: `structured-worker-${field}`, text, ...(MARKDOWN_FIELDS.has(field) ? { format: 'markdown' as const } : {}) }] : []);
 }
 
-/** A session worker is named by its own title when this device knows it; a run by its producer's headline. */
-function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null | undefined): string {
+/** A session worker is named by its own title when this device knows it; a run by the name its Session gave it, else its producer's headline. */
+function useWorkerTitle(update: WorkerUpdateV1, serverId: string | null | undefined, runName?: string): string {
     const source = useSessionDisplayNameSource(update.workerKind === 'session' ? update.workerId : '', serverId);
-    return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : workerUpdateFallbackTitle(update);
+    return update.workerKind === 'session' && source ? sessionDisplayTitle(source, serverId) : runName || workerUpdateFallbackTitle(update);
 }
 
 const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: WorkerUpdateV1 }>) {
     const { theme } = useUnistyles();
-    const agentId = props.update.workerKind === 'session' ? props.update.engine?.agentId ?? null : null;
+    const agentId = props.update.workerKind === 'workflow_run' ? null : props.update.engine?.agentId ?? null;
     if (agentId && hasAgentIconMark(agentId, theme)) return <AgentIcon agentId={agentId} size={MARK_SIZE} />;
     return <Icon name={WORKER_KIND_GLYPHS[props.update.workerKind]} size={MARK_SIZE} color={theme.colors.text.secondary} />;
 });
@@ -335,7 +336,7 @@ export function describeWorkerFollowLine(
  *
  * Ids never show: the actions carry the pointer.
  */
-export function WorkerUpdateCard(props: Readonly<{
+type WorkerUpdateCardProps = Readonly<{
     update: WorkerUpdateV1;
     /** The admitted Follow routes for this particular event; absent for unrelated run cards. */
     followMatches?: readonly WorkerUpdateFollowMatchV1[];
@@ -354,7 +355,25 @@ export function WorkerUpdateCard(props: Readonly<{
     children?: React.ReactNode;
     /** Extra footer facts a caller owns (a PR, a review outcome), before the card's own. */
     facts?: React.ReactNode;
-}>) {
+}>;
+
+export function WorkerUpdateCard(props: WorkerUpdateCardProps) {
+    return props.update.workerKind === 'execution_run' && isContentFreeWorkerUpdateHeadline(props.update)
+        ? <NamedRunUpdateCard {...props} /> : <WorkerUpdateCardBody {...props} />;
+}
+
+/** A Run whose update names nobody has the name its Session knows it by. Only such a card follows that Session's work. */
+function NamedRunUpdateCard(props: WorkerUpdateCardProps) {
+    const sources = useSessionWorkSources();
+    const pointer = props.update.transcriptPointer;
+    const sessionId = pointer?.kind === 'execution_run' ? pointer.sessionId : null;
+    const runId = pointer?.kind === 'execution_run' ? pointer.runId : props.update.workerId;
+    const runName = sources && (sessionId === null || sources.sessionId === sessionId)
+        ? sources.agentActivity.readExecutionRunEntry(runId)?.title : undefined;
+    return <WorkerUpdateCardBody {...props} runName={runName} />;
+}
+
+const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: WorkerUpdateCardProps & Readonly<{ runName?: string }>) {
     const transcriptSource = useSessionTranscriptSource();
     const workTheme = useWorkTheme();
     const deviceType = useDeviceType();
@@ -378,7 +397,7 @@ export function WorkerUpdateCard(props: Readonly<{
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const progress = run?.summary ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
-    const workerTitle = useWorkerTitle(update, props.serverId);
+    const workerTitle = useWorkerTitle(update, props.serverId, props.runName);
     const title = run?.metadata?.kind === 'available' ? run.metadata.value.title : workerTitle;
     // Transcript order owns currentness: a worker's latest notice asks and answers in place; an
     // earlier one keeps its result and says it needed you, in the past tense and neutral.
@@ -491,7 +510,7 @@ export function WorkerUpdateCard(props: Readonly<{
             actions={actions}
         >{body}</HappierWorkUpdateCard>
     );
-}
+});
 
 // The head's text is the shared card's own steps (`HAPPIER_WORK_TEXT`), drawn by the transcript's
 // find-aware text so a match in a worker's name or state is marked and revealed.

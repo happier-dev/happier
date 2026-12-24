@@ -17,6 +17,8 @@ import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
+import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { SessionWorkSourcesProvider, type SessionWorkSources } from './sessionWorkSources';
 import { WorkerUpdateCard } from './WorkerUpdateCard';
 import type { Message } from '@happier-dev/session-core/messages';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
@@ -385,5 +387,21 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.findHostByTestId('worker-update-title')?.props.children).toBe(t('sessionWork.kinds.backgroundRun'));
         expect(card.findHostByTestId('worker-update-state')?.props.children).toBe(t('sessionWork.workerUpdate.state.failed'));
         expect(String(card.findHostByTestId('worker-update-kind')?.props.children ?? '')).not.toContain(t('sessionWork.kinds.backgroundRun'));
+    });
+
+    it('names a Run by the name its own Session knows it by, and marks it with the Agent that ran it', async () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'run_scribe', ownerState: 'succeeded',
+            wake: 'finished', headline: composeExecutionRunWorkerUpdateHeadlineV1('succeeded'), canInspect: false, engine: { agentId: 'claude' } };
+        // Only the Run lookup is read here; the rest of the Session's Work sources is not this card's.
+        const sources = { sessionId: 'lead', serverId, agentActivity: {
+            readExecutionRunEntry: (runId: string) => runId === 'run_scribe' ? { title: 'Scribe' } : null,
+        } } as unknown as SessionWorkSources;
+        const source = createTestSessionTranscriptSource({ sessionId: 'lead', serverId, navigate: () => {}, messages: [workerMessage('update', update)] });
+        screen = await renderWithSessionTranscriptSource(<SessionWorkSourcesProvider value={sources}>
+            <WorkerUpdateCard update={update} messageId="update" serverId={serverId} />
+        </SessionWorkSourcesProvider>, source);
+        expect(screen.findHostByTestId('worker-update-title')?.props.children).toBe('Scribe');
+        expect(screen.findAllByType(AgentIcon).map(mark => mark.props.agentId)).toEqual(['claude']);
     });
 });
