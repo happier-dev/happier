@@ -462,9 +462,9 @@ export function createProviderAccountUsagePersistenceScheduler(params: Readonly<
     await persistProviderAccountUsageWithDaySummaries({ token: params.credentials.token, write, writer: writeProviderAccountUsage,
       daySummaryMaintenance: params.resolveDaySummaryMaintenance?.() ?? (standaloneMaintenance ??= createProviderAccountUsageDaySummaryAdmission()).maintain,
       nowMs: params.now(), randomBytes: params.randomBytes,
-      ...(storage.mode === 'e2ee' ? {
-        material: storage.material, writePolicy: storage.admittedWritePolicy, readPredecessorHistory: storage.readPredecessorHistory,
-      } : {}) });
+      // Shared summary maintenance compares every producer's admitted rule, plain Accounts included.
+      material: storage.material ?? undefined, writePolicy: storage.admittedWritePolicy,
+      readPredecessorHistory: storage.readPredecessorHistory });
     // Different bases may write concurrently. A slow older response must not replace newer accepted material.
     if (!disposed && (committedBySource.get(payload.sourceKey)?.writeOrder ?? 0) < order) {
       committedBySource.set(payload.sourceKey, { persistenceKey, writeOrder: order,

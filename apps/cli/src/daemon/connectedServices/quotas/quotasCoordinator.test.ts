@@ -4529,9 +4529,11 @@ describe('ConnectedServiceQuotasCoordinator', () => {
           expect.soft(reads).toEqual([...firstAttempt, 'readback', ...firstAttempt]);
         }
         if (refused) {
+          // A plain Account's sign-in holds no content key.
+          const plainCredentials = { ...credentials, encryption: null };
           const publication = createProviderAccountUsagePersistenceScheduler({
-            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(credentials),
-            credentials, now: () => now, writeQualifiedProviderAccountUsage: writeProviderAccountUsage,
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture(plainCredentials),
+            credentials: plainCredentials, now: () => now, writeQualifiedProviderAccountUsage: writeProviderAccountUsage,
             resolveDaySummaryMaintenance: () => coordinator.usageDaySummaryAdmission.maintain,
           });
           onTestFinished(() => publication.dispose());
