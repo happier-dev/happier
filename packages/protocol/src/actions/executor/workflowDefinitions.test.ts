@@ -762,7 +762,7 @@ describe('shared workflow definition create', () => {
 
   it('opens unknown stored fields without rewriting an equal Save, then canonicalizes a real edit', async () => {
     const authored = WorkflowDefinitionV1Schema.parse({ ...definition,
-      roles: [{ roleId: 'reviewer', name: 'Reviewer', instructions: 'Review carefully', runsAs: { kind: 'session' } }],
+      roles: [{ roleId: 'reviewer', name: 'Reviewer', instructions: [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Review carefully' }], runsAs: { kind: 'session' } }],
       inputs: [{ name: 'repository', valueType: 'string', required: false,
         inputType: { pluginId: 'com.acme.inputs', localId: 'repository' } }],
     });

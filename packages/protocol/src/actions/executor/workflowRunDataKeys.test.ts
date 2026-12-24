@@ -1,11 +1,12 @@
 import { randomBytes } from 'node:crypto';
-import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { describe, expect, it } from 'vitest';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '../../crypto/accountScopedCipher.js';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '../../account/encryptionKeyFingerprintV1.js';
-import { signAccountContentKeyBindingV1 } from '../../crypto/accountContentKeyBindingV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { openEncryptedDataKeyEnvelopeV1 } from '../../crypto/encryptedDataKeyEnvelopeV1.js';
+import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
+import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
+import { projectVerifiedOtherResourceRecipientV1 } from '../../teams/resourceRecipientKeyPreparationV1.js';
+import { withWorkflowRunOwnerKeyOpenerV1 } from '../../workflows/workflowRunDataKeyV1.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
 import { sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
 
@@ -14,19 +15,22 @@ const definition = { version: 1 as const, defaults: {
   agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.test', localId: 'test' } },
 }, blocks: ['work'] };
 
-function recipient(accountId: string) {
-  const machineKey = randomBytes(32);
-  const publicKey = x25519.getPublicKey(machineKey);
+const homeId = 'srv_00000000-0000-4000-8000-000000000001';
+
+async function recipient(accountId: string) {
+  const recoverySecret = randomBytes(32);
   const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
-    material: { type: 'dataKey', machineKey }, dataKeyPublicKey: publicKey });
-  const signingSecret = randomBytes(32);
-  const signingPublic = ed25519.getPublicKey(signingSecret);
-  return { machineKey, material, census: { recipientAccountId: accountId,
-    contentKey: { status: 'available' as const, accountSigningPublicKey: Buffer.from(signingPublic).toString('hex'),
-      contentPublicKey: encodeBase64(publicKey), contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({
-        accountSigningSecretKey: new Uint8Array([...signingSecret, ...signingPublic]), contentPublicKey: publicKey,
-      })) }, contentPublicKeyFingerprint: material.contentPublicKeyFingerprint,
-    encryptedDataKey: null, recipientContentPublicKeyFingerprint: null } };
+    material: { type: 'legacy', secret: recoverySecret, contentRoot: deriveAccountContentRootV2(recoverySecret) } });
+  const enrollment = await createFirstAccountPqEnrollmentFromRecoverySecretV1({ homeId, accountId, recoverySecret, randomBytes });
+  const { publicKey, bindingFingerprint } = projectVerifiedOtherResourceRecipientV1(enrollment.binding);
+  const witness = { mode: 'e2ee' as const, version: 1,
+    contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) };
+  return { material, writeRecipient: { kind: 'other' as const, publicKey: encodeBase64(publicKey), bindingFingerprint },
+    openRunKey: (envelope: string) => withWorkflowRunOwnerKeyOpenerV1({ kind: 'available', witness, material },
+      open => open(decodeBase64(envelope), material)),
+    census: { recipientAccountId: accountId, contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+      signedXWingRecipient: enrollment, recipientEd25519Pk: enrollment.binding.ed25519Pk, contentPublicKeyFingerprint: bindingFingerprint,
+      encryptedDataKey: null, recipientContentPublicKeyFingerprint: null } };
 }
 
 describe('Workflow per-run key admission', () => {
@@ -64,8 +68,8 @@ describe('Workflow per-run key admission', () => {
   });
 
   it('admits a sessionless UI Wait with one transferable key and exposes its held detail and public invocation page', async () => {
-    const owner = recipient('owner');
-    const viewer = recipient('viewer');
+    const owner = await recipient('owner');
+    const viewer = await recipient('viewer');
     const waitDefinition = { ...definition, blocks: [{ kind: 'wait' as const, id: 'wait-1',
       document: { text: 'Approve the value', references: [], attachments: [] }, result: { kind: 'text' as const } }] };
     let admitted: Readonly<Record<string, unknown>> | undefined;
@@ -78,6 +82,7 @@ describe('Workflow per-run key admission', () => {
       createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
     const actionOwner = createWorkflowAccountRunActionOwner({
       resolveAccountId: async () => 'owner',
+      resolveSubjectServerId: async () => homeId,
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1,
         contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(owner.material.contentPublicKeyFingerprint) }, material: owner.material }),
       storage: { execute: async (operation) => {
@@ -85,6 +90,7 @@ describe('Workflow per-run key admission', () => {
           ownerAccountCurrentness: { mode: 'e2ee', version: 1,
             contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(owner.material.contentPublicKeyFingerprint) },
           encryptionMode: 'e2ee', visibleTeamId: null, dataEncryptionKey: null, callerDataEncryptionKey: null,
+          ownerWriteRecipient: owner.writeRecipient,
           recipients: [owner.census, viewer.census] } };
         if (operation.operation === 'admit') { admitted = operation; return { kind: 'created', run }; }
         throw new Error(`Unexpected operation ${String(operation.operation)}`);
@@ -102,14 +108,10 @@ describe('Workflow per-run key admission', () => {
       expect.objectContaining({ recipientAccountId: 'owner' }), expect.objectContaining({ recipientAccountId: 'viewer' }),
     ]));
     const envelopes = admitted?.recipientKeyEnvelopes as Array<{ recipientAccountId: string; encryptedDataKey: string }>;
-    const open = (accountId: string, machineKey: Uint8Array) => openEncryptedDataKeyEnvelopeV1({
-      envelope: decodeBase64(envelopes.find((entry) => entry.recipientAccountId === accountId)!.encryptedDataKey),
-      recipientSecretKeyOrSeed: machineKey,
-    });
-    const key = open('owner', owner.machineKey);
+    const envelopeFor = (accountId: string) => envelopes.find((entry) => entry.recipientAccountId === accountId)!.encryptedDataKey;
+    const key = await owner.openRunKey(envelopeFor('owner'));
     expect(key).toHaveLength(32);
-    expect(key).not.toEqual(owner.machineKey);
-    expect(open('viewer', viewer.machineKey)).toEqual(key);
+    expect(await viewer.openRunKey(envelopeFor('viewer'))).toEqual(key);
     if (!key) throw new Error('admitted_run_key_unavailable');
     const rootId = '22222222-2222-4222-8222-222222222222';
     const heldId = '33333333-3333-4333-8333-333333333333';
@@ -144,7 +146,7 @@ describe('Workflow per-run key admission', () => {
       recipients: [owner.census, viewer.census].map(item => ({ ...item,
         encryptedDataKey: item.recipientAccountId === 'owner' ? ownerEnvelope : viewerEnvelope,
         recipientContentPublicKeyFingerprint: item.contentPublicKeyFingerprint })) };
-    const recoveryReads: string[] = [];
+    const recoveryReads: unknown[] = [];
     const readAs = (plain: boolean, recoverable = false) => createWorkflowAccountRunActionOwner({
       resolveAccountId: async () => 'viewer',
       resolveEncryption: async () => plain
@@ -162,7 +164,7 @@ describe('Workflow per-run key admission', () => {
             return { invocation: { index: failed, contentEnvelope, parentRevision: 6 }, keyCensus: census };
           }
           if (operation.operation === 'invocations.list' && operation.progressEnvelopes) {
-            recoveryReads.push('page');
+            recoveryReads.push({ parentRecordId: operation.parentRecordId, memberOrdinal: operation.memberOrdinal });
             return { invocations: [rootIndex, failed], parentRevision: 6, keyCensus: census,
               progressEnvelopesByInvocationId: { [rootId]: rootEnvelope, [heldId]: contentEnvelope } };
           }
@@ -205,10 +207,11 @@ describe('Workflow per-run key admission', () => {
     await expect(readAs(false, true).execute(recovery)).resolves.toMatchObject({ invocation: {
       progress: { blockKind: 'wait' }, recoveryAvailability: { retry: { kind: 'available', causalInvocationIds: [heldId] } },
     } });
-    expect(recoveryReads).toEqual(['exact', 'page']);
+    // Each page names one place in the step's own line; an unfiltered read would open the whole Run's history.
+    expect(recoveryReads).toEqual(['exact', { parentRecordId: null, memberOrdinal: '0' }, { parentRecordId: rootId, memberOrdinal: '0' }]);
 
     const neighborId = '44444444-4444-4444-8444-444444444444';
-    const newRecipient = recipient('new-recipient');
+    const newRecipient = await recipient('new-recipient');
     for (const refusal of [
       { status: 503, error: 'database_transaction_timeout', reason: 'storage_unavailable' },
       { status: 403, error: 'run_access_denied', reason: 'run_access_denied' },
@@ -216,6 +219,7 @@ describe('Workflow per-run key admission', () => {
       let commitAttempted = false;
       const maintenanceReader = createWorkflowAccountRunActionOwner({
         resolveAccountId: async () => 'viewer',
+        resolveSubjectServerId: async () => homeId,
         resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'e2ee', version: 1,
           contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(viewer.material.contentPublicKeyFingerprint) },
           material: viewer.material }),

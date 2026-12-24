@@ -102,7 +102,8 @@ describe('W20-F2 workflow.run.list page-scoped X-Wing opener', () => {
         });
         const prepared = await prepareWorkflowRunDataKeyV1({
           accountId: ownerAccountId,
-          encryption,
+          // Sealed to the public key only, as Home seals a Run it settles itself: the envelope that needs the keypair.
+          targetAccountRecipient: { recipientAccountId: ownerAccountId, publicKey: ownerPublicKey, bindingFingerprint },
           census: baseCensus,
           randomBytes: deterministicRandomBytes,
         });
