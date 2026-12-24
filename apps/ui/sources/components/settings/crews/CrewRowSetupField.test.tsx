@@ -4,6 +4,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { PROFILE_RECORDS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, ProfileRowMutationV1Schema,
     ProfileRowReadRequestV1Schema, ProfileRowReadResponseV1Schema, ProfileRowReadWithTransferV1Schema, ProfileRowV1Schema,
     type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildCrewArtifactHeaderV1, CrewArtifactV1Schema, type CrewArtifactV1, type CrewRowV1 } from '@happier-dev/protocol/sessions/crews/crewArtifactV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -57,7 +59,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     store('website', { name: 'Website', lead: { rowId: 'lead', as: 'session', roleId: 'builder', job: '' }, members: [] });
     const presets: ProfileRowV1[] = [...saved];
     const promptLibrary = createPromptLibraryCatalogBoundary();
-    const state: { refusePresets: boolean; holdPresets?: Promise<void> } = { refusePresets: false };
+    const state: { refusePresets: boolean; holdPresets?: Promise<void>; onArtifactCreate?: (id: unknown) => Promise<Response | undefined> } = { refusePresets: false };
     const served = await serveActionHomes({
         homes: [
             { key: 'home', serverUrl: 'https://crew-setup.test', accountId: 'owner', currentAccount: true },
@@ -92,6 +94,10 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
             if (!addressed) {
                 if (request.method === 'GET' && request.path === '/v1/artifacts') return createArtifactListHttpResponse(request.url, []);
                 return undefined;
+            }
+            if (request.method === 'POST' && request.path === '/v1/artifacts') {
+                const refused = await state.onArtifactCreate?.(Object(request.body).id);
+                if (refused) return refused;
             }
             return artifacts.handle(`${request.path}${request.url.search}`, {
                 method: request.method, ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}),
@@ -325,6 +331,32 @@ it('keeps the crew readable, says it is offline, and takes edits again when the 
     await vi.waitFor(() => expect(f.find('crew.name')?.props.value).toBe('Delivery team'));
     expect(f.find('crew.offline')).toBeFalsy();
     expect(f.setupLabel('build')).toBeTruthy();
+});
+
+it('saves the Roles a copied crew brings side by side, and after a refusal sends only what is still missing', async () => {
+    const f = await openCrew();
+    const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
+    const role = (name: string) => RoleArtifactV1Schema.parse({ name, instructions: roleInstructionsFromTextV1(name), runsAs: { kind: 'session' },
+        workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
+    const draft = preparePortableCrewDraft({ v: 1, presets: [], roles: ['One', 'Two', 'Three'].map(role), crew: { name: 'Release', members: [1, 2, 3].map(at => (
+        { rowId: `row-${at}`, as: 'session' as const, roleId: `role-${at}`, job: 'Help' })) } }, recipient.scope);
+    const [one, two, three] = draft.roles.map(entry => entry.roleId);
+    const sent: unknown[] = [];
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    f.state.onArtifactCreate = async id => {
+        sent.push(id);
+        await held;
+        return id === two && sent.length <= 3 ? Response.json({ error: 'unavailable' }, { status: 400 }) : undefined;
+    };
+    const first = draft.save(draft.crew);
+    try { await vi.waitFor(() => expect(new Set(sent)).toEqual(new Set([one, two, three]))); } finally { release(); }
+    expect((await first).ok).toBe(false);
+
+    sent.length = 0;
+    f.state.onArtifactCreate = async id => { sent.push(id); return undefined; };
+    expect((await draft.save(draft.crew)).ok).toBe(true);
+    expect(sent).toEqual([two, draft.crewId]);
 });
 
 it('lets a row take the preset a copied crew brings, and names its engine before and after the copy is saved', async () => {

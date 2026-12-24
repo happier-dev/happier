@@ -59,14 +59,15 @@ export function preparePortableCrewDraft(
         if (!readCrewDraftAccount(scope)) return failure('account_scope_changed');
         const { roleIds, presetIds } = crewCopiesInUse(editedCrew, presetsById.values());
 
-        for (const id of roleIds) {
-            const entry = rolesToSave.get(id);
-            if (!entry) continue;
+        const roleResults = await Promise.all([...rolesToSave.values()].filter(({ roleId }) => roleIds.has(roleId)).map(async entry => {
             const result = await execute.confirmed('roles.create', entry, context);
             if (!result.ok) return result;
-            if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== id) return failure('invalid_action_output');
-            rolesToSave.delete(id);
-        }
+            if (RoleActionOutputSchemasV1['roles.create'].parse(result.result).roleId !== entry.roleId) return failure('invalid_action_output');
+            rolesToSave.delete(entry.roleId);
+            return null;
+        }));
+        const refused = roleResults.find(result => result !== null);
+        if (refused) return refused;
         const created = roles.filter(({ roleId }) => roleIds.has(roleId));
         if (created.length) addCreatedRoles(scope, created);
         for (const id of presetIds) {
