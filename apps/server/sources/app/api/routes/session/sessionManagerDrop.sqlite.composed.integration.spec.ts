@@ -1,10 +1,9 @@
-import * as z from 'zod/mini';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createActionExecutor, SessionManagerOptionsV1Schema, SessionManagerSetResultV1Schema,
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     encodeSessionOwnerMetadataEnvelopeV1, SessionSharedMetadataV1Schema } from '@happier-dev/protocol';
-import { V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { EntityDropOutcomeV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -69,6 +68,7 @@ describe('non-folder manager drop through Action and SQLite', () => {
                 sessionListGroupOrderV1: {}, now: () => Date.now(), isFolderOrganizationEnabled: () => false,
                 resolvePutSessionUnder: (input: { sessionId: string; managerSessionId: string }) =>
                     resolvePutUnderEligibility(rows, input.sessionId, input.managerSessionId, facts, scope),
+                putSessionUnder: async () => { throw new Error('The drop runs its Action'); },
                 setSessionListGroupOrderV1: async () => { throw new Error('No order write'); },
                 setSessionFolderAssignment: async () => { throw new Error('No folder assignment'); },
             };
@@ -91,12 +91,12 @@ describe('non-folder manager drop through Action and SQLite', () => {
                         if (effect.actionId !== 'session.manager.set') throw new Error('Unexpected drop Action');
                         return EntityDropOutcomeV1Schema.parse(projectActionOutcome(effect.actionId,
                             await executor.execute(effect.actionId, effect.input,
-                                { surface: 'ui_button', authority: 'present_user', serverId: scope.serverId, bypassApprovals: true })));
+                                { surface: 'ui', authority: 'present_user', serverId: scope.serverId, bypassApprovals: true })));
                     },
                 });
                 const carry = runtime.begin('child')!;
                 carry.move({ x: 100, y: 100 });
-                expect(runtime.getSnapshot().admission).toMatchObject({ status: 'allowed', effect: { actionId: 'session.manager.set' } });
+                expect(runtime.getSnapshot().admission, JSON.stringify(runtime.getSnapshot().admission)).toMatchObject({ status: 'allowed', effect: { actionId: 'session.manager.set' } });
                 return carry.release();
             };
             expect(await drop(false)).toMatchObject({ status: 'unknown' });
@@ -105,7 +105,7 @@ describe('non-folder manager drop through Action and SQLite', () => {
             expect(await db.sessionFollowEdge.findUnique({ where: { managerSourceSessionId: child.id } })).toMatchObject({ destinationSessionId: lead.id, relation: 'manager' });
             const list = await app.inject({ method: 'GET', url: '/v2/sessions?limit=10', headers });
             expect(list.statusCode).toBe(200);
-            const projected = z.array(V2SessionRecordSchema).parse(list.json().sessions);
+            const projected = V2SessionListResponseSchema.parse(list.json()).sessions;
             const childProjection = projected.find(row => row.id === child.id)!;
             expect(childProjection.manager).toEqual({ sessionId: lead.id });
             rows[child.id] = { ...rows[child.id]!, manager: childProjection.manager };
