@@ -121,7 +121,6 @@ describe('activeServerSwitch device scope', () => {
             serverUrl: 'https://focus-adopted.test',
             confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
-            confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
         });
         expect(reconnected.kind).toBe('connected');
         if (reconnected.kind !== 'connected') throw new Error('Expected the known Home to reconnect');
@@ -159,7 +158,6 @@ describe('activeServerSwitch device scope', () => {
                 serverUrl: 'https://focus-known.test',
                 confirmInsecureHttp: async () => true,
                 confirmCanonicalUrl: async () => true,
-                confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
             });
             expect(reconnected.kind).toBe('connected');
             if (reconnected.kind !== 'connected') throw new Error('Expected the known Home to reconnect');

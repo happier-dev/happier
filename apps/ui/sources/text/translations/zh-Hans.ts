@@ -11078,9 +11078,6 @@ export const zhHans: TranslationStructure = {
     addServerSubtitle: "添加新的 Home",
     notificationAddServerHint: "此 Home 尚未保存在此设备上。请在下方添加以继续。",
     serverCount: ({ count }: { count: number }) => `${count} 个 Home`,
-    useCanonicalServerUrlTitle: "此设备应使用哪个 Home 地址？",
-    enteredServerUrlHint: "你输入的地址",
-    useCanonicalServerUrlHint: "此 Home 推荐的地址，其他设备也应能使用。",
     insecureHttpUrlTitle: "不安全的 Home 地址",
     insecureHttpUrlBody:
       "此 URL 使用 http://，可能无法在手机或局域网外正常工作。建议尽量使用 HTTPS。仍要继续吗？",

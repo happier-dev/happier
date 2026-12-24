@@ -203,7 +203,6 @@ class HappierHomeClientCertificateModule : Module() {
         if (key.status != "available") return@io failure("client_certificate_unavailable")
         val store = readStore()
         val saved = store.optJSONObject(origin)
-        if (binding.requiresUnboundOrigin && saved != null) return@io failure("client_certificate_unavailable")
         if (saved != null && saved.optString("alias") == binding.alias && saved.optString("fingerprint") == binding.fingerprint) {
           trials.remove(attempt)
           return@io mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to null)
@@ -217,25 +216,6 @@ class HappierHomeClientCertificateModule : Module() {
         mapOf("status" to "committed", "binding" to binding.display("available"), "previousBindingId" to previous)
       }
     }
-    AsyncFunction("stageReuse") { sourceOrigin: String, sourceBindingId: String, targetOrigin: String, attempt: String, promise: Promise ->
-      io(promise) {
-        if (parseOrigin(sourceOrigin) == null || parseOrigin(targetOrigin) == null || sourceOrigin == targetOrigin
-          || trials.containsKey(attempt) || loadBinding(targetOrigin) != null) {
-          return@io failure("client_certificate_unavailable")
-        }
-        val source = trials.values.firstOrNull { it.origin == sourceOrigin && it.id == sourceBindingId }
-          ?: loadBinding(sourceOrigin)?.takeIf { it.id == sourceBindingId }
-          ?: return@io failure("client_certificate_unavailable")
-        val identity = readIdentity(requireContext(), source.alias)
-        if (identity == null || identity.fingerprint != source.fingerprint) return@io failure("client_certificate_unavailable")
-        if (identity.status == "expired") return@io failure("client_certificate_expired")
-        if (identity.status != "available") return@io failure("client_certificate_unavailable")
-        val candidate = source.copy(origin = targetOrigin, id = UUID.randomUUID().toString(), requiresUnboundOrigin = true)
-        trials[attempt] = candidate
-        mapOf("status" to "selected", "binding" to candidate.display("available"))
-      }
-    }
-
     AsyncFunction("removeBinding") { origin: String, promise: Promise ->
       io(promise) {
         val store = readStore()
@@ -486,7 +466,7 @@ class HappierHomeClientCertificateModule : Module() {
 
   private data class Binding(
     val origin: String, val id: String, val alias: String, val fingerprint: String, val label: String,
-    val issuer: String, val expiresAt: Long, val requiresUnboundOrigin: Boolean = false,
+    val issuer: String, val expiresAt: Long,
   ) {
     fun json() = JSONObject().put("id", id).put("alias", alias).put("fingerprint", fingerprint)
       .put("label", label).put("issuer", issuer).put("expiresAt", expiresAt)

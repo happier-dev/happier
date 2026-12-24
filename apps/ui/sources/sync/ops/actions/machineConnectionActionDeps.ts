@@ -65,8 +65,7 @@ export type UiHomePairingDelivery = Pick<Parameters<typeof startPairingForHome>[
 
 /** Local prompts and presentation details for one mounted Home connection. */
 export type UiHomeAddressDelivery = Pick<ConnectHomeAtAddressInput,
-    'source' | 'certificateAttempt' | 'confirmInsecureHttp' | 'confirmCanonicalUrl' | 'confirmCertificateReuse'
-    | 'chooseCertificateForCanonicalAddress'> & Readonly<{
+    'source' | 'certificateAttempt' | 'confirmInsecureHttp' | 'confirmCanonicalUrl'> & Readonly<{
     onResult: (result: ConnectHomeAtAddressResult) => void;
 }>;
 
@@ -90,9 +89,8 @@ export function createMachineConnectionActionDeps(options: Readonly<{ runner?: S
         const outcome = await connectHomeAtAddress({ serverUrl: input.address, displayName: input.displayName, source: delivery?.source,
             ...(delivery?.certificateAttempt ? { certificateAttempt: delivery.certificateAttempt } : {}),
             signal: context.signal, confirmInsecureHttp: delivery?.confirmInsecureHttp ?? (async () => input.acceptInsecureHttp),
-            confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async (change) => change ? false : input.acceptCanonicalUrl),
-            confirmCertificateReuse: delivery?.confirmCertificateReuse ?? null,
-            chooseCertificateForCanonicalAddress: delivery?.chooseCertificateForCanonicalAddress ?? null,
+            confirmCanonicalUrl: delivery?.confirmCanonicalUrl ?? (async () => false),
+            useMainAddress: input.acceptCanonicalUrl,
         });
         delivery?.onResult(outcome);
         if (outcome.kind === 'connected') return { kind: 'connected', serverId: outcome.profile.id,

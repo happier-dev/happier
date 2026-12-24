@@ -2,9 +2,8 @@ import type { ClassifiedPairingLink } from '@/auth/pairing/classifyPairingLink';
 import { buildExpiredHomeQrRestoreRoutePath, buildHomeQrInviteRestoreRoutePath } from '@/auth/pairing/pairingUrl';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import type { CanonicalAddressChoice, ConnectHomeAtAddressResult, HomeAddressChangeConfirmation, HomeAddressQuestions } from '@/sync/ops/home/connectHomeAtAddress';
+import type { ConnectHomeAtAddressResult, HomeAddressChangeConfirmation, HomeAddressQuestions } from '@/sync/ops/home/connectHomeAtAddress';
 import { describeHomeCertificateFailure } from './homeClientCertificatePresentation';
-import { chooseHomeConnectionAddress, homeAddressCertificateDecision } from './HomeAddressDecisionQuestion';
 
 /** The destinations accepted by the add-Home form's link entry points. */
 export function resolveHomeConnectLink(link: ClassifiedPairingLink): string | null | undefined {
@@ -34,26 +33,21 @@ export async function confirmInsecureHomeHttp(signal?: AbortSignal): Promise<boo
 }
 
 export async function confirmCanonicalHomeUrl(
-    addressChange?: HomeAddressChangeConfirmation,
-    choice?: CanonicalAddressChoice,
+    addressChange: HomeAddressChangeConfirmation,
     signal?: AbortSignal,
 ): Promise<boolean> {
-    if (addressChange) {
-        return Boolean(await Modal.confirm(
-            t('errors.homeAddressMismatchTitle'),
-            t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
-            { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
-        ));
-    }
-    return choice ? await chooseHomeConnectionAddress(choice, signal) : false;
+    return Boolean(await Modal.confirm(
+        t('errors.homeAddressMismatchTitle'),
+        t('errors.homeAddressMismatchBody', { reached: addressChange.nextUrl, claimed: addressChange.previousUrl }),
+        { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
+    ));
 }
 
 /** Everything connecting to a Home can ask the person in front of it. */
 export function homeAddressQuestions(signal?: AbortSignal): HomeAddressQuestions {
     return {
         confirmInsecureHttp: () => confirmInsecureHomeHttp(signal),
-        confirmCanonicalUrl: (change, choice) => confirmCanonicalHomeUrl(change, choice, signal),
-        ...homeAddressCertificateDecision,
+        confirmCanonicalUrl: change => confirmCanonicalHomeUrl(change, signal),
     };
 }
 

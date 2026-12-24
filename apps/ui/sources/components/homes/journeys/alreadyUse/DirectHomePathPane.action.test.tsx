@@ -49,7 +49,6 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', async () => {
             if (attempt) return { status: 'ready', bindingId: 'staged' };
             return origin === nativePicker.savedOrigin ? { status: 'ready', bindingId: 'saved' } : { status: 'unbound' };
         },
-        async stageReuse() { return nativePicker.selected; },
         async startEndpoint() { return { handle: 'fixture', capability: 'local-only', port: 49152 }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
@@ -131,7 +130,7 @@ it('only rerenders memoized certificate and address consumers when their values 
     expect(current.certificate.candidate?.label).toBe('Fixture certificate');
 });
 
-it('offers explicit certificate reuse at a verified advertised origin, and Cancel keeps the entered address', async () => {
+it('connects at the entered address with its certificate and sends nothing to the one the Home names', async () => {
     await account.restore({ machines: [], currentAccount: false });
     const entered = 'https://advertised-home.test';
     const advertised = 'https://advertised-home.test:8443';
@@ -140,8 +139,10 @@ it('offers explicit certificate reuse at a verified advertised origin, and Cance
         server: { canonicalServerUrl: advertised },
         serverIdentity: { serverIdentityId: 'srv_advertised_home_with_certificate' },
     } });
+    const contacted = new Set<string>();
     setRuntimeFetch(async (input, init) => {
         const url = new URL(String(input));
+        contacted.add(url.origin);
         if (url.origin !== advertised && url.origin !== 'http://127.0.0.1:49152') return account.home.request(input, init);
         if (url.pathname === '/health') return new Response('{}', { status: 200 });
         if (url.pathname === '/v1/features') return Response.json(features);
@@ -153,19 +154,10 @@ it('offers explicit certificate reuse at a verified advertised origin, and Cance
     </ModalProvider>);
     await vi.waitFor(() => expect(screen.findHostByTestId('already-use-happier.home-connect')?.props.accessibilityState?.disabled).toBe(false));
     await screen.pressByTestIdAsync('already-use-happier.home-connect');
-    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested') ?? screen.findByTestId('web-modal-confirm')).not.toBeNull());
-    if (screen.findByTestId('home-address-decision:suggested')) {
-        await screen.pressByTestIdAsync('home-address-decision:suggested');
-        await screen.pressByTestIdAsync('home-address-decision.continue');
-    } else {
-        await screen.pressByTestIdAsync('web-modal-confirm');
-    }
-    await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:reuse')).not.toBeNull());
-    expect(screen.findByTestId('home-address-decision:choose')).not.toBeNull();
-    await screen.pressByTestIdAsync('home-address-decision.cancel');
     await vi.waitFor(() => expect(onHomeConnected).toHaveBeenCalledWith(expect.objectContaining({
         addressSelection: expect.objectContaining({ enteredUrl: entered, useCanonical: false }),
     })));
+    expect(contacted).not.toContain(advertised);
 });
 
 it.each([
@@ -192,7 +184,6 @@ it.each([
             confirmed: true,
             confirmInsecureHttp: async () => false,
             confirmCanonicalUrl: async () => false,
-            confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
         })).toMatchObject({ kind: 'unreachable', certificateFailure: { code } });
     });
     expect(discovery.length).toBeGreaterThan(0);

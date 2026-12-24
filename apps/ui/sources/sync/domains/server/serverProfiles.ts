@@ -2691,6 +2691,12 @@ export function resolveServerProfileForPortableIdentity(
     return { kind: 'missing', serverIdentityId };
 }
 
+/** The saved Home that adopting this main address would give its first identity, if there is one. */
+export function findServerProfileAwaitingIdentity(canonicalServerUrl: string): ServerProfile | null {
+    return findProfilesByEquivalentUrl(readPersistedState().servers, canonicalServerUrl)
+        .find((profile) => !profile.serverIdentityId) ?? null;
+}
+
 export function resolveServerProfileScopeIdForIdentifier(idRaw: string | null | undefined): string {
     const id = normalizeServerId(idRaw);
     if (!id) return '';

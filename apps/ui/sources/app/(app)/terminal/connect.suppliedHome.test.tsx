@@ -39,41 +39,17 @@ const nativeBoundary = vi.hoisted(() => ({ ensureHomeTunnel: vi.fn<IrohNativeLif
 const protectedHome = vi.hoisted(() => ({
     entered: 'https://terminal-certificate-home.example.test',
     suggested: 'https://terminal-certificate-home.example.test:8443',
-    staged: new Map<string, string>(),
-    committed: new Set<string>(),
 }));
 
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     HomeClientCertificatePasswordInput: null,
     homeClientCertificateNative: {
         async prepareBinding(origin: string, attempt: string | null) {
-            if (origin === protectedHome.entered) return { status: 'ready', bindingId: 'original' };
-            if (protectedHome.committed.has(origin) || (attempt && protectedHome.staged.get(origin) === attempt)) {
-                return { status: 'ready', bindingId: 'selected' };
-            }
-            return { status: 'unbound' };
+            return origin === protectedHome.entered && !attempt ? { status: 'ready', bindingId: 'original' } : { status: 'unbound' };
         },
         async readBinding() { return null; },
         addListener() { return { remove() {} }; },
-        async choose(origin: string, attempt: string) {
-            protectedHome.staged.set(origin, attempt);
-            return { status: 'selected', binding: {
-                label: 'Selected certificate', issuer: 'Fixture CA', expiresAt: null,
-                status: 'available', managed: false, locked: false,
-            } };
-        },
-        async cancel(origin: string, attempt: string) {
-            if (protectedHome.staged.get(origin) === attempt) protectedHome.staged.delete(origin);
-        },
-        async commitTrial(origin: string, attempt: string) {
-            expect(protectedHome.staged.get(origin)).toBe(attempt);
-            protectedHome.staged.delete(origin);
-            protectedHome.committed.add(origin);
-            return { status: 'committed', previousBindingId: null };
-        },
-        async startEndpoint(origin: string) {
-            return { handle: origin, port: origin === protectedHome.entered ? 49151 : 49152, capability: 'local-only' };
-        },
+        async startEndpoint(origin: string) { return { handle: origin, port: 49151, capability: 'local-only' }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
     },
@@ -241,8 +217,8 @@ it('adopts a preauth terminal Home address and opens its sign-in without changin
     await screen.unmount();
 });
 
-it('chooses a separate certificate at the suggested port before opening terminal sign-in for an unsaved Home', async () => {
-    const { entered, suggested, staged, committed } = protectedHome;
+it('opens terminal sign-in at the address in the link with its certificate, without asking about the port the Home names', async () => {
+    const { entered, suggested } = protectedHome;
     const serverIdentityId = 'srv_terminal_certificate_home';
     const request = terminalRequest(entered, serverIdentityId);
     const features = createRootLayoutFeaturesResponse({ capabilities: {
@@ -252,10 +228,9 @@ it('chooses a separate certificate at the suggested port before opening terminal
         const url = new URL(String(input));
         if (url.pathname === '/health') return Response.json({ status: 'ok' });
         if (url.pathname === '/v1/features') {
-            if (url.origin === suggested) return new Response(null, { status: 400 });
             if (url.hostname === '127.0.0.1') return Response.json(features);
         }
-        if (url.port === '49152' && url.pathname === '/v1/auth/request/status') {
+        if (url.port === '49151' && url.pathname === '/v1/auth/request/status') {
             return Response.json({ status: 'pending', supportsV2: true });
         }
         return new Response(null, { status: 404 });
@@ -275,33 +250,19 @@ it('chooses a separate certificate at the suggested port before opening terminal
         <TerminalConnectScreen />
     </InjectedAuthProvider></ModalProvider>);
     try {
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
-        await screen.pressByTestIdAsync('home-address-decision:suggested');
-        await screen.pressByTestIdAsync('home-address-decision.continue');
-
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
-        expect(listServerProfiles().some(profile => profile.serverIdentityId === serverIdentityId)).toBe(false);
-        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
-        expect([...staged.keys()]).toEqual([suggested]);
-        expect(committed.size).toBe(0);
-        await screen.pressByTestIdAsync('home-address-decision.use-certificate');
-
         await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-sign-in')).not.toBeNull());
-        expect([...committed]).toEqual([suggested]);
+        expect(runtimeFetchSpy.mock.calls.filter(([input]) => new URL(String(input)).origin === suggested)).toEqual([]);
         expect(getPendingTerminalConnect()).toMatchObject({
             serverUrl: suggested, serverIdentityId, publicKeyB64Url: request.publicKeyB64Url, pairing: request.pairing,
         });
         // The person still approves the computer themselves.
         expect(runtimeFetchSpy.mock.calls.filter(([input]) => new URL(String(input)).pathname === '/v1/auth/response')).toEqual([]);
         expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId)).toMatchObject({
-            addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: true },
+            addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: false },
         });
     } finally {
         await act(async () => { Modal.hideAll(); });
         await screen.unmount();
-        staged.clear();
-        committed.clear();
     }
 });
 

@@ -221,21 +221,10 @@ export function useNotificationResponseRouting(params: Readonly<{
                             if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
                         },
-                        confirmCanonicalUrl: async (addressChange, choice) => {
-                            const accepted = await questions.confirmCanonicalUrl(addressChange, choice);
-                            // Keep/Use both choose an address; a mismatch Cancel grants nothing.
-                            if ((accepted || !addressChange) && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
+                        confirmCanonicalUrl: async (addressChange) => {
+                            const accepted = await questions.confirmCanonicalUrl(addressChange);
+                            if (accepted && !cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
                             return accepted;
-                        },
-                        confirmCertificateReuse: async choice => {
-                            const decision = await questions.confirmCertificateReuse(choice);
-                            if (!cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
-                            return decision;
-                        },
-                        chooseCertificateForCanonicalAddress: async input => {
-                            const attempt = await questions.chooseCertificateForCanonicalAddress(input);
-                            if (!cancellation.signal.aborted) intent = claimNotificationNavigationIntent();
-                            return attempt;
                         },
                     });
                     if (isInactive()) return;

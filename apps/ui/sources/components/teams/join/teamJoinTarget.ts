@@ -258,8 +258,6 @@ export async function acquirePortableHomeLinkTarget(
                 certificateAttempt: options?.certificateAttempt,
                 confirmInsecureHttp: async () => false,
                 confirmCanonicalUrl: async () => false,
-                confirmCertificateReuse: null,
-                chooseCertificateForCanonicalAddress: null,
             });
             if (result.kind !== 'connected') {
                 return {

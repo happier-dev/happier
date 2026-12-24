@@ -11300,7 +11300,6 @@ const pt: HomesJourneysTranslation = {
         unnamed: 'Certificado de cliente',
         validUntil: ({ date }) => `Válido até ${date}`,
         forAddress: ({ address }) => `Para ${address}`,
-        reuseTitle: "Usar seu certificado aqui também?",
         chooseOtherCertificate: "Escolher outro certificado",
         about: ({ host }) => `Usado só para ${host}. Fica neste dispositivo.`,
         aboutIssuer: ({ issuer, host }) => `Emitido por ${issuer}. Usado só para ${host}. Fica neste dispositivo.`,

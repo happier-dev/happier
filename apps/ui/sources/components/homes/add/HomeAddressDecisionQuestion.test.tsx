@@ -8,7 +8,6 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import { t } from '@/text';
 
 import { presentHomeCertificateChoice } from './HomeAddressDecisionQuestion';
-import { confirmCanonicalHomeUrl } from './homeConnectPresentation';
 
 const device = vi.hoisted(() => ({ staged: new Map<string, string>() }));
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
@@ -32,51 +31,37 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
     },
 }));
 
-const enteredUrl = 'https://home.example.test';
-const canonicalUrl = 'https://home.example.test:8443';
-
-it('requires selecting the suggested address before continuing at a different port', async () => {
-    const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-    let answer!: ReturnType<typeof confirmCanonicalHomeUrl>;
-    try {
-        await act(async () => { answer = confirmCanonicalHomeUrl(undefined, { enteredUrl, canonicalUrl }); });
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
-        expect(screen.getTextContent()).toContain(t('server.useCanonicalServerUrlHint'));
-        await screen.pressByTestIdAsync('home-address-decision:suggested');
-        await screen.pressByTestIdAsync('home-address-decision.continue');
-        await expect(answer).resolves.toBe(true);
-    } finally {
-        await screen.unmount();
-    }
-});
+const address = 'https://home.example.test:8443';
 
 it('asks on a device whose Promise has no withResolvers', async () => {
     const withResolvers = Object.getOwnPropertyDescriptor(Promise, 'withResolvers');
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
-    let answer!: ReturnType<typeof confirmCanonicalHomeUrl>;
+    let answer!: ReturnType<typeof presentHomeCertificateChoice>;
     try {
         Reflect.deleteProperty(Promise, 'withResolvers');
-        await act(async () => { answer = confirmCanonicalHomeUrl(undefined, { enteredUrl, canonicalUrl }); });
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:entered')).not.toBeNull());
-        await screen.pressByTestIdAsync('home-address-decision:entered');
-        await screen.pressByTestIdAsync('home-address-decision.continue');
-        await expect(answer).resolves.toBe(false);
+        await act(async () => { answer = presentHomeCertificateChoice({ address }); });
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
+        await screen.pressByTestIdAsync('home-address-decision.use-certificate');
+        await expect(answer).resolves.not.toBeNull();
     } finally {
         if (withResolvers) Object.defineProperty(Promise, 'withResolvers', withResolvers);
         await screen.unmount();
+        device.staged.clear();
     }
 });
 
-it('dismisses the address decision when its Connect attempt is superseded', async () => {
+it('dismisses the certificate question when its Connect attempt is superseded', async () => {
     const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
     const attempt = new AbortController();
-    let answer!: ReturnType<typeof confirmCanonicalHomeUrl>;
+    let answer!: ReturnType<typeof presentHomeCertificateChoice>;
     try {
-        await act(async () => { answer = confirmCanonicalHomeUrl(undefined, { enteredUrl, canonicalUrl }, attempt.signal); });
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
+        await act(async () => { answer = presentHomeCertificateChoice({ address, signal: attempt.signal }); });
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
         await act(async () => { attempt.abort(); });
-        await expect(answer).resolves.toBe(false);
-        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).toBeNull());
+        await expect(answer).resolves.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).toBeNull());
     } finally {
         await screen.unmount();
     }
@@ -87,11 +72,11 @@ it.each(['abort', 'cancel'] as const)('cleans up the certificate if a late press
     const attempt = new AbortController();
     let answer!: ReturnType<typeof presentHomeCertificateChoice>;
     try {
-        await act(async () => { answer = presentHomeCertificateChoice({ address: canonicalUrl, signal: attempt.signal }); });
+        await act(async () => { answer = presentHomeCertificateChoice({ address, signal: attempt.signal }); });
         await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.choose-certificate')).not.toBeNull());
         await screen.pressByTestIdAsync('home-address-decision.choose-certificate');
         await vi.waitFor(() => expect(screen.findByTestId('home-address-decision.use-certificate')).not.toBeNull());
-        expect(device.staged.has(canonicalUrl)).toBe(true);
+        expect(device.staged.has(address)).toBe(true);
         const accept = screen.findByTestId('home-address-decision.use-certificate')!.props.onPress;
         const cancel = screen.findAll(node => node.type === ModalCardFooterActions)[0].props.cancel.onPress;
         await act(async () => {
@@ -101,7 +86,7 @@ it.each(['abort', 'cancel'] as const)('cleans up the certificate if a late press
         });
         await expect(answer).resolves.toBeNull();
         // The modal keeps its content mounted while the exit animation completes.
-        await vi.waitFor(() => expect(device.staged.has(canonicalUrl)).toBe(false));
+        await vi.waitFor(() => expect(device.staged.has(address)).toBe(false));
     } finally {
         await screen.unmount();
         device.staged.clear();

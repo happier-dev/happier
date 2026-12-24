@@ -6,22 +6,13 @@ import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage
 import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 
-const { network, confirmCanonical } = vi.hoisted(() => ({
-  network: { fetch: vi.fn() },
-  confirmCanonical: vi.fn(async () => false),
-}));
+const { network } = vi.hoisted(() => ({ network: { fetch: vi.fn() } }));
 installTokenStorageWebPlatformMocks();
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/utils/system/runtimeFetch', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/utils/system/runtimeFetch')>()),
   runtimeFetch: network.fetch,
 }));
-// The person's Keep/Use answer is the only presentation boundary; the connect owner and the sign-in pane are real.
-vi.mock('./HomeAddressDecisionQuestion', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./HomeAddressDecisionQuestion')>()),
-  chooseHomeConnectionAddress: confirmCanonical,
-}));
-
 await import('./HomeAddForm');
 
 const ENTERED = 'http://127.0.0.1:53288';
@@ -54,7 +45,6 @@ function answerAsHome() {
 describe('Keep the entered Home address', () => {
   afterEach(async () => {
     network.fetch.mockReset();
-    confirmCanonical.mockClear();
     vi.unstubAllGlobals();
     const { resetServerProfilesRuntimeForTests } = await import('@/sync/domains/server/serverProfiles');
     resetServerProfilesRuntimeForTests();
@@ -73,12 +63,11 @@ describe('Keep the entered Home address', () => {
     );
     await screen.pressByTestIdAsync('already-use-happier.home-connect');
     await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).not.toBeNull());
-    expect(confirmCanonical).toHaveBeenCalledOnce();
     const context = screen.findByTestId('welcome-home-context');
     expect(context).not.toBeNull();
     expect(context!.props.accessibilityLabel).toContain('127.0.0.1:53288');
     expect(context!.props.accessibilityLabel).not.toContain('tailnet');
-    // Choosing Keep sends nothing to the Home's advertised address; the sign-in service is a different party.
+    // Connecting sends nothing to the Home's advertised address; the sign-in service is a different party.
     const contacted = new Set(network.fetch.mock.calls.map(([input]) => origin(input)));
     expect(contacted).toContain(ENTERED);
     expect(contacted).not.toContain(new URL(ADVERTISED).origin);

@@ -91,13 +91,12 @@ describe('route-supplied Home connection', () => {
         expect(state).toEqual({ isConnecting: false, result: { kind: 'declined' }, error: null });
     });
 
-    it('asks before using a different canonical address and preserves the entered address when kept', async () => {
+    it('uses the address in the link without asking when the Home names another one', async () => {
         const before = snapshot(profiles.listServerProfiles());
         const beforeActiveId = profiles.getActiveServerId();
         const props = input('https://entered.example.test');
-        props.confirmCanonicalUrl.mockResolvedValue(false);
         const state = await connectFromRoute(props);
-        expect(props.confirmCanonicalUrl).toHaveBeenCalled();
+        expect(props.confirmCanonicalUrl).not.toHaveBeenCalled();
         const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
         const added = profiles.listServerProfiles().filter((profile) => !before.some((saved) => saved.id === profile.id));
         expect(added.map(resolveHomeConnectionAddress)).toEqual(['https://entered.example.test']);

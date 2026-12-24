@@ -157,7 +157,6 @@ export type HomesJourneysTranslation = Readonly<{
         unnamed: string;
         validUntil: (params: Readonly<{ date: string }>) => string;
         forAddress: (params: Readonly<{ address: string }>) => string;
-        reuseTitle: string;
         chooseOtherCertificate: string;
         about: (params: Readonly<{ host: string }>) => string;
         aboutIssuer: (params: Readonly<{ issuer: string; host: string }>) => string;
@@ -350,7 +349,6 @@ export const en: HomesJourneysTranslation = {
         unnamed: 'Client certificate',
         validUntil: ({ date }) => `Valid until ${date}`,
         forAddress: ({ address }) => `For ${address}`,
-        reuseTitle: "Use your certificate here too?",
         chooseOtherCertificate: "Choose another certificate",
         about: ({ host }) => `Used only for ${host}. It stays on this device.`,
         aboutIssuer: ({ issuer, host }) => `Issued by ${issuer}. Used only for ${host}. It stays on this device.`,

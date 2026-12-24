@@ -8,7 +8,6 @@ import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
-import type { CanonicalAddressChoice, HomeAddressCertificateDecision, HomeCertificateReuseChoice } from '@/sync/ops/home/connectHomeAtAddress';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import type { DesktopCertificateIdentity, HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { t } from '@/text';
@@ -21,12 +20,11 @@ import { describeHomeCertificateFailure } from './homeClientCertificatePresentat
 type FinishDecision<T> = (readValue: () => T | null) => void;
 type ChoiceQuestionProps = CustomModalInjectedProps & Readonly<{
     options: SelectionTile<string>[];
-    initial: string | null;
     finish: FinishDecision<string>;
 }>;
 
-function ChoiceQuestion({ options, initial, finish, setChrome }: ChoiceQuestionProps) {
-    const [choice, setChoice] = React.useState(initial);
+function ChoiceQuestion({ options, finish, setChrome }: ChoiceQuestionProps) {
+    const [choice, setChoice] = React.useState<string | null>(null);
     React.useEffect(() => {
         setChrome?.({
             kind: 'card',
@@ -71,34 +69,16 @@ function awaitDecision<T>(
 function presentChoices(
     title: string,
     options: SelectionTile<string>[],
-    initial: string | null,
     signal?: AbortSignal,
     subtitle?: string,
 ): Promise<string | null> {
     return awaitDecision<string>(signal, (finish, dismiss) => Modal.show({
         component: ChoiceQuestion,
-        props: { options, initial, finish },
+        props: { options, finish },
         chrome: { kind: 'card', title, subtitle, header: 'question', dimensions: { size: 'dialog' }, phonePresentation: 'sheet' },
         onRequestClose: dismiss,
         onHostUnmount: dismiss,
     }));
-}
-
-export async function chooseHomeConnectionAddress(choice: CanonicalAddressChoice, signal?: AbortSignal): Promise<boolean> {
-    const answer = await presentChoices(t('server.useCanonicalServerUrlTitle'), [
-        { id: 'entered', title: toServerUrlDisplay(choice.enteredUrl), subtitle: t('server.enteredServerUrlHint'), icon: 'link' },
-        { id: 'suggested', title: toServerUrlDisplay(choice.canonicalUrl), subtitle: t('server.useCanonicalServerUrlHint'), icon: 'house' },
-    ], 'entered', signal);
-    return answer === 'suggested';
-}
-
-async function confirmCertificateReuse({ sourceOrigin, targetOrigin, signal }: HomeCertificateReuseChoice) {
-    const answer = await presentChoices(t('homesJourneys.certificate.reuseTitle'), [
-        { id: 'reuse', title: t('homesJourneys.certificate.forAddress', { address: toServerUrlDisplay(targetOrigin) }),
-            subtitle: t('homesJourneys.certificate.forAddress', { address: toServerUrlDisplay(sourceOrigin) }), icon: 'seal-check' },
-        { id: 'choose', title: t('homesJourneys.certificate.chooseOtherCertificate'), icon: 'key' },
-    ], null, signal);
-    return answer === 'reuse' || answer === 'choose' ? answer : 'keep';
 }
 
 /**
@@ -120,7 +100,7 @@ export async function chooseDesktopCertificateIdentity({ origin, identities, fil
             subtitle: issuer ? `${issuer} · ${validity}` : validity, icon: 'seal-check' };
     });
     if (files) options.push({ id: 'file', title: t('homesJourneys.certificate.chooseAnother'), icon: 'file' });
-    const answer = await presentChoices(t('homesJourneys.certificate.use'), options, null, signal,
+    const answer = await presentChoices(t('homesJourneys.certificate.use'), options, signal,
         options.length > 0 ? t('homesJourneys.certificate.forAddress', { address: toServerUrlDisplay(origin) })
             : t('homesJourneys.certificate.installBody'));
     if (answer === null) return null;
@@ -176,8 +156,3 @@ export function presentHomeCertificateChoice(input: Readonly<{
         onHostUnmount: dismiss,
     }));
 }
-
-export const homeAddressCertificateDecision: HomeAddressCertificateDecision = {
-    confirmCertificateReuse,
-    chooseCertificateForCanonicalAddress: presentHomeCertificateChoice,
-};

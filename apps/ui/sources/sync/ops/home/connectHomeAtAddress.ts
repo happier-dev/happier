@@ -12,6 +12,7 @@ import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import {
     adoptHomeProfile,
     defaultHomeNameForAddress,
+    findServerProfileAwaitingIdentity,
     isActiveServerSelectionExplicit,
     resolveServerProfileForPortableIdentity,
     type ServerProfile,
@@ -22,22 +23,15 @@ import { createEndpointReadinessProbe, isWebMixedContentBlocked, type EndpointRe
 import { SERVER_PEER_LIVENESS_WINDOW_MS } from '@/sync/runtime/connectivity/serverReachabilityTuning';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import {
-    cancelHomeClientCertificateAttempt,
     commitVerifiedHomeClientCertificate,
     prepareHomeClientCertificateEndpoint,
-    stageHomeClientCertificateReuse,
-    supportsHomeClientCertificateReuse,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
-import { log } from '@/log';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string }>;
-/** The two addresses the Keep/Use choice is between: the one entered and the one the Home advertises. */
-export type CanonicalAddressChoice = Readonly<{ enteredUrl: string; canonicalUrl: string }>;
-export type HomeCertificateReuseChoice = Readonly<{ sourceOrigin: string; targetOrigin: string; signal?: AbortSignal }>;
 
 export type ConnectHomeAtAddressInput = Readonly<{
     serverUrl: string;
@@ -50,29 +44,16 @@ export type ConnectHomeAtAddressInput = Readonly<{
     signal?: AbortSignal;
     certificateAttempt?: HomeCertificateAttempt | null;
     confirmInsecureHttp: () => Promise<boolean>;
-    confirmCanonicalUrl: (addressChange?: HomeAddressChangeConfirmation, choice?: CanonicalAddressChoice) => Promise<boolean>;
-    /** Null, on both certificate questions, means nobody is there to ask. */
-    confirmCertificateReuse: ((choice: HomeCertificateReuseChoice) => Promise<'reuse' | 'choose' | 'keep'>) | null;
-    chooseCertificateForCanonicalAddress: ((input: Readonly<{
-        address: string;
-        failure?: HomeClientCertificateFailure;
-        signal?: AbortSignal;
-    }>) => Promise<HomeCertificateAttempt | null>) | null;
+    /** Before a saved Home, and the sign-in kept for it, moves to an address this device hasn't used for it. */
+    confirmCanonicalUrl: (addressChange: HomeAddressChangeConfirmation) => Promise<boolean>;
+    /** An Action can ask for the Home's main address. A person's device keeps the address that just answered. */
+    useMainAddress?: boolean;
 }>;
 
 /** Every question a connection can need answered. A caller with a person present asks all of them. */
 export type HomeAddressQuestions = Readonly<{
-    [Question in 'confirmInsecureHttp' | 'confirmCanonicalUrl' | 'confirmCertificateReuse' | 'chooseCertificateForCanonicalAddress']:
-        NonNullable<ConnectHomeAtAddressInput[Question]>;
+    [Question in 'confirmInsecureHttp' | 'confirmCanonicalUrl']: ConnectHomeAtAddressInput[Question];
 }>;
-
-export type HomeAddressCertificateDecision = Pick<HomeAddressQuestions,
-    'confirmCertificateReuse' | 'chooseCertificateForCanonicalAddress'>;
-
-type HomeAddressCertificateTrials = {
-    entered: PreparedHomeCertificateEndpoint | null;
-    advertised: Readonly<{ address: string; attempt: HomeCertificateAttempt; cancel?: () => Promise<void> }> | null;
-};
 
 export type ConnectHomeAtAddressResult =
     | Readonly<{ kind: 'invalid_address' | 'declined' | 'mixed_content' }>
@@ -108,17 +89,17 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
         if (!accepted) return { kind: 'declined' };
     }
 
-    const certificates: HomeAddressCertificateTrials = { entered: null, advertised: null };
+    let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
     try {
-        certificates.entered = await prepareHomeClientCertificateEndpoint(input.serverUrl, input.certificateAttempt, input.signal);
-        return await connectAtPreparedAddress(input, enteredUrl, certificates);
+        certificateEndpoint = await prepareHomeClientCertificateEndpoint(input.serverUrl, input.certificateAttempt, input.signal);
+        return await connectAtPreparedAddress(input, enteredUrl, certificateEndpoint);
     } catch (error) {
         if (error instanceof HomeClientCertificateTransportError) {
             return { kind: 'unreachable', remediation: null, certificateFailure: { code: error.code } };
         }
         throw error;
     } finally {
-        await Promise.all([certificates.entered?.endpoint.release(), certificates.advertised?.cancel?.()]);
+        await certificateEndpoint?.endpoint.release();
     }
 }
 
@@ -170,9 +151,8 @@ export async function observeHomeAddressReadiness(
 async function connectAtPreparedAddress(
     input: ConnectHomeAtAddressInput,
     enteredUrl: string,
-    certificates: HomeAddressCertificateTrials,
+    certificateEndpoint: PreparedHomeCertificateEndpoint | null,
 ): Promise<ConnectHomeAtAddressResult> {
-    const certificateEndpoint = certificates.entered;
     const { readiness, snapshot } = await observeHomeAddressReadiness(
         enteredUrl, input.signal, certificateEndpoint, input.advisoryDescriptor ? 'error' : undefined,
     );
@@ -205,7 +185,9 @@ async function connectAtPreparedAddress(
         ?? undefined;
 
     const resolution = learnedIdentity ? resolveServerProfileForPortableIdentity(learnedIdentity) : null;
-    const existing = resolution?.kind === 'resolved' ? resolution.profile : null;
+    // A saved Home may not know its identity yet. Another address must not become its identity without a question.
+    const existing = resolution?.kind === 'resolved' ? resolution.profile
+        : resolution?.kind === 'missing' && advertisedUrl !== enteredUrl ? findServerProfileAwaitingIdentity(advertisedUrl) : null;
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
         || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId
@@ -213,6 +195,7 @@ async function connectAtPreparedAddress(
         return { kind: 'identity_mismatch', home: existing?.name ?? defaultHomeNameForAddress(enteredUrl) };
     }
     const previousSelection = existing ? readHomeAddressSelection(existing) : undefined;
+    const keptUrl = previousSelection && !previousSelection.useCanonical ? previousSelection.enteredUrl : undefined;
     let useCanonical = true;
     if (advertisedUrl && advertisedUrl !== enteredUrl) {
         if (isLoopbackServerUrl(advertisedUrl) && !isLoopbackServerUrl(enteredUrl)) {
@@ -226,11 +209,8 @@ async function connectAtPreparedAddress(
             if (!learnedIdentity) return { kind: 'mixed_content' };
             useCanonical = false;
         } else if (learnedIdentity) {
-            // The answer can only be saved against the Home's identity, so it is asked only then.
-            useCanonical = previousSelection?.enteredUrl === enteredUrl
-                && previousSelection.canonicalServerUrl === advertisedUrl
-                ? previousSelection.useCanonical
-                : await input.confirmCanonicalUrl(undefined, { enteredUrl, canonicalUrl: advertisedUrl });
+            // The address in use just answered, so the device keeps it. It can only be saved against the Home's identity.
+            useCanonical = input.useMainAddress === true;
         }
         throwIfAborted(input.signal);
     }
@@ -244,7 +224,7 @@ async function connectAtPreparedAddress(
 
     if (useCanonical && certificateEndpoint && advertisedUrl && new URL(advertisedUrl).origin !== certificateEndpoint.origin) {
         useCanonical = Boolean(!advisoryDescriptor && learnedIdentity && resolveHomeClientCertificateOrigin(observedCanonicalAddress)
-            && await selectProtectedAdvertisedAddress(input, certificates, certificateEndpoint, advertisedUrl, learnedIdentity));
+            && await answersAsHome(advertisedUrl, learnedIdentity, input.signal));
         throwIfAborted(input.signal);
     }
 
@@ -254,15 +234,15 @@ async function connectAtPreparedAddress(
     if (existing && learnedIdentity) {
         const previousUrl = existing.canonicalServerUrl ?? existing.serverUrl;
         const canonicalChanged = createServerUrlComparableKey(previousUrl) !== createServerUrlComparableKey(canonicalServerUrl);
-        const unknownAddress = !useCanonical
+        const unknownAddress = (!useCanonical || !existing.serverIdentityId)
             && createServerUrlComparableKey(enteredUrl) !== createServerUrlComparableKey(existing.serverUrl)
-            && enteredUrl !== previousSelection?.enteredUrl;
+            && enteredUrl !== keptUrl;
         if (canonicalChanged || unknownAddress) {
             const credentials = await TokenStorage.getCredentialsForServerUrl(
                 // Retained pre-fix profiles may have a different canonical metadata
                 // URL. The credential owner admits only their established serverUrl.
                 existing.serverUrl,
-                { serverId: learnedIdentity, storageReadFailure: 'surface' },
+                { serverId: existing.serverIdentityId ? learnedIdentity : existing.id, storageReadFailure: 'surface' },
             );
             throwIfAborted(input.signal);
             // Public discovery can persist a build's startup hint before a supplied
@@ -275,7 +255,7 @@ async function connectAtPreparedAddress(
                 && !existing.homeConnectionDescriptor
                 && (existing.source === 'stack-env' || existing.source === 'url' || existing.source === 'preconfigured');
             if (!unusedStartupHint) {
-                // Selecting Keep does not grant permission to route a saved Home's
+                // Typing or opening an address does not grant permission to route a saved Home's
                 // future sign-in to an origin claiming its identity, even while signed out.
                 const accepted = await input.confirmCanonicalUrl({ previousUrl, nextUrl: enteredUrl });
                 throwIfAborted(input.signal);
@@ -318,17 +298,26 @@ async function connectAtPreparedAddress(
             if (!migration && canonicalChanged && existing.homeConnectionDescriptor) return { kind: 'unreachable', remediation: null };
         }
     }
-    const settlement = await saveVerifiedCertificates(input, enteredUrl, certificates);
-    if (settlement.keepEnteredAddress) useCanonical = false;
-    const signal = settlement.committed ? undefined : input.signal;
+    throwIfAborted(input.signal);
+    if (input.certificateAttempt) {
+        const failure = await commitVerifiedHomeClientCertificate(enteredUrl, input.certificateAttempt);
+        if (failure) {
+            throwIfAborted(input.signal);
+            throw new HomeClientCertificateTransportError(failure.code);
+        }
+    }
+    // Once the certificate is saved, its Home is settled even if the caller has left.
+    const signal = input.certificateAttempt ? undefined : input.signal;
     // A linked Home can establish its exact HTTPS address without establishing
     // the link's descriptor. Retain the verified address as the device's choice.
     const exactLinkedHttpsAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
         && resolveHomeClientCertificateOrigin(enteredUrl);
-    const choseBetweenAddresses = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
-    // The answer persists only as a selection against the Home's portable identity.
+    const differsFromMain = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
+    // Typing the main address ends the use of another one kept before.
+    const returnsToMain = advertisedUrl === enteredUrl && keptUrl !== undefined;
+    // The address in use persists only as a selection against the Home's portable identity.
     const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedHttpsAddress || choseBetweenAddresses)
+        && (exactLinkedHttpsAddress || differsFromMain || returnsToMain)
         ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
         : undefined;
     if (migration) {
@@ -362,112 +351,18 @@ async function connectAtPreparedAddress(
     return { kind: 'connected', profile: saved };
 }
 
-async function selectProtectedAdvertisedAddress(
-    input: ConnectHomeAtAddressInput,
-    certificates: HomeAddressCertificateTrials,
-    source: PreparedHomeCertificateEndpoint,
-    address: string,
-    expectedIdentity: string,
-): Promise<boolean> {
-    const independent = await verifyAdvertisedHomeAddress(address, expectedIdentity, null, input.signal);
-    const targetOrigin = resolveHomeClientCertificateOrigin(address);
-    if (!targetOrigin) return independent.verified;
-    let advertised: HomeAddressCertificateTrials['advertised'] = null;
-    if (independent.hasBinding) return independent.verified;
-    if (independent.verified) {
-        if (!supportsHomeClientCertificateReuse || !input.confirmCertificateReuse) return true;
-        const decision = await input.confirmCertificateReuse({ sourceOrigin: source.origin, targetOrigin,
-            ...(input.signal ? { signal: input.signal } : {}),
-        });
-        throwIfAborted(input.signal);
-        if (decision === 'keep') return false;
-        if (decision === 'reuse') {
-            try {
-                advertised = { address, ...await stageHomeClientCertificateReuse(source, address, input.signal) };
-            } catch (error) {
-                if (error instanceof HomeClientCertificateTransportError) return false;
-                throw error;
-            }
-        }
-    } else {
-        const code = independent.failure?.code;
-        if (code !== 'client_certificate_required' && code !== 'client_certificate_rejected' && code !== 'http_bad_request') return false;
-    }
-    if (!advertised && input.chooseCertificateForCanonicalAddress) {
-        const failure = independent.verified ? undefined : independent.failure;
-        const attempt = await input.chooseCertificateForCanonicalAddress({ address, failure, signal: input.signal });
-        if (attempt) advertised = { address, attempt, cancel: () => cancelHomeClientCertificateAttempt(address, attempt) };
-    }
-    if (!advertised) return false;
-    try {
-        const checked = await verifyAdvertisedHomeAddress(address, expectedIdentity, advertised.attempt, input.signal);
-        if (!checked.verified) return false;
-        certificates.advertised = advertised;
-        return true;
-    } finally {
-        if (certificates.advertised !== advertised) await advertised.cancel?.();
-    }
-}
-
-async function verifyAdvertisedHomeAddress(
-    address: string,
-    expectedIdentity: string,
-    attempt: HomeCertificateAttempt | null,
-    signal?: AbortSignal,
-): Promise<Readonly<{ verified: true; hasBinding: boolean } | { verified: false; hasBinding: boolean; failure?: HomeClientCertificateFailure }>> {
+/** The main address must answer as this Home, with the certificate saved for it if there is one. */
+async function answersAsHome(address: string, expectedIdentity: string, signal?: AbortSignal): Promise<boolean> {
     let prepared: PreparedHomeCertificateEndpoint | null = null;
     try {
-        prepared = await prepareHomeClientCertificateEndpoint(address, attempt, signal);
+        prepared = await prepareHomeClientCertificateEndpoint(address, null, signal);
         const { readiness, snapshot } = await observeHomeAddressReadiness(address, signal, prepared);
-        if (readiness.status === 'ready' && snapshot?.status === 'ready'
-            && (snapshot.serverIdentityId ?? snapshot.features.capabilities.serverIdentity?.serverIdentityId) === expectedIdentity) {
-            return { verified: true, hasBinding: prepared !== null };
-        }
-        const failure = readiness.status === 'server_unreachable'
-            ? readHomeClientCertificateFailureCode(readiness.failure?.code)
-            : readServerFeaturesCertificateFailure(snapshot);
-        return { verified: false, hasBinding: prepared !== null, ...(failure ? { failure } : {}) };
+        return readiness.status === 'ready' && snapshot?.status === 'ready'
+            && (snapshot.serverIdentityId ?? snapshot.features.capabilities.serverIdentity?.serverIdentityId) === expectedIdentity;
     } catch (error) {
-        if (error instanceof HomeClientCertificateTransportError) {
-            return { verified: false, hasBinding: true, failure: { code: error.code } };
-        }
+        if (error instanceof HomeClientCertificateTransportError) return false;
         throw error;
     } finally {
         await prepared?.endpoint.release();
     }
-}
-
-async function saveVerifiedCertificates(
-    input: ConnectHomeAtAddressInput,
-    enteredUrl: string,
-    certificates: HomeAddressCertificateTrials,
-): Promise<Readonly<{ committed: boolean; keepEnteredAddress: boolean }>> {
-    throwIfAborted(input.signal);
-    let committed = false;
-    if (input.certificateAttempt) {
-        const failure = await commitVerifiedHomeClientCertificate(enteredUrl, input.certificateAttempt);
-        if (failure) {
-            throwIfAborted(input.signal);
-            throw new HomeClientCertificateTransportError(failure.code);
-        }
-        committed = true;
-    }
-    if (certificates.advertised) {
-        // Once the entered binding is durable, the unfinished suggested address
-        // can still be abandoned. The entered address already proved this Home.
-        if (committed && input.signal?.aborted) return { committed, keepEnteredAddress: true };
-        const { address, attempt } = certificates.advertised;
-        const failure = await commitVerifiedHomeClientCertificate(address, attempt);
-        if (failure) {
-            if (committed) {
-                log.log(`[homeClientCertificate] Kept the verified entered address after the suggested certificate commit failed: ${failure.code}`);
-                return { committed, keepEnteredAddress: true };
-            }
-            throwIfAborted(input.signal);
-            throw new HomeClientCertificateTransportError(failure.code);
-        }
-        certificates.advertised = null;
-        committed = true;
-    }
-    return { committed, keepEnteredAddress: false };
 }

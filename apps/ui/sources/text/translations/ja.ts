@@ -11708,9 +11708,6 @@ localTailscale: {
       addServerSubtitle: "新しい Home を追加",
       notificationAddServerHint: "この Home はまだこのデバイスに保存されていません。続行するには下で追加してください。",
       serverCount: ({ count }: { count: number }) => `${count} 件の Home`,
-      useCanonicalServerUrlTitle: "このデバイスではどの Home アドレスを使いますか？",
-    enteredServerUrlHint: "入力したアドレス",
-    useCanonicalServerUrlHint: "この Home の推奨アドレスです。他のデバイスからも使えます。",
     insecureHttpUrlTitle: "安全でない Home アドレス",
     insecureHttpUrlBody:
       "このURLは http:// を使用しており、スマホやLAN外からは動作しない可能性があります。可能であればHTTPSを使用してください。それでも続行しますか？",

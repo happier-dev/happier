@@ -1401,7 +1401,7 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         const pending = pendingStorage.getString(pendingKey);
         expect(JSON.parse(pending!)).toMatchObject({ serverUrl: 'https://new-home.example.test' });
 
-        // Completing the separate draft at its canonical URL does not transfer the
+        // Completing the separate draft does not transfer the
         // notification's entered-address custody or automatically replay its route.
         network.healthy = true;
         const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
@@ -1410,7 +1410,6 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             source: 'notification',
             confirmInsecureHttp: async () => true,
             confirmCanonicalUrl: async () => true,
-            confirmCertificateReuse: null, chooseCertificateForCanonicalAddress: null,
         });
         expect(connected.kind).toBe('connected');
         if (connected.kind !== 'connected') throw new Error('Expected the draft Home to connect');
@@ -1456,23 +1455,25 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
             network.healthy = true;
             const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
             expect(listServerProfiles()).toHaveLength(0);
-            const { ModalProvider } = await import('@/modal');
-            await mountRouting(undefined, content => React.createElement(ModalProvider, null, content));
+            // The question is the phone's own dialog.
+            const { Alert } = await import('react-native');
+            const dialog = vi.spyOn(Alert, 'alert').mockImplementation(() => {});
+            await mountRouting();
             await waitFor(() => notifications.listener !== null);
 
             notifications.listener!(permissionResponse({ actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
                 serverId: 'unverified-notification-id',
-                serverUrl: 'https://entered-home.example.test',
+                serverUrl: 'http://entered-home.example.test',
                 identifier: 'n-connected',
             }));
-            await waitFor(() => routingScreen?.findByTestId('home-address-decision:suggested') != null);
+            // Plain http asks before anything is sent, so the answer can come after another intent.
+            await waitFor(() => dialog.mock.calls.length === 1);
             await act(async () => { notifications.listener!(permissionResponse({
                 actionIdentifier: 'open-settings:notifications', identifier: 'n-newer-settings',
             })); });
             await waitFor(() => pushSpy.mock.calls.length === 1);
             expect(pushSpy).toHaveBeenCalledWith('/settings/notifications');
-            await routingScreen!.pressByTestIdAsync('home-address-decision:suggested');
-            await routingScreen!.pressByTestIdAsync('home-address-decision.continue');
+            await act(async () => { dialog.mock.calls[0]![2]!.at(-1)!.onPress!(); });
             await waitFor(() => pushSpy.mock.calls.length === 2);
 
             const [connected] = listServerProfiles();

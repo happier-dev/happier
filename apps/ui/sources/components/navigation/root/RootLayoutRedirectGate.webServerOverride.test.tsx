@@ -335,12 +335,10 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
-    // After Keep, every way to sign in asks the kept address; the address the person declined hears nothing.
+    // Every way to sign in asks the address that was opened; the one the Home names hears nothing.
     it.each([
-        { useCanonical: true, surface: 'sign-in options' }, { useCanonical: false, surface: 'sign-in options' },
-        { useCanonical: false, surface: 'own sign-in service' }, { useCanonical: false, surface: 'QR code' },
-        { useCanonical: false, surface: 'provider reset' },
-    ] as const)('sends no requests to the baked or advertised Home with analytics mounted before explicit URL confirmation (useCanonical=$useCanonical, $surface)', async ({ useCanonical, surface }) => {
+        { surface: 'sign-in options' }, { surface: 'own sign-in service' }, { surface: 'QR code' }, { surface: 'provider reset' },
+    ] as const)('sends no requests to the baked or advertised Home with analytics mounted ($surface)', async ({ surface }) => {
         const address = 'http://happier-qa.localhost:3033';
         const bakedDefault = 'https://baked-default.example.test';
         const previousDefault = process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
@@ -371,12 +369,6 @@ describe('supplied Home admission before shell mount', () => {
         }
         const { Modal } = await import('@/modal');
         vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
-        // The question is a card; answering it is the only thing the person does here.
-        type AddressQuestion = { props: { finish: (readChoice: () => 'entered' | 'suggested' | null) => void } };
-        const question = vi.spyOn(Modal, 'show').mockClear().mockReturnValue('home-address-question');
-        const answer = (choice: 'entered' | 'suggested' | null) => {
-            (question.mock.calls[0]?.[0] as unknown as AddressQuestion | undefined)?.props.finish(() => choice);
-        };
         runtimeFetch.mockImplementation(async (rawUrl) => {
             const url = new URL(String(rawUrl));
             if (url.pathname === '/health') return Response.json({ status: 'ok' });
@@ -423,22 +415,16 @@ describe('supplied Home admission before shell mount', () => {
             <AuthProvider initialCredentials={null}><AppPaneModalProvider><WebServerOverrideGate><SignIn /></WebServerOverrideGate></AppPaneModalProvider></AuthProvider>
         </>);
         try {
-            await vi.waitFor(() => expect(question).toHaveBeenCalled());
-            expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
-            expect(runtimeFetch.mock.calls.some(([url]) => new URL(String(url)).origin === address)).toBe(true);
-            await act(async () => { answer(useCanonical ? 'suggested' : 'entered'); });
-            const admittedAddress = useCanonical ? bakedDefault : address;
             await vi.waitFor(async () => {
                 await act(async () => {});
-                if (surface === 'provider reset' && asked(admittedAddress).length === 0 && screen.findByTestId('lost-access-provider-github')) {
+                if (surface === 'provider reset' && asked(address).length === 0 && screen.findByTestId('lost-access-provider-github')) {
                     await screen.pressByTestIdAsync('lost-access-provider-github');
                 }
                 const urls = runtimeFetch.mock.calls.map(([url]) => String(url));
-                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toSatisfy(() => asked(admittedAddress).length > 0);
+                expect(urls, JSON.stringify({ urls, snapshot: profiles.getActiveServerSnapshot(), href: location.href })).toSatisfy(() => asked(address).length > 0);
             });
-            if (!useCanonical) expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
+            expect(runtimeFetch.mock.calls.map(([url]) => new URL(String(url)).origin)).not.toContain(bakedDefault);
         } finally {
-            answer(null);
             await screen.unmount();
             if (previousDefault === undefined) delete process.env.EXPO_PUBLIC_HAPPY_SERVER_URL;
             else process.env.EXPO_PUBLIC_HAPPY_SERVER_URL = previousDefault;

@@ -41,8 +41,6 @@ export function useHomeAddressConnection(options?: Readonly<{ manualCertificateA
                 ...(input.certificateAttempt ? { certificateAttempt: input.certificateAttempt } : {}),
                 confirmInsecureHttp: input.confirmInsecureHttp,
                 confirmCanonicalUrl: input.confirmCanonicalUrl,
-                confirmCertificateReuse: input.confirmCertificateReuse,
-                chooseCertificateForCanonicalAddress: input.chooseCertificateForCanonicalAddress,
                 onResult: (result) => { delivery.result = result; },
             } },
         });

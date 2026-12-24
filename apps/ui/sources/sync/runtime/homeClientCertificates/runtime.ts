@@ -1,5 +1,4 @@
 import { log } from '@/log';
-import { randomUUID } from '@/platform/randomUUID';
 import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { initializeMobileOrganizationPolicy, readOrganizationCertificate, readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -8,7 +7,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { assertHomeCertificateDispatchActive, createHomeCertificateEndpointSupervisor, type HomeCertificateEndpoint } from './endpoint';
 import { homeClientCertificateNative } from './native';
 import { resolveDesktopCertificateNative } from './desktop';
-import { createHomeCertificateAttempt, readHomeCertificateAttempt, type HomeCertificateAttempt } from './selection';
+import { readHomeCertificateAttempt, type HomeCertificateAttempt } from './selection';
 import { HomeClientCertificateTransportError, type HomeClientCertificateFailure } from './types';
 import type { NativeLoopbackTunnelRuntimeActivity } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 
@@ -35,7 +34,6 @@ const supervisor = startEndpoint && native?.stopEndpoint && native.isEndpointLis
     }) : null;
 
 export const supportsHomeClientCertificateTransport = supervisor !== null;
-export const supportsHomeClientCertificateReuse = supervisor !== null && typeof native?.stageReuse === 'function';
 
 export function resolveHomeClientCertificateControlNative() {
     return supportsHomeClientCertificateTransport ? native : null;
@@ -199,32 +197,6 @@ export async function readHomeClientCertificateBinding(origin: string) {
     if (personal || !managed || (managed.policy == null && !native.hostReadsPolicy)) return personal;
     return native.readManagedBinding?.(origin, managed.reference, managed.locked, managed.policy, 'home')
         ?? { status: 'failed', code: 'client_certificate_unavailable' } as const;
-}
-
-export async function stageHomeClientCertificateReuse(
-    source: PreparedHomeCertificateEndpoint,
-    destination: string,
-    signal?: AbortSignal,
-): Promise<Readonly<{ attempt: HomeCertificateAttempt; cancel(): Promise<void> }>> {
-    const origin = resolveHomeClientCertificateOrigin(destination);
-    if (isManagedHomeClientCertificateLocked(destination)) {
-        throw new HomeClientCertificateTransportError('client_certificate_locked');
-    }
-    if (!origin || origin === source.origin || !native?.stageReuse || !supervisor) {
-        throw new HomeClientCertificateTransportError('client_certificate_unavailable');
-    }
-    throwIfAborted(signal);
-    const attemptId = randomUUID();
-    const cancel = () => native.cancel(origin, attemptId);
-    const choice = await awaitCertificatePreparation(
-        native.stageReuse(source.origin, source.bindingId, origin, attemptId),
-        signal,
-        async abandoned => { if (abandoned.status === 'selected') await cancel(); },
-    );
-    if (choice.status !== 'selected') {
-        throw new HomeClientCertificateTransportError(choice.status === 'failed' ? choice.code : 'client_certificate_unavailable');
-    }
-    return { attempt: createHomeCertificateAttempt(origin, attemptId), cancel };
 }
 
 export async function cancelHomeClientCertificateAttempt(address: string, attempt: HomeCertificateAttempt): Promise<void> {

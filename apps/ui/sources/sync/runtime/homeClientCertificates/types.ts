@@ -106,7 +106,6 @@ export type HomeClientCertificateNative = Partial<Omit<HomeCertificateEndpointAd
     prepareBinding(origin: string, attempt: string | null): Promise<HomeCertificateBindingResolution>;
     readBinding(origin: string): Promise<HomeClientCertificateDisplay | NativeCertificateFailure | null>;
     choose(origin: string, attempt: string): Promise<NativeCertificateChoice>;
-    stageReuse?(sourceOrigin: string, sourceBindingId: string, targetOrigin: string, attempt: string): Promise<NativeCertificateChoice>;
     cancel(origin: string, attempt: string): Promise<void>;
     commitTrial(origin: string, attempt: string): Promise<NativeCertificateCommit>;
     removeBinding(origin: string): Promise<NativeCertificateRemove>;

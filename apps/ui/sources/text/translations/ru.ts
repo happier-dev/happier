@@ -9513,9 +9513,6 @@ export const ru: TranslationStructure = {
     addServerSubtitle: "Добавить новый Home",
     notificationAddServerHint: "Этот Home ещё не сохранён на этом устройстве. Добавьте его ниже, чтобы продолжить.",
     serverCount: ({ count }: { count: number }) => `${count} Home`,
-    useCanonicalServerUrlTitle: "Какой адрес Home использовать на этом устройстве?",
-    enteredServerUrlHint: "Введённый вами адрес",
-    useCanonicalServerUrlHint: "Рекомендован этим Home. Он должен работать и с других устройств.",
     insecureHttpUrlTitle: "Небезопасный адрес Home",
     insecureHttpUrlBody:
       "Этот URL использует http:// и может не работать с телефона или вне вашей LAN. По возможности используйте HTTPS. Продолжить всё равно?",

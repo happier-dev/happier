@@ -9,7 +9,6 @@ public final class HappierHomeClientCertificateModule: Module {
     let origin: String
     let identity: HomeCertificateIdentity
     let binding: HomeCertificateStoredBinding
-    let requiresUnboundOrigin: Bool
   }
 
   private struct ManagedScope: Hashable {
@@ -171,27 +170,6 @@ public final class HappierHomeClientCertificateModule: Module {
 
     AsyncFunction("commitTrial") { (origin: String, attempt: String, promise: Promise) in
       self.run(promise) { try self.commit(origin: origin, attempt: attempt) }
-    }
-
-    AsyncFunction("stageReuse") { (sourceOrigin: String, sourceBindingId: String, targetOrigin: String, attempt: String, promise: Promise) in
-      self.run(promise) {
-        guard Self.isOrigin(sourceOrigin), Self.isOrigin(targetOrigin), sourceOrigin != targetOrigin,
-              self.trials[attempt] == nil else { throw HomeCertificateFailure.unavailable }
-        let entries = try self.store.bindings()
-        guard entries[targetOrigin] == nil else { throw HomeCertificateFailure.unavailable }
-        let identity: HomeCertificateIdentity
-        if let source = self.trials.values.first(where: { $0.origin == sourceOrigin && $0.binding.id == sourceBindingId }) {
-          identity = source.identity
-        } else {
-          guard let source = entries[sourceOrigin], source.id == sourceBindingId,
-                let saved = self.store.identity(source) else { throw HomeCertificateFailure.unavailable }
-          identity = try HomeCertificateIdentity(identity: saved, chainData: self.store.chain(source))
-        }
-        guard identity.expiresAt > Date() else { throw HomeCertificateFailure.expired }
-        let binding = HomeCertificateStoredBinding(identity)
-        self.trials[attempt] = Trial(origin: targetOrigin, identity: identity, binding: binding, requiresUnboundOrigin: true)
-        return ["status": "selected", "binding": binding.display("available")]
-      }
     }
 
     AsyncFunction("removeBinding") { (origin: String, promise: Promise) in
@@ -476,7 +454,7 @@ public final class HappierHomeClientCertificateModule: Module {
       let identity = try result.get()
       files.removeValue(forKey: attempt)
       let binding = HomeCertificateStoredBinding(identity)
-      trials[attempt] = Trial(origin: origin, identity: identity, binding: binding, requiresUnboundOrigin: false)
+      trials[attempt] = Trial(origin: origin, identity: identity, binding: binding)
       return ["status": "selected", "binding": binding.display("available")]
     } catch HomeCertificateFailure.importAuthentication {
       // Retain the selected URL for another native password entry, never the entered password.
@@ -536,7 +514,6 @@ public final class HappierHomeClientCertificateModule: Module {
     guard let trial = trials[attempt], trial.origin == origin else { throw HomeCertificateFailure.unavailable }
     guard trial.identity.expiresAt > Date() else { throw HomeCertificateFailure.expired }
     var entries = try store.bindings()
-    if trial.requiresUnboundOrigin && entries[origin] != nil { throw HomeCertificateFailure.unavailable }
     let binding = trial.binding
     if let current = entries[origin], current.fingerprint == binding.fingerprint,
        store.identity(current) != nil {

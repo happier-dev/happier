@@ -27,7 +27,7 @@ const HOME_ENDPOINT_COPY_KEYS = [
     'server.cannotRenameCloud', 'server.removeServer', 'server.removeServerGroup', 'server.removeServerGroupConfirm',
     'server.cannotRemoveCloud', 'server.signOutThisServer', 'server.signOutThisServerPrompt', 'server.switchToServer',
     'server.addServerSubtitle', 'server.notificationAddServerHint', 'server.serverCount',
-    'server.useCanonicalServerUrlTitle', 'server.useCanonicalServerUrlHint', 'server.insecureHttpUrlTitle',
+    'server.insecureHttpUrlTitle',
     'server.addServerGroupTitle', 'server.addServerGroupSubtitle', 'server.serverGroupNamePlaceholder',
     'server.serverGroupServersLabel', 'server.serverGroupMustHaveServer', 'welcome.serverIncompatibleTitle',
     'setupOnboarding.relayCustomUrlTitle', 'setupOnboarding.relayCustomUrlSubtitle',

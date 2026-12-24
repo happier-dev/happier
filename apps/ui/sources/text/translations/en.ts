@@ -12231,9 +12231,6 @@ const enServer = {
     'This Home isn’t saved on this device yet. Add it below to continue.',
   serverCount: ({ count }: { count: number }) =>
     `${count} ${plural({ count, singular: 'Home', plural: 'Homes' })}`,
-  useCanonicalServerUrlTitle: "Which Home address should this device use?",
-  enteredServerUrlHint: "The address you entered",
-    useCanonicalServerUrlHint: "Recommended by this Home. It should work from other devices too.",
   insecureHttpUrlTitle: 'Insecure Home address',
   insecureHttpUrlBody:
     'This URL uses http:// and may not work from your phone or outside your LAN. Use HTTPS if possible. Continue anyway?',

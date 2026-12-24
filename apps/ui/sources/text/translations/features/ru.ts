@@ -11345,7 +11345,6 @@ const ru: HomesJourneysTranslation = {
         unnamed: 'Клиентский сертификат',
         validUntil: ({ date }) => `Действует до ${date}`,
         forAddress: ({ address }) => `Для ${address}`,
-        reuseTitle: "Использовать сертификат и здесь?",
         chooseOtherCertificate: "Выбрать другой сертификат",
         about: ({ host }) => `Только для ${host}. Остаётся на этом устройстве.`,
         aboutIssuer: ({ issuer, host }) => `Выдан: ${issuer}. Только для ${host}. Остаётся на этом устройстве.`,

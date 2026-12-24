@@ -41,7 +41,6 @@ const modalAlert = vi.hoisted(() => vi.fn(async () => {}));
 const protectedHome = vi.hoisted(() => ({
     entered: 'https://remote-certificate-home.example.test',
     suggested: 'https://remote-certificate-home.example.test:8443',
-    stageReuse: vi.fn(async () => ({ status: 'selected' as const })),
 }));
 
 vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
@@ -55,7 +54,6 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         async startEndpoint() { return { handle: 'remote-home', port: 49151, capability: 'local-only' }; },
         async stopEndpoint() {},
         async isEndpointListening() { return true; },
-        stageReuse: protectedHome.stageReuse,
     },
 }));
 
@@ -174,7 +172,7 @@ describe('first-run custom Home address connection', () => {
         }
     });
 
-    it('keeps the reached Home when certificate reuse at its suggested port is canceled during onboarding', async () => {
+    it('signs in at the reached address of the Home just made, not at the port it names', async () => {
         const { entered, suggested } = protectedHome;
         const serverIdentityId = 'srv_onboarding_certificate_home';
         const features = createRootLayoutFeaturesResponse({ capabilities: {
@@ -208,16 +206,9 @@ describe('first-run custom Home address connection', () => {
             // Back at the Welcome, signing in opens the Home just made, which is not saved yet.
             while (!screen.findByTestId('welcome-scan-existing-home')) await screen.pressByTestIdAsync('onboarding-wizard-back');
             await act(async () => { screen.pressByTestId('welcome-scan-existing-home'); });
-            await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:suggested')).not.toBeNull());
-            await screen.pressByTestIdAsync('home-address-decision:suggested');
-            await screen.pressByTestIdAsync('home-address-decision.continue');
-
-            await vi.waitFor(() => expect(screen.findByTestId('home-address-decision:reuse')).not.toBeNull());
-            expect(listServerProfiles().some(profile => profile.serverIdentityId === serverIdentityId)).toBe(false);
-            await screen.pressByTestIdAsync('home-address-decision.cancel');
             await vi.waitFor(() => expect(listServerProfiles().find(profile => profile.serverIdentityId === serverIdentityId))
                 .toMatchObject({ addressSelection: { enteredUrl: entered, canonicalServerUrl: suggested, useCanonical: false } }));
-            expect(protectedHome.stageReuse).not.toHaveBeenCalled();
+            expect(runtimeFetchMock.mock.calls.filter(([input]) => new URL(String(input)).origin === suggested)).toEqual([]);
             // The sign-in the person asked for follows.
             await vi.waitFor(() => expect(screen.findByTestId('restore-open-manual')).not.toBeNull());
         } finally {
