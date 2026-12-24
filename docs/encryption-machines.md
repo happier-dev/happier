@@ -1125,12 +1125,12 @@ grant or sealed bytes.
 
 For a funded private provision Run, Home reads the exact armed occurrence's tier
 and maximum duration from the authenticated Broker operation endpoint. Home
-reserves Sandbox credits before allocating. The Broker caps the allocation at
+reserves cloud computer hours from its ledger before allocating. The Broker caps the allocation at
 the earlier of Home's lease expiry and the operator grant's deadline. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
 and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup
-releases the hold without debiting customer credits.
+releases the hold without using any of the person's hours.
 
 Account erasure sends the retained exact cleanup request from Home with the
 retired Account identity. After the Broker confirms cleanup, it records the

@@ -610,7 +610,7 @@ export default {
         ],
         [
           'Who pays for the cloud machine or sandbox compute?',
-          'You see the payer at admission: Happier Cloud included or purchased Machine hours, an eligible Team provider, or your own cloud provider account directly. Compute settles when a funded sandbox stops, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
+          'You see the payer at admission: the cloud computer hours in your Happier Cloud plan or your Team’s seats, an eligible Team provider, or your own cloud provider account directly. Hours count while a computer from your plan runs, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
         ],
         [
           'Can Always-On wake my personal laptop while the lid is closed?',
