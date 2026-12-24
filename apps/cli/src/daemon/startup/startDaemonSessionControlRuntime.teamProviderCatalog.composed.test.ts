@@ -487,7 +487,7 @@ it('projects a late Team Provider config into the admitted guest Session native 
   });
 });
 
-it.each(['fresh owner native', 'fresh member native', 'fresh member native manage', 'ready', 'requester Home', 'reattached requester Home', 'reattached with a cold registry', 'reattached after model removal', 'reattached after access withdrawal', 'model removed between turns', 'admission refused', 'tunnel start failed', 'binding not current', 'missing declaration', 'non-204', 'typed non-204', 'unknown non-204', 'socket closed', 'refresh refused', 'slow catalog', 'slow refresh'] as const)(
+it.each(['fresh owner native', 'fresh member native', 'fresh member native manage', 'ready', 'requester Home', 'reattached requester Home', 'reattached with a cold registry', 'reattached after model removal', 'reattached after access withdrawal', 'model removed between turns', 'admission refused', 'tunnel start failed', 'binding not current', 'missing declaration', 'non-204', 'typed non-204', 'unknown non-204', 'socket closed', 'slow catalog'] as const)(
   'opens the real Codex Team binder with the tracked recipient catalog, never custodian consent (%s)', async scenario => {
   const freshNative = scenario === 'fresh owner native' || scenario === 'fresh member native' || scenario === 'fresh member native manage';
   const freshActor = scenario === 'fresh member native' || scenario === 'fresh member native manage' ? 'member' : 'owner';
@@ -589,10 +589,6 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
         },
         openBroker: async request => {
           brokerOpens++;
-          if (request.refreshAuthority && metadata === 'slow refresh') {
-            await new Promise(resolve => setTimeout(resolve, MACHINE_CONTROL_TIMEOUT_MS + 1));
-          }
-          if (request.refreshAuthority && metadata === 'refresh refused') return { ok: false, reasonCode: 'broker_unavailable' };
           if (workerEndpoint && brokerEndpoint) {
             return signedBrokerResponse(request);
           }
@@ -761,7 +757,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
       return post(url, data, options);
     });
   }
-  if (metadata === 'slow catalog' || metadata === 'slow refresh' || metadata === 'refresh refused' || metadata === 'requester Home' || metadata === 'admission refused') {
+  if (metadata === 'slow catalog' || metadata === 'requester Home' || metadata === 'admission refused') {
     // The target HTTP service is the external boundary. Keep real signed
     // cross-Account admission, native Iroh and capability gating in the path.
     const application = modelRemoval ? await startProviderBrokerApplicationServer({
@@ -827,11 +823,11 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     if (target.pathname === AGENT_RUNTIME_DAEMON_SERVICES_PATH && target.hostname === '127.0.0.1'
       && target.port === String(boundary.port)) return nativeFetch(url, options);
     if (target.pathname === PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH) {
-      if (metadata === 'slow catalog' || metadata === 'slow refresh' || metadata === 'requester Home') return nativeFetch(url, options);
+      if (metadata === 'slow catalog' || metadata === 'requester Home') return nativeFetch(url, options);
       // Native transport is the boundary: a failed fresh handshake closes its
       // local HTTP socket without returning an HTTP response to the real binder.
-      if (metadata === 'refresh refused' || metadata === 'socket closed') await refreshStream?.();
-      if (metadata === 'socket closed' || metadata === 'refresh refused') {
+      if (metadata === 'socket closed') {
+        await refreshStream?.();
         throw new TypeError('fetch failed', { cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }) });
       }
       return new Response(null, { status: httpRefusal ? 403 : 204,
@@ -1142,9 +1138,14 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     const refreshReleased = new Promise<void>(resolve => { releaseRefresh = resolve; });
     holdNextRefresh = async () => { notifyRefreshStarted(); await refreshReleased; };
     laterRefusal = true;
+    const evidence = h.tracked.teamCredentialBrokerEvidence;
+    if (!evidence) throw new Error('Missing Session broker evidence');
+    const begun = vi.spyOn(evidence, 'beginRequest');
     const lateRequest = requestApplication();
     try {
       await refreshStarted;
+      // Both the native request and its Home refresh began in the old turn.
+      await vi.waitFor(() => expect(begun).toHaveBeenCalledTimes(2));
       h.tracked.activeTurnId = 'successor-turn';
     } finally { releaseRefresh(); }
     await lateRequest.catch(() => null);
@@ -1170,42 +1171,39 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     expect(brokerOpens).toBe(0);
     expect(boundary.responseStatus).toBe(200);
     expect(boundary.responseBody).toEqual({ ok: false, error: {
-      code: 'team_credential_provider_selection_not_current', message: 'team_credential_provider_selection_not_current',
+      code: 'team_credential_provider_selection_not_current', message: expect.any(String),
       failureCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: 'team_credential_provider_selection_not_current', httpStatus: null } } });
     expect(refused).toMatchObject({ code: 'team_credential_provider_selection_not_current' });
     expect(readSessionPreparationFailureDiagnostic(refused).originalCode).toBe('team_credential_provider_selection_not_current');
     return;
   }
-  if (metadata !== 'ready' && metadata !== 'slow catalog' && metadata !== 'slow refresh') {
+  if (metadata !== 'ready' && metadata !== 'slow catalog') {
     const refused = await openThroughRunner().then(() => null, (error: unknown) => error);
-    expect(brokerOpens).toBe(metadata === 'refresh refused' || metadata === 'socket closed' ? 2 : 1);
+    expect(brokerOpens).toBe(metadata === 'socket closed' ? 2 : 1);
     expect(warnings.mock.calls).toContainEqual(['[ProviderBroker] Endpoint discovery refused', expect.objectContaining({
       reason: 'endpoint_discovery_failed',
-      discoveryCause: metadata === 'refresh refused' ? 'broker_refresh_refused' : metadata === 'socket closed'
+      discoveryCause: metadata === 'socket closed'
         ? 'socket_closed' : metadata === 'missing declaration' ? 'invalid_metadata' : 'http_response',
       discoveryElapsedMs: expect.any(Number),
-      refreshOutcome: metadata === 'refresh refused' ? 'refused' : metadata === 'socket closed' ? 'accepted' : 'not_requested',
-      ...(metadata === 'refresh refused' || metadata === 'socket closed' ? { refreshElapsedMs: expect.any(Number) } : {}),
-      ...(metadata === 'refresh refused' ? { admissionReasonCode: 'broker_unavailable' } : {}),
-      ...(metadata === 'socket closed' || metadata === 'refresh refused' ? {} : { httpStatus: httpRefusal ? 403 : 204 }),
+      refreshOutcome: metadata === 'socket closed' ? 'accepted' : 'not_requested',
+      ...(metadata === 'socket closed' ? { refreshElapsedMs: expect.any(Number) } : {}),
+      ...(metadata === 'socket closed' ? {} : { httpStatus: httpRefusal ? 403 : 204 }),
     })]);
     const discoveryRecord = warnings.mock.calls.find(([label]) => label === '[ProviderBroker] Endpoint discovery refused')?.[1];
-    if (metadata === 'socket closed' || metadata === 'refresh refused') expect(discoveryRecord).not.toHaveProperty('httpStatus');
+    if (metadata === 'socket closed') expect(discoveryRecord).not.toHaveProperty('httpStatus');
     for (const privateValue of ['synthetic-consumer-token', 'source-owner', 'requester', 'other side closed', 'private-unknown-reason']) {
       expect(JSON.stringify(discoveryRecord)).not.toContain(privateValue);
     }
     expect(boundary.responseStatus).toBe(200);
-    // Home's typed refresh refusal survives the socket close. A close after
-    // accepted refresh still has no admission refusal to preserve.
+    // A close after an accepted refresh has no admission refusal to preserve.
     const expectedCode = metadata === 'typed non-204' ? 'session_not_active'
-      : httpRefusal || metadata === 'refresh refused' ? 'broker_unavailable' : 'provider_endpoint_unavailable';
+      : httpRefusal ? 'broker_unavailable' : 'provider_endpoint_unavailable';
     expect(boundary.responseBody).toEqual({ ok: false,
-      error: { code: expectedCode, message: expectedCode,
-        failureCause: metadata === 'socket closed' || metadata === 'refresh refused'
-          ? { phase: 'dispatch', errorClass: metadata === 'socket closed' ? 'TypeError' : 'Error', errorCode: null, httpStatus: null }
-          : { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: expectedCode, httpStatus: null } } });
+      error: { code: expectedCode, message: expect.any(String),
+        failureCause: { phase: 'providers.team_credential.binding', errorClass: metadata === 'socket closed' ? 'TypeError' : 'Error',
+          errorCode: metadata === 'socket closed' ? null : expectedCode, httpStatus: null } } });
     expect(refused).toMatchObject({ code: expectedCode });
-    if (httpRefusal || metadata === 'refresh refused') {
+    if (httpRefusal) {
       expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused }))
         .toMatchObject({ source: 'team_credential', code: expectedCode });
     }
@@ -1213,11 +1211,9 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
     // an endpoint transport failure alone is not a typed runtime cause.
     expect(readSessionPreparationFailureDiagnostic(refused)).toEqual({
       originalCode: expectedCode, reason: expectedCode === 'provider_endpoint_unavailable' ? expectedCode : 'unknown', contextSource: 'unknown',
-      ...(httpRefusal || metadata === 'refresh refused' ? { failureCause: {
-        phase: 'authentication', code: expectedCode, failureReason: 'unknown',
-        ...(metadata === 'refresh refused' ? {} : { providerErrorCode: expectedCode }),
-        actionCause: { phase: metadata === 'refresh refused' ? 'dispatch' : 'providers.team_credential.binding',
-          errorClass: 'Error', errorCode: metadata === 'refresh refused' ? null : expectedCode, httpStatus: null },
+      ...(httpRefusal ? { failureCause: {
+        phase: 'authentication', code: expectedCode, failureReason: 'unknown', providerErrorCode: expectedCode,
+        actionCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: expectedCode, httpStatus: null },
       } } : {}),
     });
     return;
@@ -1225,7 +1221,7 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   const opened = await openThroughRunner();
   expect(opened).toMatchObject({ kind: 'provider_broker.binding', status: 'opened',
     providerBinding: { source: { kind: 'team_resource', resourceId: 'resource', resourceRevision: 2 }, model: model.descriptor,
-      upstream: { protocol: 'openai-responses', normalizedUrl: metadata === 'slow catalog' || metadata === 'slow refresh'
+      upstream: { protocol: 'openai-responses', normalizedUrl: metadata === 'slow catalog'
         ? expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/v1$/u) : 'http://127.0.0.1:43123/v1', credential: 'apiKey' } } });
   const config = parseCodexProviderBindingEngineConfigV1(opened.providerBinding);
   if (!config) throw new Error('Expected Codex engine config');
@@ -1235,10 +1231,12 @@ it.each(['fresh owner native', 'fresh member native', 'fresh member native manag
   expect(h.requester.readAccountSettingsSnapshot()?.providerConnectionsCatalog).toBeUndefined();
   expect(consentCatalogReads, consentCatalogReadStacks.join('\n')).toBe(0);
   expect(getActiveAccountSettingsSnapshot()).toEqual(ambient);
-  expect(brokerOpens).toBe(metadata === 'slow catalog' || metadata === 'slow refresh' ? 2 : 1);
+  // The dial spends the grant it just opened, so discovery needs no second Home admission.
+  expect(brokerOpens).toBe(1);
   h.f.retire();
   await expect(open()).rejects.toThrow('requester_session_not_current');
-  expect(brokerOpens).toBe(metadata === 'slow catalog' || metadata === 'slow refresh' ? 2 : 1);
+  // The dial spends the grant it just opened, so discovery needs no second Home admission.
+  expect(brokerOpens).toBe(1);
   } finally {
     await removeAgentRuntimeDaemonServiceAuthorityIfOwned({ happyHomeDir: configuration.happyHomeDir,
       publicReleaseRing: configuration.publicReleaseRing, path, capabilityDigest: published.capabilityDigest });

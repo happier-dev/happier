@@ -260,21 +260,23 @@ it.each(['plugin_mcp_preparation_unavailable', 'team_credential_provider_selecti
       metadata: JSON.stringify({ machineId: 'machine' }), dataEncryptionKey: null, share: null,
       latestTurnStatus: 'failed', lastRuntimeIssue: { ...issue,
         ...(scenario === 'stale' ? { occurredAt: 0 } : {}),
-        ...(scenario === 'unknown' ? { code: `${code}_PRIVATE` } : {}),
+        ...(scenario === 'unknown' ? { code: `${code}_PRIVATE`, failureCause: undefined } : {}),
       } }) } };
   });
   const scope = { accountId: 'requester', machineId: 'machine' };
   const handler = createMachineSessionSpawnRpcHandler({ handlers: {
     spawnSession: async () => ({ type: 'success', sessionId: h.sessionId }), stopSession: async () => true,
   }, awaitAgentSessionOpen: input => h.daemon.awaitAgentSessionOpen(input) });
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'acme.project-launch', localId: 'agent' } };
   for (const outcome of ['current', 'stale', 'unknown', 'read-failed']) {
     scenario = outcome;
     const operations = createHostActionOperationRuntime({ machineId: scope.machineId,
       resolveAccountId: async () => scope.accountId, generateOperationId: () => outcome, supportsCoreCancellation: () => true });
     try {
-      await operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: outcome },
+      await operations.observeExecution({ actionId: 'session.spawn_new', input: { creationKey: outcome,
+          executionTarget: { serverId: 'home', machineId: scope.machineId }, directory: { kind: 'path', path: h.cwd }, agentTarget },
         execute: async operation => ({ ok: true, result: await handler({ directory: h.cwd,
-          agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+          agentTarget,
         }, { signal: operation.signal, localActionContext: operation }) }) });
       await operations.handlers.getV2({ operationId: outcome, waitForTerminal: true });
       const snapshot = operations.store.get(scope, outcome);
