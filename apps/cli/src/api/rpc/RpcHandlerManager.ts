@@ -1726,6 +1726,8 @@ export class RpcHandlerManager {
                 || options?.verifiedPeerAuthority === 'account_automation';
             let directWorkspaceRequester = options?.admissionResult?.directWorkspaceRequester;
             let localSessionAuthorization = options?.admissionResult?.localSessionAuthorization;
+            // Admission may lower the role the caller arrived with; the handler reads what was admitted.
+            let machineAdmission = options?.admissionResult?.machineAdmission ?? options?.rpcContext?.machineAdmission;
             if ((localRequester || this.scopeKind === 'session')
                 && resolveMachineRpcRoutePolicy(method).requesterExecutionIsolationRequired === true) {
                 // A fresh Action's local delegation is not an owner-person default.
@@ -1759,6 +1761,7 @@ export class RpcHandlerManager {
                     ...(authorization.failureCause ? { failureCause: authorization.failureCause } : {}), effectAttempted: false };
                 directWorkspaceRequester = authorization.directWorkspaceRequester;
                 localSessionAuthorization = authorization.localSessionAuthorization;
+                machineAdmission = authorization.machineAdmission ?? machineAdmission;
             }
             let countedInFlight = !this.pausedRequestAdmission.has(method);
             if (countedInFlight) this.beginInFlightRequest(method);
@@ -1786,7 +1789,7 @@ export class RpcHandlerManager {
                     ...(options?.admissionResult?.workspaceSyncPrivateExecution
                         ? { workspaceSyncPrivateExecution: options.admissionResult.workspaceSyncPrivateExecution } : {}),
                     ...(options?.rpcContext ? {
-                        machineAdmission: options.rpcContext.machineAdmission,
+                        machineAdmission,
                         verifyMachineAdmissionCurrent: options.rpcContext.verifyMachineAdmissionCurrent,
                         callerInputAuthorization: options.rpcContext.callerInputAuthorization,
                         sessionActionOrigin: options.rpcContext.sessionActionOrigin,

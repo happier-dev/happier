@@ -1914,6 +1914,24 @@ describe('RpcHandlerManager registration receipts', () => {
 });
 
 describe('RpcHandlerManager.invokeLocal', () => {
+  it('hands the handler the access its own admission decided, not the access the caller arrived with', async () => {
+    const arrived = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
+      installationId: 'installed', encryptionMode: 'plain' as const, role: 'manage' as const };
+    const lowered = { ...arrived, role: 'use' as const };
+    let admitted: { ok: true; machineAdmission?: typeof lowered } = { ok: true, machineAdmission: lowered };
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: () => admitted });
+    rpc.registerHandler(RPC_METHODS.SCM_BACKEND_DESCRIBE, (_input, context) => context?.machineAdmission);
+    const rpcContext = { machineAdmission: arrived, signal: new AbortController().signal };
+    await expect(rpc.invokeLocal(RPC_METHODS.SCM_BACKEND_DESCRIBE, {}, { rpcContext })).resolves.toEqual(lowered);
+    // The same decision already taken for this call reaches the handler too.
+    await expect(rpc.invokeLocal(RPC_METHODS.SCM_BACKEND_DESCRIBE, {}, { rpcContext, admissionResult: admitted }))
+      .resolves.toEqual(lowered);
+    // An admission that changes nothing keeps the access the caller arrived with.
+    admitted = { ok: true };
+    await expect(rpc.invokeLocal(RPC_METHODS.SCM_BACKEND_DESCRIBE, {}, { rpcContext })).resolves.toEqual(arrived);
+  });
+
   it('retains admitted requester authority locally without deriving it from public input or causal context', async () => {
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
     const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
