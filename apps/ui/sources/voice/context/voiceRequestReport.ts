@@ -18,7 +18,7 @@ export function formatVoiceRequestReport({ actionId, input, result }: VoiceReque
         toolInput: redactVoiceToolResultValue({ actionId, input }, prefs), toolResult: projected,
         shareFilePaths: prefs.shareFilePaths, shareSessionSummary: prefs.shareSessionSummary });
     const next = continues ? 'The person approved it. Tell them how it went, then go on with what they asked for.'
-        : result.ok ? 'Tell them it was done.'
+        : result.ok ? 'Tell them how it went.'
         : result.errorCode === 'approval_rejected' ? 'The person said no. Tell them once that nothing was done. Do not ask for it again unless they ask.'
         : isActionOutcomeUnknownErrorCodeV1(result.errorCode) ? 'It may have been done. Tell them to check. Do not do it again unless they ask.'
         : 'Tell them what went wrong. Do not do it again unless they ask.';

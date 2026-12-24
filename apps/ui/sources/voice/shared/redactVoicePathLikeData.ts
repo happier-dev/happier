@@ -4,11 +4,13 @@ const ABSOLUTE_PATH_PATTERNS = [
     /\/Users\/[^\s"'<>]+/g,
     /\/home\/[^\s"'<>]+/g,
     /\/tmp\/[^\s"'<>]+/g,
-    /[A-Za-z]:[\\/][^\s"'<>]+/g,
+    // Not the end of a longer word: "https://" is no drive.
+    /\b[A-Za-z]:[\\/][^\s"'<>]+/g,
     /\\\\[^\s"'<>]+/g,
 ] as const;
 
-const CANDIDATE_PATH_TOKEN_PATTERN = /[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
+// A web address is matched whole, so that its own slashes are not read as folders.
+const CANDIDATE_PATH_TOKEN_PATTERN = /https?:\/\/[^\s"'<>]+|[~./A-Za-z0-9_-][A-Za-z0-9._~\\/-]*[\\/][A-Za-z0-9._~\\/-]*/g;
 const COMMON_RELATIVE_PATH_ROOTS = new Set([
     '.project',
     '.vscode',
@@ -65,6 +67,7 @@ function replaceAbsolutePathPatterns(value: string): string {
 function redactPathLikeTokens(value: string, preserveCatalogRelativePaths = false): string {
     if (!value.includes('/') && !value.includes('\\')) return value;
     return value.replace(CANDIDATE_PATH_TOKEN_PATTERN, (candidate) => {
+        if (/^https?:/.test(candidate)) return candidate;
         const trimmed = stripWrappingPunctuation(candidate);
         if (!trimmed) return candidate;
         if (preserveCatalogRelativePaths) {

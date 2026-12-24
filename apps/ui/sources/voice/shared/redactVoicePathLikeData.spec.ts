@@ -23,6 +23,13 @@ describe('redactVoicePathLikeString', () => {
         expect(redactVoicePathLikeString('Open /Users/alice/SECRET')).toBe('Open <path_redacted>');
     });
 
+    it('leaves a web address readable, and still takes a home folder out of one', () => {
+        for (const address of ['https://shop.example/pay', 'https://shop.example/orders/2026/42', 'http://localhost:3000/']) {
+            expect(redactVoicePathLikeString(`Send to ${address} now`)).toBe(`Send to ${address} now`);
+        }
+        expect(redactVoicePathLikeString('https://files.example/home/alice/SECRET')).toBe('https://files.example<path_redacted>');
+    });
+
     it('does not treat an arbitrary colon-delimited value as a path', () => {
         expect(redactVoicePathLikeString('Status C: pending')).toBe('Status C: pending');
     });

@@ -67,8 +67,9 @@ async function decideWaitingRequest(input: unknown): Promise<ActionExecuteResult
   const feature = await getRegisteredVoiceVisualFeature();
   if (!feature?.waitingRequests.waitsForTap(artifactId)) return null;
   if (decision === 'approve') return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
-  feature.waitingRequests.withdraw(String(artifactId));
-  return { ok: true, result: { artifactId, status: 'canceled' } };
+  // The person may have tapped yes already: only the owner of the request knows whether it was still open.
+  const taken = await feature.waitingRequests.withdraw(String(artifactId));
+  return taken && !taken.ok ? taken : { ok: true, result: { artifactId, status: 'canceled' } };
 }
 
 /** Consume shared admission facts; the live carrier owns only read-back completion. */

@@ -100,6 +100,21 @@ describe('voiceHooks privacy settings (opt-out defaults)', () => {
     useVoiceTargetStore.getState().setLastFocusedSessionAddress(null);
   });
 
+  it.each([
+    { otherSessions: 'none', tells: false },
+    { otherSessions: 'activity', tells: true },
+    { otherSessions: 'summaries', tells: true },
+  ])('keeps the answer of a Session the person is not talking to within its update level: $otherSessions', ({ otherSessions, tells }) => {
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress(null);
+    storage.setState((s: any) => ({ ...s, settings: { ...s.settings, voice: { ...s.settings.voice,
+      privacy: { ...s.settings.voice.privacy, shareRecentMessages: true }, ui: { updates: { otherSessions } } } } }));
+    voiceHooks.onReady({ serverId: TEST_SERVER_ID, sessionId: 's1' },
+      [{ kind: 'agent-text', id: 'answer', localId: null, createdAt: 1, text: 'PRIVATE ANSWER' }]);
+    const sent = [...fakeSink.sendTextMessage.mock.calls, ...fakeSink.sendContextualUpdate.mock.calls];
+    expect(JSON.stringify(sent)).not.toContain('PRIVATE ANSWER');
+    expect(sent.length > 0).toBe(tells);
+  });
+
   it('does not forward permission requests when sharePermissionRequests is false', () => {
     storage.setState((s: any) => ({
       ...s,

@@ -523,15 +523,18 @@ export const voiceHooks = {
     const sink = getVoiceContextSinkForSession(sessionId, 'automatic_session_update');
     if (!sink || !sinkAcceptsHostAuthoredContext(sink, 'session_context')) return;
 
+    const policy = resolvePolicy(address);
+    if (policy.level === 'none') return;
+
     reportSession(sink, address);
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
       activeServerId: address.serverId,
     });
     const recentMessages = Array.isArray(messages) && messages.length > 0 ? messages : storedMessages;
     const formatterPrefs = getVoiceContextPrefs(address);
-    const privacy = readVoicePrivacySettings(storage.getState().settings);
+    const speaksReply = canInterruptForAssistantReply(address, policy, readVoicePrivacySettings(storage.getState().settings).shareRecentMessages);
     if (sink.announceAssistantText) {
-      if (!canInterruptForAssistantReply(address, resolvePolicy(address), privacy.shareRecentMessages)) return;
+      if (!speaksReply) return;
       // Ready may carry only its event, with the completed response already
       // materialized by an earlier Messages batch. Speak that known response;
       // never ask the target to execute a confirmation check.
@@ -542,9 +545,8 @@ export const voiceHooks = {
     }
     reportAnnouncedSessionUpdate(sink, sessionId, formatReadyEvent(address, recentMessages, {
       ...formatterPrefs,
-      // Ready announcements are not snippet serialization. Preserve the raw
-      // provider-bound privacy decision instead of the update-level projection.
-      voiceShareRecentMessages: privacy.shareRecentMessages,
+      // The Session the person works with may speak its reply from Summaries on; any other keeps its update level.
+      voiceShareRecentMessages: speaksReply || formatterPrefs.voiceShareRecentMessages,
     }));
   },
 

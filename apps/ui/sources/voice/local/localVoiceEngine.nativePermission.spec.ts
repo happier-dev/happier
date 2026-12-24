@@ -27,18 +27,21 @@ const codexChoices = {
     { id: 'decline', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
   ],
 } satisfies NativePermissionChoicesV1;
+/** What a Machine from before Deny was always offered sends: Stop is the only way to say no. */
+const withoutDeny = (offer: ReturnType<typeof buildCodexPermissionChoices>) =>
+  ({ ...offer, choices: offer.choices.filter(choice => choice.id !== 'decline') });
 // RUN107 denial-after-next-turn.json: Codex offered no decline decision.
-const run107Choices = buildCodexPermissionChoices('c713bac3-5b99-43b0-92f2-501fd696ff77', [
+const run107Choices = withoutDeny(buildCodexPermissionChoices('c713bac3-5b99-43b0-92f2-501fd696ff77', [
   'accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: [
     '/bin/bash', '-lc', "printf %s 'denied' > /tmp/voice-run107-native-no.txt",
   ] } }, 'cancel',
-]);
+]));
 // RUN111 native-before-no.private.json: the exact offered command and choices.
-const run111Choices = buildCodexPermissionChoices('03e65b05-e102-4526-83a8-3c9601d01431', [
+const run111Choices = withoutDeny(buildCodexPermissionChoices('03e65b05-e102-4526-83a8-3c9601d01431', [
   'accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: [
     '/bin/bash', '-lc', "printf 'hollo.' > cold_hollo.txt",
   ] } }, 'cancel',
-]);
+]));
 const run120Choices = buildCodexPermissionChoices('16367ecb-d8ca-463b-8155-cf0fd0994e6e', [
   'accept', { acceptWithExecpolicyAmendment: { execpolicy_amendment: [
     '/bin/bash', '-lc', "printf 'orange' > orange",

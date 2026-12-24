@@ -8,6 +8,7 @@ import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actio
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { isVoiceActionApprovalPending, projectVoiceActionExecutionResult, serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
 import { redactVoiceActionExecutionResultForProvider } from './redactVoiceToolResult';
+import { formatVoiceRequestReport } from './voiceRequestReport';
 
 const unsureSend = `${t('session.askRecord.unsure')}. ${t('session.askRecord.unsureHint')}`;
 
@@ -62,6 +63,12 @@ describe('spoken Action owner outcomes', () => {
       expect(resolveVoiceToolResultHumanSummary({ toolName: 'sendSessionMessage', shareFilePaths: false, shareSessionSummary: false,
         toolInput: { ...input, ...(reply ? { reply } : {}) }, toolResult: { ok: true, ...result } })).toBe(t(says));
     }
+  });
+  it('never calls a message done that still waits, after the person said stop', () => {
+    const report = formatVoiceRequestReport({ actionId: 'session.message.send', input: { sessionId: 'session-1', message: 'Look' },
+      result: { ok: true, result: { status: 'held', localId: 'message-1', code: 'session_input_target_unavailable' } }, continues: () => false }, false);
+    expect(report).toContain(t('session.pendingActivation.queued.title'));
+    expect(report).not.toMatch(/it was done/i);
   });
   it('says why a marked picture was not sent, whether or not Voice waited for the answer', () => {
     const explanation = 'I haven\'t sent anything, because no picture is marked.';

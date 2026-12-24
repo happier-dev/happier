@@ -809,6 +809,27 @@ describe('redactVoiceToolResultValue', () => {
 });
 
 describe('redactVoiceToolResultForProvider', () => {
+  it('names what is on a shared page or window while Session summaries are not shared', () => {
+    const elements = [{ role: 'button', name: 'Pay' }, { role: 'textbox', label: 'Amount', value: '20' }];
+    for (const actionId of ['browser.automation.semanticSnapshot', 'browser.automation.click', 'computer.query']) {
+      expect(redactVoiceActionExecutionResultForProvider(actionId, { ok: true, result: { elements } },
+        { ...SHARE_ALL, shareSessionSummary: false })).toEqual({ ok: true, result: { elements } });
+    }
+  });
+
+  it('gives Voice only which Runs there are, and no computer names while the inventory is not shared', () => {
+    const marker = { runId: 'run-1', happySessionId: 's1', status: 'failed', intent: 'delegate', startedAtMs: 1, updatedAtMs: 2, finishedAtMs: 2 };
+    expect(redactVoiceActionExecutionResultForProvider('machines.runs.list', { ok: true, result: { runs: [{ ...marker, pid: 41, callId: 'call-1',
+      modelId: 'model-1', executionRunConnectedServicesLaunchV1: { profileId: 'work' }, process: { pid: 41, cmd: 'agent --flag' } }] } }, SHARE_ALL))
+      .toEqual({ ok: true, result: { runs: [marker] } });
+    const detail = { runId: 'run-1', sessionId: 's1', intent: 'delegate', status: 'failed', startedAtMs: 1 };
+    const listed = (shareDeviceInventory: boolean) => redactVoiceActionExecutionResultForProvider('action.options.resolve', { ok: true, result: {
+      optionsSourceId: 'execution.runs.ids', options: [{ value: 'run-1' }], executionRunDetails: [{ ...detail, machineLabel: 'Desk' }] } },
+      { ...SHARE_ALL, shareDeviceInventory });
+    expect(listed(true)).toMatchObject({ result: { executionRunDetails: [{ ...detail, machineLabel: 'Desk' }] } });
+    expect(listed(false)).toEqual({ ok: true, result: { optionsSourceId: 'execution.runs.ids', options: [{ value: 'run-1' }], executionRunDetails: [detail] } });
+  });
+
   it.each([
     { kind: 'answer', text: 'PRIVATE SESSION TEXT' },
     { kind: 'cancelled', partialText: 'PRIVATE SESSION TEXT' },

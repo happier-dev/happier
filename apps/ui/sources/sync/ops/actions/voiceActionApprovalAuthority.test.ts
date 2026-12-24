@@ -83,6 +83,23 @@ describe('VoiceSpokenDecisionLedger', () => {
     expect(ledger.consumeDecision('approval:ask-b', 'person', turn3)).toBe(true);
   });
 
+  it('takes a yes for the request asked last, and an earlier one only after it was asked again', () => {
+    const ledger = createVoiceSpokenDecisionLedger();
+    for (const artifactId of ['ask-a', 'ask-b']) {
+      ledger.beginPersonTurn();
+      recordVoiceSpokenDecisionRequestsFromResult(ledger, 'session.message.send', { ok: true, result: { kind: 'approval_request_created', artifactId } });
+      ledger.markObservedRequestsReadOut(ledger.snapshotPendingReadout());
+    }
+    const yes = ledger.beginPersonTurn();
+    expect(ledger.consumeDecision('approval:ask-a', 'person', yes)).toBe(false);
+    expect(ledger.canDecide('approval:ask-b', 'person', yes)).toBe(true);
+    // Refused, Voice asks the first one again: from then on the yes is for that one.
+    ledger.markObservedRequestsReadOut(ledger.snapshotPendingReadout());
+    const again = ledger.beginPersonTurn();
+    expect(ledger.canDecide('approval:ask-b', 'person', again)).toBe(false);
+    expect(ledger.consumeDecision('approval:ask-a', 'person', again)).toBe(true);
+  });
+
   it('fails closed when sessionId is missing (e.g. sessionTitle only) and enforces session.user_action.answer approve', () => {
     expect(isVoiceSpokenDecisionAction('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBe(true);
     expect(resolveVoiceSpokenDecisionRequestKey('session.permission.respond', { sessionTitle: 'My Session', requestId: 'req-1', decision: 'allow' })).toBeNull();

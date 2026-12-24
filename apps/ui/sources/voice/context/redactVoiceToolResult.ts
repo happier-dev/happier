@@ -14,11 +14,14 @@ import {
   SESSION_SPAWN_NEW_ACTION_ID_V1,
   WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1,
   WORKFLOW_RUN_START_ACTION_ID_V1,
+  isComputerVoiceShareActionId,
   isIntentRunStartActionIdV1,
   isWorkflowRunActionIdV1,
   type ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { projectSpokenSpawnModelChoices } from '@happier-dev/protocol/actions/actionExecutor';
+import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
 import { ActionInputOptionSchema } from '@happier-dev/protocol/actions/actionInputHints';
 import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
@@ -112,6 +115,7 @@ const INVENTORY_OPTIONS_SOURCE_IDS: ReadonlySet<string> = new Set([
 
 const declarationLabelActions: ReadonlySet<string> = new Set([AGENT_BACKENDS_LIST_ACTION_ID_V1, SETTINGS_LIST_ACTION_ID_V1]);
 const MEMORY_SEARCH_ACTION_ID = 'memory.search' satisfies ActionId;
+const MACHINE_RUNS_LIST_ACTION_ID = 'machines.runs.list' satisfies ActionId;
 const actionCatalogActions: ReadonlySet<string> = new Set([ACTION_SPEC_SEARCH_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1]);
 const accountRequestReadActions: ReadonlySet<string> = new Set([APPROVAL_REQUEST_LIST_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1]);
 const actionResultActions: ReadonlySet<string> = new Set([ACTION_INVOKE_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID]);
@@ -578,6 +582,16 @@ function projectModelList(value: unknown, prefs: VoiceToolResultRedactionPrefs):
   };
 }
 
+/** The Machine's own marker also holds processes, models and accounts. Voice needs which Runs there are and how far. */
+function projectMachineRunsForProvider(value: unknown): unknown {
+  const result = readResultRecord(value);
+  if (!Array.isArray(result.runs)) return value;
+  return { ...result, runs: result.runs.map(run => {
+    const { runId, happySessionId, status, intent, startedAtMs, updatedAtMs, finishedAtMs } = readResultRecord(run);
+    return { runId, happySessionId, status, intent, startedAtMs, updatedAtMs, ...(finishedAtMs === undefined ? {} : { finishedAtMs }) };
+  }) };
+}
+
 /** Voice status carries person-facing failure copy. The provider only needs closed recovery facts. */
 function projectVoiceAttemptForProvider(value: unknown): unknown {
   const result = readResultRecord(value);
@@ -663,6 +677,12 @@ export function redactVoiceToolResultForProvider(
       if (prefs?.shareDeviceInventory !== true && (INVENTORY_OPTIONS_SOURCE_IDS.has(source) || spawnModelField)) {
         return { ok: false, errorCode: 'privacy_disabled', errorMessage: formatVoicePrivacyRefusal() };
       }
+      if (source === EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID && prefs?.shareDeviceInventory !== true && Array.isArray(result.executionRunDetails)) {
+        value = { ...result, executionRunDetails: result.executionRunDetails.map(detail => {
+          const { machineLabel: _machineLabel, ...run } = readResultRecord(detail);
+          return run;
+        }) };
+      }
       const modelSource = MODEL_OPTIONS_SOURCE_IDS.has(source);
       if (modelSource || spawnModelField) {
         return {
@@ -689,6 +709,7 @@ export function redactVoiceToolResultForProvider(
       }
     }
   }
+  if (actionId === MACHINE_RUNS_LIST_ACTION_ID) value = projectMachineRunsForProvider(value);
   if (actionId === SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1) {
     return projectConnectedServicesList(value, prefs);
   }
@@ -708,7 +729,9 @@ export function redactVoiceToolResultForProvider(
     accountRequestReadActions.has(actionId) ? projectAccountRequestForProvider(value) : projectVoiceAttemptForProvider(value),
     prefs,
     actionId === CURRENT_UI_CONTEXT_READ_ACTION_ID || declarationLabelActions.has(actionId)
-      || actionCatalogActions.has(actionId) || accountRequestReadActions.has(actionId),
+      || actionCatalogActions.has(actionId) || accountRequestReadActions.has(actionId)
+      // What stands on a page or window the person shared is not a Session's summary.
+      || isBrowserVoiceActionIdV1(actionId) || isComputerVoiceShareActionId(actionId),
     actionCatalogActions.has(actionId),
     actionId === SETTINGS_LIST_ACTION_ID_V1 ? 'settingsDeclarations' : undefined,
   );

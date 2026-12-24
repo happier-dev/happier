@@ -101,7 +101,8 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
         } else if (row.kind === 'answers') {
             for (const { question, values } of row.answers) {
                 const value = await sayValue(values.join(', '), '', undefined);
-                if (value !== null) facts.push(`${question}: ${value}`);
+                const asked = sayable(question);
+                if (value !== null) facts.push(asked === null ? value : `${asked}: ${value}`);
             }
         } else withheld = true;
     }

@@ -48,8 +48,8 @@ export type VoiceWaitingRequests = Readonly<{
     waitsForTap(artifactId: unknown): boolean;
     /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
     decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
-    /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. */
-    withdraw(artifactId?: string): void;
+    /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. Answers whether the one named was taken back. */
+    withdraw(artifactId?: string): Promise<ActionExecuteResult | null>;
     /** Runs an Action that may ask the person first. */
     follow(request: VoiceRequest): Promise<ActionExecuteResult & VoiceApprovalAsk>;
 }>;
@@ -70,7 +70,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
     const listeners = new Set<() => void>();
     const waiting = new Map<string, Readonly<{
         actionId: ActionId; input: unknown; once?: true; answer: ActionExecuteResult & VoiceApprovalAsk;
-        withdraw(): void; decided(answer: Promise<ActionExecuteResult>): void;
+        withdraw(): Promise<ActionExecuteResult>; decided(answer: Promise<ActionExecuteResult>): void;
     }>>();
     let stops = 0;
     let cards: readonly (VoiceWaitingRequest & Readonly<{ key: string }>)[] = [];
@@ -86,9 +86,11 @@ export function createVoiceWaitingRequests(host: Readonly<{
         },
         waitsForTap: artifactId => waiting.get(String(artifactId))?.answer.voiceApprovalGuidance === 'tap_required',
         decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
-        withdraw(artifactId) {
-            if (artifactId === undefined) stops++;
-            for (const [id, { withdraw }] of [...waiting]) if (artifactId === undefined || id === artifactId) withdraw();
+        async withdraw(artifactId) {
+            if (artifactId !== undefined) return await waiting.get(artifactId)?.withdraw() ?? null;
+            stops++;
+            for (const { withdraw } of [...waiting.values()]) void withdraw();
+            return null;
         },
         follow({ actionId, input, signal, stopSignal, subject, cardKey, once, run }) {
             const open = once && [...waiting.values()].find(request => request.once && request.actionId === actionId && sameStrictJsonValue(request.input, input));
@@ -99,7 +101,7 @@ export function createVoiceWaitingRequests(host: Readonly<{
             else signal?.addEventListener('abort', endCall, { once: true });
             const stopsBefore = stops;
             let answered = false;
-            let withdrawn = false;
+            let withdrawn: Promise<ActionExecuteResult> | undefined;
             let decided: Promise<boolean> | undefined;
             /** Ends the request here: off the card, and nothing left that would take it back. */
             let forget = () => {};
@@ -107,26 +109,27 @@ export function createVoiceWaitingRequests(host: Readonly<{
             const isGone = () => call.signal.aborted || !!stopSignal?.aborted || !!subject?.aborted || host.signal.aborted;
             return new Promise((resolve, reject) => {
                 const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion) => {
-                    const withdraw = () => {
-                        if (withdrawn) return;
-                        withdrawn = true;
+                    const withdraw = (): Promise<ActionExecuteResult> => withdrawn ??= takeBack();
+                    const takeBack = () => {
                         forget();
                         const cancel = async () => {
                             const result = await createFrontDoorActionExecute()('approval.request.decide', { artifactId, decision: 'cancel' }, {
                                 surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId,
                             });
                             if (result.ok) stopRetrying();
+                            return result;
                         };
                         // A Home that is away, which can be why the call ended, hears it when it is back.
                         stopRetrying = subscribeHomeAccountChange(event => {
                             if (event.source === 'connected') fireAndForget(cancel(), { tag: 'Voice.approval.withdraw' });
                         }, { serverIds: [scope.serverId], reconnect: 'refresh' });
-                        fireAndForget(cancel(), { tag: 'Voice.approval.withdraw' });
+                        return cancel().catch(() => ({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' }) as const);
                     };
+                    const endWith = () => { void withdraw(); };
                     // Nobody waits for it any more: this tool call still hears how it ends.
-                    if (isGone()) return withdraw();
+                    if (isGone()) return endWith();
                     signal?.removeEventListener('abort', endCall);
-                    if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) waiting.get(card.artifactId)?.withdraw();
+                    if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) void waiting.get(card.artifactId)?.withdraw();
                     const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
                     const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
                         ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion } : {}) } as const;
@@ -136,9 +139,9 @@ export function createVoiceWaitingRequests(host: Readonly<{
                             && readRecord(decision.result).status !== 'approved', () => false);
                     } });
                     const lives = subject ? [subject, host.signal] : [host.signal];
-                    for (const life of lives) life.addEventListener('abort', withdraw, { once: true });
+                    for (const life of lives) life.addEventListener('abort', endWith, { once: true });
                     forget = () => {
-                        for (const life of lives) life.removeEventListener('abort', withdraw);
+                        for (const life of lives) life.removeEventListener('abort', endWith);
                         waiting.delete(artifactId);
                         if (cards.some(card => card.artifactId === artifactId)) draw(cards.filter(card => card.artifactId !== artifactId));
                     };

@@ -232,11 +232,6 @@ export function resolveVoiceToolEffectClass(toolName: string, parameters?: unkno
   return classifyVoiceEffect(resolveVoiceExecutionSpec(toolName, parameters)?.sideEffectClass);
 }
 
-export function resolveVoiceToolExecution(toolName: string, parameters?: unknown) {
-  const spec = resolveVoiceExecutionSpec(toolName, parameters);
-  return { effectClass: classifyVoiceEffect(spec?.sideEffectClass), browser: typeof spec?.id === 'string' && isBrowserVoiceActionIdV1(spec.id) };
-}
-
 /** Stopped, declined, or a call Voice can correct from the named fields. */
 const COMPUTER_INPUT_ANSWERS_WITH_THEIR_OWN_WORDS: ReadonlySet<string> = new Set(['tool_cancelled', 'approval_rejected', 'invalid_tool_call', 'invalid_parameters']);
 

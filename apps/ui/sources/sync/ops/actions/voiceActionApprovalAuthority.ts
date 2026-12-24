@@ -35,6 +35,8 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
   let currentTurnSeq = 0;
   const pendingReadout = new Set<string>();
   const presentedAtTurn = new Map<string, number>();
+  /** Read out before a newer request was: a yes now is for the newer one, until this one is asked again. */
+  const superseded = new Set<string>();
   const consumedTurns = new Set<number>();
 
   const canDecide = (
@@ -61,6 +63,7 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     recordRequestObserved(requestKey, options) {
       if (!requestKey) return;
+      superseded.delete(requestKey);
       // Re-reading an already-presented request in list/get must not reset it;
       // only an unknown request or a newly created one starts as pending read-out.
       if (options?.created) {
@@ -76,6 +79,9 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     markObservedRequestsReadOut(keys) {
       if (pendingReadout.size === 0) return;
       const targets = keys ? [...keys].filter(key => pendingReadout.has(key)) : [...pendingReadout];
+      if (targets.length === 0) return;
+      for (const key of presentedAtTurn.keys()) superseded.add(key);
+      presentedAtTurn.clear();
       for (const key of targets) {
         presentedAtTurn.set(key, currentTurnSeq);
         pendingReadout.delete(key);
@@ -83,7 +89,11 @@ export function createVoiceSpokenDecisionLedger(): VoiceSpokenDecisionLedger {
     },
     canDecide,
     consumeDecision(requestKey, turnOrigin, personTurnSeq) {
-      if (!canDecide(requestKey, turnOrigin, personTurnSeq)) return false;
+      if (!canDecide(requestKey, turnOrigin, personTurnSeq)) {
+        // Voice asks it again now, and once that is read out it can be answered.
+        if (superseded.delete(requestKey)) pendingReadout.add(requestKey);
+        return false;
+      }
       consumedTurns.add(personTurnSeq!);
       return true;
     },

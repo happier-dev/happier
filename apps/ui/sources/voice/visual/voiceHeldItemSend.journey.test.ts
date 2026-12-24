@@ -855,6 +855,21 @@ describe.runIf(visualPackage)('A recording Voice starts', () => {
         expect(held.recorded()).toEqual([]);
     });
 
+    it('does not call it canceled when the person says no after the tap', async () => {
+        await begin({ recordingAsks: true });
+        const release = held.holdStart();
+        await held.startsRecording();
+        const artifactId = await waitForAsk();
+        const tapped = tap(artifactId);
+        await vi.waitFor(() => expect(askOf()?.request.status).toBe('executing'));
+        const reply = await held.inReply('action_execute', { actionId: 'approval.request.decide', input: { artifactId, decision: 'reject' } });
+        const answer = await reply.answer;
+        expect(answer, JSON.stringify(answer)).toMatchObject({ status: 'error' });
+        release();
+        await tapped;
+        held.hangUp();
+    });
+
     it('stops when the call ends while the approved start is still under way', async () => {
         await begin({ recordingAsks: true });
         const release = held.holdStart();
