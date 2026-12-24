@@ -2281,6 +2281,21 @@ describe("authRoutes (mTLS) (integration)", () => {
         expect(res.statusCode).toBe(400);
         expect(res.json()).toEqual({ error: "invalid-returnTo" });
 
+        // A person's browser gets the same refusal as a page: no way onward, and never the address it was sent.
+        for (const path of [`start?proofHash=${proofHash}&`, "complete?handoffReference=unused&"]) {
+            const page = await app.inject({
+                method: "GET",
+                url: `/v1/auth/mtls/${path}returnTo=${encodeURIComponent("https://app.happier.dev.evil.com/oauth/mtls")}`,
+                headers: { accept: "text/html,application/xhtml+xml,*/*;q=0.8" },
+            });
+            expect(page.statusCode).toBe(400);
+            expect(page.headers["content-type"]).toContain("text/html");
+            expect(page.headers["cache-control"]).toBe("no-store");
+            expect(page.headers.location).toBeUndefined();
+            expect(page.body).toContain("<h1>");
+            expect(page.body).not.toMatch(/evil|href|invalid-returnTo/);
+        }
+
         await app.close();
     });
 

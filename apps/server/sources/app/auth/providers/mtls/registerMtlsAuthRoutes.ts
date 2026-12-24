@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/protocol/auth/keyChallenge';
 
 import type { Fastify } from "@/app/api/types";
+import { renderPublicLinkNoticeHtml, wantsLinkNotice } from "@/app/api/routes/share/publicShareViewerLanding";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
 import { accountDirectoryAuthErrorHandler } from "@/app/accountDirectory/accountDirectoryErrors";
@@ -293,6 +294,16 @@ function returnBrowserWithRefusal(
     return reply.redirect(url.toString());
 }
 
+/** The browser can't be sent back to an address the Home doesn't allow, so the person reads that here. */
+function refuseReturnAddress(request: FastifyRequest, reply: FastifyReply): FastifyReply {
+    reply.code(400);
+    if (!wantsLinkNotice(request)) return reply.send({ error: "invalid-returnTo" });
+    return reply.header("Cache-Control", "no-store").type("text/html; charset=utf-8").send(renderPublicLinkNoticeHtml({
+        title: "This Home can’t send you back to this address",
+        body: "Open Happier at its usual address and try again.",
+    }));
+}
+
 export function registerMtlsAuthRoutes(app: Fastify): void {
     const authenticateIdentityOperation = async (request: FastifyRequest, reply: FastifyReply) => {
         await app.authenticate(request, reply);
@@ -431,7 +442,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 }),
                 response: {
                     302: z.any(),
-                    400: z.object({ error: z.literal("invalid-returnTo") }),
+                    400: z.union([z.object({ error: z.literal("invalid-returnTo") }), z.string()]),
                 },
             },
         },
@@ -440,7 +451,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
             const { returnTo, proofHash, admissionReference, handoffReference, purpose } = request.query as MtlsBrowserStartQuery;
             if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
-                return reply.code(400).send({ error: "invalid-returnTo" });
+                return refuseReturnAddress(request, reply);
             }
             const gateway = resolveMtlsPublicGateway(requestHomeEnv);
             if (!gateway) return returnBrowserWithRefusal(reply, returnTo, "method-off");
@@ -485,7 +496,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
                 }),
                 response: {
                     302: z.any(),
-                    400: z.object({ error: z.literal("invalid-returnTo") }),
+                    400: z.union([z.object({ error: z.literal("invalid-returnTo") }), z.string()]),
                 },
             },
         },
@@ -494,7 +505,7 @@ export function registerMtlsAuthRoutes(app: Fastify): void {
             const mtlsEnv = readAuthMtlsFeatureEnv(requestHomeEnv);
             const { returnTo, handoffReference, purpose } = request.query as MtlsBrowserStartQuery;
             if (!isAllowedReturnTo({ returnTo, allowPrefixes: mtlsEnv.returnToAllowPrefixes })) {
-                return reply.code(400).send({ error: "invalid-returnTo" });
+                return refuseReturnAddress(request, reply);
             }
 
             const evidence = readMtlsRequestEvidence({ env: requestHomeEnv, settings: mtlsEnv, headers: request.headers, request: request.raw });
