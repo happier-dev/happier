@@ -3,6 +3,7 @@ import type { ActionExecuteFailure, ActionExecuteResult, ActionExecutorContext, 
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserBridgeInstallHostResultV1Schema, BrowserBridgeStatusResultV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { watchBrowserBridgeStatusViaMachineRpc } from '@/sync/domains/browser/control/machineRpc';
+import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type BrowserBridgeActionExecutor = (
@@ -34,7 +35,8 @@ function unwrapBridgeStatus(raw: unknown) {
 /**
  * The one reader of `browser.bridge.status`: how the person's Chrome on this Machine is connected, and its tab groups.
  *
- * Read when opened, explicitly refreshed or after Connect. While visible, wait at the Machine owner for changes.
+ * Read when opened, explicitly refreshed or after Connect. While visible, wait at the Machine owner for changes,
+ * and read again when the Machine or its Home comes back: the wait ended with it.
  */
 export function useBrowserBridgeStatus(input: Readonly<{
     enabled: boolean;
@@ -131,7 +133,8 @@ export function useBrowserBridgeStatus(input: Readonly<{
         }
         reader.current = read;
         void read();
-        return () => { owner.closed = true; watch?.abort(); reader.current = null; };
+        const detachRecovery = subscribeMachineRpcRecovery({ machineId, serverId: serverId || null }, () => { void read(); });
+        return () => { owner.closed = true; detachRecovery(); watch?.abort(); reader.current = null; };
     }, [actionContext, active, machineId, runAction, serverId, sessionId]);
 
     const refresh = React.useCallback(() => { void reader.current?.(); }, []);

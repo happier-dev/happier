@@ -139,6 +139,21 @@ describe('BrowserTabGroupsPage', () => {
         expect(watches.at(-1)?.request.signal.aborted).toBe(true);
     });
 
+    it('shows the connected browser again after the Machine was away, without being reopened', async () => {
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        let failWatch: ((error: Error) => void) | undefined;
+        machineRequest.mockImplementation(() => new Promise((_resolve, reject) => { failWatch = reject; }));
+        const { screen } = await renderPage([connected([auth])]);
+        try {
+            await act(async () => { failWatch!(new Error('Machine went away')); });
+            expect(screen.findByTestId('browser-tab-groups-offline')).not.toBeNull();
+            await act(async () => { publishHomeAccountChange('home_1', undefined, { source: 'connected' }); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+            expect(screen.findByTestId('browser-tab-groups-offline')).toBeNull();
+            expect(screen.getTextContent()).toContain('Auth refactor');
+        } finally { await screen.unmount(); }
+    });
+
     it('retires the Machine read when the Session status is refused during a native change', async () => {
         let settleWatch: ((status: unknown) => void) | undefined;
         machineRequest.mockImplementation(() => new Promise(resolve => { settleWatch = resolve; }));
