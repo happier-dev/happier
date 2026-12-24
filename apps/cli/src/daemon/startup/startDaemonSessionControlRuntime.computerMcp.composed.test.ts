@@ -8,6 +8,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { resolveManagedToolsRoot } from '@happier-dev/cli-common/agents';
 import { accountSettingsParse, normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol';
 import { COMPUTER_CUA_DRIVER_INSTALLABLE_DESCRIPTOR, COMPUTER_CUA_DRIVER_INSTALLABLE_KEY } from '@happier-dev/protocol/installables';
+import { CALLER_MACHINE_DRIVE_REACH_PATH_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { ExternalActionRequestEnvelopeV1Schema, externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -67,6 +68,7 @@ it('lets an ordinary owner Session agent list its own Machine through runner MCP
   let computer: ComputerRoutes | null = null;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
     ordinaryAccountSession: true, externalActionAccountId: 'requester', agentIsolationEnabled: false,
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
     machineAccess: { custodianAccountId: 'requester', role: 'manage' }, accountSettings: settings,
     liveStreamCaptureRegistry: registry, processEnv: { DISPLAY: ':73' },
     onComputerRoutesReady: provider => { computer = provider(); },
@@ -102,6 +104,13 @@ it('lets an ordinary owner Session agent list its own Machine through runner MCP
     if (String(url).endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
     if (!homePost) throw new Error('Missing Home HTTP fixture');
     return homePost(url, raw, config);
+  });
+  // Home decides which of this Account's Machines its Agents may drive.
+  const homeGet = vi.mocked(axios.get).getMockImplementation();
+  vi.mocked(axios.get).mockImplementation(async (url, config) => {
+    if (new URL(String(url)).pathname === CALLER_MACHINE_DRIVE_REACH_PATH_V1) return { status: 200, data: { rule: { kind: 'own_machine' } } };
+    if (!homeGet) throw new Error('Missing Home HTTP fixture');
+    return homeGet(url, config);
   });
   // An installed native executable is filesystem custody. Only its subprocess
   // MCP boundary is substituted; provider resolution and output parsing are real.

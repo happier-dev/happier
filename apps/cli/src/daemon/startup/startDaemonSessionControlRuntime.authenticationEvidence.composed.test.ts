@@ -1,3 +1,4 @@
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import axios from 'axios';
@@ -120,6 +121,7 @@ it.each([
       verified = true;
       return { status: 200, data: { ok: true } };
     }
+    if (path === '/v1/artifacts/read') return artifactReadResponse(args[1], id => rows.get(id) ?? null);
     if (path === '/v1/artifacts') {
       const body: unknown = args[1];
       if (!body || typeof body !== 'object') throw new Error('Missing Artifact body');
@@ -153,14 +155,15 @@ it.each([
   try {
     if (matchingEvidence) {
       const first = await Promise.race([published.then(id => ({ id })), pending.then(response => ({ response }))]);
-      expect(first).toHaveProperty('id');
+      expect(first, JSON.stringify(first)).toHaveProperty('id');
       if (!('id' in first)) throw new Error('Action settled before publishing review');
       const artifact = await runWithServerHttpBaseUrl('https://session-home.test', () =>
         createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' }).read(first.id));
       expect(artifact).not.toBeNull();
       const card = artifact && approvalArtifactBodyMatchesHeaderV1(artifact.header, artifact.body);
       expect(card?.request).toMatchObject({ status: 'open', executionOriginV1: { surface: 'agent', authority: 'account_automation' } });
-      expect(verified).toBe(true);
+      // Home minted this root for the daemon's own request a moment ago; it is not asked to confirm it again.
+      expect(verified).toBe(false);
     } else {
       expect(await pending).toMatchObject(issuerRefusal);
       expect(verified).toBe(false);

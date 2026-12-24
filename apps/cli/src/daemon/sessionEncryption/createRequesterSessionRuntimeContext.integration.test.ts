@@ -84,6 +84,7 @@ import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfile
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { notificationCatalogFixture } from '@/notifications/activity/activityNotification.testkit';
 import { NOTIFICATION_CHANNELS_ROUTE_V1, NotificationChannelCatalogReadResponseV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol';
@@ -451,6 +452,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         diagnostics: [], referenceGuardRevision: revision, transferControl: { status: 'absent' } } };
     }
     if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, []) };
+    if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
     if (path.startsWith('/v1/artifacts/')) {
       const artifact = approvalArtifacts.get(decodeURIComponent(path.slice('/v1/artifacts/'.length)));
       return artifact ? { status: 200, data: artifact } : { status: 404, data: { error: 'artifact_not_found' } };
@@ -578,6 +580,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         controller: runPluginRuntimeController, runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     }
     const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: requesterToken } },
+      provenRequest: { request: null },
       ...(actionPolicySurface || runSurface || surface === 'managed-provider-authority' || surface === 'background-refresh-owned-by-quota' || surface === 'refresh-observations' || surface === 'request-auth-observations' || surface === 'currentness-phase' || surface === 'resolution-currentness' || surface === 'spawn-currentness' || surface === 'follow-wake' || surface === 'follow-source' || surface === 'follow-receiver' || surface === 'follow-pending' || surface === 'follow-idle-source' ? { existingSessionId: requesterSessionId } : {}),
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory,
         ...(surface === 'follow-wake' || surface === 'follow-pending'
@@ -1027,6 +1030,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       expect(requester.bootstrap.savedSecretOperationContext.readSnapshot()).not.toBeNull();
       expect(await admitRequesterSessionBootstrap({
         bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: requesterToken } },
+        provenRequest: { request: null },
         boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
         context: { signal: new AbortController().signal,
           machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
@@ -1464,6 +1468,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
         // admitted Session custody, just like receiver catch-up does.
         const destination = await admitRequesterSessionBootstrap({
           bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: requesterToken } },
+          provenRequest: { request: null },
           existingSessionId: followDestinationId,
           boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
           context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',
@@ -1555,6 +1560,7 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
       });
       const ownedAdmission = await admitRequesterSessionBootstrap({
         bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: aliceCredentials.token } },
+        provenRequest: { request: null },
         existingSessionId: ownedRetainedSessionId,
         boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://alice-home.test', happyHomeDir: directory,
           getObservedServerIdentityId: async () => 'srv_alice_home' },
@@ -2321,6 +2327,7 @@ it.each(['generation', 'usage', 'reconnect', 'run_custody'] as const)('keeps req
       credentials: { token: aliceToken, encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
       registry, trackedSessions, getRequester: () => runtime, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
     admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: bobToken } },
+      provenRequest: { request: null },
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
       context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',
         machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' },
@@ -2354,6 +2361,7 @@ it.each(['generation', 'usage', 'reconnect', 'run_custody'] as const)('keeps req
       expect(registry.getRunTargetByRunKey('admitted-bob-run')?.requesterWorkAttributionV1).toEqual(exactRuntime.bootstrap.attribution);
       expect(await admitRequesterSessionBootstrap({
         bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: bobToken } },
+        provenRequest: { request: null },
         boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
         context: { signal: new AbortController().signal,
           machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
@@ -2478,6 +2486,7 @@ it.each(['retired', 'pending_release', 'concurrent_resume'] as const)('keeps req
       credentials: { token: accountToken('alice'), encryption: null }, connectedServicesMaterializationBaseDir: join(directory, 'materialized'),
       registry, trackedSessions, getRequester: () => runtime, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate' });
     admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester', credentials: { token: accountToken('bob') } },
+      provenRequest: { request: null },
       existingSessionId: 'bob-session',
       boundary: { serverId: 'bob-home', serverHttpBaseUrl: 'https://bob-home.test', happyHomeDir: directory },
       context: { signal: new AbortController().signal, machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice',

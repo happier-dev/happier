@@ -26,6 +26,7 @@ import { EXTERNAL_ACTION_EFFECT_ACTION_HEADER } from '@happier-dev/protocol/acti
 import { ProjectAccountRowReadRequestV1Schema, ProjectAccountRowReadResponseV1Schema, ProjectAccountRowListRequestV1Schema,
   ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { readBundledPluginAvailabilityHttpFixture } from '@/plugins/testkit/bundledPluginAvailabilityHttpFixture';
 
 /** Installed Project/Account/Trust and native IO composition for cold launch seam tests. */
@@ -154,6 +155,8 @@ export async function createInstalledProjectAgentLaunchFixture(options: Readonly
     if (new URL(String(url)).pathname === '/v1/home/governance/get') {
       return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
     }
+    // This Home stores no Artifact; a test that keeps approvals answers its own.
+    if (new URL(String(url)).pathname === '/v1/artifacts/read') return artifactReadResponse(body, () => null);
     throw new Error(`Unexpected Home write: ${new URL(String(url)).pathname}`);
   });
   let nativeEffects = 0;

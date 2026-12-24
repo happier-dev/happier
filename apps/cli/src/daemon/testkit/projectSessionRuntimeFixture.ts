@@ -12,6 +12,7 @@ import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { readStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import type { MachineInstallationIdentityV1 } from '@happier-dev/protocol';
@@ -146,6 +147,7 @@ export async function createProjectSessionRuntimeFixture(options: Readonly<{
         happyCliVersion: 'test', happyHomeDir: '/home/user/.happier',
         ...(options.agentIsolationEnabled !== undefined ? { agentIsolation: { enabled: options.agentIsolationEnabled } } : {}) }),
     } } };
+    if (new URL(url).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
     throw new Error(`Unexpected Home read: ${new URL(url).pathname}`);
   });
   registerCleanup(() => getHome.mockRestore());

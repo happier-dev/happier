@@ -1,3 +1,5 @@
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import axios from 'axios';
 import { expect, onTestFinished, vi } from 'vitest';
 import { FeaturesResponseSchema, SessionSpawnNewInputV2Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol';
@@ -54,6 +56,17 @@ export async function spawnPublicInstalledProjectAgentSession(input: Readonly<{
     contexts: { sessions: { family: h.sessionsRoleFamily } } });
   onTestFinished(() => roles.stop());
   await roles.start();
+  if (!input.agentTarget) {
+    // Creation starts only an Agent whose CLI is installed; the executable is the process boundary.
+    const executable = join(h.f.directory, 'codex-cli');
+    await writeFile(executable, '#!/bin/sh\nprintf "codex-cli 999.0.0\\n"\n', { mode: 0o755 });
+    const configured = process.env.HAPPIER_CODEX_PATH;
+    process.env.HAPPIER_CODEX_PATH = executable;
+    onTestFinished(() => {
+      if (configured === undefined) delete process.env.HAPPIER_CODEX_PATH;
+      else process.env.HAPPIER_CODEX_PATH = configured;
+    });
+  }
   const scopedCalls = input.publicIngress?.scopedCalls;
   const scopedMethodsReceived = new Set<string>();
   const peerListeners = new Map<Socket, (packet: SocketRpcRequestPayload, acknowledge: (response: unknown) => void) => void>();

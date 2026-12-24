@@ -237,6 +237,11 @@ describe('Agent transition requester identity through target native activation',
             return { type: 'success', sessionId: h.sessionId };
         }, stopSession: async () => false, requestShutdown() {} }, {
             currentMachineId: 'machine',
+            // The daemon's own sign-in tells the receiver this start is its Account's own work.
+            requesterBootstrapBoundary: { serverId, serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: h.f.directory,
+                installedCredentials: ownerCredentials, getObservedServerIdentityId: async () => home,
+                readInstallation: async () => ({ machineId: 'machine', identity: h.f.installation }),
+                spawnLifecycleHandler: async () => { throw new Error('The owner transition must not start as another person'); } },
             // The fixture subprocess is the native runner boundary. Its exact
             // marker confirms startup only after the actual child has exited.
             awaitAgentSessionOpen: async ({ sessionId }) => {

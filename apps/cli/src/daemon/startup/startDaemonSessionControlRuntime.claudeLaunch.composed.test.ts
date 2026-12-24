@@ -33,7 +33,12 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control 
 it('authorizes a fresh-folder Claude launch while the same requester has slow Claude credential materialization', async () => {
   // Requester materialization uses the production daemon singleton. This one
   // fixture owns its lifetime; per-case fixtures retain separate controllers.
-  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', true, undefined, pluginReloadController);
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, 'claude', true, undefined, pluginReloadController, {
+    machineAccess: { custodianAccountId: 'requester', role: 'manage' }, externalActionAccountId: 'requester',
+    homeServerIdentityId: 'srv_claude_launch',
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'srv_claude_launch', machineId: 'machine' }),
+    agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+  });
   const account = { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'claude-account' };
   const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
     ref: account, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
