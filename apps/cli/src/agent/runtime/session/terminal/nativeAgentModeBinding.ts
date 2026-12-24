@@ -101,6 +101,7 @@ function observeProviderSessionIdentity(runtime: RuntimeTurnOperations, signal: 
 
 export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTurnOperations & Pick<HostSessionRuntimeHookRuntime, 'refreshSkills'>>(params: Readonly<{
     runtime: TRuntime;
+    startingMode: 'terminal' | 'remote';
     terminal: NativeAgentTerminalExecutionSurface;
     agentId: string;
     sessionId: string;
@@ -115,7 +116,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
     /**
      * Declaration-derived terminal-follow eligibility (`ES-PEP-03`/`ES-PEP-05`).
      * Known identities bind before launch. Fresh terminals bind on native
-     * identity publication and cannot settle successfully without required
+     * identity publication; a terminal that ends before it has nothing to
      * follow. Never inferred — it comes from the Agent's `terminalFollow` opt-in.
      */
     requiresTranscriptFollow?: boolean;
@@ -166,7 +167,7 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
         }
     };
     const modeLoop: HostSessionTerminalRemoteModeLoop = Object.freeze({
-        startingMode: 'remote',
+        startingMode: params.startingMode,
         remoteExitCode: 0,
         ownsCurrentTerminalDisplay: true,
         async runTerminal() {
@@ -292,15 +293,15 @@ export function createNativeAgentTerminalModeBinding<TRuntime extends RuntimeTur
                         })).then(readNativeAgentTerminalRunResult);
                         if (identityObservation) {
                             try {
+                                // The Agent publishes its identity with the first message.
+                                // A terminal that ends before that has no conversation to follow.
                                 providerSessionId = await Promise.race([
                                     identityObservation.promise,
-                                    launchPromise.then((): never => {
-                                        throw new HostTerminalTranscriptFollowAdmissionError(
-                                            'native_agent_terminal_provider_session_unavailable', 'bind', false,
-                                        );
-                                    }),
+                                    launchPromise.then(() => null),
                                 ]);
-                                transcriptFollowBinding = await bindRequiredFollow(providerSessionId, launchSignal);
+                                if (providerSessionId) {
+                                    transcriptFollowBinding = await bindRequiredFollow(providerSessionId, launchSignal);
+                                }
                             } catch (error) {
                                 runAbort?.abort(error);
                                 await launchPromise.catch(() => undefined);

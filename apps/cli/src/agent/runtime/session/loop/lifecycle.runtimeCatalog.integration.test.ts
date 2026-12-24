@@ -3173,6 +3173,82 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     expect(baseParams.deps.cleanupBackendRunResourcesFn).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { hasTTY: true, startingMode: undefined, first: 'terminal' },
+    { hasTTY: false, startingMode: undefined, first: 'remote' },
+    { hasTTY: true, startingMode: 'remote', first: 'remote' },
+  ] as const)('opens the $first side first for a start with a terminal: $hasTTY and mode $startingMode', async ({ hasTTY, startingMode, first }) => {
+    const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
+    const entered: string[] = [];
+    const descriptors = [process.stdin, process.stdout].map(stream =>
+      ({ stream, descriptor: Object.getOwnPropertyDescriptor(stream, 'isTTY') }));
+    for (const { stream } of descriptors) {
+      Object.defineProperty(stream, 'isTTY', { configurable: true, value: hasTTY });
+    }
+    try {
+      await runSessionLoopLifecycle({
+        ...baseParams,
+        opts: { ...baseParams.opts, startedBy: 'terminal', ...(startingMode ? { startingMode } : {}) },
+        terminalRemoteModeLoop: {
+          startingMode: 'terminal', remoteExitCode: 0, ownsCurrentTerminalDisplay: true,
+          runTerminal: async () => { entered.push('terminal'); return { type: 'exit', code: 0 }; },
+          runRemote: async () => { entered.push('remote'); return 'exit'; },
+          onModeChange: () => undefined,
+        },
+        deps: {
+          ...baseParams.deps,
+          runPermissionModePromptLoopFn: async (loopParams) => {
+            const signal = loopParams.getAbortSignal();
+            if (!signal.aborted) await new Promise<void>((resolve) => {
+              signal.addEventListener('abort', () => resolve(), { once: true });
+            });
+          },
+        },
+      });
+    } finally {
+      for (const { stream, descriptor } of descriptors) {
+        if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
+        else Reflect.deleteProperty(stream, 'isTTY');
+      }
+    }
+    expect(entered).toEqual([first]);
+  });
+
+  it('hands a waiting app message to the Agent once the terminal has given the session over', async () => {
+    const baseParams = createLifecycleParams({ policyAgentId: 'claude' });
+    const session = baseParams.session as unknown as { wakePendingMaterialization?: () => void };
+    let wake = () => {};
+    const woken = new Promise<void>((resolve) => { wake = resolve; });
+    session.wakePendingMaterialization = () => wake();
+    let handOver = () => {};
+    const handedOver = new Promise<void>((resolve) => { handOver = resolve; });
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => { finish = resolve; });
+    const passes: (boolean | undefined)[] = [];
+
+    await runSessionLoopLifecycle({
+      ...baseParams,
+      terminalRemoteModeLoop: {
+        startingMode: 'terminal', remoteExitCode: 0,
+        runTerminal: async () => { await handedOver; return { type: 'switch' }; },
+        runRemote: async () => { await finished; return 'exit'; },
+        onModeChange: () => undefined,
+        requestGracefulRemoteHandoff: async () => { handOver(); return { ok: true }; },
+      },
+      deps: {
+        ...baseParams.deps,
+        runPermissionModePromptLoopFn: async (loopParams) => {
+          passes.push(await loopParams.beforePendingMaterialize?.());
+          await woken;
+          passes.push(await loopParams.beforePendingMaterialize?.());
+          finish();
+        },
+      },
+    });
+
+    expect(passes).toEqual([false, true]);
+  });
+
   it.each([false, true])('settles unresolved native input custody before closing after physical terminal exit (cleanup fails: %s)', async (cleanupFails) => {
     const baseParams = createLifecycleParams({ policyAgentId: 'codex' });
     const cleanupFailure = new Error('native terminal cleanup failed');

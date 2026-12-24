@@ -239,7 +239,8 @@ export function resolvePendingQueueHandoff(input: ResolvePendingQueueHandoffInpu
     };
   }
 
-  if (!input.resumeReadiness.ready) {
+  // Before the first turn there is no conversation yet that the app would have to resume.
+  if (!input.resumeReadiness.ready && lastTerminalState(input.terminalTurnState)) {
     return {
       action: { type: 'block_waiting_for_resume_identity' },
       status: createStatus({

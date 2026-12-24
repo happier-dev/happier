@@ -100,6 +100,24 @@ describe('pendingQueueHandoffOrchestrator', () => {
     });
   });
 
+  it('continues in the app when no turn has run in the terminal yet', () => {
+    expect(
+      resolvePendingQueueHandoff({
+        currentMode: 'terminal',
+        remoteTurnInFlight: false,
+        terminalTopology: 'exclusive',
+        terminalTurnState: { state: 'idle', confidence: 'definite' },
+        pendingCount: 1,
+        resumeReadiness: { ready: false, detail: 'missing_runtime_session_identity' },
+        intent: 'queue',
+        nowMs: 45,
+      }),
+    ).toMatchObject({
+      action: { type: 'request_graceful_remote_handoff', reason: 'pending_queue_after_terminal_boundary' },
+      status: { status: 'switching_to_remote', pendingCount: 1 },
+    });
+  });
+
   it('does not force shared terminal sessions to switch just to drain pending rows', () => {
     expect(
       resolvePendingQueueHandoff({

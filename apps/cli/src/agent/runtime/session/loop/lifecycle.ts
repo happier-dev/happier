@@ -1516,7 +1516,10 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       isMounted: () => inkInstance !== null || staticControl !== null,
     });
     if (!shouldExit) {
-      if (hasTTY && shouldRenderTerminalDisplay) await mountTerminalDisplay();
+      // An Agent that opens its own screen here never shows the following view first.
+      const opensAgentScreen = terminalRemoteModeLoop?.ownsCurrentTerminalDisplay === true
+        && activeTerminalRemoteMode === 'terminal';
+      if (hasTTY && shouldRenderTerminalDisplay && !opensAgentScreen) await mountTerminalDisplay();
       if (!shouldExit) {
         await startStartupCoordinator();
       }
@@ -1700,6 +1703,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           }
           await terminalRemoteModeLoop.onModeChange(mode);
           publishKeepAlive();
+          // The pass that asked for the hand-over took nothing; the message still waits.
+          if (mode === 'remote') params.session.wakePendingMaterialization?.();
         },
       }).catch((error: unknown) => {
         terminalRemoteModeLoopError = error;

@@ -16489,13 +16489,16 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         expect(harness.runtime.readSessionIdentity()).toEqual({ sessionId: harness.providerSessionId });
     });
 
-    it('fails required follow when a fresh Claude terminal exits without publishing identity', async () => {
-        const harness = await createFreshClaudeTerminalHarness({
-            launch: async () => ({ type: 'process_exited', exitCode: 0 }),
-        });
-        await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).rejects.toMatchObject({
-            followCode: 'native_agent_terminal_provider_session_unavailable', phase: 'bind',
-        });
+    it.each([
+        { ending: 'quits', launched: { type: 'process_exited', exitCode: 0 }, result: { type: 'exit', code: 0 } },
+        { ending: 'declines', launched: { type: 'process_exited', exitCode: 1 }, result: { type: 'exit', code: 1 } },
+        { ending: 'continues in the app', launched: { type: 'control_returned', reason: 'pending_input' }, result: { type: 'switch' } },
+    ])('lets a fresh Claude terminal end when the person $ending before the first message', async ({ launched, result }) => {
+        const harness = await createFreshClaudeTerminalHarness({ launch: async () => launched });
+        const warn = vi.spyOn(logger, 'warn');
+        await expect(harness.modeLoop.runTerminal({ entry: 'initial' })).resolves.toEqual(result);
+        expect(warn).not.toHaveBeenCalled();
+        warn.mockRestore();
         expect(harness.terminalLaunch).toHaveBeenCalledOnce();
         expect(harness.followedIds).toEqual([]);
     });
@@ -16924,7 +16927,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
         );
     });
 
-    it('rejects required follow if the terminal finishes with only a blank provider session id', async () => {
+    it('does not follow a blank provider session id when the terminal finishes', async () => {
         const harness = await createTerminalFollowHarness({
             agentId: 'acme-blank-required-provider-session-agent',
             providerSessionId: ' \n\t ',
@@ -16938,11 +16941,7 @@ describe('native Agent terminal transcript follow admission (ES-PEP-03/ES-PEP-05
 
         await expect(
             harness.modeLoop.runTerminal({ entry: 'initial' }),
-        ).rejects.toMatchObject({
-            name: 'HostTerminalTranscriptFollowAdmissionError',
-            followCode: 'native_agent_terminal_provider_session_unavailable',
-            phase: 'bind',
-        });
+        ).resolves.toEqual({ type: 'switch' });
         expect(harness.executeProviderSessionFollow).not.toHaveBeenCalled();
         expect(harness.terminalLaunch).toHaveBeenCalledOnce();
     });

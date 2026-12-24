@@ -4302,6 +4302,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 });
                 const terminalModeBinding = createNativeAgentTerminalModeBinding({
                     runtime,
+                    startingMode,
                     terminal: {
                         ...terminalRuntime,
                         async launch(request: HostTerminalLaunchRequest) {

@@ -15798,12 +15798,12 @@ describe('runHostSessionRuntime', () => {
       remoteWritable: true,
       ownsCurrentTerminalDisplay: true,
       runTerminal: async () => {
-        expect(unmounts[0]).toHaveBeenCalledOnce();
+        expect(renderFn).not.toHaveBeenCalled();
         return { type: 'switch' as const };
       },
       runRemote: async () => {
-        expect(renderFn).toHaveBeenCalledTimes(2);
-        expect(unmounts[1]).not.toHaveBeenCalled();
+        expect(renderFn).toHaveBeenCalledOnce();
+        expect(unmounts[0]).not.toHaveBeenCalled();
         return 'exit';
       },
       onModeChange: vi.fn(),
@@ -15824,16 +15824,17 @@ describe('runHostSessionRuntime', () => {
       if (stdinDescriptor) Object.defineProperty(process.stdin, 'isTTY', stdinDescriptor);
     }
 
-    expect(renderFn).toHaveBeenCalledTimes(2);
-    expect(unmounts[0]).toHaveBeenCalledTimes(1);
-    expect(unmounts[1]).toHaveBeenCalledTimes(1);
+    expect(renderFn).toHaveBeenCalledOnce();
+    expect(unmounts[0]).toHaveBeenCalledOnce();
   });
 
   it('stops tmux remote keyboard control before the native terminal inherits its input', async () => {
     const harness = createHarness();
     harness.opts.startedBy = 'daemon';
     harness.opts.terminalRuntime = { mode: 'tmux' };
-    harness.opts.startingMode = 'terminal';
+    harness.opts.startingMode = 'remote';
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
+    harness.deps.runPermissionModePromptLoopFn = runPermissionModePromptLoop;
     harness.config.shouldRenderTerminalDisplay = () => true;
 
     const renderFn = vi.fn(() => ({ unmount: vi.fn() }));
@@ -15846,6 +15847,7 @@ describe('runHostSessionRuntime', () => {
     const { createNativeAgentTerminalModeBinding } = await import('../terminal/nativeAgentModeBinding');
     const { terminalRemoteModeLoop } = createNativeAgentTerminalModeBinding({
       runtime: harness.runtime,
+      startingMode: 'terminal',
       terminal: { launch },
       agentId: 'claude',
       sessionId: 'session-1',
@@ -15857,7 +15859,8 @@ describe('runHostSessionRuntime', () => {
       host: null,
     });
     if (!terminalRemoteModeLoop) throw new Error('expected the native terminal mode loop');
-    setTerminalRemoteModeLoop(harness.config, terminalRemoteModeLoop);
+    // The person watches first and then switches to the Agent's own screen.
+    setTerminalRemoteModeLoop(harness.config, { ...terminalRemoteModeLoop, runRemote: async () => 'switch' });
 
     const stdoutDescriptor = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
     const stdinDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');

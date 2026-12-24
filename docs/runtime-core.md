@@ -1737,9 +1737,11 @@ In 0.3 development source, required terminal transcript follow binds before
 launch when the native Session identity is already known. A fresh terminal
 launches without a fabricated identity; the host observes the provider's existing
 identity publication and binds required follow once that evidence arrives.
-Terminal completion or Session retirement before publication fails admission
-closed. A refused follow binding stops the launched terminal through its existing
-cancellation signal; waiting for identity adds no timer.
+A terminal that ends before publication, because the person quit or continued in
+the app before the first message, has no conversation to follow and keeps its own
+result. Session retirement before publication fails admission closed. A refused
+follow binding stops the launched terminal through its existing cancellation
+signal; waiting for identity adds no timer.
 
 Claude terminal replies enter the same correlated committed-text channel as SDK
 replies before the host settles a child turn. The codec publishes only current
