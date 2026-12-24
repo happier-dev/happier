@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "Для этой сессии нет доступных средств проверки.",
   "plugins.triage.surface.reviewChooser.required": "Перед запуском выберите хотя бы одно средство проверки.",
   "plugins.triage.surface.reviewChooser.starting": "Запуск проверки…",
-  "plugins.triage.surface.reviewChooser.opening": "Открытие сессии…",
+  "plugins.triage.surface.reviewChooser.opening": "Открытие…",
   "plugins.triage.surface.reviewChooser.listFailed": "Не удалось прочитать доступные средства проверки.",
   "plugins.triage.surface.reviewChooser.refused": "Запрос на слияние изменился или проверку не удалось запустить. Связанная сессия по-прежнему доступна.",
   "plugins.triage.surface.reviewChooser.partial": "Некоторые из выбранных движков проверки не запустились. Повторная попытка запустит только их, а уже идущие проверки останутся без изменений.",

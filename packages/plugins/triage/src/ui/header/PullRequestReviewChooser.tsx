@@ -5,7 +5,6 @@ import type { ReviewStartInput } from '@happier-dev/plugin-sdk/reviews';
 import {
   Action,
   Button,
-  Heading,
   Row,
   Stack,
   Status,
@@ -69,6 +68,19 @@ export function TriagePullRequestReviewChooser(
     setPhase({ kind: 'failed', failure: 'open' });
   }, [linkedSession.open, props.onFinished, props.pending.sessionId]);
 
+  /** The person asked for a Review, so its page is where they land; its Session stays one press away there. */
+  const openReview = async (reviewId: string): Promise<void> => {
+    const currentOperation = operation.current;
+    setPhase({ kind: 'settled' });
+    try {
+      await host.openResource({ kind: 'artifact', artifactId: reviewId });
+    } catch {
+      if (operation.current === currentOperation) await openSession();
+      return;
+    }
+    if (operation.current === currentOperation) props.onFinished();
+  };
+
   const reviewController = (): PluginUiActionControlController => {
     let currentOperation = operation.current;
     const settleReview = async (continuation: TriagePullRequestReviewContinuationOutcomeV1, hostFailure?: ReviewControlFailureV1) => {
@@ -91,7 +103,8 @@ export function TriagePullRequestReviewChooser(
       if (continuation.kind !== 'settled') {
         setPhase({ kind: 'failed', failure: 'reviewRefused', hostFailure }); return;
       }
-      await openSession();
+      const reviewId = continuation.result.status === 'accepted' ? continuation.result.review?.reviewId : undefined;
+      await (reviewId === undefined ? openSession() : openReview(reviewId));
     };
     return {
       async prepare({ signal }) {
@@ -134,12 +147,11 @@ export function TriagePullRequestReviewChooser(
 
   return (
     <Stack gap="small">
-      <Heading level={3} value={text('plugins.triage.surface.reviewChooser.start', 'Start review')} />
       {phase.kind === 'starting' ? (
         <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.starting" label="Starting the review…" />
       ) : null}
       {phase.kind === 'settled' ? (
-        <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.opening" label="Opening the session…" />
+        <Status tone="muted" labelKey="plugins.triage.surface.reviewChooser.opening" label="Opening…" />
       ) : null}
       {notice === null ? null : failed?.hostFailure === undefined ? (
         <Status tone="warning" {...notice} />

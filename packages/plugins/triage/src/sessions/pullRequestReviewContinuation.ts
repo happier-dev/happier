@@ -46,7 +46,9 @@ export async function prepareTriagePullRequestReviewContinuationV1(
                 sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
                 capturedSubjectLabel: pending.review.lastKnownLocator.displayPath?.trim() || pending.review.entryRef.entryId,
                 // Review inputs are objects; the canonical transport projection preserves that root kind.
-                draft: projectNativeJsonValueForTransport(options?.draft ?? { instructions: pending.instructions }) as Readonly<Record<string, JsonValue>>,
+                draft: projectNativeJsonValueForTransport(options?.draft ?? { instructions: pending.instructions,
+                    // The Session was just made for this review, with the Agent, model and folder the person chose.
+                    reviewers: [{ kind: 'session', session: { serverId: pending.review.workspace.serverId, sessionId: pending.sessionId } }] }) as Readonly<Record<string, JsonValue>>,
             }, cancellation);
             if (!current() || selected.kind === 'cancelled') return { kind: 'cancelled' };
             if (selected.kind !== 'reviewComposition') return { kind: 'unavailable' };

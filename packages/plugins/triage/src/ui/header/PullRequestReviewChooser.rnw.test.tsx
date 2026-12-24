@@ -81,6 +81,10 @@ const PENDING = Object.freeze({
   },
 }) as unknown as TriagePendingPullRequestReviewV1;
 
+/** The Session just made for the review is offered as its reviewer. */
+const REVIEW_DRAFT = { instructions: PENDING.instructions, reviewers: [{ kind: 'session',
+  session: { serverId: PENDING.review.workspace.serverId, sessionId: PENDING.sessionId } }] };
+
 const mounted: PluginUiTestkit[] = [];
 
 function createReviewCatalog() {
@@ -105,7 +109,8 @@ async function mountChooser(executeAction: (
 ) => Promise<SelectActionInputResult> = async () => ({ kind: 'reviewComposition', input: DEFAULT_REVIEW_INPUT }),
 catalog = createReviewCatalog(), notifications: string[] = [],
 executeControl?: Parameters<typeof createPluginUiActionControlTestHost>[0],
-pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void): Promise<Readonly<{
+pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void,
+openResource: (reference: unknown) => Promise<void> = async () => { throw new Error('Unexpected resource'); }): Promise<Readonly<{
   fixture: PluginUiTestkit;
   focusedLabels: readonly string[];
   controls: ReturnType<typeof createPluginUiActionControlTestHost>;
@@ -165,6 +170,7 @@ pending = PENDING, onPresentFailure?: (failure: PluginUiActionFailureV1) => void
         ? await readTriageActionsForSurface({ v: 1 }, { catalog: catalog.catalog(TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1) })
         : await executeAction(String(action), input),
       selectActionInput: async ({ request }) => await selectActionInput(request),
+      openResource: async ({ resource }) => { await openResource(resource); },
     },
   });
   mounted.push(fixture);
@@ -268,7 +274,7 @@ describe('the mounted selected-PR review chooser', () => {
     expect(selections).toEqual([{
       hostAction: { action: 'review.start', projection: 'composition' },
       sessionId: PENDING.sessionId, serverId: PENDING.review.workspace.serverId,
-      capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: { instructions: PENDING.instructions },
+      capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: REVIEW_DRAFT,
     }]);
     await act(async () => { finishAdmission({ kind: 'reviewComposition', input: ReviewStartInputSchema.parse({
       ...DEFAULT_REVIEW_INPUT, ...credentials, outputs: ['walkthrough'], narrator: { engineId: 'codex' },
@@ -302,9 +308,10 @@ describe('the mounted selected-PR review chooser', () => {
     expect(controls.presentation(failure === 'cancelled' ? 'Start review' : 'Try again')).toBeDefined();
   });
 
-  it.each(['native', 'workflow', 'workflowWithWarning'])('starts the selected composition once and opens the stable Session (%s)', async admission => {
+  it.each(['native', 'workflow', 'workflowWithWarning', 'workflowUnopened'])('starts the selected composition once and lands on its Review, else its Session (%s)', async admission => {
     const calls: Array<Readonly<{ action: string; input: unknown }>> = [];
     const notifications: string[] = [];
+    const openedResources: unknown[] = [];
     const { controls } = await mountChooser(async (action, input) => {
       calls.push({ action, input });
       if (action === TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1) {
@@ -320,7 +327,10 @@ describe('the mounted selected-PR review chooser', () => {
       }
       if (action === 'session.open') return null;
       throw new Error(`Unexpected action ${action}`);
-    }, undefined, undefined, notifications);
+    }, undefined, undefined, notifications, undefined, undefined, undefined, async reference => {
+      openedResources.push(reference);
+      if (admission === 'workflowUnopened') throw new Error('navigation_failed');
+    });
 
     expect(calls).toEqual([]);
     await controls.press('Start review');
@@ -328,8 +338,10 @@ describe('the mounted selected-PR review chooser', () => {
 
     expect(calls.map((call) => call.action)).toEqual([
       TRIAGE_START_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1,
-      'session.open',
+      ...(admission === 'native' || admission === 'workflowUnopened' ? ['session.open'] : []),
     ]);
+    expect(openedResources).toEqual(admission === 'native' ? []
+      : [{ kind: 'artifact', artifactId: TESTKIT_REVIEW_WORKFLOW_RECEIPT.reviewRound.reviewId }]);
     expect(calls[0]?.input).toMatchObject({
       v: 1, sessionId: PENDING.sessionId, review: PENDING.review, reviewInput: DEFAULT_REVIEW_INPUT,
       comparisonSource: PENDING.comparisonSource,
@@ -415,7 +427,7 @@ describe('the mounted selected-PR review chooser', () => {
     await settle();
     expect(selections).toEqual([
       { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
-        serverId: PENDING.review.workspace.serverId, capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: { instructions: PENDING.instructions } },
+        serverId: PENDING.review.workspace.serverId, capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: REVIEW_DRAFT },
       { hostAction: { action: 'review.start', projection: 'composition' }, sessionId: PENDING.sessionId,
         serverId: PENDING.review.workspace.serverId, capturedSubjectLabel: PENDING.review.entryRef.entryId, draft: composition },
     ]);

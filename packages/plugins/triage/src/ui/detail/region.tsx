@@ -770,7 +770,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           onFinished={retireReviewChooser}
         />
       )}
-      {renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
+      {/* The Review step above is what comes next; an unopened Session is not a problem while it waits. */}
+      {controller.review !== null && sessionFailure === undefined ? null : renderEntrySessionNotice(notice, text, sessionFailure, (signIn) => { void host.openConnectedAccounts(signIn); })}
       {renderEntrySessionNotice(retainedNotice, text)}
       {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />

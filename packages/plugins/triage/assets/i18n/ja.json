@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "このセッションで利用できるレビューエンジンはありません。",
   "plugins.triage.surface.reviewChooser.required": "開始する前にレビューエンジンを 1 つ以上選択してください。",
   "plugins.triage.surface.reviewChooser.starting": "レビューを開始しています…",
-  "plugins.triage.surface.reviewChooser.opening": "セッションを開いています…",
+  "plugins.triage.surface.reviewChooser.opening": "開いています…",
   "plugins.triage.surface.reviewChooser.listFailed": "利用可能なレビューエンジンを読み込めませんでした。",
   "plugins.triage.surface.reviewChooser.refused": "プルリクエストが変更されたか、レビューを開始できませんでした。リンク済みセッションは引き続き利用できます。",
   "plugins.triage.surface.reviewChooser.partial": "選んだレビューエンジンの一部が開始しませんでした。もう一度試すとそれらだけを開始し、すでに実行中のレビューはそのままです。",

@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "此工作階段沒有可用的審查引擎。",
   "plugins.triage.surface.reviewChooser.required": "開始前請至少選擇一個審查引擎。",
   "plugins.triage.surface.reviewChooser.starting": "正在開始審查…",
-  "plugins.triage.surface.reviewChooser.opening": "正在開啟工作階段…",
+  "plugins.triage.surface.reviewChooser.opening": "正在開啟…",
   "plugins.triage.surface.reviewChooser.listFailed": "無法讀取可用的審查引擎。",
   "plugins.triage.surface.reviewChooser.refused": "提取請求已變更，或無法開始審查。已關聯的工作階段仍可使用。",
   "plugins.triage.surface.reviewChooser.partial": "你選擇的部分審查引擎沒有啟動。再試一次只會啟動這些引擎，已在執行的審查不受影響。",

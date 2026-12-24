@@ -356,7 +356,7 @@
   "plugins.triage.surface.reviewChooser.empty": "No review engine is available for this session.",
   "plugins.triage.surface.reviewChooser.required": "Choose at least one review engine before starting.",
   "plugins.triage.surface.reviewChooser.starting": "Starting the review…",
-  "plugins.triage.surface.reviewChooser.opening": "Opening the session…",
+  "plugins.triage.surface.reviewChooser.opening": "Opening…",
   "plugins.triage.surface.reviewChooser.listFailed": "The available review engines could not be read.",
   "plugins.triage.surface.reviewChooser.refused": "The pull request changed or the review could not be started. The linked session is still available.",
   "plugins.triage.surface.reviewChooser.partial": "Some of the review engines you chose did not start. Trying again starts only those, and the reviews already running are left alone.",

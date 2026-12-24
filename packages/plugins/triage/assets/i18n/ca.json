@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "No hi ha cap motor de revisió disponible per a aquesta sessió.",
   "plugins.triage.surface.reviewChooser.required": "Trieu com a mínim un motor de revisió abans de començar.",
   "plugins.triage.surface.reviewChooser.starting": "S’està iniciant la revisió…",
-  "plugins.triage.surface.reviewChooser.opening": "S’està obrint la sessió…",
+  "plugins.triage.surface.reviewChooser.opening": "S’està obrint…",
   "plugins.triage.surface.reviewChooser.listFailed": "No s’han pogut llegir els motors de revisió disponibles.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request ha canviat o no s’ha pogut iniciar la revisió. La sessió enllaçada continua disponible.",
   "plugins.triage.surface.reviewChooser.partial": "Alguns dels motors de revisió que has triat no s’han iniciat. Tornar-ho a provar només inicia aquests i deixa intactes les revisions ja en curs.",

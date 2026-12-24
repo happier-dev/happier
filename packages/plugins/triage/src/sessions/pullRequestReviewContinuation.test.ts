@@ -38,7 +38,8 @@ it('keeps the shared composer mixed roster and steps in the selected-PR Action i
     expect(selections).toEqual([{ hostAction: { action: 'review.start', projection: 'composition' },
         sessionId: pending.sessionId, serverId: pending.review.workspace.serverId,
         capturedSubjectLabel: 'example/repository #17',
-        draft: { instructions: pending.instructions } }]);
+        draft: { instructions: pending.instructions, reviewers: [{ kind: 'session',
+            session: { serverId: pending.review.workspace.serverId, sessionId: pending.sessionId } }] } }]);
 });
 it('preserves the configured roster and launch choice in the selected-PR operand', async () => {
     const selectActionInput = vi.fn(async () => ({ kind: 'cancelled' } as const));

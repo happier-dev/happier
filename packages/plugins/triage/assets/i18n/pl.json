@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "Dla tej sesji nie jest dostępny żaden silnik przeglądu.",
   "plugins.triage.surface.reviewChooser.required": "Przed rozpoczęciem wybierz co najmniej jeden silnik przeglądu.",
   "plugins.triage.surface.reviewChooser.starting": "Uruchamianie przeglądu…",
-  "plugins.triage.surface.reviewChooser.opening": "Otwieranie sesji…",
+  "plugins.triage.surface.reviewChooser.opening": "Otwieranie…",
   "plugins.triage.surface.reviewChooser.listFailed": "Nie udało się odczytać dostępnych silników przeglądu.",
   "plugins.triage.surface.reviewChooser.refused": "Pull request się zmienił lub nie udało się rozpocząć przeglądu. Powiązana sesja jest nadal dostępna.",
   "plugins.triage.surface.reviewChooser.partial": "Część wybranych silników przeglądu nie wystartowała. Ponowna próba uruchomi tylko je, a już działające przeglądy pozostaną nietknięte.",

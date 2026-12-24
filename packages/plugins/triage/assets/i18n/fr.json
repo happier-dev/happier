@@ -355,7 +355,7 @@
   "plugins.triage.surface.reviewChooser.empty": "Aucun moteur de revue n’est disponible pour cette session.",
   "plugins.triage.surface.reviewChooser.required": "Choisis au moins un moteur de revue avant de commencer.",
   "plugins.triage.surface.reviewChooser.starting": "Démarrage de la revue…",
-  "plugins.triage.surface.reviewChooser.opening": "Ouverture de la session…",
+  "plugins.triage.surface.reviewChooser.opening": "Ouverture…",
   "plugins.triage.surface.reviewChooser.listFailed": "Les moteurs de revue disponibles n’ont pas pu être lus.",
   "plugins.triage.surface.reviewChooser.refused": "La pull request a changé ou la revue n’a pas pu démarrer. La session liée reste disponible.",
   "plugins.triage.surface.reviewChooser.partial": "Certains des moteurs de revue choisis n’ont pas démarré. Réessayer ne lance que ceux-là et laisse intactes les revues déjà en cours.",
