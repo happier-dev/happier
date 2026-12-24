@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import { readHappierActionExecuteActionId } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 
 import {
@@ -24,12 +25,20 @@ function readContributedActionCall(toolName: string, input: unknown): PluginCont
     return parseQualifiedPluginActionId(actionId);
 }
 
-function readTitle(identity: PluginContributionIdentityV1): string | null {
+/** `shown`: a title the Action's computer already wrote ("Crawl a site: landing"); only the Action's own words in it change. */
+function readTitle(identity: PluginContributionIdentityV1, shown?: string): string | null {
     const projection = readCurrentAppShellPluginUiProjection();
     const title = createPluginProjectedActionTitleResolver(projection)(identity);
     if (!title) return null;
-    return createPluginLocalizedTextResolver({ projection,
+    const localized = createPluginLocalizedTextResolver({ projection,
         runtime: readCurrentAppShellPluginUiTranslationRuntime(projection) })(identity.pluginId, title).trim() || null;
+    return shown === undefined || localized === null ? localized
+        : replaceActionTitle(shown, resolvePluginLocalizedStringV2Text(title), localized);
+}
+
+/** A title that names its Action, with an optional subject, reads by that Action's localized name; any other title stays. */
+export function replaceActionTitle(shown: string, authored: string, localized: string): string {
+    return shown === authored ? localized : shown.startsWith(`${authored}: `) ? localized + shown.slice(authored.length) : shown;
 }
 
 /** The title its plugin declared for the Action, or null when this call runs none the App knows. */
@@ -41,6 +50,11 @@ export function readContributedActionCallTitle(toolName: string, input: unknown)
 /** The same title for a mounted row: it changes when the plugin or its translated words arrive. */
 export function useContributedActionCallTitle(toolName: string, input: unknown): string | null {
     const identity = React.useMemo(() => readContributedActionCall(toolName, input), [toolName, input]);
+    return useContributedActionTitle(identity);
+}
+
+/** A plugin Action's title by its identity, or `shown` read by that title; null while the App does not know the Action. */
+export function useContributedActionTitle(identity: PluginContributionIdentityV1 | null, shown?: string): string | null {
     const subscribe = React.useCallback((notify: () => void) => {
         if (!identity) return () => {};
         let stopWords: (() => void) | undefined;
@@ -54,6 +68,6 @@ export function useContributedActionCallTitle(toolName: string, input: unknown):
         follow();
         return () => { stop(); stopWords?.(); };
     }, [identity]);
-    const read = React.useCallback(() => (identity ? readTitle(identity) : null), [identity]);
+    const read = React.useCallback(() => (identity ? readTitle(identity, shown) : null), [identity, shown]);
     return React.useSyncExternalStore(subscribe, read, read);
 }

@@ -52,6 +52,7 @@ import {
     resolveActionOperationStatus,
 } from './actionOperationPresentation';
 import { requestAcceptedActionOperationStop, type ActionOperationStopResponse, type ActionOperationStopContext, type ActionOperationStopTarget } from './requestActionOperationStop';
+import { useActionOperationTitle } from './useActionOperationTitle';
 import { useActionOperationStopControl } from './useActionOperationStopControl';
 import { projectActionOperationSourceContext } from './actionOperationSourceContext';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -102,6 +103,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const { theme } = useUnistyles();
     const isRecordingVisible = useSessionRecordingVisibility();
     const { snapshot, observation } = props.operation;
+    const operationTitle = useActionOperationTitle(snapshot) ?? snapshot.title;
     const sessionId = snapshot.scope.sessionId ?? null;
     const serverId = props.operation.serverId;
     const session = useSessionListRenderableWithServerScope(serverId, serverId && sessionId ? sessionId : '');
@@ -151,7 +153,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const heldSetup = canReview && snapshot.setupReview !== undefined;
     const title = runCard?.title ?? (heldSetup
         ? joinHappierFacts(t('projects.checkouts.settingUp'), statusLabel)
-        : snapshot.title);
+        : operationTitle);
     const subtitleText = canReview && !heldSetup
         ? joinHappierFacts(statusLabel, sourceTitle)
         : runCard?.line ?? joinHappierFacts(deploymentPlace, sourceTitle);
@@ -170,7 +172,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     const accessibleDetail = joinHappierFacts(deploymentPlace, ...failureFacts, detailText);
     const attemptCount = props.attempts?.length ?? 1;
     const stateWord = attemptCount > 1 ? t('inbox.actionOperations.status.failedTimes', { count: attemptCount }) : statusLabel;
-    const accessibilityLabel = `${snapshot.title}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
+    const accessibilityLabel = `${operationTitle}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
     const active = classifyActionOperationSection(snapshot, observation, props.operation.followUpAttention) === 'inProgress';
     const canDismiss = Boolean(props.onDismissOperation) && canDismissActionOperation(
         snapshot, props.operation.isUnavailableProjection, Boolean(props.operation.followUpAttention),
@@ -208,7 +210,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         setupReview: snapshot.setupReview, reviewRequired: isActionOperationReviewHeld(snapshot), word: props.operation.followUpAttention ?? statusLabel } });
 
     if (inboxPresentation) return <InboxWorkRow
-        testID={`inbox.action-operation.${snapshot.operationId}`} title={snapshot.title} narrow={props.narrow}
+        testID={`inbox.action-operation.${snapshot.operationId}`} title={operationTitle} narrow={props.narrow}
         // A narrow row has no state column, so a folded row's count leads its line ("Failed 3× · Exit code 1 · 1m").
         facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, deploymentPlace, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
         phase={workStatus.bucket === 'working' ? 'live' : workStatus.bucket === 'needs_you' ? 'attention' : 'finished'}

@@ -33,6 +33,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
 import { acknowledgeActionOperationPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
+import { useActionOperationTitle } from './useActionOperationTitle';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -254,12 +255,13 @@ export const ActionOperationDetailModal = React.memo(
       };
     }, [props.operationId, props.serverId]);
 
+    const operationTitle = useActionOperationTitle(operation?.snapshot);
     React.useEffect(() => {
       props.setChrome?.({
         kind: 'card',
         title: reviewProject
           ? t('inbox.actionOperations.setupReviewTitle', { project: reviewProject })
-          : operation?.snapshot.title ?? t('inbox.actionOperations.unavailableTitle'),
+          : operationTitle ?? t('inbox.actionOperations.unavailableTitle'),
         testID: 'action-operation-detail',
         titleTestID: 'action-operation-detail-heading',
         // The dialog preset's own height bound holds the card in the window; its body scrolls inside (FIN P4).
@@ -270,7 +272,7 @@ export const ActionOperationDetailModal = React.memo(
         ...(reviewLeads ? { phonePresentation: 'sheet' as const } : {}),
       });
       return () => props.setChrome?.(null);
-    }, [operation?.snapshot.title, props.setChrome, reviewLeads, reviewProject]);
+    }, [operationTitle, props.setChrome, reviewLeads, reviewProject]);
 
     const previousOperation = React.useRef(operation);
     React.useEffect(() => {

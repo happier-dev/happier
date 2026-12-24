@@ -144,7 +144,7 @@ describe('ActionOperationDetailModal', () => {
             expect(text).toContain('projects.scripts.output.title');
             expect(screen.findByTestId('action-operation-collapse')).not.toBeNull();
             const chrome = setChrome.mock.lastCall?.[0];
-            expect(chrome).toMatchObject({ title: 'Set up a project' });
+            expect(chrome).toMatchObject({ title: 'actionPresentation.titles.projects_prepare' });
             expect(chrome).not.toHaveProperty('phonePresentation');
         } finally { await screen.unmount(); }
     });

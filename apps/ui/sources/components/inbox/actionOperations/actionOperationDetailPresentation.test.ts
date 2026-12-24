@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { t } from '@/text';
+import { getPreferredLanguage, getTranslationValue, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 import { MachineAgentIsolationPreviewResultV1Schema } from '@happier-dev/protocol';
 import isolationPreviews from '../../../../../../packages/tests/fixtures/machines/agentIsolationRecoveryPreviews.json';
 
@@ -425,6 +425,26 @@ describe('action operation detail presentation', () => {
         }), 'available').nextAction).toBeNull();
     });
 
+    it('says a failed plugin Action in the language the person reads', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const snapshot = operation({
+            actionId: 'happier.seo/actions/crawls/run', state: 'failed', settledAt: 2_000,
+            error: { errorCode: 'site_address_disallowed', error: 'SEO can only crawl public site addresses (10.0.0.4).' },
+        });
+        expect(presentFailure(snapshot)?.reason).toBe('SEO can only crawl public site addresses (10.0.0.4).');
+        try {
+            setPreferredLanguageFromSettings('de');
+            const failure = presentFailure(snapshot);
+            expect(failure?.reason).toBe(getTranslationValue('plugins.seo.failure.site_address_disallowed', 'de'));
+            expect(failure?.reason).not.toBe(getTranslationValue('plugins.seo.failure.site_address_disallowed', 'en'));
+            // The author's sentence can hold more than its translation, so it stays readable in the details.
+            expect(failure?.technicalLines).toContainEqual(expect.objectContaining({ value: 'SEO can only crawl public site addresses (10.0.0.4).' }));
+        } finally {
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
+
     it('uses the standard host summary for validated plugin results and errors', () => {
         const succeeded = projectActionOperationDetail(operation({
             state: 'succeeded',
@@ -511,6 +531,25 @@ describe('action operation detail presentation', () => {
             expect(detail.resultSummary).toEqual([{ label: 'db', value: formatMachineBytes(2_500_000, 'storage') }]);
             expect(detail.resultTechnicalLines).toEqual([]);
             expect(detail.nextAction).toEqual({ kind: 'open_deployment_backups', serverId: 'server-1', environmentId: 'env-1' });
+        });
+
+        it('warns that a service was left out, so what was saved never reads as the whole backup', () => {
+            const detail = projectActionOperationDetail(backup({ kind: 'verified', operationId: 'operation-1',
+                manifests: [manifest('db', 'dump', 2_500_000)], missingServices: ['database-2'] }), 'available');
+            expect(detail.resultSummary).toHaveLength(1);
+            expect(detail.warning?.description).toContain('database-2');
+        });
+
+        it('says why a backup failed and leads to its settings, not to the log of the last deployment', () => {
+            const failed = (errorCode: string, result: object, failureCause?: object) => presentFailure(ActionOperationSnapshotV1Schema.parse({
+                ...backup(result), state: 'failed', error: { errorCode, error: errorCode, ...(failureCause ? { failureCause } : {}) } }));
+            const missing = failed('backup_source_not_running', { step: 'source', code: 'backup_source_not_running', missingServices: ['database-2'] });
+            expect(missing?.reason).toContain('database-2');
+            const native = failed('backup_failed', { step: 'backupStdin', code: 'backup_failed' },
+                { phase: 'deployment.backup.native', errorClass: 'Error', errorCode: 'native_failed', httpStatus: null });
+            expect(native?.reason).toBe(t('deploymentRecovery.remedy.backup_failed'));
+            for (const failure of [missing, native]) expect(failure?.recoveryAction).toMatchObject({
+                kind: 'deployment_navigation', action: { destination: 'settings' } });
         });
 
         it('names sources the way Backup settings does when the run kept its capture', () => {

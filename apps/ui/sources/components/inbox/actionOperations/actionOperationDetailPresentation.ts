@@ -1,5 +1,6 @@
 import type { ActionOperationProjection, ActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema, readActionOperationTerminalResultV1, type FiniteCommandFailureDetailsV1, type ProjectCommandAttachmentV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { WorkspaceAddressV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { isWorkspacePathWithinRootV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
@@ -7,7 +8,7 @@ import { isActionOperationTerminal, type ActionOperationObservation } from '@/sy
 import { canRequestActionOperationStop, describeActionOperationStatusLabel, readProjectCommandStepExitCode } from './actionOperationPresentation';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveActionExecutionFailureMessage, resolvePluginOwnFailureText } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
@@ -238,10 +239,13 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
     const genericReason = t('inbox.actionOperations.failureGeneric');
     const { errorCode, error } = failure;
     const observedStepExit = readProjectCommandStepExitCode(snapshot);
-    const sentence = observedStepExit !== null
+    const pluginId = parseQualifiedPluginActionId(snapshot.actionId)?.pluginId;
+    const own = pluginId ? resolvePluginOwnFailureText({ code: errorCode, message: error }, pluginId) : null;
+    const sentence = own ? own.reason : observedStepExit !== null
         ? t('localServices.actions.failure.exitCode', { code: String(observedStepExit) })
         : scope ? genericReason : resolveSystemTaskFailureMessage({ code: errorCode, message: error }) ?? error;
-    const presented = presentActionFailureOutcome({ ...failure, requestId: failure.requestId ?? snapshot.requestId }, scope, sentence);
+    const presented = presentActionFailureOutcome({ ...failure, requestId: failure.requestId ?? snapshot.requestId,
+        ...(own ? { error: own.reason } : {}) }, scope, sentence);
     const reason = presented.reason || genericReason;
     const address = snapshot.domainRef;
     const recoveryAction: ActionOperationDetailRecoveryAction | null =
@@ -256,7 +260,9 @@ export function presentFailure(snapshot: ActionOperationSnapshot): ActionOperati
         // Unscoped Actions can retain a richer result, such as a session launch failure.
         reason: isolationStatus ? describeAgentIsolationUnavailable(isolationStatus)
             : scope ? reason : resolveActionExecutionFailureMessage({ ok: true, result: snapshot.result }, reason) ?? reason,
-        technicalLines: presented.technicalDetails,
+        technicalLines: own?.original
+            ? [{ key: 'message', label: t('approvals.failureTechnicalLabels.reason'), value: own.original }, ...presented.technicalDetails]
+            : presented.technicalDetails,
         ...(recoveryAction ? { recoveryAction } : {}),
     };
 }

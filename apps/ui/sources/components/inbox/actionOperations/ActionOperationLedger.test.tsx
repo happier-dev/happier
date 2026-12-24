@@ -11,6 +11,12 @@ import { ActionOperationLedgerView, ActionOperationRows } from './ActionOperatio
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroupRowPositionProvider } from '@/components/ui/lists/ItemGroupRowPosition';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
+import { normalizePluginUiProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
+import { getPreferredLanguage, preloadTranslations, setPreferredLanguageFromSettings } from '@/text';
+import { resolveActionTitle } from '@/text/actionTitles';
 
 const initialState = storage.getState();
 let homeA = '';
@@ -71,6 +77,38 @@ describe('ActionOperationLedgerView', () => {
         expect(onDismiss.mock.calls[0]?.[0].snapshot).toEqual(failed);
     });
 
+    it('names an operation by its Action in the language the person reads', async () => {
+        await preloadTranslations('de');
+        const previous = getPreferredLanguage();
+        const pluginId = 'acme.external';
+        const base = normalizePluginUiProjection(PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'External', enabled: true, source: { kind: 'path', locator: '/fixture' } } },
+            familiesById: {} }), 'web');
+        const projection = { ...base, installedPackagesById: { [pluginId]: { ...base.installedPackagesById[pluginId]!,
+            actionPresentationsById: { save: { title: { key: 'common.save', fallback: 'Save' } } } } } } as PluginUiProjectionModel;
+        const row = (operationId: string, actionId: string, title: string) => ({
+            serverId: homeA, observation: 'available' as const, isUnavailableProjection: false,
+            snapshot: ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 1, actionId, state: 'succeeded',
+                scope: { accountId: 'account', machineId: 'machine' }, title, createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'unsupported' }),
+        });
+        const stop = publishCommittedAppShellPluginUiProjection(() => projection);
+        try {
+            setPreferredLanguageFromSettings('de');
+            const screen = await renderScreen(<ActionOperationRows onOpenOperation={() => {}} operations={[
+                row('plugin', `${pluginId}/actions/save`, 'Save'),
+                row('subject', `${pluginId}/actions/save`, 'Save: landing'),
+                row('host', 'session.fork', getActionSpec('session.fork').title),
+                row('own', `${pluginId}/actions/save`, 'Weekly import'),
+            ]} />);
+            expect(screen.findAllByType(Item).map(item => item.props.title)).toEqual([
+                'Speichern', 'Speichern: landing', resolveActionTitle('session.fork', null), 'Weekly import',
+            ]);
+            expect(resolveActionTitle('session.fork', null)).not.toBe(getActionSpec('session.fork').title);
+        } finally {
+            stop();
+            setPreferredLanguageFromSettings(previous);
+        }
+    });
 
     it('keeps a long setup failure under the run title with its progress context', async () => {
         const reason = 'Required native fact initialization is unavailable. Check this Machine’s administrator access and run setup again.';
