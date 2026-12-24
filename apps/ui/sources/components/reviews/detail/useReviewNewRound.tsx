@@ -143,5 +143,8 @@ export function useReviewNewRound(input: Readonly<{
         startResult, starting: startingRunId !== null,
         startFailure: outcome && 'failedRunId' in outcome && previous
             ? { roundOrdinal: previous.ordinal + 1, runId: outcome.failedRunId, message: outcome.message } : null,
-        retry: retryAvailable ? retry : null, approval: execution.approval };
+        retry: retryAvailable ? retry : null,
+        // The dialog where a stopped reviewer gets another Agent or model: its own retry, or a directly started Run's New round.
+        changeEngine: retryAvailable ? retry
+            : available && native ? () => open() : null, approval: execution.approval };
 }

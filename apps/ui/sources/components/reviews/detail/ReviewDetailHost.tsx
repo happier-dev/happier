@@ -726,6 +726,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     () => (round?.state !== 'partial' ? [] : selectedRoundProjection?.unfinished ?? []),
     [round?.state, selectedRoundProjection],
   );
+  // A reviewer its usage limit, sign-in or model stopped goes on with another Agent or model, in the latest round only.
+  const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
+  const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
     serverId: scope?.serverId ?? null, sessionId: null, canAct: canEdit, pending: comments.pending,
@@ -1202,9 +1205,12 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       menu={headerMenu}
       detailPending={personPending}
       glance={glance!}
-      glanceAction={round?.state === 'failed' ? <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
-        scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
-        : null}
+      glanceAction={round?.state === 'failed' ? <View style={styles.failedActions}>
+        {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
+          label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}
+        <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
+          scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
+      </View> : null}
       quality={roundQuality.quality}
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
@@ -1245,7 +1251,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}
         workflowRunId={detail.data?.review.workflowRunId ?? null}
-        subjectKind={review?.subjectKind ?? null} onRetry={round.ordinal === lastOrdinal ? newRound.retry : null} /> : null}
+        subjectKind={review?.subjectKind ?? null} onRetry={round.ordinal === lastOrdinal ? newRound.retry : null}
+        onChangeEngine={round.ordinal === lastOrdinal ? newRound.changeEngine : null} /> : null}
       {activeTab === 'activity' ? <React.Suspense fallback={<ReviewFindingsLoading />}>
         {comments.status === 'idle' || comments.status === 'loading' ? <ReviewActivityLoading />
           : <ReviewActivityFeed events={activityEvents} viewerAccountId={scope?.accountId ?? null} names={names} />}
@@ -1364,6 +1371,8 @@ export function ReviewRoundRuns(props: Readonly<{
   subjectKind?: ReviewSubjectKindV1 | null;
   /** Retry reviewers that did not finish, as a new round with only them (the latest round only). */
   onRetry?: ((reviewers: readonly ReviewRetriedReviewer[]) => void) | null;
+  /** Give reviewers their Agent or model stopped another one, in a new round (the latest round only). */
+  onChangeEngine?: ((reviewers: readonly ReviewRetriedReviewer[]) => void) | null;
 }>) {
   const router = useRouter();
   const openRunDetails = useOpenExecutionRunDetails();
@@ -1418,6 +1427,9 @@ export function ReviewRoundRuns(props: Readonly<{
           resolveRunNativeModelLabel(reviewer.run.backendTarget, undefined, reviewer.run.resolvedSelection),
           reviewer.run.requestedConfiguration?.reasoningEffort) : null;
         const didntFinish = unfinished.has(reviewer.reviewerId);
+        // The same Agent and model would stop again on its limit or sign-in, so that row offers another one instead.
+        const changesEngine = reviewer.engineStopped === true && Boolean(props.onChangeEngine);
+        const runAgain = !didntFinish ? null : changesEngine ? props.onChangeEngine : props.onRetry;
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
           // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
@@ -1434,10 +1446,12 @@ export function ReviewRoundRuns(props: Readonly<{
             : t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount }), duration) || undefined}
           {...(didntFinish ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
           // Lab `detail-runs`: a reviewer that didn't finish offers Retry at its row's end.
-          {...(props.onRetry && didntFinish ? { rightElementOutsidePressable: true, rightElement: <RoundButton size="small" display="secondary"
-            testID={`review-detail:run-retry:${reviewer.reviewerId}`} title={t('common.retry')}
-            accessibilityLabel={t('reviewWalkthrough.detail.retryReviewer', { name: reviewer.name })}
-            onPress={() => props.onRetry?.([reviewer])} /> } : {})}
+          {...(runAgain ? { rightElementOutsidePressable: true, rightElement: <RoundButton size="small" display="secondary"
+            testID={`review-detail:run-${changesEngine ? 'change-model' : 'retry'}:${reviewer.reviewerId}`}
+            title={t(changesEngine ? 'reviewWalkthrough.detail.chooseAnotherModel' : 'common.retry')}
+            accessibilityLabel={changesEngine ? joinHappierFacts(reviewer.name, t('reviewWalkthrough.detail.chooseAnotherModel'))
+              : t('reviewWalkthrough.detail.retryReviewer', { name: reviewer.name })}
+            onPress={() => runAgain([reviewer])} /> } : {})}
           {...(open ? { onPress: open } : {})} />;
       }) : reviewers.map(reviewer => {
         // A running reviewer: its read run as the shared Run row, else its name, how long it has run, and the way to
@@ -1561,6 +1575,7 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
 }
 
 const styles = StyleSheet.create((theme) => ({
+  failedActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16 },
   // One assumption per line on the section's text edge, at the body role.
   assumption: { color: theme.colors.text.secondary, paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() },
   // The review body text the finding page and review comments set their prose in.

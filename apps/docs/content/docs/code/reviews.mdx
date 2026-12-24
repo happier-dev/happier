@@ -269,6 +269,12 @@ native slice state outside the repository. [roborev](/agents/roborev)
 preserves native member attribution and stops its per-run daemon when finished
 or cancelled. Neither plugin owns your finding decisions.
 
+Each reviewer's row in **New round** also lets you pick another Agent or model.
+A reviewer you change starts fresh; the others go on as before. When a reviewer
+stopped on a usage limit, a sign-in problem or its model, the Review offers
+**Choose another model**, which opens the same choice. Agents and the CLI can
+make it with the `review.new_round` Action.
+
 ## Related
 
 - [Diffs and review](/code/diffs)

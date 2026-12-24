@@ -43,7 +43,7 @@ const { useReviewNewRound } = await import('./useReviewNewRound');
 let disposeExecutor: (() => void) | undefined;
 beforeAll(async () => { disposeExecutor = await installRealActionExecutorModuleLoader(); });
 afterAll(() => disposeExecutor?.());
-afterEach(async () => { await standardCleanup(); await account.reset(); rpcRequests.length = 0; headerReads = 0; run = null; });
+afterEach(async () => { (await import('@/modal')).Modal.hideAll(); await standardCleanup(); await account.reset(); rpcRequests.length = 0; headerReads = 0; run = null; });
 
 const review: ReviewArtifactV1 = { kind: REVIEW_ARTIFACT_KIND_V1, v: 1, reviewId: 'retained-review', title: 'Review', rounds: [{
   ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['step-1-reviewer-1'],
@@ -192,4 +192,52 @@ it.each([false, true])('opens the actual native New round with exact inventory a
     expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
   }
   await screen.unmount();
+});
+
+it('starts the next round with another Agent and model although the reviewer it replaces cannot run', async () => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
+    settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    resolvedSelection: { source: 'explicit', modelId: 'spent-model' },
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    status: 'failed', startedAtMs: 1, finishedAtMs: 2 });
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.engines.list', tokenEpoch: 0, requesterInvocation: 'none',
+    execute: () => ({ items: [{ engineId: 'opencode', value: 'opencode', label: 'OpenCode', enabled: false,
+      unavailableCode: 'provider_endpoint_auth_required', capabilities: { structuredNarration: false } }] }),
+  });
+  const launches: unknown[] = [];
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
+    execute(input) {
+      launches.push(getActionSpec('review.new_round').inputSchema.parse(input));
+      return { ok: true, result: { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain',
+        reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
+    },
+  });
+  const { RoleEngineField } = await import('@/components/roles/engine/RoleEngineField');
+  const screen = await renderScreen(<Harness scope={scope} />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.findByTestId('review-new-round:unavailable')).not.toBeNull());
+    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
+    expect(screen.getTextContent()).toContain('spent-model');
+    // What the shared engine picker reports; its own tests drive it.
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+    await act(async () => screen.findByType(RoleEngineField).props.onChangeSelection!({ agentTarget, modelSelection: { v: 1, updatedAt: 0,
+      ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'other-model' } } }));
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:unavailable') !== null, screen.getTextContent()).toBe(false));
+    expect(screen.getTextContent()).toContain('Codex');
+    expect(screen.getTextContent()).toContain('other-model');
+    expect(screen.getTextContent()).not.toContain('spent-model');
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
+    expect(launches[0]).toMatchObject({ runId: 'retained-run', reviewer: { kind: 'engine', engineId: 'codex',
+      modelSelection: { providerConnectionId: null, modelId: 'other-model' } } });
+  } finally { await screen.unmount(); }
 });

@@ -32,6 +32,8 @@ export type ReviewNewRoundReviewer = Readonly<{
   continuity: 'continues' | 'continues_saved_work' | 'fresh' | 'asked_again' | 'unavailable' | null;
   required?: boolean;
   costConsent?: Readonly<{ title: string; description?: string }>;
+  /** Its model on a chip that picks another Agent or model for the new round; absent for a person. */
+  engine?: React.ReactNode;
 }>;
 
 export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
@@ -95,8 +97,12 @@ function continuityLabel(reviewer: ReviewNewRoundReviewer): string | null {
     : `${t('reviewWalkthrough.detail.askedAgain')} · ${t('reviewWalkthrough.detail.required')}`;
 }
 
+function sentenceStart(label: string | null): string | undefined {
+  return label ? `${label.charAt(0).toLocaleUpperCase()}${label.slice(1)}` : undefined;
+}
+
 /**
- * New round (lab `detail-newround`): the same reviewers read the updated code inside this Review. Each
+ * New round (lab `detail-newround`): the reviewers, or another Agent or model in a reviewer's place, read the updated code inside this Review. Each
  * reviewer says in words whether it continues its session, starts fresh or is asked again; earlier verdicts
  * stay with their round, and the person decides what is fixed.
  */
@@ -188,7 +194,9 @@ export function ReviewNewRoundDialog(
             icon={reviewer.mark ?? undefined}
             // While the preview reads, the row says it is being checked where "starts fresh" lands (U8 R7 R6c).
             loading={continuityLabel(reviewer) === null && props.loading === true}
-            rightElement={continuityLabel(reviewer) === null ? props.loading ? (
+            // The chip takes the end of the row, so what happens to this reviewer reads under its name.
+            subtitle={reviewer.engine ? sentenceStart(continuityLabel(reviewer)) : undefined}
+            rightElement={reviewer.engine ?? (continuityLabel(reviewer) === null ? props.loading ? (
               <Text testID={`review-new-round:reviewer:${reviewer.id}:checking`} variant="meta" style={[styles.continuity, styles.checking]}>
                 {t('reviewWalkthrough.detail.checkingReviewer')}
               </Text>
@@ -196,7 +204,7 @@ export function ReviewNewRoundDialog(
               <Text variant="meta" style={styles.continuity}>
                 {continuityLabel(reviewer)}
               </Text>
-            )}
+            ))}
           />
         ))}
       </ItemGroup>

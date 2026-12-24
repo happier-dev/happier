@@ -9,7 +9,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
 
 import { normalizeAgentCatalogId, resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveAgentIdFromFlavor, type AgentId } from '@/agents/catalog/catalog';
@@ -46,6 +46,8 @@ export type ReviewRoundReviewer = Readonly<{
   outcome: ReviewRoundReviewerOutcome | null;
   /** Why it didn't finish, in words ("Usage limit reached"), from its settled reason; null when none was recorded. */
   reason: string | null;
+  /** Its Agent or model is what stopped it (a usage limit, a sign-in, a model it can't run): the same one would stop again. */
+  engineStopped?: true;
   /** The settled Action refusal, retained for the existing diagnostic disclosure. */
   failure?: ActionExecuteFailure;
   runId?: string;
@@ -373,12 +375,25 @@ export function projectRoundReviewerSteps(
   return steps;
 }
 
+/** The Machine, not the reviewer's Agent or model, is why these stopped it. */
+const MACHINE_PROVIDER_ERRORS: ReadonlySet<string> = new Set<ProviderErrorCodeV1>(['machine_offline', 'provider_machine_unavailable']);
+
+/** A usage limit, a sign-in or model problem stops the same Agent and model again, so the way on is another one. */
+function reviewerEngineStopped(reason: ReviewerReason | undefined): boolean {
+  if (!reason || reason.run === 'cancelled') return false;
+  const { source, code } = reason.runtimeIssue ?? {};
+  return source === 'usage_limit' || source === 'auth_error' || source === 'team_credential'
+    || code === 'agent_startup_model_reconciliation_failed'
+    || [reason.errorCode, code].some(value => ProviderErrorCodeV1Schema.safeParse(value).success && !MACHINE_PROVIDER_ERRORS.has(value!));
+}
+
 /** One reviewer's recorded result as the page reads it. */
 function endedReviewer(reviewer: ReviewRoundReviewerOutcomeV1, identity: ReturnType<typeof reviewRoundReviewerIdentity>): ReviewRoundReviewer {
   return {
     reviewerId: reviewer.reviewerId, ...identity,
     // A stopped reviewer's outcome already says so; it has no further cause and no failure.
     outcome: reviewer.outcome, reason: reviewer.outcome === 'cancelled' ? null : reviewRoundReviewerReasonWords(reviewer.reason),
+    ...(reviewer.outcome !== 'completed' && reviewerEngineStopped(reviewer.reason) ? { engineStopped: true as const } : {}),
     // The outer refusal keeps the Agent's own typed cause beside it, for the row's Details, unless it names the same code.
     ...(reviewer.reason?.errorCode && reviewer.reason.run !== 'cancelled' ? { failure: readActionFailureEnvelope({ ...reviewer.reason, ok: false,
       ...(reviewer.reason.runtimeIssue && reviewer.reason.runtimeIssue.code !== reviewer.reason.errorCode ? { details: {

@@ -267,6 +267,7 @@ export type ReviewWalkthroughTranslations = {
         fixed: string;
         fixedIn: (params: Readonly<{ sha: string }>) => string;
         retryReviewer: (params: Readonly<{ name: string }>) => string;
+        chooseAnotherModel: string;
         retryReviewerUnavailable: string;
         retryRoundDescription: string;
         reviewerEngineOnRunner: (params: Readonly<{ engine: string; runner: string }>) => string;
@@ -591,7 +592,7 @@ export const en: ReviewWalkthroughTranslations = {
         summaryPlaceholder: 'Add a summary (optional)',
         newRound: 'New round',
         copyFixPrompt: 'Copy fix prompt',
-        newRoundDescription: 'The same reviewers read the updated code in this review.',
+        newRoundDescription: 'The reviewers read the updated code in this review.',
         newRoundNote: ({ round }) => `Round ${round} verdicts stay visible, marked round ${round}, and no longer count. Findings are matched exactly against round ${round}: new, still there or not found. You decide what is fixed.`,
         newRoundUnpushed: ({ count }) => count === 1 ? `1 commit isn’t pushed yet, so this round won’t see it.` : `${count} commits aren’t pushed yet, so this round won’t see them.`,
         newRoundFailed: ({ round }) => `Round ${round} couldn’t start`,
@@ -609,6 +610,7 @@ export const en: ReviewWalkthroughTranslations = {
         fixed: 'Fixed',
         fixedIn: ({ sha }) => `Fixed in ${sha}`,
         retryReviewer: ({ name }) => `Retry ${name}`,
+        chooseAnotherModel: 'Choose another model',
         retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
         retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} on ${runner}`,

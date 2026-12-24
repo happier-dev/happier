@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -237,6 +237,35 @@ it('says in words why a round without a usable result failed, and leads to its r
     await screen.pressByTestIdAsync('review-detail:failed-run');
     expect(vi.mocked(router.push)).toHaveBeenCalledWith(
       createWorkflowRunRoute('review-workflow-run', fixture!.scope.serverId));
+  } finally { await screen.unmount(); }
+});
+
+it.each([
+  { stopped: 'its usage limit', offers: true, reason: { run: 'failed', runtimeIssue: { code: 'usage_limit', source: 'usage_limit' } } },
+  { stopped: 'its sign-in', offers: true, reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required' } },
+  { stopped: 'its computer', offers: false, reason: { run: 'failed', errorCode: 'machine_offline' } },
+  { stopped: 'its result', offers: false, reason: { run: 'failed', errorCode: 'invalid_output' } },
+] as const)('leads to another model for a reviewer stopped by $stopped: $offers', async ({ stopped, offers, reason }) => {
+  const screen = await renderReview({ reviewId: `stopped-by-${stopped.replaceAll(' ', '-')}`, state: 'failed', comments: [], round: {
+    runs: [{ kind: 'workflow', runId: 'review-workflow-run' }],
+    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', outcome: 'failed', reason }],
+  } });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:failed-run')).not.toBeNull());
+    expect(screen.findHostByTestId('review-detail:failed-change-model') !== null).toBe(offers);
+    if (offers) {
+      const { Modal } = await import('@/modal');
+      const show = vi.spyOn(Modal, 'show').mockReturnValue('modal');
+      onTestFinished(() => show.mockRestore());
+      await screen.pressByTestIdAsync('review-detail:failed-change-model');
+      // The New round dialog of this round, with the stopped reviewer named.
+      await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
+        runId: 'review-workflow-run', retried: [expect.objectContaining({ reviewerId: 'step-1-reviewer-1' })] }) })));
+    }
+    await screen.pressByTestIdAsync('review-detail:tab:runs');
+    const row = (action: string) => screen.findHostByTestId(`review-detail:run-${action}:step-1-reviewer-1`) !== null;
+    await vi.waitFor(() => expect(row('change-model') || row('retry')).toBe(true));
+    expect([row('change-model'), row('retry')]).toEqual([offers, !offers]);
   } finally { await screen.unmount(); }
 });
 
