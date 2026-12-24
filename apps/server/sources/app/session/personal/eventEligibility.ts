@@ -12,7 +12,7 @@ import { acceptAccountSessionFollowOnceDeliveryInTx } from '@/app/session/follow
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { readSessionManagerFinishedReceiverInTx } from '@/app/session/follow/sessionManagerService';
+import { readSessionManagerFinishedPersonRouteInTx } from '@/app/session/follow/sessionManagerService';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 export type SessionPersonalEventRecipientsInput = Readonly<{
@@ -117,7 +117,7 @@ export async function listSessionPersonalEventRecipientsInTx(tx: Tx, params: Ses
         sessionId: params.sessionId,
         accountIds: accounts.map((row) => row.id),
     });
-    const manager = params.settledFinished ? await readSessionManagerFinishedReceiverInTx(tx, params.sessionId) : undefined;
+    const manager = params.settledFinished ? await readSessionManagerFinishedPersonRouteInTx(tx, params.sessionId) : undefined;
     type PreliminaryRecipient = Readonly<{
         accountId: string;
         reason: SessionPersonalEventEligibilityReasonV1;

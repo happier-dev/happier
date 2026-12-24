@@ -3,6 +3,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { readRetainedSessionMachineBinding } from '@/app/session/messages/sessionInputAdmission';
 import type { SessionManagerSetResultV1, SessionManagerOptionsV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
@@ -31,6 +32,24 @@ export async function readSessionManagerFinishedReceiverInTx(tx: Tx, sessionId: 
     const manager = edge?.destinationSession;
     if (!manager) return undefined;
     return manager.active && manager.archivedAt === null ? 'assigned' : 'offline';
+}
+
+/**
+ * Whether the running lead answers to its person for a finished member. On another person's computer
+ * a lead may run without that person's sign-in and then can't read the member. The lead's own record
+ * doesn't say which, so its person is told as if it were offline.
+ */
+export async function readSessionManagerFinishedPersonRouteInTx(tx: Tx, sessionId: string) {
+    const receiver = await readSessionManagerFinishedReceiverInTx(tx, sessionId);
+    if (receiver !== 'assigned') return receiver;
+    const manager = await tx.session.findFirst({
+        where: { followDestinationEdges: { some: { managerSourceSessionId: sessionId, relation: 'manager' } } },
+        select: { id: true, accountId: true, runtimeMachineTarget: true },
+    });
+    const placement = manager && readRetainedSessionMachineBinding(manager);
+    if (!placement) return receiver;
+    const machine = await tx.machine.findUnique({ where: { id: placement.machineId }, select: { accountId: true } });
+    return machine?.accountId === manager.accountId ? receiver : 'offline';
 }
 
 export interface SessionManagerSetInput {

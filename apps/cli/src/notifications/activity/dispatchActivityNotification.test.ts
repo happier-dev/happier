@@ -444,6 +444,17 @@ describe('dispatchActivityNotificationAsync', () => {
       occurrenceId: expect.any(String), attemptedChannels: 0, deliveredChannels: 0, failedChannels: 0, channels: [] });
     expect(JSON.stringify(outcomes)).not.toContain('PRIVATE_');
   });
+  it.each([[false, 1], [true, 0]] as const)('leaves the Finished push to the Home only for a Session with a lead (%s)', async (managed, pushes) => {
+    const sends: unknown[][] = [];
+    const context = { ...createSessionNotificationContextFixture('finished-source'),
+      ...(managed ? { manager: { sessionId: 'its-lead' } } : {}) };
+    await dispatchActivityNotificationAsync({ settings: accountSettingsParse({}), pluginNotifications: null,
+      fetchSessionNotificationContext: async () => context, settledFinished: true,
+      expoPushSender: { sendToAllDevicesAsync: async (...args: unknown[]) => { sends.push(args); return true; } },
+      event: { topic: 'ready', sessionId: context.id, waitingForCommandLabel: 'Agent', committedLocalId: 'finished', committedSequence: 5 },
+    });
+    expect(sends).toHaveLength(pushes);
+  });
   it('keeps a detached Run output notification bound to its actual Machine source', () => {
     const event = RunFollowUpdateNotificationV1Schema.parse({ topic: 'follow_update', follow: {
       original: { source: { kind: 'execution_run', machineId: 'machine-output', runId: 'detached-output' },

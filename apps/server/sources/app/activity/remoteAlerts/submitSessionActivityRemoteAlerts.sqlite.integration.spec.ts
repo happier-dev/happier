@@ -206,6 +206,9 @@ describe("Home remote alert submission (SQLite)", () => {
         ['top_level', 'important', true],
         ['top_level', 'none', false],
         ['live_manager', 'all_messages', false],
+        ['live_manager_on_own_computer', 'important', false],
+        // Home can't tell whether a lead on another person's computer may read its member's result.
+        ['live_manager_on_shared_computer', 'important', true],
         ['dead_manager', 'important', true],
         ['unmanaged_child', 'all_messages', false],
     ] as const)('routes settled Finished for %s with %s', async (kind, notificationLevel, alerts) => {
@@ -216,7 +219,13 @@ describe("Home remote alert submission (SQLite)", () => {
             .toMatchObject({ ok: true, value: { follow: { notificationLevel } } });
         if (kind !== 'top_level') {
             const lead = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}',
-                active: kind === 'live_manager' } });
+                active: kind.startsWith('live_manager') } });
+            if (kind.endsWith('_computer')) {
+                const host = kind === 'live_manager_on_own_computer' ? owner : (await fixture()).owner;
+                const machine = await db.machine.create({ data: { id: randomUUID(), accountId: host.id, installationId: randomUUID(), metadata: '{}' } });
+                await db.session.update({ where: { id: lead.id }, data: { runtimeMachineTarget: { homeId: 'srv_home_a',
+                    accountId: owner.id, sessionId: lead.id, machineId: machine.id, installationId: machine.installationId! } } });
+            }
             await db.session.update({ where: { id: session.id }, data: { originKind: 'session', originSessionId: lead.id } });
             if (kind !== 'unmanaged_child') {
                 await db.sessionFollowEdge.create({ data: {

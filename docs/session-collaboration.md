@@ -933,7 +933,10 @@ An unrelated late peer therefore cannot suppress delivery on responsive nodes.
 The envelope carries routing intent; each receiver rechecks current per-credential
 access, applies client projection and excludes the sender before delivery.
 Home selects recipients for Finished after checking settled readiness and the manager's
-committed report state. Each selected Account receives the exact committed occurrence over
+committed report state. A running manager answers for its member, so its person gets no
+push. The person does get one when the manager is stopped, or runs on another person's
+computer: there it may run without its person's sign-in and can't read the member.
+Each selected Account receives the exact committed occurrence over
 the Session socket or on its best-effort mobile background wake. The device applies its
 presentation, privacy and quiet-hours policy. For other activity, the local notification
 owner also applies the recipient's Follow level. These events are transient, and share and

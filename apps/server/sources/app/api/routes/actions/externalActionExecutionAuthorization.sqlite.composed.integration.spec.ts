@@ -25150,6 +25150,57 @@ describe("external Action execution authorization", () => {
             } finally { await app.close(); }
         });
 
+        it('hears that a Session reporting to its own has finished, but cannot open that Session', async () => {
+            const { SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT } = await import('@happier-dev/protocol/sessions/runtime/activity/transport');
+            const { SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1 } = await import('@happier-dev/protocol/sessions/follow/sessionFollowTransportV1');
+            const { setSessionManager } = await import('@/app/session/follow/sessionManagerService');
+            const { app, fixture, guest, guestBearer, sessionId: lead, sibling: member, installedBearer, runtimeProof, connectGuestSocket } =
+                await startGuestSession();
+            const running = await connectGuestSocket();
+            try {
+                await db.machine.update({ where: { id: fixture.machine.id }, data: { operationProtocolCapabilities: {
+                    requesterExecutionIsolation: { protocolVersions: [1] }, sessionFollow: { contextV1: true } } } });
+                expect(await running.timeout(5000).emitWithAck(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, {
+                    sessionId: lead, mutationId: crypto.randomUUID(), snapshot: { state: 'active', activeCount: 1 },
+                })).toMatchObject({ status: 'applied' });
+                expect(await setSessionManager({ accountId: guest.id, sessionId: member.id, managerSessionId: lead,
+                    expectedManagerSessionId: null, authentication: createPresentUserSessionAccessAuthentication() })).toMatchObject({ ok: true });
+                await db.sessionMessage.create({ data: { sessionId: member.id, seq: 2, localId: 'member-result', messageRole: 'agent',
+                    content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'message in the result' } } } } });
+                await db.sessionTurn.create({ data: { sessionId: member.id, turnId: 'member-turn', status: 'completed',
+                    startedAt: 1n, updatedAt: 2n, terminalAt: 2n } });
+                await db.session.update({ where: { id: member.id }, data: { seq: 2, latestTurnId: 'member-turn', latestTurnStatus: 'completed' } });
+
+                const observed = await running.timeout(5000).emitWithAck(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1,
+                    { v: 1, sessionId: lead, includeManager: true, supportsWakeAdmission: true });
+                expect(observed).toMatchObject({ ok: true, observations: [expect.objectContaining({ sourceSessionId: member.id, relation: 'manager' })] });
+                const attachedAt: number = observed.observations[0].attachedAt;
+
+                const url = `/v2/sessions/${member.id}`;
+                const projection = `/v2/sessions/${lead}/follows/source-projection`;
+                const payload = { v: 1, sourceSessionId: member.id, relation: 'manager', attachedAt, afterTranscriptSeq: 0, observedTranscriptSeq: 2, limit: 10 };
+                const read = (headers: Record<string, string>) => Promise.all([
+                    app.inject({ method: 'GET', url, headers }),
+                    app.inject({ method: 'GET', url: `/v1/sessions/${member.id}/messages?scope=all&afterSeq=0`, headers }),
+                    app.inject({ method: 'POST', url: projection, headers, payload }),
+                ]);
+                // The person's own sign-in opens all three; the process holds the computer's bearer and the proof of its connection.
+                const compatible = { ...currentAccountStoredContentCompatibilityHeaders };
+                for (const response of await read({ authorization: `Bearer ${guestBearer}`, ...compatible })) {
+                    expect(response.statusCode, response.body).toBe(200);
+                }
+                for (const proof of [{}, runtimeProof(lead)]) {
+                    for (const response of await read({ authorization: `Bearer ${installedBearer}`, ...compatible, ...proof })) {
+                        expect(response.statusCode, response.body).toBeGreaterThanOrEqual(400);
+                        expect(response.body).not.toContain('message in');
+                    }
+                }
+            } finally {
+                running.disconnect();
+                await app.close();
+            }
+        });
+
         it('tells the guest why their waiting message could not reopen their own Session, and no other one', async () => {
             const { app, guest, sessionId, sibling, ownersSession, installedBearer, runtimeProof } = await startGuestSession();
             try {
