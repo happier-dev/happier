@@ -3,11 +3,11 @@ import { join } from 'node:path';
 import tweetnacl from 'tweetnacl';
 import { Server as SocketServer } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import {
     normalizeActionsSettingsV1,
+    formatAccountApiTokenCredentialV1,
     parseAccountApiTokenCredentialV1,
-    signAccountContentKeyBindingV1,
     type ExternalActionExecutionAuthorizationV1,
     type ExternalActionTargetV1,
 } from '@happier-dev/protocol';
@@ -17,6 +17,13 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { getOrCreateServerIdentityId, initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
+import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { inTx } from '@/storage/inTx';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
+import { prepareCurrentE2eeAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerAccountProfileRoute } from '../account/registerAccountProfileRoute';
 import { registerAccountEncryptionRoutes } from '../account/registerAccountEncryptionRoutes';
@@ -53,7 +60,7 @@ async function importTestModule<T>(specifier: string): Promise<T> {
     return import(specifier) as Promise<T>;
 }
 
-describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
+describe('protected SDK invocation over HTTP', () => {
     let harness: LightSqliteHarness;
     const openedServers: FastifyInstance[] = [];
 
@@ -71,26 +78,16 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         await harness.close();
     });
 
-    it('creates locally, opens a typed daemon result, and denies a revoked credential at both bootstrap origins', async () => {
-        const signing = tweetnacl.sign.keyPair();
-        const content = tweetnacl.box.keyPair();
-        const account = await db.account.create({ data: {
-            publicKey: Buffer.from(signing.publicKey).toString('hex'),
-            encryptionMode: 'e2ee',
-            contentPublicKey: new Uint8Array(content.publicKey),
-            contentPublicKeySig: new Uint8Array(signAccountContentKeyBindingV1({
-                accountSigningSecretKey: signing.secretKey, contentPublicKey: content.publicKey,
-            })),
-        } });
-        // Current CLI sign-in persists a terminal root; the credential reader
-        // retires obsolete Account bearers before any request can use them.
+    it('opens a typed daemon result, and denies a revoked credential at both bootstrap origins', async () => {
+        const account = await createEnrolledE2eeFixtureAccount();
+        const { content } = account;
+        // The computer's own CLI sign-in.
         const interactive = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'terminal', authority: 'account_automation' });
         const serverIdentityId = await getOrCreateServerIdentityId();
         await initializeServerIdentityCache();
         const home = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         openedServers.push(home);
-        home.setValidatorCompiler(validatorCompiler);
-        home.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(home);
         const app = home as unknown as AppFastify;
         enableAuthentication(app);
         registerAccountProfileRoute(app);
@@ -108,15 +105,6 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         });
 
         // CLI configuration must initialize after the isolated Home has its actual TCP origin.
-        const { writeCredentialsDataKey } = await importTestModule<{
-            writeCredentialsDataKey: (credentials: Readonly<{ token: string; machineKey: Uint8Array; publicKey: Uint8Array }>) => Promise<void>;
-        }>('../../../../../../cli/src/persistence');
-        const { handleAuthApiTokens } = await importTestModule<{
-            handleAuthApiTokens: (args: string[], signal?: AbortSignal) => Promise<void>;
-        }>('../../../../../../cli/src/cli/commands/auth/apiTokens');
-        const { captureStdout } = await importTestModule<{
-            captureStdout: () => Readonly<{ text: () => string; restore: () => void }>;
-        }>('../../../../../../cli/src/testkit/logger/captureOutput');
         const { createCliActionExecutorHarness } = await importTestModule<{
             createCliActionExecutorHarness: (options: unknown) => Readonly<{ executor: unknown }>;
         }>('../../../../../../cli/src/session/actions/createCliActionExecutorHarness');
@@ -132,9 +120,13 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         const { createAccountServerPatIntrospector } = await importTestModule<{
             createAccountServerPatIntrospector: (options: unknown) => unknown;
         }>('../../../../../../cli/src/daemon/auth/accountServerPatIntrospector');
-        const { createAccountServerPatEncryptionAccessReader } = await importTestModule<{
+        const { createAccountServerPatEncryptionAccessReader, createAccountServerPatCurrentnessReader } = await importTestModule<{
             createAccountServerPatEncryptionAccessReader: (options: unknown) => unknown;
+            createAccountServerPatCurrentnessReader: (options: unknown) => unknown;
         }>('../../../../../../cli/src/daemon/auth/accountServerPatEncryptionAccess');
+        const { projectInstalledAccountEncryption } = await importTestModule<{
+            projectInstalledAccountEncryption: (credentials: unknown) => Readonly<Record<string, unknown>> | null;
+        }>('../../../../../../cli/src/daemon/externalActions/installedAccountEncryption');
         const { verifyExternalActionExecutionAuthorizationCurrent } = await importTestModule<{
             verifyExternalActionExecutionAuthorizationCurrent: (input: TestExecutionAuthorization & Readonly<{
                 privateKey: Uint8Array; installationId: string; serverHttpBaseUrl: string;
@@ -144,21 +136,27 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
             connect: (options: Readonly<{ endpoint: string; token: string }>) => TestSdkClient;
         }>('../../../../../../../packages/sdk/src/connect');
         const { configuration } = await importTestModule<{ configuration: Readonly<{ apiServerUrl: string; happyHomeDir: string }> }>(
-            '../../../../../../cli/src/configuration');
+            '../../../../../../cli/src/configuration.ts');
         expect(configuration.apiServerUrl).toBe(serverUrl);
         expect(configuration.happyHomeDir).toBe(join(harness.baseDir, 'cli'));
-        await writeCredentialsDataKey({ token: interactive, machineKey: content.secretKey, publicKey: content.publicKey });
-        const output = captureStdout();
-        let encodedCredential = '';
-        try {
-            await handleAuthApiTokens(['create', '--label', 'Protected SDK', '--encryption', '--yes', '--json']);
-            const created = JSON.parse(output.text());
-            expect(created.ok, JSON.stringify(created)).toBe(true);
-            encodedCredential = created.data.token;
-        } finally { output.restore(); }
+        // The person's App or CLI wraps the Account keys for the new token; the App approves a CLI request first (48f56efdae5).
+        const tokenId = crypto.randomUUID();
+        const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.id]))).get(account.id)?.recipient;
+        if (!recipient) throw new Error('Expected the enrolled Account recipient');
+        const wrappingSecret = tweetnacl.randomBytes(32);
+        const accountXWingPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+        const contentPublicKey = encodeBase64(content.publicKey);
+        const created = await auth.createApiToken({ accountId: account.id, tokenId,
+            label: await prepareCurrentE2eeAccountApiTokenLabel(account.id, tokenId, 'Protected SDK'),
+            encryption: { access: await wrapApiTokenEncryptionAccessV2({
+                context: { serverIdentityId, accountId: account.id, tokenId, contentPublicKey, accountXWingPublicKey },
+                wrappingSecret, contentPrivateKey: content.secretKey, contentRoot: account.cliEncryption.contentRoot, randomBytes: tweetnacl.randomBytes,
+            }) } });
+        const encodedCredential = formatAccountApiTokenCredentialV1({ bearer: created.token, wrappingSecret: encodeBase64(wrappingSecret, 'base64url'),
+            serverIdentityId, accountId: account.id, contentPublicKey, accountXWingPublicKey });
         const credential = parseAccountApiTokenCredentialV1(encodedCredential);
         expect(credential !== null).toBe(true);
-        if (!credential) throw new Error('CLI did not issue an encryption-capable credential');
+        if (!credential) throw new Error('Expected an encryption-capable credential');
         expect(credential.accountId).toBe(account.id);
         expect(credential.serverIdentityId).toBe(serverIdentityId);
         const row = await db.accountApiToken.findFirstOrThrow({ where: { accountId: account.id } });
@@ -185,7 +183,9 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
             currentServerId: serverIdentityId,
             currentServerHttpBaseUrl: serverUrl,
             resolveTarget: async () => target,
-            resolveEncryption: async () => ({ serverIdentityId, material: { type: 'dataKey' as const, machineKey: content.secretKey } }),
+            // The computer opens an own token's request only with the Account keys it signed in with (0187b2221c8).
+            resolveEncryption: async () => ({ serverIdentityId,
+                ...projectInstalledAccountEncryption({ token: interactive, encryption: account.cliEncryption, credentialProvenance: 'stored_session' }) }),
             executor: createCliActionExecutorHarness({ token: interactive, sessionId: '', mode: 'plain', ctx: null,
                 actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1, actions: {} }) },
             }).executor,
@@ -196,6 +196,7 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
                 introspect: createAccountServerPatIntrospector({ daemonConnectionToken: interactive, serverBaseUrl: serverUrl }),
             }),
             readEncryptionAccess: createAccountServerPatEncryptionAccessReader({ accountId: account.id, serverBaseUrl: serverUrl }),
+            readAccountCurrentness: createAccountServerPatCurrentnessReader({ serverBaseUrl: serverUrl }),
         });
         const daemonUrl = await daemon.listen({ host: '127.0.0.1', port: 0 });
         const handlers = new Map<string, TestRpcHandler>();
@@ -224,10 +225,10 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
         } });
         const relay = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         openedServers.push(relay);
-        relay.setValidatorCompiler(validatorCompiler);
-        relay.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(relay);
         enableAuthentication(relay);
         registerAccountApiTokenManagementRoutes(relay);
+        registerAccountEncryptionRoutes(relay);
         const socketServer = new SocketServer();
         const relayBytes: string[] = [];
         registerExternalActionRoutes(relay, { dispatch: createExternalActionDaemonDispatcher({
@@ -257,11 +258,7 @@ describe('trusted CLI issuance and protected SDK invocation over HTTP', () => {
             expect(requests.some((body) => body.includes('session.message.send'))).toBe(false);
             expect(responses.some((body) => body.includes('session.message.send'))).toBe(false);
             expect(requests.some((body) => body.includes(encodedCredential) || body.includes(credential.wrappingSecret))).toBe(false);
-            const revokeOutput = captureStdout();
-            try {
-                await handleAuthApiTokens(['revoke', row.id, '--yes', '--json']);
-                expect(JSON.parse(revokeOutput.text())).toMatchObject({ ok: true, data: { revoked: true } });
-            } finally { revokeOutput.restore(); }
+            await auth.revokeApiToken({ accountId: account.id, tokenId: row.id });
             for (const endpoint of [serverUrl, daemonUrl, relayUrl]) {
                 const fresh = connect({ endpoint, token: encodedCredential });
                 try {
