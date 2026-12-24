@@ -23,9 +23,16 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
                     locations: [{ id: 1, name: 'fsn1', description: 'Falkenstein', country: null }], pricing: { currency: 'USD' }, meta: { pagination: { next_page: null } } } };
             }
             if (path === '/v1/servers' && method === 'POST') { s.allocations++; s.present = true; s.owned.add('/v1/primary_ips/9'); return { value: { server: server() }, status: 201 }; }
+            // The label filter of the list call is Hetzner's; the caller still checks each label.
+            if (path === '/v1/servers') return { value: { servers: s.present ? [server()] : [], meta: { pagination: { next_page: null } } } };
             if (path.includes('/actions/')) { if (method === 'POST') s.power = path.endsWith('/shutdown') ? 'stopped' : 'running'; return { value: { action: { id: 10, status: 'success', command: s.power === 'running' ? 'poweron' : 'shutdown', resources: [{ id: 41, type: 'server' }] } } }; }
             if (method === 'DELETE') {
-                if (path.startsWith('/v1/servers/')) world.remove(path.split('/').at(-1), '41', () => { s.present = false; });
+                if (path.startsWith('/v1/servers/')) world.remove(path.split('/').at(-1), '41', () => {
+                    s.present = false;
+                    // Hetzner releases the address it made with the Server (auto_delete).
+                    s.owned.delete('/v1/primary_ips/9');
+                });
+                else if (path === '/v1/primary_ips/9' && !s.owned.has(path)) return { status: 404, value: { error: { code: 'not_found' } } };
                 else { if (!s.owned.has(path)) throw new Error(`Unexpected Hetzner owned-resource deletion: ${path}`); s.owned.delete(path); }
                 return { value: { action: { id: 10, status: 'success' } } };
             }

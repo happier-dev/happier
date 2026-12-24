@@ -1222,7 +1222,8 @@ export async function reportManagedAcquire(canonical: ManagedControllerReportV1,
         }
         const changed = await tx.managedMachine.updateMany({ where: { id: row.id, intentRevision: row.intentRevision, creationState: row.creationState, allocation: "may-exist" }, data: {
             ...factsUpdate,
-            ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef } : {}),
+            // The found handle answers an earlier unknown result.
+            ...(result.kind === "pending" ? { nativeOperationRef: result.nativeOperationRef, recovery: getActivePrismaRuntime().DbNull } : {}),
             ...(result.kind === "unknown" ? { recovery: result.recovery } : {}),
             ...(result.kind === "rejected" ? { allocation: "confirmed-absent", cleanup: getActivePrismaRuntime().DbNull } : {}),
             ...(canonical.observation ? { observation: canonical.observation } : {}),

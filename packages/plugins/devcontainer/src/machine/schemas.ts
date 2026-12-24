@@ -54,6 +54,9 @@ export const DevcontainerNativeOperationSchema = defineProtocolUnion([
     homeOnControllerHost: defineProtocolLiteral(true).optional(),
     cleanupOnly: defineProtocolLiteral(true).optional(),
     nativeResourceId: defineProtocolString({ pattern: '^[a-f0-9]{64}$' }).optional() }, closed),
+  // The review was lost with the acknowledgement: this container can only be removed.
+  defineProtocolObject({ managedMachineId: text, runtime: DevcontainerRuntimeSchema.optional(),
+    cleanupOnly: defineProtocolLiteral(true), nativeResourceId: defineProtocolString({ pattern: '^[a-f0-9]{64}$' }) }, closed),
 ]);
 export type DevcontainerLaunch = ProtocolSchemaOutput<typeof DevcontainerLaunchSchema>;
 export type DevcontainerReviewQuery = ProtocolSchemaOutput<typeof DevcontainerReviewQuerySchema>;

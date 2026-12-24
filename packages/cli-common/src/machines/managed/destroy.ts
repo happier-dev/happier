@@ -24,12 +24,12 @@ export async function prepareManagedMachineDeleteIntent(input: Readonly<Pick<Man
     invoke: ManagedNativeInvocation;
 }>): Promise<ManagedMachineFullV1> {
     const { machine } = input;
-    const canceledCleanup = machine.creationState === 'canceled' && machine.archivedAt === undefined;
     if (machine.desired !== 'delete' || machine.desiredWhen !== 'now' || machine.allocation !== 'may-exist'
-        || machine.resource || machine.submittedNativeEffect?.intent === 'delete'
-        || machine.nativeOperationRef && !machine.recovery && !canceledCleanup) return machine;
+        || machine.resource || machine.submittedNativeEffect?.intent === 'delete') return machine;
     const current = await reconcileManagedAcquisitionIdentity({ ...input, action: 'machines.managed.delete' }, machine, input.invoke);
-    if (!current.resource && current.allocation !== 'confirmed-absent' && (machine.recovery || !current.nativeOperationRef)) {
+    // One uncertain look keeps a handle that was good before it; only repeated uncertainty refuses.
+    if (!current.resource && current.allocation !== 'confirmed-absent'
+        && (machine.recovery && current.recovery || !current.nativeOperationRef)) {
         const nativeCause = current.observation?.nativeCause;
         throw new ManagedMachineControllerError(current.observation?.reason ?? current.recovery?.reason ?? 'native_acquisition_unconfirmed',
             undefined, nativeCause ? { kind: 'managedNative', nativeCause } : undefined);

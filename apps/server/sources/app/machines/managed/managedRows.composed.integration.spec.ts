@@ -115,7 +115,8 @@ describe('retained managed rows across declaration changes', () => {
         await submitManagedAcquire(current);
         await reportManagedAcquire({ ...current, result: { kind: 'unknown', recovery: {
             reference: created.machine.id, reason: 'native_identity_unavailable' } } });
-        await reportManagedAcquire({ ...current, result: { kind: 'pending', nativeOperationRef: acquisition } });
+        const found = await reportManagedAcquire({ ...current, result: { kind: 'pending', nativeOperationRef: acquisition } });
+        expect(found.machine.recovery).toBeUndefined();
         const deletionId = randomUUID();
         await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id,
             input: { action: 'machines.managed.delete', requestId: deletionId,

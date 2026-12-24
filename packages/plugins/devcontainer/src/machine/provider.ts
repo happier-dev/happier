@@ -130,12 +130,12 @@ export function createDevcontainerProvider(input: Readonly<{
       probeBridge: probe => childExec(current.resource, current.resource.containerId, probe, undefined, false, current.resource.managedMachineId),
     } : undefined);
   }
-  async function inspectContainer(containerId: string, launch: DevcontainerLaunch, managedMachineId: string) {
-    const inspected = await run(input.docker, ['inspect', '--type', 'container', containerId], undefined, false, managedMachineId, launch.workspaceFolder);
+  async function inspectContainer(containerId: string, launch: Pick<DevcontainerLaunch, 'workspaceFolder'> | undefined, managedMachineId: string) {
+    const inspected = await run(input.docker, ['inspect', '--type', 'container', containerId], undefined, false, managedMachineId, launch?.workspaceFolder);
     if (!isSuccessfulProcessResult(inspected)) {
       // Inspect failure alone is not absence. A successful complete exact-id
       // inventory is the native witness; transport errors remain unavailable.
-      const ids = output(await run(input.docker, ['ps', '--all', '--no-trunc', '--filter', `id=${containerId}`, '--format', '{{.ID}}'], undefined, false, managedMachineId, launch.workspaceFolder))
+      const ids = output(await run(input.docker, ['ps', '--all', '--no-trunc', '--filter', `id=${containerId}`, '--format', '{{.ID}}'], undefined, false, managedMachineId, launch?.workspaceFolder))
         .trim().split(/\r?\n/u).filter(Boolean);
       if (ids.length === 0) return null;
       fail('native_observation_unavailable');
@@ -171,7 +171,7 @@ export function createDevcontainerProvider(input: Readonly<{
     if (!Array.isArray(native.Mounts)) fail('native_observation_unavailable');
     if (native.Mounts.some(mount => record(mount).Type === 'bind')) fail('invalid_request');
   }
-  function assertLabels(native: Record<string, unknown>, launch: DevcontainerLaunch, managedMachineId: string) {
+  function assertLabels(native: Record<string, unknown>, launch: DevcontainerLaunch | undefined, managedMachineId: string) {
     const labels = record(record(native.Config).Labels);
     if (Object.entries(nativeLabels(launch, managedMachineId)).some(([key, value]) => labels[key] !== value)) fail('resource_mismatch');
   }
@@ -293,8 +293,9 @@ export function createDevcontainerProvider(input: Readonly<{
       .trim().split(/\r?\n/u).filter(Boolean);
   }
   async function resolveDestroyResource(operation: DevcontainerNativeOperation) {
-    if (!('launch' in operation)) return (await exact(operation)).resource;
-    const { launch, managedMachineId, nativeResourceId } = operation;
+    if ('containerId' in operation) return (await exact(operation)).resource;
+    const { managedMachineId, nativeResourceId } = operation;
+    const launch = 'launch' in operation ? operation.launch : undefined;
     const ids = nativeResourceId ? [nativeResourceId] : await inventory(launch, managedMachineId);
     if (ids.length === 0) return null;
     if (ids.length !== 1 || !/^[a-f0-9]{64}$/u.test(ids[0]!)) fail('resource_mismatch');
@@ -302,9 +303,9 @@ export function createDevcontainerProvider(input: Readonly<{
     const native = await inspectContainer(containerId, launch, managedMachineId);
     if (!native) return null;
     assertLabels(native, launch, managedMachineId);
-    return { ...launch, managedMachineId, containerId };
+    return { workspaceFolder: launch?.workspaceFolder, managedMachineId, containerId };
   }
-  async function confirmDestroy(resource: NonNullable<Awaited<ReturnType<typeof resolveDestroyResource>>>) {
+  async function confirmDestroy(resource: Pick<DevcontainerResource, 'workspaceFolder' | 'managedMachineId' | 'containerId'>) {
     // No --volumes, Compose down, source cleanup or image deletion. Named
     // volumes and source bytes are outside this exact container deletion.
     try { await run(input.docker, ['rm', '--force', resource.containerId], undefined, false, resource.managedMachineId, resource.workspaceFolder); }
@@ -427,24 +428,28 @@ export function createDevcontainerProvider(input: Readonly<{
           ...(/^[a-f0-9]{64}$/u.test(result.recovery.reference) ? { nativeResourceId: result.recovery.reference } : {}) },
       } };
     },
-    async reconcileAcquisition(managedMachineId: string) {
+    async reconcileAcquisition(managedMachineId: string, runtime?: DevcontainerLaunch['runtime']) {
       try {
         // Lost acknowledgements retain no reviewed launch facts. The managed
-        // label alone can prove absence without reviewing or adopting a child.
-        if ((await inventory(undefined, managedMachineId)).length !== 0) fail('native_realization_unknown');
-        return { kind: 'rejected' as const, code: 'managed_not_found' as const };
+        // label proves absence, or names the one child Delete may remove; it
+        // never adopts that child.
+        const [nativeResourceId, ...others] = await inventory(undefined, managedMachineId);
+        if (nativeResourceId === undefined) return { kind: 'rejected' as const, code: 'managed_not_found' as const };
+        if (others.length !== 0 || !/^[a-f0-9]{64}$/u.test(nativeResourceId)) fail('native_realization_unknown');
+        return { kind: 'pending' as const, nativeOperationRef: { contributionRef, schemaVersion: 1,
+          value: { managedMachineId, ...(runtime ? { runtime } : {}), cleanupOnly: true as const, nativeResourceId } } };
       } catch (error) {
         return { kind: 'unknown' as const, recovery: { reference: managedMachineId, reason: code(error) } };
       }
     },
     async reconcile(raw: DevcontainerNativeOperation) {
       const operation = DevcontainerNativeOperationSchema.parse(raw);
-      const launch = 'launch' in operation ? operation.launch : operation;
       try {
-        if ('launch' in operation && operation.cleanupOnly) {
+        if ('cleanupOnly' in operation && operation.cleanupOnly) {
           if (await resolveDestroyResource(operation) !== null) fail('native_setup_failed');
           return { kind: 'rejected' as const, code: 'managed_not_found' as const };
         }
+        const launch = 'launch' in operation ? operation.launch : operation;
         const matching = await inventory(launch, operation.managedMachineId);
         if (matching.length !== 1 || ('containerId' in operation && matching[0] === operation.containerId)
           || ('launch' in operation && operation.nativeResourceId !== undefined && matching[0] !== operation.nativeResourceId)

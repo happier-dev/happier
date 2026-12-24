@@ -15,11 +15,12 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
             blankImageDescriptions: 2,
         },
         http(request, { path, method, isForeign, targetPresent }) {
-            const droplet = () => ({ id: isForeign ? Number(foreignId) : 42, name: isForeign ? 'foreign' : name, status: s.power === 'running' ? 'active' : 'off', volume_ids: ['owned'], tags: [isForeign ? 'foreign-managed-id' : managedId], networks: { v4: [{ type: 'public', ip_address: '203.0.113.8' }], v6: [] } });
+            const droplet = () => ({ id: isForeign ? Number(foreignId) : 42, name: isForeign ? 'foreign' : name, status: s.power === 'running' ? 'active' : 'off', volume_ids: ['owned'], tags: [isForeign ? 'foreign-managed-id' : name], networks: { v4: [{ type: 'public', ip_address: '203.0.113.8' }], v6: [] } });
             if (method === 'GET' && ['/v2/sizes', '/v2/images', '/v2/regions'].includes(path)) return { value: {
                 sizes: [{ slug: 's-1vcpu-1gb', memory: 1024, vcpus: 1, disk: 25, transfer: 1, price_hourly: 0.02, regions: ['nyc3'], available: true }],
                 regions: [{ slug: 'nyc3', name: 'New York 3', available: true, sizes: ['s-1vcpu-1gb'] }], images: [{ id: 1, name: 'Ubuntu', description: '', distribution: 'Ubuntu', regions: ['nyc3'], status: 'available', type: 'base' }, { id: 2, name: 'Ubuntu second', description: '   ', distribution: 'Ubuntu', regions: ['nyc3'], status: 'available', type: 'base' }], links: {} } };
             if (path === '/v2/droplets' && method === 'POST') { s.allocations++; s.present = true; return { value: { droplet: droplet() }, status: 202 }; }
+            if (path === '/v2/droplets') return { value: { droplets: s.present ? [droplet()] : [], links: {} } };
             if (path.endsWith('/actions') && method === 'POST') { s.power = body(request).type === 'shutdown' ? 'stopped' : 'running'; return { value: { action: { type: body(request).type, id: 10, status: 'completed', resource_id: 42, resource_type: 'droplet' } }, status: 201 }; }
             if (path === '/v2/actions/10') return { value: { action: { type: s.power === 'running' ? 'power_on' : 'shutdown', id: 10, status: 'completed', resource_id: 42, resource_type: 'droplet' } } };
             if (path.endsWith('/actions')) return { value: { actions: [] } };

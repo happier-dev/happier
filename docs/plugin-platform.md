@@ -5834,6 +5834,16 @@ Delete. A positive native pending result keeps observation active; absence,
 typed native failure or cancellation settles it. An ambiguous fresh destroy is
 never replayed to enter this loop.
 
+Delete of a computer whose creation was never acknowledged (`may-exist` with no
+resource and no submitted Delete) always asks the provisioner's reconcile role
+first. Proven absence settles the Delete, a found resource is destroyed by that
+resource, and a `pending` answer is destroyed by its handle, also when an earlier
+read was `unknown`. A handle that was good before the look stays usable when the
+look itself is uncertain; repeated uncertainty, or uncertainty without a handle,
+keeps the row in deletion with its reason. The devcontainer provisioner finds the container by its managed label and
+returns a handle that can only be removed, because the reviewed launch facts were
+lost with the acknowledgement.
+
 If Lima's Delete invocation throws, the native adapter checks the exact instance
 and store for absence. Confirmed absence settles teardown. If the disk remains
 or the inventory is unavailable, the original native failure is retained.

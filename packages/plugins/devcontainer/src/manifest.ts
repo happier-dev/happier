@@ -286,7 +286,7 @@ export const DEVCONTAINER_PLUGIN = definePlugin({
       inputSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.input, resultSchema: DEVCONTAINER_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         if (!('nativeOperation' in input)) {
-          try { return await (await provider(context, { runtime: input.correlation.launch.runtime })).reconcileAcquisition(input.correlation.managedId); }
+          try { return await (await provider(context, { runtime: input.correlation.launch.runtime })).reconcileAcquisition(input.correlation.managedId, input.correlation.launch.runtime); }
           catch (error) { return { kind: 'unknown' as const, recovery: { reference: input.correlation.managedId, reason: code(error) } }; }
         }
         const selection = 'launch' in input.nativeOperation ? input.nativeOperation.launch : input.nativeOperation;

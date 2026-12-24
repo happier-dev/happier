@@ -324,8 +324,9 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
     };
     try {
         client.assertConnection(machine);
-        options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id,
+        const publishMachine = () => options.context?.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: machine.id,
             controller: machine.controller, ...(machine.resource ? { resource: machine.resource } : {}) } });
+        publishMachine();
         if (params.action === 'machines.managed.delete' && machine.desired === 'delete'
             && machine.allocation === 'confirmed-absent') return machine;
         let effectContext = options.context;
@@ -341,6 +342,8 @@ async function runManagedIntent(params: ManagedIntentReconciliation): Promise<Ma
             machine = await prepareManagedMachineDeleteIntent({ machine, requestId: options.requestId,
                 provisioner: native().contribution.definition, home: client, invoke: native().invoke, signal: options.signal });
             if (machine.allocation === 'confirmed-absent') return machine;
+            // The look can find the resource; a later inspection settles this operation by it.
+            publishMachine();
         }
         const pendingCleanup = machine.allocation === 'may-exist' && !machine.resource && Boolean(machine.nativeOperationRef)
             && (machine.desired === 'delete' || params.action === 'machines.managed.inspect' && machine.submittedNativeEffect?.intent === 'delete');

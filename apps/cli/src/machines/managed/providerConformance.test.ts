@@ -190,7 +190,7 @@ for (const leaf of leaves) {
                     const canceled = cancelDuringAllocation && (fact.kind === 'bound' || fact.kind === 'pending')
                         ? { creationState: 'canceled' as const, desired: 'delete' as const, desiredWhen: 'now' as const } : {};
                     if (fact.kind === 'bound') row = { ...machine, ...canceled, allocation: 'bound', resource: fact.resource };
-                    else if (fact.kind === 'pending') row = { ...machine, ...canceled, nativeOperationRef: fact.nativeOperationRef };
+                    else if (fact.kind === 'pending') row = { ...machine, ...canceled, nativeOperationRef: fact.nativeOperationRef, recovery: undefined };
                     else if (fact.kind === 'unknown') row = { ...machine, recovery: fact.recovery };
                     else row = { ...machine, allocation: 'confirmed-absent' };
                     return row;
@@ -359,6 +359,8 @@ for (const leaf of leaves) {
                     expect(h.vendor.allocationCount).toBe(allocations);
                     expect(h.vendor.foreignPresent).toBe(true);
                     if ('error' in deleted) {
+                        // These vendors keep nothing that ties a resource to its lost acquisition; the person looks in their console.
+                        expect(['agent37', 'fly', 'railway'], `Delete left the ${provisioner.id} resource running`).toContain(provisioner.id);
                         // Uncertain identity fails closed before any native delete: nothing was deleted on a guess.
                         expect(errorCode(deleted.error), String(deleted.error)).toEqual(expect.any(String));
                         expect(h.roles).not.toContain('destroy');

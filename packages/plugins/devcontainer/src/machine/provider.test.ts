@@ -461,7 +461,6 @@ describe('Devcontainer native roles', () => {
   });
 
   it.each([
-    { label: 'one retained container', inventory: result(`${containerId}\n`), reason: 'native_realization_unknown' },
     { label: 'ambiguous containers', inventory: result(`${containerId}\n${'b'.repeat(64)}\n`), reason: 'native_realization_unknown' },
     { label: 'malformed native output', inventory: result('unrecognized-container\n'), reason: 'native_realization_unknown' },
     { label: 'failed inventory', inventory: result('', 1), reason: 'native_observation_unavailable' },
@@ -475,6 +474,26 @@ describe('Devcontainer native roles', () => {
         launch: { configuration: { kind: 'image', image: 'example:latest' } } } }, { surface: 'plugin' }))
         .toEqual({ kind: 'unknown', recovery: { reference: 'managed-a', reason } });
       expect(requests.every(request => request.args?.[0] === 'ps')).toBe(true);
+    } finally { await kit.dispose(); }
+  });
+
+  it.each(['docker', 'podman'] as const)('deletes the one %s container an unacknowledged acquisition left, and nothing else', async runtime => {
+    const { requests, tools } = native({ runtime, deleteAbsent: true });
+    const services = { exec: tools.exec, managedServices: { dependencies: { status: async (id: string) => id === runtime
+      ? { state: 'ready', executable: tools.docker } : { state: 'missing', supported: true } } } } as unknown as PluginTestServicesFixture;
+    const kit = await createPluginTestkit({ manifest: DEVCONTAINER_PLUGIN.manifest, module: DEVCONTAINER_PLUGIN, services });
+    try {
+      const found = DEVCONTAINER_RECONCILIATION_SCHEMAS.result.parse(await kit.invokeAction('reconcile', { correlation: { managedId: 'managed-a',
+        requestId: 'request-a', launch: { runtime, configuration: { kind: 'image', image: 'example:latest' } } } }, { surface: 'plugin' }));
+      if (found.kind !== 'pending') throw new Error(`Expected a removable container, got ${found.kind}`);
+      const { value } = found.nativeOperationRef;
+      expect(requests.some(request => request.args?.[0] === 'rm')).toBe(false);
+      // The review was lost with the acknowledgement: the container can be removed, never adopted.
+      expect(await kit.invokeAction('reconcile', { nativeOperation: value }, { surface: 'plugin' })).toMatchObject({ kind: 'pending' });
+      expect(await kit.invokeAction('destroy', { nativeOperation: value }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
+      expect(requests.filter(request => request.args?.[0] === 'rm').map(request => request.args)).toEqual([['rm', '--force', containerId]]);
+      expect(await kit.invokeAction('reconcile', { nativeOperation: value }, { surface: 'plugin' }))
+        .toEqual({ kind: 'rejected', code: 'managed_not_found' });
     } finally { await kit.dispose(); }
   });
 

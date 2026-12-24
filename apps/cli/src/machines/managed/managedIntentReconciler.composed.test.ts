@@ -3125,7 +3125,7 @@ describe('managed native intent through the accepted Action', () => {
             ? test.driver.executePolicy(machine, { kind: 'creation-cleanup' }, test.options)
             : test.run();
         await expect(work).resolves.toMatchObject({ kind: 'accepted', managedId: machine.id });
-        expect(test.effects).toEqual(creationState === 'canceled' ? ['reconcile', 'destroy'] : ['destroy']);
+        expect(test.effects).toEqual(['reconcile', 'destroy']);
         expect(test.nativeInputs.at(-1)).toEqual({ nativeOperation: handle.value });
         expect(test.reports).toContainEqual(expect.objectContaining({ result: { kind: 'confirmed' },
             observation: expect.objectContaining({ availability: 'absent' }) }));
@@ -3136,7 +3136,7 @@ describe('managed native intent through the accepted Action', () => {
         test.setMachine({ allocation: 'may-exist', resource: undefined, enrolledMachineId: undefined,
             nativeOperationRef: { contributionRef: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, value: {} } });
         await expect(test.run()).resolves.toMatchObject({ ok: false, errorCode: 'action_outcome_unknown' });
-        expect(test.effects).toEqual(['destroy']);
+        expect(test.effects).toEqual(['reconcile', 'destroy']);
         expect(test.reports).toContainEqual(expect.objectContaining({ result: { kind: 'unknown' } }));
         expect(test.reports.some(report => report && typeof report === 'object' && 'observation' in report)).toBe(false);
         expect(test.readMachine()).toMatchObject({ allocation: 'may-exist', nativeOperationRef: { value: {} }, submittedNativeEffect: { intent: 'delete' } });
@@ -3144,7 +3144,7 @@ describe('managed native intent through the accepted Action', () => {
             managedId: test.readMachine().id }, test.options)).resolves.toMatchObject({ machine: {
                 allocation: 'may-exist', submittedNativeEffect: { intent: 'delete' },
             } });
-        expect(test.effects).toEqual(['destroy', 'reconcile']);
+        expect(test.effects).toEqual(['reconcile', 'destroy', 'reconcile']);
         expect(test.reports.at(-1)).toMatchObject({ result: { kind: 'unknown', code: 'native_cleanup_unconfirmed' } });
         expect(test.reports.some(report => report && typeof report === 'object' && 'observation' in report)).toBe(false);
     });
