@@ -107,7 +107,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
   let databaseSourceReads = 0;
   const providerBoundary = {
     seedManagedProjects: true,
-    managedSupabaseAddress() {
+    managedAddress() {
       if (!fixture) throw new Error('F4 PostgreSQL address was requested before startup');
       return new URL(fixture.postgres.selectedDatabaseUrl);
     },
@@ -123,18 +123,15 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
     },
   };
   const boundary = await startDeploymentProvidersHttp(providerBoundary);
-  let postgresTls: Awaited<ReturnType<typeof createEphemeralTlsServerFixture>> | undefined;
+  const postgresTls = await createEphemeralTlsServerFixture();
   try {
     const providerHttpPreload = new URL('../../src/testkit/deploymentProvidersHttpPreload.mjs', import.meta.url).href;
     const hostEnv = { ...boundary.env, HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' };
-    if (provider === 'supabase') {
-      postgresTls = await createEphemeralTlsServerFixture();
-      const trustBundle = join(testDir, 'fixture-trust.pem');
-      const certificates = await Promise.all([boundary.env.NODE_EXTRA_CA_CERTS, postgresTls.caCertificatePath]
-        .map(path => readFile(path, 'utf8')));
-      await writeFile(trustBundle, certificates.join('\n'));
-      hostEnv.NODE_EXTRA_CA_CERTS = trustBundle;
-    }
+    const trustBundle = join(testDir, 'fixture-trust.pem');
+    const certificates = await Promise.all([boundary.env.NODE_EXTRA_CA_CERTS, postgresTls.caCertificatePath]
+      .map(path => readFile(path, 'utf8')));
+    await writeFile(trustBundle, certificates.join('\n'));
+    hostEnv.NODE_EXTRA_CA_CERTS = trustBundle;
     fixture = await startDatabaseWorkbenchFixture({
       testDir, postgresTls, serverEnv: { ...hostEnv, NODE_ENV: process.env.NODE_ENV },
       serverPreloadModules: [providerHttpPreload],
@@ -265,6 +262,19 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
     const branches = mode === 'session' ? boundary.managedBranches.filter(branch => branch.name === 'production')
       : boundary.managedBranches;
     if (mode === 'session') expect(branches).toHaveLength(1);
+    // Neon reads go straight to PostgreSQL, so its fixture is a real database behind a read-only login.
+    const neonReader = new URL(fixture.postgres.selectedDatabaseUrl);
+    if (provider === 'neon') {
+      neonReader.pathname = '/neondb';
+      neonReader.username = 'dbw_neon_reader';
+      neonReader.password = randomUUID();
+      await fixture.postgres.sql('happier', 'CREATE DATABASE neondb');
+      await fixture.postgres.sql('neondb', `CREATE SCHEMA second;
+        CREATE TABLE dbw_managed_sentinel(marker text, typed_text text, exact_integer bigint, absent text, empty_text text);
+        CREATE ROLE ${neonReader.username} LOGIN PASSWORD '${neonReader.password}';
+        GRANT USAGE ON SCHEMA second TO ${neonReader.username};
+        GRANT SELECT ON dbw_managed_sentinel TO ${neonReader.username}`);
+    }
     for (const branch of branches) {
       const created = await account.executeReviewed('deployments.environments.create', DeploymentEnvironmentCreateIntentInputV1Schema.parse({
         serverId: fixture.serverId, projectSourceId: source.source.id, requestKey: randomUUID(), name: `${provider} ${branch.name}`,
@@ -311,9 +321,10 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
       const link = parsedLink.data;
       if (!link.ok || !('targetLinkId' in link)) throw new Error('F4 selected managed database did not link');
       if (provider === 'neon') {
-        // The public custody/binding producer owns the dedicated P45 read role.
+        await fixture.postgres.sql('neondb', `TRUNCATE dbw_managed_sentinel;
+          INSERT INTO dbw_managed_sentinel VALUES ('${branch.marker}', 'typed-text', 9007199254740993, NULL, '')`);
         const secret = await createDatabaseWorkbenchSavedSecret(account, fixture.server.baseUrl,
-          { name: 'F4 read role', kind: 'token', value: randomUUID() });
+          { name: 'F4 read role', kind: 'token', value: neonReader.href });
         const current = DeploymentEnvironmentGetResultV1Schema.parse(await invoke('deployments.environments.get', address));
         if (!current.ok) throw new Error(`F4 Environment read failed (${current.error})`);
         await setBindings({ ...address, expectedRevision: current.environment.revision,
@@ -399,7 +410,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
               DATABASE_STATEMENT_RUN_ACTION_ID_V1, input);
             expect(refused, requester.name).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
             expect(sessionReadAdmissions, requester.name).toContainEqual({ sessionId, target, statusCode: 403 });
-            expect(boundary.entries().slice(providerRequests).some(request => request.path === '/sql')).toBe(false);
+            expect(boundary.entries().slice(providerRequests).some(request => request.path.endsWith('/endpoints'))).toBe(false);
           } finally {
             observeSessionReads = false;
             await requester.executeAsPerson('session.stop', { sessionId });
@@ -433,7 +444,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
           { operation: 'relations.list', target, schema: 'public', page: { rows: 10 } }, 'person'))
           .toMatchObject({ ok: true, operation: 'relations.list',
             relations: [{ relation: { schema: 'public', name: 'dbw_managed_sentinel' }, kind: 'table', estimatedRows: '1' }] });
-        boundary.rejectNextManagedQuery(provider);
+        boundary.rejectNextManagedQuery();
         expect(await schemas()).toMatchObject({ ok: false, status: 'failed', code: 'provider_http_429' });
       }
       {
@@ -459,9 +470,6 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
         // P3-F5e-known-good-managed-read. Bind the existing direct connection
         // Saved Secret through the public P42 path; no provider admin fallback.
         const database = provider === 'neon' ? 'neondb' : 'postgres';
-        if (provider === 'neon' && branch.name === boundary.managedBranches[0]!.name) {
-          await fixture.postgres.sql('happier', 'CREATE DATABASE neondb');
-        }
         const table = `dbw_write_${branch.name}`;
         await fixture.postgres.sql(database, `CREATE TABLE ${table}(id bigint PRIMARY KEY, value text NOT NULL, mutations integer NOT NULL DEFAULT 0);
           INSERT INTO ${table} VALUES (1, 'before')`);
@@ -789,7 +797,7 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
             { sql: 'UPDATE dbw_managed_sentinel SET empty_text = $1', parameters: [{ type: 'text', value: 'must-not-write' }] }] }), 'person');
         expect(written).toMatchObject({ ok: false, errorCode: 'write_connection_setup_required' });
         expect(boundary.entries().slice(beforeWrite).some(entry => entry.method === 'POST'
-          && (entry.path.includes('/database/query') || entry.path === '/sql'))).toBe(false);
+          && entry.path.includes('/database/query'))).toBe(false);
         if (provider === 'supabase') {
           expect(await read(sql)).toMatchObject({ ok: true, operation: 'statement.run', results: [{ rows: [{
             cells: [{ type: 'text', value: branch.marker }, { type: 'null' }, { type: 'text', value: '' }],
@@ -811,22 +819,22 @@ async function exerciseManagedDatabase(provider: (typeof providers)[number], mod
               { operation: 'relations.list', target, schema: 'public', search: table, page: { rows: 10 } }, 'person');
             expect(await relations()).toMatchObject({ ok: true, operation: 'relations.list',
               relations: [{ relation: { schema: 'public', name: table }, kind: 'table' }] });
-            boundary.rejectNextManagedQuery(provider);
+            boundary.rejectNextManagedQuery();
             expect(await relations()).toMatchObject({ ok: false, status: 'failed', code: 'provider_http_429' });
           } finally { readers.delete(branch.supabaseRef); }
         }
       }
-      boundary.rejectNextManagedQuery(provider);
-      const failed = await read(sql);
+      if (provider === 'supabase') boundary.rejectNextManagedQuery();
+      const failed = await read(provider === 'neon' ? 'SELECT missing_column FROM dbw_managed_sentinel' : sql);
       expect(failed).toMatchObject({ ok: false, status: 'failed', cause: {
-        code: provider === 'neon' ? '42601' : 'provider_http_429' } });
+        code: provider === 'neon' ? '42703' : 'provider_http_429' } });
       expect(JSON.stringify({ selected, empty, failed })).not.toContain(token);
       expect(boundary.entries().some(entry => entry.path.endsWith('/database/query'))).toBe(false);
     }
   } finally {
     try { await fixture?.stop(); }
     finally {
-      try { await boundary.stop(); } finally { await postgresTls?.cleanup(); }
+      try { await boundary.stop(); } finally { await postgresTls.cleanup(); }
     }
   }
 }

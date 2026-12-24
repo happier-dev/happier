@@ -1,15 +1,12 @@
 import { createRequire } from 'node:module';
-import { POSTGRESQL_WORKBENCH_APPLICATION_NAME } from '../../../databases/src/postgresql/workbenchIdentity';
-import { compilePostgresqlReadOnlyRoleGuardSql } from '../../../deployment-protocol/src/secrets/postgresqlReadOnlyRole';
 import { routeDeploymentProviderHttp } from './deploymentProvidersHttpPreload.mjs';
 import { startConnectedAccountTlsRecordingProxy } from './providers/connectedAccountTlsRecordingProxy';
 
 export type DeploymentJourneyProvider = 'vercel' | 'cloudflare' | 'neon';
 
 const undici: typeof import('undici') = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url))('undici/index.js');
-const postgresqlReadOnlyRoleGuardSql = compilePostgresqlReadOnlyRoleGuardSql(POSTGRESQL_WORKBENCH_APPLICATION_NAME);
-const providerHosts = new Set(['api.vercel.com', 'api.cloudflare.com', 'console.neon.tech', 'ep-journey.neon.tech', 'api.eu-central-1.aws.neon.tech',
-  'api.supabase.com', 'api.preview.aws.neon.tech', 'api.production.aws.neon.tech', 'api.neighbor.aws.neon.tech']);
+const providerHosts = new Set(['api.vercel.com', 'api.cloudflare.com', 'console.neon.tech', 'ep-journey.neon.tech',
+  'api.supabase.com']);
 
 type ManagedSupabaseRead = Readonly<{ branchRef: string; sql: string; parameters: readonly unknown[] }>;
 
@@ -17,23 +14,23 @@ type ManagedSupabaseRead = Readonly<{ branchRef: string; sql: string; parameters
  * Home HTTP, Action admission, credential custody and plugin execution stay real.
  * Contracts: Vercel REST v2/v9/v11/v13, Cloudflare v4 Workers, Neon API v2,
  * as characterized by the bundled providers' HTTP contract tests. */
-export async function startDeploymentProvidersHttp({ seedManagedProjects = false, readManagedSupabase, managedSupabaseAddress }: {
+export async function startDeploymentProvidersHttp({ seedManagedProjects = false, readManagedSupabase, managedAddress }: {
   seedManagedProjects?: boolean;
   readManagedSupabase?: (statement: ManagedSupabaseRead) => Promise<readonly Record<string, unknown>[] | undefined>;
-  managedSupabaseAddress?: () => Readonly<{ hostname: string; port: string }>;
+  /** Where the linked databases really run; the providers report it as their own database host. */
+  managedAddress?: () => Readonly<{ hostname: string; port: string }>;
 } = {}) {
   const vercel = { teamId: 'team_journey', projectId: 'prj_journey', deploymentId: 'dpl_journey', name: 'journey-vercel' };
   const cloudflare = { accountId: 'a'.repeat(32), tokenId: 'b'.repeat(32), projectId: 'c'.repeat(32), deploymentId: 'journey-build', name: 'journey-worker',
     triggerUuid: 'journey-trigger', versionId: 'journey-version', zoneId: 'e'.repeat(32) };
-  const neon = { organizationId: 'org-journey', projectId: 'journey-neon', branchId: 'br-journey', endpointId: 'ep-journey',
-    readRolePassword: 'journey-provider-read-role-only' };
+  const neon = { organizationId: 'org-journey', projectId: 'journey-neon', branchId: 'br-journey', endpointId: 'ep-journey' };
   const managedBranches = [
     { name: 'preview', neonId: 'br-preview', supabaseRef: 'journey-preview', marker: 'selected-preview' },
     { name: 'production', neonId: 'br-production', supabaseRef: 'journey-production', marker: 'selected-production' },
     { name: 'neighbor', neonId: 'br-neighbor', supabaseRef: 'journey-neighbor', marker: 'neighbor-database' },
   ] as const;
   const supabase = { organizationSlug: 'journey-organization', projectRef: 'journey-supabase' };
-  let rejectNextManagedQuery: 'neon' | 'supabase' | undefined;
+  let rejectNextManagedQuery = false;
   let vercelDeleted = false;
   let cloudflareDeleted = false;
   let vercelDomainAttached = false;
@@ -147,8 +144,11 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
         for (const branch of branches) {
           const base = `/api/v2/projects/${neon.projectId}/branches/${branch.id}`;
           if (method === 'GET' && path === base) return ok({ branch });
-          if (method === 'GET' && path === `${base}/endpoints`) return ok({ endpoints: [{ id: `ep-${branch.name}`,
-            project_id: neon.projectId, branch_id: branch.id, type: 'read_write', host: `ep-journey.${branch.name}.aws.neon.tech` }] });
+          if (method === 'GET' && path === `${base}/endpoints`) {
+            const address = managedAddress?.();
+            return ok({ endpoints: [{ id: `ep-${branch.name}`, project_id: neon.projectId, branch_id: branch.id, type: 'read_write',
+              host: address ? `${address.hostname}:${address.port}` : `ep-journey.${branch.name}.aws.neon.tech` }] });
+          }
           if (method === 'GET' && path === `${base}/databases`) return ok({ databases: [{ name: 'neondb', branch_id: branch.id }] });
         }
         if (method === 'GET' && path === `/api/v2/organizations/${neon.organizationId}`) return ok({ id: neon.organizationId, name: 'Journey organization', plan: 'launch' });
@@ -164,33 +164,6 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           })),
         }, 201);
       }
-      if (url.hostname === 'api.eu-central-1.aws.neon.tech' && method === 'POST' && path === '/sql') {
-        // The real Neon transport supplies a guarded read-only batch and native OID/text-array frame.
-        const body = JSON.parse(request.body) as { queries?: Array<{ query: string; params?: unknown[] }> };
-        if (body.queries?.[0]?.query !== postgresqlReadOnlyRoleGuardSql) throw new Error('Neon request omitted its read-role guard');
-        return ok({ results: [{ command: 'DO', fields: [], rows: [], rowCount: null },
-          { command: 'SELECT', fields: [{ name: 'marker', dataTypeID: 25 }],
-            rows: [[body.queries[1]?.params?.[0]]], rowCount: 1 }] });
-      }
-      for (const branch of managedBranches) {
-        if (url.hostname === `api.${branch.name}.aws.neon.tech` && method === 'POST' && path === '/sql') {
-          // The external fixture models the official Neon batch request shape.
-          const body = JSON.parse(request.body) as { queries?: Array<{ query: string }> };
-          // Preserve P45's guard and official raw OID/text-array framing at HTTPS.
-          if (body.queries?.[0]?.query !== postgresqlReadOnlyRoleGuardSql) throw new Error('Neon request omitted its read-role guard');
-          if (rejectNextManagedQuery === 'neon') { rejectNextManagedQuery = undefined; return ok({ code: '42601', message: 'Fixture syntax error' }, 400); }
-          if (body.queries?.[1]?.query.includes('FROM pg_catalog.pg_namespace')) {
-            return ok({ results: [{ command: 'DO', fields: [], rows: [], rowCount: null },
-              { command: 'SELECT', fields: [{ name: 'nspname', dataTypeID: 19 }],
-                rows: [['public'], ['second']], rowCount: 2 }] });
-          }
-          const empty = body.queries?.[1]?.query.includes('WHERE false');
-          return ok({ results: [{ command: 'DO', fields: [], rows: [], rowCount: null },
-            { command: 'SELECT', fields: [{ name: 'marker', dataTypeID: 25 }, { name: 'duplicate', dataTypeID: 25 },
-              { name: 'duplicate', dataTypeID: 20 }, { name: 'absent', dataTypeID: 25 }, { name: 'empty_text', dataTypeID: 25 }],
-            rows: empty ? [] : [[branch.marker, 'typed-text', '9007199254740993', null, '']], rowCount: empty ? 0 : 1 }] });
-        }
-      }
       if (url.hostname === 'api.supabase.com') {
         if (method === 'GET' && path === '/v1/organizations') return ok([{ slug: supabase.organizationSlug, name: 'Journey organization' }]);
         const project = (ref: string, name: string) => ({ ref, organization_slug: supabase.organizationSlug,
@@ -203,16 +176,16 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           name: branch.name, persistent: branch.name === 'production', preview_project_status: 'ACTIVE_HEALTHY' })));
         for (const branch of managedBranches) {
           if (method === 'GET' && path === `/v1/projects/${branch.supabaseRef}`) return ok(project(branch.supabaseRef, branch.name));
-          if (method === 'GET' && path === `/v1/branches/${branch.supabaseRef}` && managedSupabaseAddress) {
-            const { hostname, port } = managedSupabaseAddress();
+          if (method === 'GET' && path === `/v1/branches/${branch.supabaseRef}` && managedAddress) {
+            const { hostname, port } = managedAddress();
             return ok({ ref: branch.supabaseRef, db_host: hostname, db_port: Number(port) });
           }
           if (method === 'POST' && path === `/v1/projects/${branch.supabaseRef}/database/query/read-only`) {
             // The external fixture models the Management API query body.
             const body = JSON.parse(request.body) as { query: string; parameters?: unknown[] };
             const selectsDatabase = body.query === 'SELECT current_database() AS database';
-            if (!selectsDatabase && rejectNextManagedQuery === 'supabase') {
-              rejectNextManagedQuery = undefined;
+            if (!selectsDatabase && rejectNextManagedQuery) {
+              rejectNextManagedQuery = false;
               return ok({ message: 'Fixture throttled' }, 429);
             }
             if (!Array.isArray(body.parameters)) throw new Error('Supabase query omitted the positional parameter array');
@@ -255,7 +228,8 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
     },
     rejectNextVercelDeployment() { rejectNextVercelDeployment = true; },
     rejectNextCloudflareDeployment() { rejectNextCloudflareDeployment = true; },
-    rejectNextManagedQuery(provider: 'neon' | 'supabase') { rejectNextManagedQuery = provider; },
+    /** Supabase answers the next read with 429. */
+    rejectNextManagedQuery() { rejectNextManagedQuery = true; },
     async stop() {
       try { await stopRouting(); } finally { await proxy.stop(); }
     },

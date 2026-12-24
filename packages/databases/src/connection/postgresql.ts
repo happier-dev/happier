@@ -331,12 +331,13 @@ export async function openPostgresqlConnection(connectionString: string, signal?
                 return await readRoleOperation(operationSignal, async nativeQuery => {
                     const { plan, schemas } = await prepare(reviewed.role, nativeQuery);
                     if (!matchesDatabaseReadRolePlan(reviewed, plan)) return readRoleFailure('database_read_role_plan_changed');
-                    const credential = await postgresqlReadRolePassword();
+                    const credential = await postgresqlReadRolePassword(tls?.verify === true);
                     const control = (text: string) => nativeQuery({ text, values: [] });
                     await control('BEGIN');
                     let committing = false;
                     try {
                         const [create, ...grants] = plan.statements;
+                        if (credential.prepare) await nativeQuery(credential.prepare);
                         await nativeQuery({
                             text: [credential.statement(create!), ...grants].join(';\n'),
                             values: [], simpleProtocol: true,

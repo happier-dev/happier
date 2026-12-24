@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { readEnvironmentMachineSecretGrantsInTx } from './environmentSecretGrantRepository';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -57,6 +60,7 @@ import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantReposit
 import { createDeploymentDomainInTx } from './deploymentDomainService';
 import type { Server } from 'socket.io';
 import { Server as SocketServer } from 'socket.io';
+import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerExternalActionRoutes } from '@/app/api/routes/actions/registerExternalActionRoutes';
 import { createExternalActionDaemonDispatcher, type ExternalActionForwardRpcCall } from '@/app/api/socket/externalActionDispatcher';
 import { withTempDir } from '../../../../cli/src/testkit/fs/tempDir';
@@ -70,8 +74,7 @@ import { sealMachineSecretGrant } from '../../../../cli/src/deployments/secrets/
 import { readEnvironmentDataRoleLaunchAdmissionForHost } from '../../../../cli/src/deployments/secrets/readEnvironmentSecretLaunchAdmissionForHost';
 import { admitRequesterAccountActionContext } from '../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectExternalActionRequesterHttpAuthorization } from '../../../../cli/src/api/externalActionExecutionAuthorization';
-import { managedDataQueryPostgresAvailable, managedQueryProviderHttp, managedQueryRolePassword,
-    startManagedQueryPostgres } from '../../../../cli/src/plugins/runtime/invocation/managedDataQueryPostgresql.testkit';
+import { createNativePostgresqlFixture, nativePostgresqlAvailable } from '../../../../cli/src/deployments/targets/ownServer/nativePostgresql.testkit';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { DatabaseStatementRunInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
@@ -92,6 +95,8 @@ import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { neonDatabaseRuntime } from '../../../../../packages/plugins/deployment-neon/src/data/database';
 import { plugin as databaseWorkbench } from '../../../../../packages/plugins/database-workbench/src/manifest';
 import * as neonEntry from '../../../../../packages/plugins/deployment-neon/src/index.js';
+
+const readRolePassword = 'managed-query-test-password';
 
 describe('private installed Environment secret launch transport', () => {
     const serverId = `srv_${'c'.repeat(32)}`;
@@ -758,7 +763,7 @@ describe('private installed Environment secret launch transport', () => {
             deploymentReadAdmission: projectDeploymentReadAdmissionV1('action.invoke', withdrawnEnvelope.input) })).rejects.toMatchObject({ code: 'credential_scope_denied' });
     });
 
-    it.skipIf(!managedDataQueryPostgresAvailable)('composes semantic Neon statements through a real Home socket, installed P42 identity and database role', async () => {
+    it.skipIf(!nativePostgresqlAvailable)('composes semantic Neon statements through a real Home socket, installed P42 identity and database role', async () => {
         await withTempDir('happier-managed-query-home-', async homeDir => {
             const environment = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
             const lifetime = new AbortController();
@@ -767,11 +772,11 @@ describe('private installed Environment secret launch transport', () => {
             let requester: Awaited<ReturnType<typeof admitRequesterAccountActionContext>> | undefined;
             let kit: Awaited<ReturnType<typeof createPluginTestkit>> | undefined;
             let serviceOwners: ReturnType<typeof createProductionPluginInvocationServiceOwners> | undefined;
-            let postgres: Awaited<ReturnType<typeof startManagedQueryPostgres>> | undefined;
+            let postgres: Awaited<ReturnType<typeof createNativePostgresqlFixture>> | undefined;
             try {
                 environment.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: serverId });
                 reloadConfiguration();
-                accountRoutes(app); artifactsRoutes(app); registerDeploymentRoutes(app);
+                accountRoutes(app); artifactsRoutes(app); featuresRoutes(app); registerDeploymentRoutes(app);
                 const origin = await app.listen({ host: '127.0.0.1', port: 0 });
                 environment.patch({ HAPPIER_SERVER_URL: origin });
                 reloadConfiguration();
@@ -782,7 +787,20 @@ describe('private installed Environment secret launch transport', () => {
                 const installation = readOrCreateInstallationIdentitySync();
                 const installationPublicKey = decodeBase64(installation.publicKey, 'base64url');
                 const installationXWingPublicKey = await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installation));
-                const f = await admittedTeamDelivery('plain', true, undefined, 'host', managedQueryRolePassword);
+                const [certificateFile, keyFile] = [join(homeDir, 'postgres.crt'), join(homeDir, 'postgres.key')];
+                execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+                    '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1,DNS:localhost',
+                    '-out', certificateFile, '-keyout', keyFile], { stdio: 'pipe' });
+                const [certificate, key] = await Promise.all([readFile(certificateFile, 'utf8'), readFile(keyFile, 'utf8')]);
+                postgres = await createNativePostgresqlFixture(join(homeDir, 'postgres'), undefined, { certificate, key });
+                await postgres.execute('CREATE DATABASE neondb');
+                await postgres.execute(`CREATE ROLE happier_ro LOGIN PASSWORD '${readRolePassword}';
+                    REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+                    CREATE TABLE query_fixture (value text); INSERT INTO query_fixture VALUES ('original');
+                    GRANT SELECT ON query_fixture TO happier_ro;`, 'neondb');
+                const address = `127.0.0.1:${postgres.port}/neondb`;
+                const readLogin = `postgresql://happier_ro:${readRolePassword}@${address}`;
+                const f = await admittedTeamDelivery('plain', true, undefined, 'host', readLogin);
                 await db.machine.update({ where: { id: f.controller.machineId }, data: {
                     installationId: installation.installationId, installationPublicKey, installationXWingPublicKey,
                 } });
@@ -816,7 +834,7 @@ describe('private installed Environment secret launch transport', () => {
                     subject: { v: 1, kind: 'secret', environmentId: row.id,
                     machineId: f.controller.machineId, installationId: installation.installationId,
                     resourceId: f.resourceId, resourceRevision: f.resourceRevision }, installationXWingPublicKey,
-                    content: { kind: 'secret', value: managedQueryRolePassword } });
+                    content: { kind: 'secret', value: readLogin } });
                 const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, f.owner.id, { serverId, environmentId: row.id,
                     expectedRevision: row.revision, ...definitionContent, grants: [grant],
                     referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(definition.bindings) }));
@@ -851,8 +869,6 @@ describe('private installed Environment secret launch transport', () => {
                 const host = await createDeploymentTargetRoleAdmissionHost(context, { readCurrentMachineId: () => f.controller.machineId,
                     resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
                 if (!host) throw new Error('Expected real deployment query host');
-                postgres = await startManagedQueryPostgres();
-                console.info(`[managedDataQuery.real-home] started owned PostgreSQL PID ${postgres.pid}`);
                 const revision = 'csr_abcdefghijklmnopqrstuv';
                 const profile = QualifiedConnectedAccountProfileV4Schema.parse({ ref: credentialRef, status: 'connected',
                     authenticationModeId: 'token', revisionSemantics: 'revisioned', credentialRevision: revision,
@@ -876,7 +892,23 @@ describe('private installed Environment secret launch transport', () => {
                 const requests: HttpRequest[] = [];
                 const owners = serviceOwners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} },
                     http: createStablePluginHttpHost({ purposeHost: createConnectedAccountPluginHttpPurposeHost(purposeOwner,
-                        { registerRawForRedaction() {} }), adapter: managedQueryProviderHttp(postgres, requests) }) });
+                        { registerRawForRedaction() {} }), adapter: {
+                            async request(request: HttpRequest) {
+                                requests.push(request);
+                                return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+                                    endpoints: [{ id: 'ep-main', branch_id: 'br-main', type: 'read_write',
+                                        host: 'ep-main.eu-central-1.aws.neon.tech', disabled: false }] })) };
+                            },
+                            async openWebSocket() { throw new Error('No WebSocket requested'); },
+                        } }) });
+                // The provider's address resolves to the local TLS server; everything else is the plugin's own runtime.
+                const runtimeAtFixture: typeof neonDatabaseRuntime = { ...neonDatabaseRuntime,
+                    async readRoleEndpoint(input, invocation) {
+                        const selected = await neonDatabaseRuntime.readRoleEndpoint!(input, invocation);
+                        expect(selected).toMatchObject({ trust: 'verified',
+                            connectionString: 'postgresql://ep-main.eu-central-1.aws.neon.tech/neondb' });
+                        return { connectionString: `postgresql://${address}`, trust: 'verified', ca: certificate };
+                    } };
                 const seed: PluginInvocationServicesSeed = { plugin: { id: databaseWorkbench.manifest.id, version: '0.0.0' },
                     contribution: { id: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), qualifiedId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 },
                     occurrenceId: 'workbench', correlationId: 'real-home-statement', surface: 'cli', signal: lifetime.signal,
@@ -889,7 +921,7 @@ describe('private installed Environment secret launch transport', () => {
                         manifestPath: '/fixture/neon/plugin.json', daemonEntryPath: null,
                         sourceSpec: { kind: 'path', locator: '/fixture/neon', trustPolicy: 'local_trusted', installPolicy: 'link' } }] },
                     targetRegistrations: [{ pluginId, occurrenceId: 'provider', registration: {
-                        family: 'deploymentTargets', localId: targetDefinition.id, value: neonDatabaseRuntime } }],
+                        family: 'deploymentTargets', localId: targetDefinition.id, value: runtimeAtFixture } }],
                     readHost: async () => ({ ...host, readConnectedAccountPurposes: () => ({ owner: purposeOwner }) }),
                     readCurrentOccurrenceId: () => 'provider', createServices: owners.createServices,
                     resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy });
@@ -903,14 +935,11 @@ describe('private installed Environment secret launch transport', () => {
                         completeness: { complete: true } }] });
                 await expect(invoke("INSERT INTO query_fixture VALUES ('changed')")).resolves.toMatchObject({
                     ok: false, status: 'failed', code: 'database_engine_error', cause: { source: 'engine', code: '42501' } });
-                expect(postgres.run('SELECT value FROM query_fixture').stdout.trim()).toBe('original');
-                expect(requests.filter(request => new URL(request.url).pathname === '/sql')).toHaveLength(2);
+                expect((await postgres.execute('SELECT value FROM query_fixture', 'neondb')).stdout).toMatch(/original\s+\(1 row\)/u);
+                expect(requests.length).toBeGreaterThan(0);
             } finally {
                 lifetime.abort(); await kit?.dispose(); await serviceOwners?.dispose(); await requester?.dispose();
-                if (postgres) {
-                    await postgres.stop();
-                    console.info(`[managedDataQuery.real-home] stopped owned PostgreSQL PID ${postgres.pid}`);
-                }
+                await postgres?.close();
                 await new Promise<void>(resolve => sockets.close(() => resolve()));
                 await app.close(); environment.restore(); reloadConfiguration();
             }
@@ -927,13 +956,13 @@ describe('private installed Environment secret launch transport', () => {
             try {
                 environment.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: serverId });
                 reloadConfiguration();
-                accountRoutes(app); artifactsRoutes(app); registerDeploymentRoutes(app); registerExternalActionRoutes(app);
+                accountRoutes(app); artifactsRoutes(app); featuresRoutes(app); registerDeploymentRoutes(app); registerExternalActionRoutes(app);
                 const origin = await app.listen({ host: '127.0.0.1', port: 0 });
                 environment.patch({ HAPPIER_SERVER_URL: origin });
                 reloadConfiguration();
                 await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: origin });
                 const installedIdentity = readOrCreateInstallationIdentitySync();
-                const fixture = await admittedTeamDelivery('plain', false, undefined, 'host', managedQueryRolePassword, installedIdentity);
+                const fixture = await admittedTeamDelivery('plain', false, undefined, 'host', readRolePassword, installedIdentity);
                 const { machineId, installationId, environmentId, targetLinkId } = fixture.payload;
                 const { deploymentId } = fixture.receipt;
                 await db.deployment.update({ where: { id: deploymentId }, data: { state: 'succeeded' } });
@@ -951,7 +980,7 @@ describe('private installed Environment secret launch transport', () => {
                     subject: { v: 1, kind: 'secret', environmentId, machineId, installationId,
                     resourceId: fixture.resourceId, resourceRevision: fixture.resourceRevision },
                     installationXWingPublicKey: await xWingPublicKeyFromSeed(await readOrCreateInstallationXWingSeed(installedIdentity)),
-                    content: { kind: 'secret', value: managedQueryRolePassword } });
+                    content: { kind: 'secret', value: readRolePassword } });
                 const bound = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, fixture.owner.id, {
                     serverId, environmentId, expectedRevision: deployed.revision, ...content, grants: [grant],
                     referencedSavedSecretRevisions: captureDeploymentBindingSavedSecretRevisionsV1(definition.bindings),

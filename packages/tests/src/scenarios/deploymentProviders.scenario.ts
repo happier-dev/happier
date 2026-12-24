@@ -1,10 +1,10 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { connectFreshVercelThroughDeploymentUi, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import { expect } from 'vitest';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { DatabaseOperationResultV1Schema, DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DatabaseReadStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
 import { ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/connect/configurationActionsV1';
 import { DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
@@ -16,9 +16,6 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
-import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
@@ -373,44 +370,23 @@ export async function runNeonDeploymentDataJourney(fixture: TeamSetupFFixture, b
   }));
   if (!link.ok || !('targetLinkId' in link)) throw new Error('Neon selected data project did not link');
   const applicationConnection = project.connectionSave.connections.DATABASE_URL;
-  // The provider fixture owns its dedicated read login; the person puts that
-  // credential into real Saved Secret custody before selecting it for queries.
-  const resourceId = randomUUID();
-  const resourceDataKey = Uint8Array.from(randomBytes(32));
-  let readRole: ReturnType<typeof SharedSavedSecretMutationOutputV1Schema.parse>;
-  try {
-    readRole = SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', { resourceId, displayName: 'Neon journey read role', kind: 'token', encryptionMode: 'e2ee',
-      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey, randomBytes,
-        content: { v: 1, name: 'Neon journey read role', kind: 'token', value: boundary.neon.readRolePassword } }),
-      keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey,
-        recipientContentPublicKey: account.credentials.encryption.publicKey, randomBytes }) }] }));
-  } finally { resourceDataKey.fill(0); }
   const bound = await account.executeAsPerson('deployments.bindings.set', { ...address, expectedRevision: link.revision,
     set: [{ purpose: 'variable', name: 'DATABASE_URL', phase: 'runtime',
-      source: { kind: 'secret', ref: applicationConnection.ref, resourceRevision: applicationConnection.resourceRevision } },
-      { purpose: 'dataRole', targetLinkId: link.targetLinkId, role: 'readOnlyPassword',
-        source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(readRole.resourceId), resourceRevision: readRole.revision } }], remove: [] },
+      source: { kind: 'secret', ref: applicationConnection.ref, resourceRevision: applicationConnection.resourceRevision } }], remove: [] },
     { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
   if (!bound.ok) throw new Error(`Neon bindings: ${JSON.stringify(bound)}`);
   const binding = bound.result;
   expect(binding).toMatchObject({ ok: true });
-  const sql = DatabaseOperationResultV1Schema.parse(await invoke('action.invoke', {
+  // The application's login can write, so it never opens reads: a person first sets up a read-only login.
+  const read = await account.executeAsPerson('action.invoke', {
     action: { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) },
     input: DatabaseReadStatementInputV1Schema.parse({ operation: 'statement.run', mode: 'read',
       target: { kind: 'managed_deployment', environment: { ...address, projectSourceId: source.source.id }, targetLinkId: link.targetLinkId,
         contribution: { pluginId, contributionId: 'database' }, platformProjectId: project.providerProjectId,
         branchId: project.branchId, database: 'neondb' },
-      statement: { sql: 'SELECT $1::text AS marker', parameters: [{ type: 'text', value: 'journey-neon-selected' }] },
+      statement: { sql: 'SELECT 1', parameters: [] },
     }),
-  }, { presentUserConfirmation: undefined }));
-  const sqlRequest = boundary.entries().find(entry => entry.method === 'POST'
-    && entry.connectTarget === 'api.eu-central-1.aws.neon.tech:443' && entry.path === '/sql');
-  expect(sqlRequest, 'Neon selected statement must reach the provider HTTPS boundary').toBeDefined();
-  expect(JSON.parse(sqlRequest!.body)).toMatchObject({ queries: [expect.anything(),
-    { query: 'SELECT $1::text AS marker', params: ['journey-neon-selected'] }] });
-  // SQL parameters remain confidential when the provider echoes them in a cell.
-  expect(sql).toMatchObject({ ok: true, operation: 'statement.run', results: [{
-    columns: [{ name: 'marker' }], rows: [{ cells: [{ type: 'text', value: '[REDACTED]' }] }],
-  }] });
-  return { project, link, binding, sql };
+  }, { externalActionTarget: { kind: 'machine', machineId: machine.target.machineId } });
+  expect(read).toMatchObject({ ok: false, errorCode: 'read_role_setup_required' });
+  return { project, link, binding };
 }

@@ -1,6 +1,6 @@
 /** Run on a matched DBW bed using an owned managed-Neon fixture. The private
  * input file supplies its organization, project, branch, Token, and
- * the preseeded read-only happier_ro password and two exact fixture rows. */
+ * the direct connection URL of a preseeded read-only login (readOnlyUrl) and two exact fixture rows. */
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
@@ -145,7 +145,7 @@ async function replay(resources, managed) {
             assert.equal((await (await profile).json()).id, accountId);
             await id('saved-secret-add').or(id('saved-secret:pick-add')).last().click();
             await id('saved-secret-create-name').fill(secretName);
-            await fillSecretField(id('saved-secret-create-value'), managed.readOnlyPassword, 'the saved read login');
+            await fillSecretField(id('saved-secret-create-value'), managed.readOnlyUrl, 'the saved read login');
             await id('saved-secret-create-submit').click();
             const approval = id('saved-secret-create-approval.open');
             const saved = visible(page.getByText(secretName, { exact: true }));
@@ -246,7 +246,7 @@ assert(isAbsolute(config.values['fixture-file'] ?? ''), 'Pass the private Neon f
 if (config.values['check-config']) console.log(JSON.stringify({ journey: 'managed-neon-reconnect', configuration: 'ok' }));
 else {
     const values = JSON.parse(await readFile(config.values['fixture-file'], 'utf8'));
-    for (const key of ['organizationId', 'projectId', 'branchId', 'token', 'readOnlyPassword', 'version']) {
+    for (const key of ['organizationId', 'projectId', 'branchId', 'token', 'readOnlyUrl', 'version']) {
         assert(typeof values[key] === 'string' && values[key].length, 'Missing owned Neon fixture field ' + key);
     }
     await withDatabaseWorkbenchAccount(config, fixture => replay(fixture, values));

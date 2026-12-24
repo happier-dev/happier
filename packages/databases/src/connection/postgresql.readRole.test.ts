@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { DatabaseTls } from '../connection.js';
 import { openPostgresqlConnection } from './postgresql.js';
 
 type DriverResult = { fields: { name: string }[]; rows: (string | null)[][] };
-const driver = vi.hoisted(() => ({ roundTrip: vi.fn<(sql: string) => DriverResult>() }));
+const driver = vi.hoisted(() => ({ roundTrip: vi.fn<(sql: string, values?: readonly unknown[]) => DriverResult>() }));
 
 // Keep the real connection and read-role planner. Replace the external PostgreSQL driver transport.
 vi.mock('pg', async (importOriginal) => {
@@ -13,9 +14,9 @@ vi.mock('pg', async (importOriginal) => {
         async connect() {
             this.connection.emit('parameterStatus', { parameterName: 'standard_conforming_strings', parameterValue: 'on' });
         }
-        query(request: { text: string; callback: (error: Error | null, result?: DriverResult) => void }) {
+        query(request: { text: string; values?: readonly unknown[]; callback: (error: Error | null, result?: DriverResult) => void }) {
             queueMicrotask(() => {
-                try { request.callback(null, driver.roundTrip(request.text)); }
+                try { request.callback(null, driver.roundTrip(request.text, request.values)); }
                 catch (error) { request.callback(error instanceof Error ? error : new Error(String(error))); }
             });
         }
@@ -82,5 +83,51 @@ describe('PostgreSQL read-role review', () => {
             expect(setup.ok).toBe(true);
             expect(nativeRequests).toEqual(['scope', 'BEGIN', 'ddl', 'proof', 'COMMIT']);
         } finally { await connection.close(); }
+    });
+
+    const setUpLogin = async (tls: DatabaseTls, createError?: (values: readonly unknown[]) => Error) => {
+        const statements: string[] = [];
+        const parameters: unknown[] = [];
+        driver.roundTrip.mockReset().mockImplementation((sql, values) => {
+            statements.push(sql);
+            parameters.push(...values ?? []);
+            if (sql.includes('has_database_privilege')) return frame(['verified'], [['t']]);
+            if (sql.includes('pg_catalog.pg_namespace')) return frame(['database', 'nspname'], [[database, 'public']]);
+            if (createError && sql.includes('CREATE ROLE')) throw createError(parameters);
+            return frame([], []);
+        });
+        const connection = await openPostgresqlConnection('postgresql://admin@unreachable.invalid/proxy_alias', undefined, { tls });
+        try { return { setup: await connection.setupReadRole(await connection.prepareReadRole(role)), sql: statements.join('\n'), parameters }; }
+        finally { await connection.close(); }
+    };
+
+    it('lets a verified server hash the password and keeps it out of SQL text', async () => {
+        // Neon refuses a SCRAM verifier; pg_stat_statements keeps the text of every statement.
+        const { setup, sql, parameters } = await setUpLogin({ trust: 'verified' });
+        if (!setup.ok) throw new Error(setup.code);
+        expect(sql).toContain(`CREATE ROLE "${role}" LOGIN NOSUPERUSER`);
+        expect(sql).not.toContain('SCRAM-SHA-256$');
+        expect(sql).not.toContain(setup.password);
+        expect(parameters).toContain(setup.password);
+    });
+
+    it('never sends the password to a server whose identity is not verified', async () => {
+        const { setup, sql, parameters } = await setUpLogin({ trust: 'encrypted_unverified' });
+        if (!setup.ok) throw new Error(setup.code);
+        expect(sql).toContain('SCRAM-SHA-256$');
+        expect(sql).not.toContain(setup.password);
+        expect(parameters).not.toContain(setup.password);
+    });
+
+    it('leaves the password out of a refused setup', async () => {
+        let password: unknown;
+        const { setup } = await setUpLogin({ trust: 'verified' }, values => {
+            password = values.find(value => typeof value === 'string' && value.length === 43);
+            return Object.assign(new Error(`could not create role with ${String(password)}`),
+                { code: '42501', where: `SQL statement "CREATE ROLE x PASSWORD '${String(password)}'"` });
+        });
+        expect(password).toEqual(expect.any(String));
+        expect(setup).toMatchObject({ ok: false, code: 'database_read_role_setup_failed', cause: { code: '42501' } });
+        expect(JSON.stringify(setup)).not.toContain(password);
     });
 });

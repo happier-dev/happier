@@ -159,7 +159,7 @@ const READ_ROLE = 'happier_ro_2b80ccb7367af66e';
 // The statements the read-role planner (`packages/databases/src/readRoleSetup.ts`) writes for each engine.
 const READ_SETUP_STATEMENTS = {
   postgresql: [
-    `CREATE ROLE "${READ_ROLE}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD <generated SCRAM verifier>`,
+    `CREATE ROLE "${READ_ROLE}" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD <generated password>`,
     `GRANT CONNECT ON DATABASE "railway" TO "${READ_ROLE}"`,
     `GRANT USAGE ON SCHEMA "public" TO "${READ_ROLE}"`,
     `GRANT SELECT ON ALL TABLES IN SCHEMA "public" TO "${READ_ROLE}"`,

@@ -35,7 +35,8 @@ type PlanInput = Readonly<{ database: string; role: string }> & (
     | Readonly<{ engine: 'mysql'; partialRevokes: boolean }>
 );
 
-const scramPlaceholder = '<generated SCRAM verifier>';
+const passwordPlaceholder = '<generated password>';
+const passwordSetting = 'happier.read_role_password';
 const deriveKeys = promisify(pbkdf2);
 const readRolePrefix = 'happier_ro_';
 const readRoleRandomBytes = 8;
@@ -86,7 +87,7 @@ export function planDatabaseReadRoleSetup(input: PlanInput): DatabaseReadRolePla
     const account = quotePostgresqlIdentifier(role);
     const schemas = [...new Set(input.schemas)].sort();
     return { engine, database, role, statements: [
-        `CREATE ROLE ${account} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${scramPlaceholder}`,
+        `CREATE ROLE ${account} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD ${passwordPlaceholder}`,
         `GRANT CONNECT ON DATABASE ${quotePostgresqlIdentifier(database)} TO ${account}`,
         ...schemas.flatMap(schema => {
             if (!schema || schema.includes('\0')) throw new Error('Invalid database schema name');
@@ -109,9 +110,23 @@ export function matchesDatabaseReadRolePlan(reviewed: DatabaseReadRolePlan, curr
         && current.statements.every((statement, index) => statement === reviewed.statements[index]);
 }
 
-export async function postgresqlReadRolePassword(): Promise<Readonly<{ password: string; statement(reviewed: string): string }>> {
-    // Base64url is ASCII, so applying SCRAM's SASLprep normalization would leave the password unchanged.
+export async function postgresqlReadRolePassword(serverVerified: boolean): Promise<Readonly<{
+    password: string;
+    /** Runs before `statement`, in its transaction. */
+    prepare?: Readonly<{ text: string; values: string[] }>;
+    statement(reviewed: string): string;
+}>> {
     const password = randomBytes(32).toString('base64url');
+    // Neon refuses a password that arrives as a verifier, so a verified server hashes it itself.
+    // Bound rather than written into CREATE ROLE, whose text pg_stat_statements keeps.
+    if (serverVerified) return {
+        password,
+        prepare: { text: `SELECT pg_catalog.set_config('password_encryption', 'scram-sha-256', true), pg_catalog.set_config('${passwordSetting}', $1, true)`, values: [password] },
+        statement: reviewed => `DO $happier$ BEGIN EXECUTE pg_catalog.format($create$${
+            reviewed.replace(passwordPlaceholder, '%L')}$create$, pg_catalog.current_setting('${passwordSetting}')); END $happier$`,
+    };
+    // A server whose identity isn't verified only ever receives the verifier.
+    // Base64url is ASCII, so applying SCRAM's SASLprep normalization would leave the password unchanged.
     const salt = randomBytes(16);
     const iterations = 4096;
     const salted = await deriveKeys(password, salt, iterations, 32, 'sha256');
@@ -119,5 +134,5 @@ export async function postgresqlReadRolePassword(): Promise<Readonly<{ password:
     const storedKey = createHash('sha256').update(clientKey).digest('base64');
     const serverKey = createHmac('sha256', salted).update('Server Key').digest('base64');
     const verifier = `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${storedKey}:${serverKey}`;
-    return { password, statement: reviewed => reviewed.replace(scramPlaceholder, () => `'${verifier}'`) };
+    return { password, statement: reviewed => reviewed.replace(passwordPlaceholder, () => `'${verifier}'`) };
 }

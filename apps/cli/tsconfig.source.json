@@ -315,7 +315,6 @@
     "src/plugins/runtime/invocation/actions/accountMachineActionTransport.cancel.child.ts",
     "src/plugins/runtime/invocation/actions/managedCustody.actionIds.testkit.ts",
     "src/plugins/runtime/invocation/actions/managedCustody.testkit.ts",
-    "src/plugins/runtime/invocation/managedDataQueryPostgresql.testkit.ts",
     "src/plugins/runtime/invocation/services/actionCaller.testkit.ts",
     "src/plugins/runtime/invocation/services/declarativeModel.testkit.ts",
     "src/plugins/runtime/invocation/services/settingsActions.ts",

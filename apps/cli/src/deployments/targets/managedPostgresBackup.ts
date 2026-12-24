@@ -571,8 +571,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
             const value = await reader({ role, signal });
             let database = explicitDatabase;
             if (role === 'readOnlyPassword') {
-                // Neon's readOnlyPassword role stores a password-only value (not a direct PostgreSQL URL).
-                // Never treat a password-only secret as a direct connection string.
+                // A secret holding only a password isn't a direct connection string.
                 let parsed: ReturnType<typeof parseDatabaseConnectionUrl>;
                 try {
                     parsed = parseDatabaseConnectionUrl(value);

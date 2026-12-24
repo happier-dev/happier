@@ -1505,8 +1505,8 @@ the native service connection. Deployment size and restore checks call the same
 shared operation functions in process and do not load the optional workbench
 runtime.
 
-Neon uses its selected branch/database read-only HTTP transport with native
-PostgreSQL field metadata. Supabase's restricted management transport uses
+Neon opens the linked branch's direct endpoint with the shared PostgreSQL
+driver. Supabase's restricted management transport uses
 the shared PostgreSQL catalog queries to list schemas and relations. Arbitrary
 read statements have unknown native field types and explicitly unproven
 completeness. Unsupported operations return typed unavailable results.
@@ -1656,15 +1656,10 @@ endpoint's current database before submitting a catalog query or a person's
 statement. Catalog pages use the shared dialect's ordered projection and
 continuation. Arbitrary statements explicitly report unknown completeness
 because the response lacks completeness and empty-result column metadata.
-Neon uses its SQL HTTP transport
-with the `happier_ro` password from the managed target's `dataRole` Saved Secret
-binding. The binding is opened through the ordinary Environment secret
-materializer, never an Account Saved Secret lookup. The database owner must
-provision the limited PostgreSQL role; Neon Management credentials alone are
-insufficient. The shared PostgreSQL role-authority guard and the query execute
-in one read-only HTTP transaction against the admitted branch and database.
-Missing bindings or an unavailable endpoint produce an unavailable result;
-database refusals fail the query without exposing credentials. Real Neon and
+Neon has no restricted read endpoint: reads open the branch's direct address
+with the read-only login bound to the managed target, over verified TLS, and
+Neon Management credentials alone are insufficient. Without that login the
+Workbench offers the read-only setup described above. Real Neon and
 Supabase tenant journeys remain release checks. MariaDB native queries
 return `mariadb_read_role_authority_unproven` while its implicit PUBLIC-role
 bootstrap authority remains unsupported. Neither limitation falls back to a

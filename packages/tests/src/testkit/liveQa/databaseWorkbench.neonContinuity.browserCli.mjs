@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
 
-import { compilePostgresqlReadOnlyRoleGuardSql } from '../../../../../packages/deployment-protocol/src/secrets/postgresqlReadOnlyRole.ts';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { databaseWorkbenchConfiguration, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
 import { assertDatabaseWorkbenchMarker } from './databaseWorkbenchStatementMarker.ts';
@@ -29,7 +28,8 @@ async function withNeonContinuityFixture(providerAccountId, token, run) {
             REVOKE EXECUTE ON FUNCTION public.dbw_witness() FROM PUBLIC;
             CREATE TRIGGER dbw_witness AFTER UPDATE ON public.dbw_invoices FOR EACH ROW EXECUTE FUNCTION public.dbw_witness();
             CREATE ROLE happier_ro LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${readerPassword}';
-            GRANT pg_read_all_data TO happier_ro;
+            GRANT USAGE ON SCHEMA public TO happier_ro;
+            GRANT SELECT ON ALL TABLES IN SCHEMA public TO happier_ro;
             ALTER ROLE happier_ro SET default_transaction_read_only = on;
             CREATE ROLE dbw_writer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '${writerPassword}';
             GRANT USAGE ON SCHEMA public TO dbw_writer;
@@ -37,14 +37,14 @@ async function withNeonContinuityFixture(providerAccountId, token, run) {
         const reader = new URL(admin);
         reader.username = 'happier_ro';
         reader.password = readerPassword;
-        assert.equal(await sql(reader, compilePostgresqlReadOnlyRoleGuardSql() + statement), selected);
+        assert.equal(await sql(reader, statement), selected);
         const writer = new URL(admin);
         writer.username = 'dbw_writer';
         writer.password = writerPassword;
         writer.search = new URLSearchParams({ sslmode: 'verify-full' }).toString();
         const witness = async () => ({ markers: await sql(admin, 'SELECT string_agg(label, \',\' ORDER BY id) FROM public.dbw_invoices'),
             writes: Number(await sql(admin, 'SELECT count(*) FROM public.dbw_edit_witness')) });
-        await run({ ...project, readerPassword, writer, witness });
+        await run({ ...project, reader, writer, witness });
     });
 }
 
@@ -160,7 +160,7 @@ async function mountedContinuity(resources, { projectSourceId, environmentId, or
 
 async function replay(resources, fixture, connection) {
     const { accountId, homeId: serverId, action, cli, reviewed, signed } = resources;
-    const { name, projectId, branchId, providerAccountId, readerPassword, writer, witness } = fixture;
+    const { name, projectId, branchId, providerAccountId, reader: readerLogin, writer, witness } = fixture;
     const { machineId } = signed;
     const onHome = { onMachine: false };
     const write = { change: true };
@@ -254,7 +254,7 @@ async function replay(resources, fixture, connection) {
                 contentBodyVersion: environment.contentBodyVersion, patch: { dataEditorMode: 'managers' } }, writeHome);
             assert.equal((await current()).environment.dataEditorMode, 'managers');
         }
-        const reader = await saveSecret(name + ' reader', readerPassword);
+        const reader = await saveSecret(name + ' reader', readerLogin.href);
         const writerSource = await saveSecret(name + ' writer', writer.href);
         await bind(reader, writerSource);
         await read(original, selected);

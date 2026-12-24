@@ -23,7 +23,7 @@ describe('managed database read role setup', () => {
             database: 'prod"db',
             role,
             statements: [
-                'CREATE ROLE "happier_ro_0123456789abcdef" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD <generated SCRAM verifier>',
+                'CREATE ROLE "happier_ro_0123456789abcdef" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD <generated password>',
                 'GRANT CONNECT ON DATABASE "prod""db" TO "happier_ro_0123456789abcdef"',
                 'GRANT USAGE ON SCHEMA "app""data" TO "happier_ro_0123456789abcdef"',
                 'GRANT SELECT ON ALL TABLES IN SCHEMA "app""data" TO "happier_ro_0123456789abcdef"',
