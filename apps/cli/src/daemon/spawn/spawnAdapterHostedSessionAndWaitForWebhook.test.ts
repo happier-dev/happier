@@ -20,6 +20,16 @@ const mocks = vi.hoisted(() => ({
   waitForTerminalHostedSessionWebhook: vi.fn(async () => ({ type: 'success' as const, sessionId: 'session-1' })),
 }));
 
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n')
+      : filesystem.readFile(...args),
+  };
+});
 vi.mock('@/integrations/terminal/host/defaultAdapters', () => ({
   createDefaultTerminalHostAdapterInventory: vi.fn(async () => ({
     adapters: {

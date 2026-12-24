@@ -6,6 +6,16 @@ import { delimiter, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const boundary = vi.hoisted(() => ({ socketPath: '' }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n')
+      : filesystem.readFile(...args),
+  };
+});
 // Only Herdr's OS session-list transport is substituted. Version probing, the
 // real socket client, host adapter, launch-spec producer and Agent parser run.
 vi.mock('node:child_process', async (importOriginal) => {

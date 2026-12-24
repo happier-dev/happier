@@ -2,6 +2,18 @@ import { copyFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } fro
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, onTestFailed, vi } from 'vitest';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const filesystem = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...filesystem,
+    // The test runner can be inside the jobs slice without access to a systemd user bus.
+    readFile: (...args: Parameters<typeof filesystem.readFile>) => args[0] === '/proc/self/cgroup'
+      ? Promise.resolve('0::/user.slice\n')
+      : filesystem.readFile(...args),
+  };
+});
+
 import fastify from 'fastify';
 import { serializerCompiler } from 'fastify-type-provider-zod';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -187,8 +199,10 @@ it.each(['opencode', 'codex'] as const)('requires managed runtime bootstrap befo
             const ownerPath = join(installRoot, 'apps', 'stack');
             mkdirSync(dirname(installMarker), { recursive: true });
             mkdirSync(dirname(ownerPath), { recursive: true });
-            symlinkSync(fileURLToPath(new URL('../../../../stack', import.meta.url)), ownerPath,
-                process.platform === 'win32' ? 'junction' : 'dir');
+            // The checkout's dependency owner reads shared code from the packages folder beside it.
+            for (const [path, source] of [[ownerPath, '../../../../stack'], [join(installRoot, 'packages'), '../../../../../packages']] as const) {
+                symlinkSync(fileURLToPath(new URL(source, import.meta.url)), path, process.platform === 'win32' ? 'junction' : 'dir');
+            }
             writeFileSync(installMarker, JSON.stringify({ identity: 'before-refresh' }));
             writeFileSync(generationPath, JSON.stringify({ generation: 2, completedGeneration: 1 }));
             writeFileSync(join(sourceRoot, 'source-bundle.json'), JSON.stringify({

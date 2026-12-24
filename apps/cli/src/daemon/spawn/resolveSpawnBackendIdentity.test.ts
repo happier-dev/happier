@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { Credentials, StoredCredentials } from '@/persistence';
 import { encodeBase64 } from '@/api/encryption';
 import { encryptStoredSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { resolveServerHttpBaseUrl } from '@/session/transport/http/serverHttpBaseUrl';
 
@@ -21,7 +21,10 @@ vi.mock('@/persistence', async (importOriginal) => ({
 }));
 
 import { mapExistingSessionAttachFailureToSpawnError, resolveSpawnBackendIdentity } from './resolveSpawnBackendIdentity';
-import { createCustomAcpAdmissionRuntimeFixture } from '../startup/customAcpAdmission.testkit';
+import { configuration } from '@/configuration';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createCustomAcpAdmittedRuntimeFixture } from '@/plugins/testkit/customAcp';
 import { AgentExecutionTargetV1Schema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveDaemonCatalogAgentIdFromBackendTarget, resolveDaemonCliSubcommandFromBackendTarget } from '../backendTargetRouting';
 import { resolveBundledPluginIdForBackendTarget } from '../bundledBackendPluginMetadata';
@@ -30,10 +33,11 @@ import { buildHappySessionControlArgs } from '../sessionSpawnArgs';
 import { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import { resolveTrackedSessionCatalogAgentId } from '../sessions/resolveTrackedSessionCatalogAgentId';
 
-let runtime: Awaited<ReturnType<typeof createCustomAcpAdmissionRuntimeFixture>>;
+let runtime: Awaited<ReturnType<typeof createCustomAcpAdmittedRuntimeFixture>>;
 const app = Fastify();
 let restoreHttp: (() => void) | undefined;
 let session = createSessionRecordFixture({ id: 'session', encryptionMode: 'plain', metadata: '{}' });
+let accountCurrentness = createAccountEncryptionCurrentnessFixture();
 let acceptedToken: string | undefined;
 beforeAll(async () => {
   app.get('/v2/sessions/:sessionId', async (request, reply) => {
@@ -41,10 +45,12 @@ beforeAll(async () => {
     const { sessionId } = request.params as { sessionId: string };
     return { session: { ...session, id: sessionId } };
   });
-  app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: session.encryptionMode ?? 'plain' }));
+  app.get('/v1/account/encryption/currentness', async () => accountCurrentness);
   await app.ready();
   restoreHttp = installAxiosFastifyAdapter({ app, origin: new URL(resolveServerHttpBaseUrl()).origin });
-  runtime = await createCustomAcpAdmissionRuntimeFixture();
+  // Codex and Antigravity are installed next to the active Custom ACP plugin.
+  runtime = await createCustomAcpAdmittedRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+    controller: pluginReloadController, runtimeOptions: { contributes: getResolvedContributionRegistry() } });
 });
 afterAll(async () => {
   try { await runtime?.dispose(); } finally { restoreHttp?.(); await app.close(); }
@@ -53,6 +59,7 @@ beforeEach(() => {
   readStoredCredentialsMock.mockReset();
   readStoredCredentialsMock.mockResolvedValue(null);
   acceptedToken = undefined;
+  accountCurrentness = createAccountEncryptionCurrentnessFixture();
   session = createSessionRecordFixture({ id: 'session', encryptionMode: 'plain', metadata: '{}' });
 });
 
@@ -73,6 +80,11 @@ function createLegacyCredentials(token: string, seed: number): Credentials & { e
       secret: new Uint8Array(32).fill(seed),
     },
   };
+}
+
+/** A plain Account holds no client Account data-encryption material. */
+function createPlainCredentials(token: string): StoredCredentials {
+  return { token, encryption: null };
 }
 
 describe('resolveSpawnBackendIdentity credential precedence', () => {
@@ -101,6 +113,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
     const stalePersistedCredentials = createLegacyCredentials('stale-token', 9);
     readStoredCredentialsMock.mockResolvedValueOnce(stalePersistedCredentials);
     acceptedToken = liveCredentials.token;
+    accountCurrentness = (await createAccountEncryptionCurrentnessRequestFixture(liveCredentials)()).data;
     session = createSessionRecordFixture({ id: 'sess-live', encryptionMode: 'e2ee',
       metadata: encryptStoredSessionPayload({ mode: 'e2ee',
         ctx: { encryptionKey: liveCredentials.encryption.secret, encryptionVariant: 'legacy' },
@@ -120,12 +133,12 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('accepts canonical V2 backend targets directly on the spawn path', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 11);
+    const liveCredentials = createPlainCredentials('live-token');
     const creationTarget = resolveSessionCreationAgentTarget(AgentExecutionTargetV1Schema.parse({
       kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
     }));
     expect(creationTarget).toEqual({
-      agentId: 'codex', backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+      agentId: 'codex', nativeSandboxAvailable: true, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
     });
 
     const result = await resolveSpawnBackendIdentity({
@@ -173,7 +186,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('requires canonical attach identity instead of reviving a local handoff overlay backend identity', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 4);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata({ handoffSourceSessionId: 'sess-handoff-direct' });
     const result = await resolveSpawnBackendIdentity({
       existingSessionId: 'sess-handoff-source',
@@ -194,7 +207,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('rejects a resume whose canonical attach context has no backend target', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 16);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata({});
 
     const result = await resolveSpawnBackendIdentity({
@@ -216,7 +229,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('does not infer an external Agent identity from retired handoff metadata', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 14);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata({ path: '/tmp/external', nativeSessionId: 'acme-session-1' });
 
     const result = await resolveSpawnBackendIdentity({
@@ -260,7 +273,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('refuses an existing-session spawn when linked resume identity is unavailable', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 12);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata(linkedMetadata('verified-linked-id', 'stale-vendor-id'));
     const result = await resolveSpawnBackendIdentity({
       existingSessionId: 'sess-linked-stale',
@@ -280,7 +293,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('uses the verified linked vendor resume id instead of a caller-supplied resume id', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 13);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata(linkedMetadata('verified-linked-id'));
 
     const result = await resolveSpawnBackendIdentity({
@@ -303,7 +316,7 @@ describe('resolveSpawnBackendIdentity credential precedence', () => {
   });
 
   it('preserves configured ACP backend targets as canonical V2 targets', async () => {
-    const liveCredentials = createLegacyCredentials('live-token', 5);
+    const liveCredentials = createPlainCredentials('live-token');
     setPlainMetadata({ flavor: 'acp:review-bot' });
 
     const result = await resolveSpawnBackendIdentity({
