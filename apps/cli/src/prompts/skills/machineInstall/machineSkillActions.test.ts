@@ -29,6 +29,7 @@ import { createDaemonMachineBootstrapRuntime } from '@/daemon/startup/createDaem
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createDaemonServerWorkBudget, createDaemonServerWorkScheduler } from '@/daemon/serverWork';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
+import { selectMachineSkillInstallRoots } from './machineSkillInstall';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: mockIo }));
@@ -129,6 +130,10 @@ async function fixture(run: (fixture: Readonly<{
   }
 }
 
+/** An Agent that reads several folders gets the copy in the one the install owner picks. */
+const installRoot = (agentId: string, nativeRoots: ReturnType<typeof resolveAgentSkillsCapability>['nativeRoots']) =>
+  selectMachineSkillInstallRoots([{ agentId, nativeRoots }])[0]!.segments;
+
 describe('machine skill service through real Account HTTP and SQLite CAS', () => {
   it('reads no Account inventory for an empty native scan and rereads disk on Check again', async () => fixture(async ({ service, state, home }) => {
     const empty = SkillFoundListResultV1Schema.parse(await service.found());
@@ -179,7 +184,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
       if (installed && typeof installed === 'object' && 'errorCode' in installed) throw new Error(JSON.stringify(installed));
       expect(installed).toHaveProperty('receipts');
       expect(readLinks().value.links).toHaveLength(2);
-      const root = resolveAgentSkillsCapability(agentId, catalog).nativeRoots!.user![0]!;
+      const root = installRoot(agentId, resolveAgentSkillsCapability(agentId, catalog).nativeRoots);
       const path = join(home, ...root, 'example/SKILL.md'); expect(readFileSync(path, 'utf8')).toContain('initial');
       state.homeIdentity = 'srv_other';
       expect(await effect({ actionId: 'skills.machine.uninstall', input: { skillId: 'skill', machineId: 'machine', force: true }, context }))
@@ -246,7 +251,7 @@ describe('machine skill service through real Account HTTP and SQLite CAS', () =>
           externalActionTarget: { kind: 'machine', machineId: 'machine' } });
       if (!result.ok) throw new Error(JSON.stringify(result));
       expect(result).toMatchObject({ ok: true }); expect(readLinks().value.links).toHaveLength(2);
-      const root = resolveAgentSkillsCapability(agentId, catalog).nativeRoots!.user![0]!;
+      const root = installRoot(agentId, resolveAgentSkillsCapability(agentId, catalog).nativeRoots);
       expect(existsSync(join(home, ...root, 'example/SKILL.md'))).toBe(true);
       const snapshot = getActiveAccountSettingsSnapshot(); if (!snapshot) throw new Error('Missing captured Account');
       const retiredOperation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot,

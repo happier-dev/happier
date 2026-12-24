@@ -19,7 +19,7 @@ async function fixture() {
   const home = await mkdtemp(join(tmpdir(), 'happier-claude-found-')); homes.push(home);
   const config = join(home, '.claude');
   await mkdir(join(config, 'plugins'), { recursive: true });
-  const plugin = await createPluginTestkit({ manifest: CLAUDE_PLUGIN.manifest, module: CLAUDE_PLUGIN });
+  const plugin = await createPluginTestkit({ manifest: CLAUDE_PLUGIN.manifest, module: { activate: CLAUDE_PLUGIN.activate } });
   const admitted = ingestPluginManifestV2(CLAUDE_PLUGIN.manifest);
   if (!admitted.ok) throw new Error('Invalid Agent manifest fixture');
   const capabilities = admitted.manifest.contributes.agents[0]!.capabilities;

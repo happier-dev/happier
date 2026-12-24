@@ -49,7 +49,7 @@ function fixture(options?: { deferAccountPublication?: boolean; withoutUsageRow?
             conflict = false;
             return { status: 409, data: { status: 'conflict', revision: ++revision } };
         }
-        if (mutation.expectedRevision !== revision) return { status: 409, data: { status: 'conflict', revision } };
+        if (mutation.expectedRevision !== (revision || 'absent')) return { status: 409, data: { status: 'conflict', revision } };
         if (mutation.content?.t !== 'plain') throw new Error('Expected plain Account row');
         const record = PromptLibraryRecordV1Schema.parse(mutation.content.v);
         if (record.key !== 'skill-usage') throw new Error('Expected skill usage record');

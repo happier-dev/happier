@@ -50,7 +50,7 @@ it('records captured vendor evidence through strict host projection, authenticat
         await db.userKVStore.create({ data: { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1(key), version: 0,
             value: new TextEncoder().encode(JSON.stringify({ t: 'plain', v: emptyPromptLibraryRecordV1(key) })) } });
     }
-    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user' }), encryption: null };
+    const credentials = { token: await auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' }), encryption: null };
     const server = createAuthenticatedTestApp({ authentication: 'real' }) as Fastify;
     let failRowReads = false;
     let rejectUsageWrite = false;
