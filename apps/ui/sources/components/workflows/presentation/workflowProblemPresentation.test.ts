@@ -119,6 +119,7 @@ describe('workflowProblemPresentation', () => {
         ['dedicated_identity_unsupported', 'managedMachines.creation.serverImageUnsupported'],
         ['resource_absent_under_current_key', 'managedMachines.creation.absentUnderCurrentKey'],
         ['machine_registration_unconfirmed', 'managedMachines.creation.registrationUnconfirmed'],
+        ['plan_changed', 'managedMachines.creation.setupChanged'],
         ['native_ssh_host_key_unavailable', 'pluginSurfaces.state.unreachable.title'],
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],

@@ -91,9 +91,9 @@ describe('Session sandbox creation progress', () => {
     expect(run?.steps.some(step => step.state === 'failed')).toBe(false);
   });
 
-  it('says that Home still prepares its install files', () => {
+  it('says that Home has no install files for the computer', () => {
     const code = 'guest_payload_missing';
-    const words = t('managedMachines.creation.homePreparesFiles');
+    const words = t('managedMachines.creation.homeFilesMissing');
     expect(presentManagedCreationRun('Guest', { kind: 'failed', code })?.failure).toEqual({ cause: words, details: code });
     expect(presentManagedCreationRun('Guest', { kind: 'failed', code, operation: { ...operation,
       actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Private installer text' } } })?.failure)
