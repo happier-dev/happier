@@ -1949,7 +1949,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
         const current = await opened(row, false, caller);
         if (current.context.privateProvisionArm || current.context.privateGscSchedule) continue;
-        if (!attached && !isSchedule && placementDiffers) refuseInput('workflow_trigger_placement_mismatch');
+        // A set whose triggers are all gone holds no place: the next trigger brings its own.
+        const placeIsFree = !linked && row.triggers.length === 0;
+        if (!attached && !isSchedule && placementDiffers && !placeIsFree) refuseInput('workflow_trigger_placement_mismatch');
         if (isSchedule || deploymentEnvironment
           || joinsSharedChecksUnnamed(row, input.trigger)) {
           if (!linked && placementDiffers) {
@@ -1968,9 +1970,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           if (conflict) refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: conflict });
         }
         const retainedProject = attached ? project(row, current.context) : targetProject;
-        if (!attached && subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
+        if (!attached && !placeIsFree && subjectProject && (row.assignments[0]?.machineId !== subjectProject.machineId
           || !sameStrictJsonValue(current.context.workspace, context.workspace))) refuseInput('workflow_trigger_placement_mismatch');
-        const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...current.context, ...(!attached && context.workspace && { workspace: context.workspace }),
+        const { workspace: savedWorkspace, ...placelessContext } = current.context;
+        const mergedContext = AutomationStoredWorkflowDefinitionV2Schema.parse({ ...placelessContext,
+          ...(!attached && context.workspace ? { workspace: context.workspace } : savedWorkspace && !placeIsFree ? { workspace: savedWorkspace } : {}),
           ...(input.display === undefined ? {} : { display: input.display }),
           ...(input.executionTarget === undefined ? {} : { executionTarget: input.executionTarget }),
           ...(input.inputs === undefined ? {} : { inputs: input.inputs }),

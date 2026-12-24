@@ -1259,6 +1259,23 @@ describe('Database Event Link placement', () => {
   });
 });
 
+it('lets a trigger run elsewhere once the triggers that held the other place are gone', async () => {
+  const f = fixture();
+  const prior = await f.actions.add({ workflow, project, trigger: { kind: 'action', phase: 'before', mode: 'wait',
+    actionIds: ['session.title.set'], enabled: true } });
+  const beforeProfile = { kind: 'action' as const, phase: 'before' as const, mode: 'wait' as const, enabled: true,
+    actionIds: ['session.title.set'], subject: { kind: 'approvalProfile' as const, serverId: 'home', profileId: 'profile' } };
+  await expect(f.actions.add({ workflow, trigger: beforeProfile }))
+    .rejects.toMatchObject({ details: { code: 'workflow_trigger_placement_mismatch' } });
+  await f.actions.remove({ automationId: prior.set.automationId, triggerId: prior.triggerId! });
+  const linked = await f.actions.add({ workflow, trigger: beforeProfile });
+  // The emptied set takes the new place; a second, hidden set would not show in the Workflow.
+  expect(f.rows.size).toBe(1);
+  expect(f.rows.get(linked.set.automationId)).toMatchObject({ assignments: [], triggers: [{ id: linked.triggerId }] });
+  expect(linked.set.project).toBeUndefined();
+  expect(linked.set.context?.workspace).toBeUndefined();
+});
+
 describe('inline Event reference authoring', () => {
   const event = { pluginId: 'com.acme.events', localId: 'pull-request' };
   const eventTrigger = { kind: 'pluginEvent' as const, enabled: true, eventRef: event,
