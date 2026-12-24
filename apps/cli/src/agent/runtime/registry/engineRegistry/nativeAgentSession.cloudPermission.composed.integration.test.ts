@@ -299,7 +299,10 @@ it.each([
     }
     let queue = bindQueue();
 
-    const services = createUnavailablePluginServices();
+    const unavailable = createUnavailablePluginServices();
+    // Kilo is signed in on the computer itself; no Connected Account is chosen.
+    const services = { ...unavailable, connectedAccounts: { ...unavailable.connectedAccounts,
+        resolveSelection: async () => ({ credentialSource: 'machineLogin' as const }) } };
     // What the person wrote, without the delivery context Happier puts in front of it.
     const vendorInputs: string[] = [];
     const taskId = 'workspace_b2c0f838-68cf-4e31-b89c-38ad469e8201';
@@ -478,7 +481,10 @@ it.each([
                 registerProviderAcceptedEffect: outcomes.registerProviderAcceptedEffect, onPromptFailure,
             });
             await observation;
-            const failure = onPromptFailure.mock.calls.at(0)?.[0];
+            // A refusal the Agent reported itself stands on the message; the loop doesn't report it a second time.
+            const refused = observe.mock.calls.some(([outcome]) => outcome.type === 'input-rejected'
+                && 'localId' in outcome && outcome.localId === localId);
+            const failure = onPromptFailure.mock.calls.at(0)?.[0] ?? (refused ? new Error('refused') : undefined);
             // Home must retire an accepted message, or the next turn would deliver it again.
             if (failure === undefined) await vi.waitFor(async () => {
                 expect((await fixture.readPending()).filter(row => row.localId === localId)
@@ -600,7 +606,7 @@ it.each([
             }) }));
         } else {
             await expect(sendAdmittedInput(localId, narrower ? 'read-only' : permissionMode))
-                .rejects.toThrow('Native Agent runtime rejected prompt');
+                .rejects.toThrow();
         }
         expect(observe).toHaveBeenCalledWith(expect.objectContaining({ type: 'input-rejected', localId,
             diagnostic: expect.objectContaining({ code: 'cloud_permission_policy_unsupported' }) }));

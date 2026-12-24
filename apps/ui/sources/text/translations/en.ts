@@ -10757,7 +10757,7 @@ const enSession = {
       agent_cli_update_required: 'The agent’s CLI is too old for this Session. Update the agent’s CLI and try again.',
       AGENT_RESUME_PROVIDER_STATE_MISSING: 'The native agent state needed to resume is missing. Start a new Session to continue.',
       agent_resume_session_in_use: 'This native Session is open in another process. Close it there, then resume here.',
-      cloud_permission_policy_unsupported: "This Cloud runtime can’t enforce the requested permission policy.",
+      cloud_permission_policy_unsupported: "This cloud Agent can’t work in this session’s permission mode. Start a new session in Default mode on your own computer, or choose YOLO.",
       codex_cloud_github_origin_required: "Codex Cloud needs a GitHub.com origin on the selected checkout. Choose a GitHub checkout or enter a saved environment ID.",
       cloud_target_not_found: "The saved Cloud environment or computer wasn’t found. Check its ID, then start a new session.",
       cursor_workspace_trust_required: "Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and choose “Trust this workspace”, then start the session again.",

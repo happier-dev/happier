@@ -10392,7 +10392,7 @@ localTailscale: {
         agent_cli_update_required: 'このセッションにはエージェントの CLI が古すぎます。CLI を更新して、もう一度お試しください。',
         AGENT_RESUME_PROVIDER_STATE_MISSING: "再開に必要なエージェントのネイティブ状態が見つかりません。続けるには新しいセッションを開始してください。",
         agent_resume_session_in_use: "このネイティブセッションは別のプロセスで開いています。そのプロセスで閉じてから、ここで再開してください。",
-        cloud_permission_policy_unsupported: "このクラウド実行環境では、指定された権限ポリシーを適用できません。",
+        cloud_permission_policy_unsupported: "このクラウドエージェントは、このセッションの権限モードでは動作できません。自分のコンピューターでデフォルトモードの新しいセッションを開始するか、YOLOを選んでください。",
         codex_cloud_github_origin_required: "Codex Cloud を使うには、選択したチェックアウトの origin が GitHub.com を指している必要があります。GitHub のチェックアウトを選ぶか、保存済みの環境 ID を入力してください。",
         cloud_target_not_found: "保存済みのクラウド環境またはコンピューターが見つかりませんでした。ID を確認してから、新しいセッションを開始してください。",
         cursor_workspace_trust_required: "Cursor を使うには、先にこのフォルダーを信頼する必要があります。マシン上のこのフォルダーで cursor-agent を実行し、「Trust this workspace」を選んでから、セッションをもう一度開始してください。",
