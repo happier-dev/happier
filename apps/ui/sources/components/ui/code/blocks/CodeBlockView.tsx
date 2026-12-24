@@ -38,8 +38,9 @@ export const CodeBlockView = React.memo<CodeBlockViewProps>(({
     containerStyle,
     findRanges,
     markedLines,
+    firstPartCharacters,
 }) => {
-    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges);
+    const { drawn: code, rest } = useDrawnCode(wholeCode, findRanges, firstPartCharacters);
     const { theme } = useUnistyles();
     const ink = useGlassBackedInk();
     const normalizedLanguage = normalizeHappierCodeLanguage(language) ?? null;

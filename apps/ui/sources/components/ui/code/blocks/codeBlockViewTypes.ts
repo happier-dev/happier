@@ -21,4 +21,6 @@ export type CodeBlockViewProps = Readonly<{
      * the block stops growing; native highlights per line and repeats only the changed line.
      */
     growing?: boolean;
+    /** How much of long code shows first, where what stands beneath it must stay in view. Copy takes all of it. */
+    firstPartCharacters?: number;
 }>;

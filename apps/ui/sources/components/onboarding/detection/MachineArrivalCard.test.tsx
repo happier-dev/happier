@@ -11,6 +11,7 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 import { StatusPill } from '@/components/ui/status/StatusPill';
+import { CopyIconButton } from '@/components/ui/copy/CopyIconButton';
 import { Text } from '@/components/ui/text/Text';
 import { storage } from '@/sync/domains/state/storageStore';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -72,13 +73,13 @@ describe('MachineArrivalCard', () => {
             } } }) } }));
         expect(screen.findByTestId('machine-arrival-card-command-setup')).toBeTruthy();
         await screen.pressByTestIdAsync('machine-arrival-card-command-setup.os:linux');
-        expect(screen.getTextContent()).toContain('4b'.repeat(32));
+        expect(screen.findByType(CopyIconButton).props.text).toContain('4b'.repeat(32));
         await screen.pressByTestIdAsync('machine-arrival-card-command-setup.os:windows');
         const { CodeBlockView } = await import('@/components/ui/code/blocks/CodeBlockView');
         expect(screen.findAllByType(CodeBlockView)).toHaveLength(0);
         expect(screen.findByTestId('machine-arrival-card-command-setup.os:linux')).toBeTruthy();
         await screen.pressByTestIdAsync('machine-arrival-card-command-setup.os:linux');
-        expect(screen.getTextContent()).toContain('4b'.repeat(32));
+        expect(screen.findByType(CopyIconButton).props.text).toContain('4b'.repeat(32));
     });
 
     it('renders live mode as watching, then flips to connected and calls onArrived once', async () => {
