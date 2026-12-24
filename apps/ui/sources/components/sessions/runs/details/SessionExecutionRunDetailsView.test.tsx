@@ -65,6 +65,7 @@ import { PendingMessagesTranscriptBlock } from '@/components/sessions/pending/Pe
 import { ReviewFindingsMessageCard } from '@/components/sessions/reviews/messages/ReviewFindingsMessageCard';
 import { SessionExecutionRunInfoCard } from './SessionExecutionRunInfoCard';
 import { SessionExecutionRunDetailsView, type SessionExecutionRunDetailsViewHandle } from './SessionExecutionRunDetailsView';
+import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { SessionBrowserContextRuntimeProvider, useSessionBrowserContextRuntime,
@@ -1186,6 +1187,17 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(1);
         latestToolResult = undefined; await refresh();
         expect(screen.findAllHostsByTestId('session-run-details-latest-tool-result')).toHaveLength(0);
+    });
+    it.each([
+        { form: 'decision', answer: { decision: 'continue', reason: 'One check is still red.' }, rows: [['Decision', 'continue'], ['Reason', 'One check is still red.']] },
+        { form: 'json', answer: { ticket: 'A-17', verdict: 'ready' }, rows: [['Ticket', 'A-17'], ['Verdict', 'ready']] },
+    ] as const)('shows every field of an answer in the asked $form form in words', async ({ form, answer, rows }) => {
+        latestToolResult = answer;
+        runState = liveRun({ inputTurns: { occurrenceId: 'run-occurrence', last: { turnId: 'turn-1', inputIds: ['input-1'], state: 'completed',
+            result: form === 'json' ? { kind: 'json', value: answer } : { kind: 'decision', value: JSON.stringify(answer) } } } });
+        await mount({ sessionId: null, workspace: { machineId: 'm1' } }); await loaded();
+        const lists = screen.findAllByType(VirtualizedList as never).map(list => list.props.data);
+        expect(lists).toContainEqual(rows.map(([label, text]) => expect.objectContaining({ label, text })));
     });
     it('projects a recognizable result while keeping raw JSON subordinate', async () => {
         latestToolResult = { stdout: 'Four checks passed', exitCode: 0, marker: 'plugin-private-field' };

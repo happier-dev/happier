@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import type { ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -40,6 +41,9 @@ import {
 import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/runs/details/resolveExecutionRunGetFailureLoadedState';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
 import { StructuredResultView } from '@/components/tools/renderers/system/StructuredResultView';
+import { WorkflowReviewValue } from '@/components/workflows/run/WorkflowReviewCard';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import {
     NO_EXECUTION_RUN_INTERACTION,
@@ -645,6 +649,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         : null;
     const structuredCard = showSteps ? null : resultPage;
     const hasStructuredResult = resultPage !== null;
+    /** An answer in the form this Run was asked for: its fields read as rows, as a Workflow step's do. */
+    const askedForm = state.status === 'loaded' ? state.run.inputTurns?.last?.result?.kind : undefined;
+    const answerFields = React.useMemo(() => {
+        if (state.status !== 'loaded' || (askedForm !== 'json' && askedForm !== 'decision')) return null;
+        const parsed = StrictJsonValueSchema.safeParse(state.latestToolResult);
+        return parsed.success && parsed.data !== null && typeof parsed.data === 'object' ? parsed.data : null;
+    }, [askedForm, state]);
     /** The result as text for ⋯ → Copy result: the structured summary, else the raw result. */
     const copyResultText = React.useMemo(() => {
         const summary = (structuredMeta?.payload as { summary?: unknown } | undefined)?.summary;
@@ -1212,7 +1223,13 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 The result is presented through the transcript's own structured
                 projection; the exact payload a plugin returned stays reachable
                 under its own disclosure rather than being the primary content. */}
-            {latestToolResultProjection !== null && !hasStructuredResult && transcriptMessage?.kind !== 'tool-call' && !latestResultIsFailure ? (
+            {latestToolResultProjection !== null && !hasStructuredResult && transcriptMessage?.kind !== 'tool-call' && !latestResultIsFailure ? answerFields !== null ? (
+                <View testID="session-run-details-answer"><ListPresentationProvider value="page">
+                    <ItemGroup title={t('workflows.input.result')}>
+                        <WorkflowReviewValue value={answerFields} contract={undefined} testIDPrefix="session-run-details-answer" />
+                    </ItemGroup>
+                </ListPresentationProvider></View>
+            ) : (
                 <View
                     testID="session-run-details-latest-tool-result"
                     style={{
