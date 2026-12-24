@@ -796,6 +796,14 @@ describe("ephemeral Runner socket admission", () => {
 
             const daemon = connect({ clientType: "machine-scoped", machineId, ...installation });
             await expect(waitForConnection(daemon)).resolves.toBe("connected");
+            const readLastActiveAt = async () =>
+                (await db.machine.findUniqueOrThrow({ where: { id: machineId } })).lastActiveAt.getTime();
+            await daemon.timeout(5_000).emitWithAck("ping");
+            const connectedAt = await readLastActiveAt();
+            await expect.poll(() => Date.now()).toBeGreaterThan(connectedAt);
+            daemon.emit("machine-alive", { machineId, time: Date.now() });
+            await expect.poll(readLastActiveAt).toBeGreaterThan(connectedAt);
+
             const owner = connect({ clientType: "user-scoped", token: accountToken });
             await expect(waitForConnection(owner)).resolves.toBe("connected");
 

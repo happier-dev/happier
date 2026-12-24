@@ -349,6 +349,7 @@ export function machineUpdateHandler(
     }
     if (!readAuthenticatedMachineId(socket)) return;
     registerMachineDaemonStateHandler(userId, socket);
+    let receivedBeats = 0;
     socket.on('machine-alive', handleMachineAlive);
     socket.on(MACHINE_SESSION_TERMINAL_CAPTURE_EVENT_V1, captureMachineSessionTerminal);
     socket.on(MACHINE_SESSION_TERMINAL_FINALIZE_EVENT_V1, finalizeMachineSessionTerminal);
@@ -861,7 +862,6 @@ export function machineUpdateHandler(
         }
     });
 
-    let receivedBeats = 0;
     async function handleMachineAlive(data: {
         machineId?: string;
         time: number;
