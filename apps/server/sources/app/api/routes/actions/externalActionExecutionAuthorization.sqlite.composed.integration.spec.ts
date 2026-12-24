@@ -6074,7 +6074,7 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it('resolves an attached Review through its own Home workspace rows', async () => {
+    it.each(['session', 'machine'] as const)('resolves a Review of a Session through its own Home workspace rows (%s target)', async targetKind => {
         const fixture = await createFixture({ qualifiedPat: false });
         const homeId = await getOrCreateServerIdentityId();
         const session = await db.session.create({ data: {
@@ -6086,7 +6086,8 @@ describe("external Action execution authorization", () => {
         const { app } = await createApp(fixture.team.id, false,
             async ({ sessionId }) => sessionId === session.id ? fixture.machine.id : null);
         const actionId = 'review.start';
-        const target = { kind: 'session' as const, sessionId: session.id };
+        const target = targetKind === 'session' ? { kind: 'session' as const, sessionId: session.id }
+            : { kind: 'machine' as const, machineId: fixture.machine.id };
         const path = '/v1/account/project-rows/list';
         const selection = { kinds: ['workspace-ref'], serverId: homeId };
         try {
@@ -6114,7 +6115,7 @@ describe("external Action execution authorization", () => {
             });
             const scopedPat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: crypto.randomUUID(),
                 label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'Session only'),
-                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [session.id], machines: [] } } });
+                grant: { ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [session.id], machines: targetKind === 'machine' ? [fixture.machine.id] : [] } } });
             const scoped = await send(await issue(scopedPat.token), selection);
             expect.soft(scoped.statusCode, scoped.body).toBe(403);
             expect.soft(scoped.json()).toMatchObject({ error: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
@@ -6125,6 +6126,13 @@ describe("external Action execution authorization", () => {
             expect(ProjectAccountRowListResponseV1Schema.parse(listed.json())).toMatchObject({
                 status: 'listed', rows: [{ key, content: { t: 'plain', v: { value: { rootPath: '/workspace' } } } }],
             });
+            // The smaller read stays exact: this Home, these rows, nothing about the asking Session.
+            for (const wider of [{ kinds: ['workspace-ref'] }, { kinds: ['project-organization'], serverId: homeId },
+                { kinds: ['workspace-ref'], serverId: 'another-home' }, { ...selection, includeAuthoringSession: true }]) {
+                expect((await send(root, wider)).statusCode, JSON.stringify(wider)).toBeGreaterThanOrEqual(400);
+            }
+            await auth.revokeApiToken({ accountId: fixture.account.id, tokenId: fixture.pat.tokenId });
+            expect((await send(root, selection)).statusCode).toBe(401);
         } finally { await app.close(); }
     });
 

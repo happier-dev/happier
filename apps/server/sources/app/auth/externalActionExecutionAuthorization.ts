@@ -5792,13 +5792,13 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
     }
     if (isReviewRecordWriteActionIdV1(root) && verified.effectActionId === root) {
         if (isReviewInitialRunActionIdV1(root) && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
-            // Attached Review status reads workspace refs on the bound Home.
+            // The status read of a reviewed Session needs workspace refs on the bound Home, whichever target was signed.
             // Other initial Review source reads also resolve organization across source namespaces.
             if (proof.method.toUpperCase() !== 'POST') return false;
             const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
             if (!rows.success) return false;
             const { kinds, serverId, includeAuthoringSession } = rows.data;
-            const attachedStatus = root === REVIEW_START_ACTION_ID_V1 && verified.binding.target.kind === 'session'
+            const attachedStatus = root === REVIEW_START_ACTION_ID_V1
                 && kinds?.length === 1 && kinds[0] === 'workspace-ref' && serverId === verified.binding.serverIdentityId;
             const initialSource = kinds?.length === 2 && kinds.includes('workspace-ref')
                 && kinds.includes('project-organization') && serverId === undefined;

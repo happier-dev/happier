@@ -6,6 +6,9 @@ import { rethrowRequesterHomeReadFailure } from '../sessionEncryption/requesterC
 import { isOriginalAccountActionCustody } from '../sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionTransportContext } from '../sessionEncryption/requesterAccountActionContext';
 import { readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
+import { REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import { matchesAdmittedReviewVerificationSuggestion } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -227,6 +230,34 @@ export async function canUseLocalRuntimeReviewAccount(
       || !sameStrictJsonValue(sessionActionOrigin, binding.sessionActionOrigin)) return false;
   }
   return await canUseAttributedRuntimeAccount(context, localAccountId, serverId);
+}
+
+/**
+ * A person's API token never spends their Review access in general. Its own `review.start`, signed by Home, may save
+ * into the one Review that this request created: that id follows from the signed request, so the caller can't
+ * name an existing Review. Only its first round: repeating the same request after the person started another round
+ * must not write into theirs.
+ */
+export async function canSaveOwnTokenReview(
+  context: Parameters<typeof canUseLocalRuntimeReviewAccount>[0],
+  localAccountId: string | null,
+  serverId: string | undefined,
+  reviewRound: Readonly<{ reviewId?: unknown; roundOrdinal?: unknown }> | undefined,
+): Promise<boolean> {
+  if (!context || localAccountId === null) return false;
+  const { externalActionExecutionAuthorization, callerInputAuthorization, externalActionCredential, rpcSessionAuthorization,
+    ...independentAuthority } = context;
+  if (carriesNonLocalRequesterAuthority(independentAuthority)
+    || rpcSessionAuthorization && rpcSessionAuthorization.authority !== 'sessionOwner') return false;
+  const roots = [externalActionExecutionAuthorization, callerInputAuthorization].filter(root => root !== undefined);
+  return roots.length > 0
+    && roots.every(({ binding }) => 'credentialId' in binding && binding.actionId === REVIEW_START_ACTION_ID_V1
+      && binding.accountId === localAccountId && isOriginalExternalActionCustody(binding)
+      && (!externalActionCredential || externalActionCredential.accountId === binding.accountId
+        && externalActionCredential.credentialId === binding.credentialId)
+      && reviewRound?.roundOrdinal === 1 && reviewRound.reviewId === deriveAdmittedDetachedReviewIdV1(binding))
+    // Also requires that the same person installed this computer.
+    && await canUseAttributedRuntimeAccount(context, localAccountId, serverId);
 }
 
 async function canUseAttributedRuntimeAccount(

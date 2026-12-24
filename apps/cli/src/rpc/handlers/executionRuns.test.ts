@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { createActionExecutor } from '@happier-dev/protocol/actions';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
@@ -42,6 +44,7 @@ import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient'
 import { createExecutionRunRpcApprovalDeps } from './executionRuns/createExecutionRunRpcApprovalDeps';
 import type { Credentials } from '@/persistence';
 
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createEncryptedRpcTestClient as createEncryptedRpcTestClientBase } from './encryptedRpc.testkit';
 import { registerExecutionRunHandlers as registerExecutionRunHandlersBase } from './executionRuns';
 import type { RpcActionExecutor } from './_actionDispatchAdapter';
@@ -76,6 +79,7 @@ import { DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1, DEFAULT_SESSION_FOLLOW_CREA
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
 import { createEmptyActionAutomationPort } from '@/testkit/actionTransportDeps';
+import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
 import { logger } from '@/ui/logger';
 import type { AgentStartContextV1 } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
@@ -84,7 +88,7 @@ import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMa
 import { ReviewCommentMutationBatchRequestV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { deriveReviewCommentStructuralMutationV1, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentPrepareMutationRequestV1Schema } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentPrincipalHeaderV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, type ReviewArtifactBodyV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { createReviewRecordPortV1, REVIEW_ARTIFACT_KIND_V1, ReviewArtifactBodyV1Schema, type ReviewArtifactBodyV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
@@ -4304,6 +4308,121 @@ describe('installed Account Review custody for another Account Run on this Machi
       expect(bridge?.listPublic()).toEqual([]);
       expect(reviewHttp).toEqual([]);
     }
+  });
+
+  it.each([
+    { name: 'its own new Review', saved: true, actionId: 'review.start', existingReview: false },
+    { name: 'an existing Review it names', saved: false, actionId: 'review.start', existingReview: true },
+    { name: 'a Run it starts directly', saved: false, actionId: 'execution.run.start', existingReview: true },
+  ] as const)('saves the findings of an API token’s Session Review only for $name', async ({ saved, actionId, existingReview }) => {
+    const sessionId = 'sess_alice';
+    const { authentication: _person, ...computer } = binding;
+    const token = { principalId: 'alice', credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 };
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token-review', binding: {
+      ...computer, ...token, accountId: 'alice', actionId, target: { kind: 'session', sessionId } } });
+    // The Home's stored Reviews: one store for the starting computer and the Session's own process.
+    const reviews = new Map<string, { body: ReviewArtifactBodyV1; version: number }>([['existing-review', { version: 1,
+      body: { v: 1, rounds: [{ ordinal: 1, state: 'running', startedAt: 1, finishedAt: null, reviewerIds: [reviewReviewerIdForSelectionV1(0)], runs: [] }] } }]]);
+    const comments: Array<ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number]['structural']> = [];
+    let prepared: ReturnType<typeof deriveReviewCommentStructuralMutationV1>['records'][number] | undefined;
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      const id = new URL(String(url)).pathname.match(/^\/v1\/artifacts\/([^/]+)$/u)?.[1];
+      const review = id ? reviews.get(id) : undefined;
+      if (!id || !review) return { status: 404, data: {} };
+      expect(config?.headers?.Authorization).toBe(`Bearer ${aliceToken}`);
+      return { status: 200, data: { id, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        header: encodePlainArtifactStoredContent({ v: 1, kind: REVIEW_ARTIFACT_KIND_V1, reviewId: id, title: 'Review' }),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(review.body) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        headerVersion: review.version, bodyVersion: review.version, seq: 1, createdAt: 1, updatedAt: 1 } };
+    });
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      const path = new URL(String(url)).pathname;
+      const review = reviews.get(path.split('/').at(-1)!);
+      if (path.startsWith('/v1/artifacts/') && review) {
+        const content = decodePlainArtifactStoredContent(body.body) as { body: string };
+        review.body = ReviewArtifactBodyV1Schema.parse(JSON.parse(content.body));
+        review.version++;
+        return { status: 200, data: { success: true, headerVersion: review.version, bodyVersion: review.version } };
+      }
+      if (!path.startsWith('/v1/reviews/comments/mutations/')) return { status: 404, data: {} };
+      const [item] = ReviewCommentMutationBatchRequestV1Schema.parse(body).items;
+      if (!item?.principalHeader) throw new Error('Missing Review principal');
+      const { actor } = ReviewCommentPrincipalHeaderV1Schema.parse(JSON.parse(Buffer.from(item.principalHeader, 'base64url').toString('utf8')));
+      if (path.endsWith('/prepareBatch')) {
+        const request = ReviewCommentPrepareMutationRequestV1Schema.parse(item.input);
+        [prepared] = deriveReviewCommentStructuralMutationV1({ mutation: request.mutation, accountId: 'alice', actor,
+          current: [], runtime: { now: () => 1, createId: prefix => `${prefix}-token` } }).records;
+        return { status: 200, data: { items: [{ ok: true, value: { v: 1, receipt: 'token-review', request,
+          records: [prepared], replayed: false, failed: [] } }] } };
+      }
+      const [record] = ReviewCommentCommitMutationRequestV1Schema.parse(item.input).records;
+      if (prepared) comments.push(prepared.structural);
+      return { status: 200, data: { items: [{ ok: true, value: { v: 1, comments: [{ v: 1,
+        structural: prepared?.structural, sensitiveEnvelope: record?.sensitiveEnvelope }], replayed: false, failed: [] } }] } };
+    });
+    onTestFinished(() => { get.mockRestore(); post.mockRestore(); actionAutomationPort.dispose(); });
+    await ensureLocalMachineId({ accountId: 'alice', initialMachineId: 'execution-run-machine' });
+    const actionAutomationPort = createEmptyActionAutomationPort('alice');
+    const installed = { token: aliceToken, encryption: null };
+    let manager: ExecutionRunHostBridge | null = null;
+    const runner = createEncryptedRpcTestClientBase({ scopePrefix: sessionId, callerAuthority: 'account_automation',
+      authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' }, callerInputAuthorization: root,
+      manager: new RpcHandlerManager({ scopePrefix: sessionId, localMachineId: 'execution-run-machine',
+        encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'legacy', authorizeRequest: async () => ({ ok: true }), logger: () => {} }),
+      registerHandlers: rpc => registerExecutionRunHandlers(rpc, { sessionId, cwd: process.cwd(), parentProvider: 'claude',
+        runtimeAccountId: 'alice', machineId: 'execution-run-machine',
+        createBackend: () => createStaticBackend(JSON.stringify({ reviewOutcome: 'complete', summary: 'Summary', overviewMarkdown: 'Summary',
+          findings: JSON.parse(findings).findings, questions: [], assumptions: [] })),
+        sendAcp: async () => {}, actionApprovalDeps: createExecutionRunRpcApprovalDeps({ readCredentials: async () => installed }),
+        resolveAccountSettingsSnapshot: createOwnAccountSettingsResolver(installed), onManagerCreated: created => { manager = created; } }) });
+    // The daemon's Review owner creates the round; the Home relays its Run start with the same signed root.
+    const daemon = createActionExecutor({ actionAutomations: actionAutomationPort,
+      reviewRecords: () => createReviewRecordPortV1({ read: async () => null,
+        create: async input => {
+          reviews.set(input.artifactId, { version: 1, body: ReviewArtifactBodyV1Schema.parse(JSON.parse(input.body)) });
+          return { ...input, revision: { headerVersion: 1, bodyVersion: 1 } };
+        },
+        update: async () => ({ ok: false, errorCode: 'version_mismatch' }) }),
+      reviewEnginesList: async () => ({ items: [{ value: 'claude', label: 'Claude' }] }),
+      sessionStatusGet: async () => ({ session: { id: sessionId, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
+        encryption: null, path: process.cwd(), machineId: 'execution-run-machine' } }),
+      executionRunStart: async (_sessionId, request) => await runner.call(SESSION_RPC_METHODS.EXECUTION_RUN_START, request),
+    } as ActionExecutorDeps);
+    const start = (reviewId: string) => runner.call<unknown, unknown>(SESSION_RPC_METHODS.EXECUTION_RUN_START, {
+      intent: 'review', modelSelection: null, backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Review.',
+      permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+      intentInput: { scope: 'repository', reviewRound: { reviewId, roundOrdinal: 1 }, reviewReviewerId: reviewReviewerIdForSelectionV1(0),
+        reviewRoundSettlement: 'execution' } });
+    const started = existingReview ? await start('existing-review') : await daemon.execute('review.start', {
+      sessionId, scope: 'repository', instructions: 'Review.', permissionMode: 'read_only', reviewers: [{ kind: 'engine', engineId: 'claude' }],
+    }, { surface: 'cli', authority: 'account_automation', externalActionExecutionAuthorization: root,
+      externalActionCredential: { accountId: 'alice', ...token } });
+    const bridge = manager as ExecutionRunHostBridge | null;
+    for (const run of bridge?.listPublic() ?? []) await bridge?.waitForTerminal(run.runId);
+    if (!saved) {
+      expect(started).toMatchObject({ ok: false, errorCode: 'review_comment_permission_denied' });
+      expect(bridge?.listPublic()).toEqual([]);
+      expect(reviews.get('existing-review')).toMatchObject({ version: 1, body: { rounds: [{ state: 'running', runs: [] }] } });
+      return expect(comments).toEqual([]);
+    }
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { results: [{ ok: true, result: { runId: expect.any(String) } }] } });
+    const [run] = bridge!.listPublic();
+    expect(run, JSON.stringify(run)).toMatchObject({ status: 'succeeded' });
+    const [reviewId] = [...reviews.keys()].filter(id => id !== 'existing-review');
+    expect(reviews.get(reviewId!)?.body.rounds).toMatchObject([{ state: 'completed', runs: [{ kind: 'execution', runId: run!.runId }] }]);
+    expect(comments).toMatchObject([{ accountId: 'alice', reviewId, runId: run!.runId }]);
+    // The saved Review gives the token no later round: neither with this start nor with its own signed Run Action.
+    const newRound = { runId: run!.runId, actionId: REVIEW_NEW_ROUND_ACTION_ID_V1, input: { fresh: true } };
+    await expect(runner.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound)).rejects.toMatchObject({
+      message: 'Invalid RPC caller input authorization' });
+    const acting = createEncryptedRpcTestClientBase({ scopePrefix: sessionId, manager: runner.manager, registerHandlers: () => {},
+      callerAuthority: 'account_automation', authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
+      callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ ...root, binding: { ...root.binding, actionId: 'execution.run.action' } }) });
+    await expect(acting.call(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, newRound)).resolves.toMatchObject({
+      ok: false, errorCode: 'review_comment_permission_denied' });
+    expect(comments).toHaveLength(1);
+    expect(reviews.get(reviewId!)?.body.rounds).toHaveLength(1);
   });
 
   it('admits the Session owner attached Review Run started through Home Session RPC', async () => {

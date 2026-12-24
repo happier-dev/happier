@@ -341,7 +341,7 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
 }
 
-/** The already admitted native detached Start spends one Review identity for its original signed invocation. */
+/** An admitted signed Start (detached, or by an API token in a Session) spends one Review identity for its original invocation. */
 export function deriveAdmittedDetachedReviewIdV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
   'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
   return deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,

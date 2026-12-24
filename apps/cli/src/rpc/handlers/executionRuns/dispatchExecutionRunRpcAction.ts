@@ -15,7 +15,7 @@ import { ExecutionRunEnsureOrStartRequestSchema, ExecutionRunEnsureRequestSchema
 import { ExecutionRunCancelTurnRequestSchema } from '@happier-dev/protocol/execution/runs/cancelTurn';
 import { ExecutionRunGetRequestSchema, ExecutionRunListRequestSchema, readExecutionRunStartRunCreation, withExecutionRunStartFailureDetails, ExecutionRunTransportErrorCodeSchema, type ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { ExecutionRunLaunchOriginSchema, ExecutionRunStartAdmissionRequestSchema, readExecutionRunBackgroundTaskIdV1 } from '@happier-dev/protocol/execution/runs/startRequest';
-import { canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { canSaveOwnTokenReview, canUseLocalRuntimeReviewAccount, carriesNonLocalRequesterAuthority, projectRpcRequesterWorkAttribution, readAdmittedActionRequesterAccountId } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { resolveHostRequesterAgentExecutionIdentity, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -751,11 +751,15 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       }
       // Decide once whether this Review Run may spend the installed Account's
       // Review ports; materialization and settlement consume the stamp.
-      const reviewBound = parsed.data.intent === 'review'
-        || isRecord(parsed.data.intentInput) && parsed.data.intentInput.reviewRound !== undefined;
-      const installedReviewCustodyRefused = reviewBound && !await canUseLocalRuntimeReviewAccount(
-        actionOptions?.runtimeAccountContext ?? { ...actionOptions, serverId: actionOptions?.serverId ?? params.context.serverId },
-        params.context.runtimeAccountId ?? null, params.context.serverId);
+      const reviewRound = isRecord(parsed.data.intentInput) ? parsed.data.intentInput.reviewRound : undefined;
+      const reviewBound = parsed.data.intent === 'review' || reviewRound !== undefined;
+      const reviewCaller = actionOptions?.runtimeAccountContext
+        ?? { ...actionOptions, serverId: actionOptions?.serverId ?? params.context.serverId };
+      const reviewAccountId = params.context.runtimeAccountId ?? null;
+      const installedReviewCustodyRefused = reviewBound
+        && !await canUseLocalRuntimeReviewAccount(reviewCaller, reviewAccountId, params.context.serverId)
+        && !await canSaveOwnTokenReview(reviewCaller, reviewAccountId, params.context.serverId,
+          isRecord(reviewRound) ? reviewRound : undefined);
       const started = await params.manager.start({
         ...runStartRequest,
         ...(actionOptions?.runtimeAccountContext?.actionRequestAttributionV1 ? { actionRequestAttributionV1: actionOptions.runtimeAccountContext.actionRequestAttributionV1 } : {}),
@@ -1053,6 +1057,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           ok: false,
           error: sent.error ?? 'Send failed',
           errorCode: sent.errorCode ?? 'execution_run_failed',
+          ...(sent.details ? { details: sent.details } : {}),
           ...(sent.failureCause ? { failureCause: sent.failureCause } : {}),
         };
       }

@@ -16,7 +16,7 @@ import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/
 import { createPluginInvocationActionsService } from '@/plugins/runtime/invocation/services/actions';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createManagedPluginSourceCustody } from '@/plugins/runtime/lifecycle/contributions/runtimeIdentity.testkit';
-import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveSessionRoleRpcOrigin } from './sessionRoleRpcOrigin';
 import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { sealReviewCommentSensitiveEnvelopeV1, splitReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/content';
@@ -350,6 +350,35 @@ it.each([
         if (allowed) expect(prepared).not.toMatchObject({ kind: 'settled', result: { errorCode: 'review_comment_account_custody_denied' } });
         else expect(prepared, input.actionId).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'review_comment_account_custody_denied' } });
     }
+});
+
+it('refuses an API token that answers findings, changes a comment or writes a Review record with the installed Account', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+    const executor = createCliActionExecutor({ token, credentials: { token, encryption: null },
+        sessionId: '', mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'https://home.example.test',
+        pluginActionExecutionOwner: 'current_process',
+        actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
+    const credential = { principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 };
+    const get = vi.spyOn(axios, 'get').mockResolvedValue({ status: 404, data: {} });
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ status: 404, data: {} });
+    for (const [actionId, input] of [
+        // The token's own finished Review is no exception: only the person gives a verdict.
+        ['execution.run.action', { runId: 'own-review-run', actionId: 'review.triage', input: { findings: [{ id: 'finding', commentId: 'comment', status: 'accepted' }] } }],
+        ['reviews.comments.transition', { reviewId: 'own-review', commentId: 'comment', expectedState: 'proposed', expectedServerRevision: 1,
+            toState: 'dismissed', reason: 'Not relevant.', clientMutationId: 'token-verdict' }],
+        ['review.apply', { reviewId: 'own-review' }],
+    ] as const) {
+        for (const signedActionId of [actionId, 'review.start']) {
+            const externalActionExecutionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token',
+                binding: { ...credential, accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'srv_home', machineId: 'machine',
+                    installationId: 'installation', actionId: signedActionId, requestId: 'token-request', target: { kind: 'machine', machineId: 'machine' },
+                    accountEncryptionMode: 'plain', admittedMachineRole: 'manage', requestEnvelopeDigest: 'a'.repeat(43) } });
+            await expect(executor.execute(actionId, input, { surface: 'cli', authority: 'account_automation', runtimeAccountId: 'owner',
+                externalActionExecutionAuthorization, externalActionCredential: { accountId: 'owner', ...credential } }), `${actionId} signed for ${signedActionId}`)
+                .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
+        }
+    }
+    expect([...get.mock.calls, ...post.mock.calls]).toEqual([]);
 });
 
 it('keeps host Review services on their captured Home with refreshed Account credentials', async () => {

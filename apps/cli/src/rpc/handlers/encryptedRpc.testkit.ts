@@ -14,6 +14,7 @@ interface CreateEncryptedRpcTestClientOptions {
   authorization?: RpcRequest['authorization'];
   /** Authenticated Home transport facts, never part of the encrypted input. */
   machineAdmission?: RpcRequest['machineAdmission'];
+  callerInputAuthorization?: RpcRequest['callerInputAuthorization'];
   registerHandlers: (manager: RpcHandlerManager) => void;
   encryptionKey?: Uint8Array;
   encryptionVariant?: EncryptionVariant;
@@ -64,6 +65,7 @@ export function createEncryptedRpcTestClient(
       ...(options.callerAuthority ? { callerAuthority: options.callerAuthority } : {}),
       ...(options.authorization ? { authorization: options.authorization } : {}),
       ...(options.machineAdmission ? { machineAdmission: options.machineAdmission } : {}),
+      ...(options.callerInputAuthorization ? { callerInputAuthorization: options.callerInputAuthorization } : {}),
     };
     const encryptedResponse = await manager.handleRequest(rpcRequest);
     return await socketRpcCodec.decodeResult(content, { ok: true, result: encryptedResponse }, callId) as TResponse;

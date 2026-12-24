@@ -315,6 +315,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           ? parsed.data as AdmittedActionInputById[typeof REVIEW_IMPORT_ACTION_ID_V1] : null;
         const detached = importInput !== null || readRecord(data.target).kind === 'detached'
           || ctx.actionCaller?.kind === 'workflowRun';
+        const signedStart = ctx.externalActionExecutionAuthorization?.binding;
+        // Names the one Review that a detached start, or an API token's start in a Session, may write.
+        const signedReviewId = signedStart?.actionId === REVIEW_START_ACTION_ID_V1 && (detached || 'credentialId' in signedStart)
+          ? deriveAdmittedDetachedReviewIdV1(signedStart) : undefined;
         const sessionId = detached ? null : resolveSessionIdFromInput(parsed.data, ctx);
         if (!detached && !sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
         const machineTarget = detached && ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget : undefined;
@@ -498,8 +502,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
           const composedRunId = globalThis.crypto.randomUUID();
           const startedAt = Date.now();
           const executableReviewerIds = reviewReviewerIdsForStartV1(reviewInput);
-          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: detached && ctx.externalActionExecutionAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
-              ? deriveAdmittedDetachedReviewIdV1(ctx.externalActionExecutionAuthorization.binding) : globalThis.crypto.randomUUID(),
+          const reviewStart: Omit<ReviewRoundStartV1, 'title' | 'startedAt' | 'signal'> = { reviewId: signedReviewId ?? globalThis.crypto.randomUUID(),
               ...(requestedBy ? { requestedBy } : {}),
               ...(projectSourceId ? { projectSourceId } : {}),
               subjectKind,
@@ -713,9 +716,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         reviewIdBytes[6] = (reviewIdBytes[6]! & 0x0f) | 0x40;
         reviewIdBytes[8] = (reviewIdBytes[8]! & 0x3f) | 0x80;
         const reviewIdHex = bytesToHex(reviewIdBytes);
-        const reviewId = detached && ctx.externalActionExecutionAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
-          ? deriveAdmittedDetachedReviewIdV1(ctx.externalActionExecutionAuthorization.binding)
-          : `${reviewIdHex.slice(0, 8)}-${reviewIdHex.slice(8, 12)}-${reviewIdHex.slice(12, 16)}-${reviewIdHex.slice(16, 20)}-${reviewIdHex.slice(20)}`;
+        const reviewId = signedReviewId
+          ?? `${reviewIdHex.slice(0, 8)}-${reviewIdHex.slice(8, 12)}-${reviewIdHex.slice(12, 16)}-${reviewIdHex.slice(16, 20)}-${reviewIdHex.slice(20)}`;
         const reviewRecords = deps.reviewRecords?.(ctx);
         if (!reviewInput.reviewRound && !reviewRecords) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const preparedRound = reviewInput.reviewRound ? null : await prepareReviewRoundV1({ reviewInput,

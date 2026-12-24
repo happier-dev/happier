@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { deriveAdmittedDetachedReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
-import { canUseLocalRuntimeAccount, canUseLocalRuntimeReviewAccount, isRequesterLaunchAdmissionCurrent,
+import { canUseLocalRuntimeAccount, canUseLocalRuntimeReviewAccount, canSaveOwnTokenReview, isRequesterLaunchAdmissionCurrent,
   readAdmittedActionRequesterAccountId } from './requesterWorkAttribution';
 
 it('retains independent API credential and caller scope alongside original own Account custody', async () => {
@@ -153,6 +154,51 @@ it('allows an admitted own-Account Workflow approval replay bootstrap to use loc
   // Revoked Machine admission fails closed.
   current = false;
   expect(await canUseLocalRuntimeAccount(workflowReplayContext, 'owner', 'home')).toBe(false);
+});
+
+it('lets a token’s own admitted Review start save only the Review that this start created', async () => {
+  const token = { accountId: 'owner', principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 };
+  const binding = { ...token, custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine',
+    installationId: 'installation', actionId: 'review.start', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+    target: { kind: 'session', sessionId: 'session' }, accountEncryptionMode: 'plain', admittedMachineRole: 'manage' } as const;
+  const root = (changes: Readonly<Record<string, unknown>> = {}) => ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1, token: 'verified-home-token', binding: { ...binding, ...changes } });
+  const owner = { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session', authority: 'sessionOwner' } } as const;
+  const reviewId = deriveAdmittedDetachedReviewIdV1(binding);
+  const save = (context: Parameters<typeof canSaveOwnTokenReview>[0], accountId = 'owner', id: unknown = reviewId, roundOrdinal = 1) =>
+    canSaveOwnTokenReview(context, accountId, 'home', { reviewId: id, roundOrdinal });
+
+  expect(await save({ ...owner, callerInputAuthorization: root() })).toBe(true);
+  expect(await save({ externalActionExecutionAuthorization: root(), externalActionCredential: token, runtimeAccountId: 'owner' })).toBe(true);
+  // Everything else a token may do with a Review keeps the general refusal.
+  expect(await canUseLocalRuntimeReviewAccount({ ...owner, callerInputAuthorization: root() }, 'owner', 'home')).toBe(false);
+
+  const refused: ReadonlyArray<readonly [string, Promise<boolean>]> = [
+    ['an existing Review', save({ ...owner, callerInputAuthorization: root() }, 'owner', 'existing-review')],
+    ['a repeat after the person started another round', save({ ...owner, callerInputAuthorization: root() }, 'owner', reviewId, 2)],
+    ['no Review', save({ ...owner, callerInputAuthorization: root() }, 'owner', null)],
+    ['a start of something else', save({ ...owner, callerInputAuthorization: root({ actionId: 'execution.run.start' }) })],
+    ['another Account’s token', save({ ...owner, callerInputAuthorization: root({ accountId: 'other', custodianAccountId: 'other' }) }, 'owner',
+      deriveAdmittedDetachedReviewIdV1({ ...binding, accountId: 'other' }))],
+    ['another person’s computer', save({ ...owner, callerInputAuthorization: root({ custodianAccountId: 'custodian' }) })],
+    ['a Session that isn’t the token owner’s', save({ callerInputAuthorization: root(),
+      rpcSessionAuthorization: { kind: 'session.write', sessionId: 'session' } })],
+    ['a start an Agent’s Session caused', save({ ...owner, callerInputAuthorization: root({
+      sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+      sessionActionOrigin: { v: 1, sourceTurnId: 'turn', requestId: 'request', callerPermissionMode: 'default',
+        caller: { kind: 'session', sessionId: 'session', starterDepth: 0, turnDepth: 0 } } }) })],
+    ['a second, different token', save({ externalActionExecutionAuthorization: root(),
+      externalActionCredential: { ...token, credentialId: '00000000-0000-4000-8000-000000000002' } })],
+    ['a second, different request', save({ externalActionExecutionAuthorization: root(), callerInputAuthorization: root({ requestId: 'other' }) })],
+    ['no signed request', save({ externalActionCredential: token })],
+    ['a person’s sign-in', save({ callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'person', binding: {
+      ...Object.fromEntries(Object.entries(binding).filter(([key]) => !['principalId', 'credentialId', 'grant'].includes(key))),
+      authentication: { kind: 'account', tokenEpoch: 1 } } }) })],
+    ['a withdrawn Machine admission', save({ callerInputAuthorization: root(), verifyMachineAdmissionCurrent: async () => false,
+      machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine', installationId: 'installation',
+        role: 'manage', encryptionMode: 'plain' } })],
+  ];
+  for (const [name, decision] of refused) expect(await decision, name).toBe(false);
 });
 
 type AdmittedContext = NonNullable<Parameters<typeof readAdmittedActionRequesterAccountId>[0]>;

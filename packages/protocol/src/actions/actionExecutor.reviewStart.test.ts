@@ -10,7 +10,10 @@ import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOv
 import { createReviewRecordPortV1, ReviewRoundBindingV1Schema, type ReviewArtifactTransportV1, type ReviewRecordPortV1 } from '../reviews/reviewArtifactV1.js';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '../workflows/actionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
-import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '../reviews/reviewStart.js';
+import { ReviewStartInputSchema, deriveAdmittedDetachedReviewIdV1, reviewReviewerIdForSelectionV1 } from '../reviews/reviewStart.js';
+import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
+import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
+import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
 import { ReviewHumanActionStateV1Schema, ReviewReviewersSetInputV1Schema } from '../reviews/reviewHumanV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { dispatchReviewDispatch2 } from './executor/review/dispatch.js';
@@ -821,6 +824,33 @@ describe('createActionExecutor (review.start)', () => {
     expect(round?.state).toBe('failed');
     expect(round?.reviewerOutcomes).toMatchObject([{ outcome: 'failed',
       reason: { errorCode: refusal.errorCode, details: { reason: 'source-unavailable' } } }]);
+  });
+  it.each(['one reviewer', 'several reviewers'] as const)('names an API token’s Session Review after its own signed request (%s)', async roster => {
+    const records = createInMemoryReviewRecordPortV1();
+    const starts = vi.spyOn(records, 'start');
+    const executor = createActionExecutor({ reviewRecords: () => records, actionAutomations: createEmptyActionAutomationPortV1(),
+      reviewEnginesList: async () => ({ items: [{ value: 'codex', label: 'Codex' }] }),
+      executionRunStart: async () => ({ runId: 'run', callId: 'call', sidechainId: 'call' }),
+      workflowAction: async () => ({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' }),
+    } as ActionExecutorDeps);
+    const token = { principalId: 'owner', credentialId: '00000000-0000-4000-8000-000000000001', grant: API_TOKEN_FULL_GRANT_V1 };
+    const binding = { accountId: 'owner', custodianAccountId: 'owner', serverIdentityId: 'home', machineId: 'machine-1', installationId: 'installation',
+      actionId: 'review.start', requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'session', sessionId: 's1' }, accountEncryptionMode: 'plain' } as const;
+    const input = { sessionId: 's1', scope: 'repository', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }, ...(roster === 'several reviewers' ? [{ kind: 'engine', engineId: 'claude' }] : [])] };
+    const reviewIdFor = async (changes: Readonly<Record<string, unknown>>) => {
+      starts.mockClear();
+      const result = await executor.execute('review.start', input, { surface: 'ui', externalActionExecutionAuthorization:
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed', binding: { ...binding, ...changes } }) });
+      expect(starts, JSON.stringify(result)).toHaveBeenCalledOnce();
+      return starts.mock.calls[0]![0].reviewId;
+    };
+    expect(await reviewIdFor(token)).toBe(deriveAdmittedDetachedReviewIdV1(binding));
+    expect(await reviewIdFor({ ...token, requestId: 'next' })).toBe(deriveAdmittedDetachedReviewIdV1({ ...binding, requestId: 'next' }));
+    // A person's own Session start isn't pinned: their Review access doesn't depend on the id.
+    const person = { authentication: { kind: 'account', tokenEpoch: 1 } };
+    expect(await reviewIdFor(person)).not.toBe(await reviewIdFor(person));
   });
   it('admits a durable Review before starting reviewers, including clean results', async () => {
     let row: Awaited<ReturnType<ReviewArtifactTransportV1['read']>> = null;

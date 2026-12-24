@@ -86,6 +86,11 @@ valid right before each start. Revoking the token stops later starts; work that
 has already started finishes. Encrypted accounts aren't supported yet: the start
 returns `credential_scope_denied` with reason `encrypted_account_not_supported`.
 
+In 0.3 development builds, a full-access token can also start a Review on your own
+computer or in one of your Sessions, and its findings are saved with the Review it
+created. It can't accept or dismiss a finding: you decide on each finding yourself.
+With an encrypted account, a token can't start a Review on a computer yet.
+
 A limited token can't start a Workflow Run on your own computer if one of its steps
 starts an Agent. The start returns `run_access_denied` with reason
 `run_agent_start_not_granted`, and no Run is created. Use a full-access token
