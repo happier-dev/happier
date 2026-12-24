@@ -36,6 +36,13 @@ choose another viewer from the file’s viewer menu.
 An Agent can open the same read-only preview with the
 `happier.database/actions/ui/open` Action. Its `target` input takes a worktree
 database address with a `sqlite_file` source and a path relative to that worktree.
+
+On a shared computer with [separate users](/accounts/session-sharing#guest-execution-placement),
+only the computer's owner can open SQLite and DuckDB files, local database sockets,
+and PostgreSQL addresses that use certificate files or leave out the password.
+Everyone else can open databases in their own folders and network addresses that
+include a login and password. Ask the computer's owner, or open the file on your
+own computer.
 With no input, **Open database** opens the Database catalogue. You can also
 search the command palette by database name from anywhere in Happier. Linked
 results show their Project and Environment and open that exact database.

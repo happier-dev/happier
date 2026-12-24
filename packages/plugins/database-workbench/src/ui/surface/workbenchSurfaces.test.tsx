@@ -97,6 +97,7 @@ import { renderSurface as renderRail } from './DatabaseRailTab.js';
 import { ENVIRONMENT_WORKBENCH_PAGE_VIEW_ID, WORKBENCH_PAGE_ARTIFACT_ID, WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { encodeWorkbenchPageSubPath, encodeWorkbenchRootSubPath, encodeWorkbenchSubPath } from './subPath.js';
 import { PLUGIN_MANIFEST, plugin } from '../../manifest.js';
+import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 
 /**
  * The app's phone sheet at the host boundary: the host draws the content as its bottom sheet and pins the footer the
@@ -1352,6 +1353,7 @@ describe('Database workbench surfaces', () => {
         const unused = () => { throw new Error('This fixture only reads the worktree access level'); };
         const invocation = createTestResourceInvocationContext({
           context: { kind: 'surface', mountInstanceKey: 'database-refused', launchInput: { operation: 'describe', target } },
+          databaseEngines: computerOwnerEngines,
           requesterAccount: { accountId: scope.accountId }, authority: 'present_user', agentCaller: false,
           chosenMachine: { machineId: workspace.machineId, installationId: scope.installationId },
           secrets: { async readSavedSecret() { throw new Error('Worktree connection uses the service environment'); } },

@@ -21,6 +21,7 @@ import { databaseConnections } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
 import { savedDatabaseQueries } from './savedQueries.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 const installedAccountId = 'installed';
 const viewerAccountId = 'team-viewer';
@@ -132,7 +133,7 @@ async function fixture(options: {
     const unexpected = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
     const storage = { ...createMemoryDaemonStorageFixture().storage, account };
     const diagnostic = vi.fn<(entry: PluginDiagnosticData) => void>();
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), diagnostic },
         storage, secrets: { readSavedSecret, saveShared: unexpected, status: unexpected, get: unexpected, set: unexpected, delete: unexpected },
     } });

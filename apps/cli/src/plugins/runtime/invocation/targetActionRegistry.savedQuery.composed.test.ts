@@ -12,6 +12,7 @@ import { withTempDir } from '@/testkit/fs/tempDir';
 import {
     createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture,
 } from '../../../../../../packages/plugins/database-workbench/src/accountCollections.testkit.js';
+import { computerOwnerEngines } from '../../../../../../packages/plugins/database-workbench/src/computerFiles.testkit.js';
 import { databaseConnections } from '../../../../../../packages/plugins/database-workbench/src/databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../../../../../packages/plugins/database-workbench/src/daemonStorage.testkit.js';
 import { plugin } from '../../../../../../packages/plugins/database-workbench/src/manifest.js';
@@ -72,7 +73,7 @@ it('runs a saved Draft through daemon Action admission and preserves the typed r
                 resolveAuthorizationFacts: action => ({ generation: { targetGeneration: action.occurrenceId,
                     desiredGeneration: action.occurrenceId, appliedGeneration: action.occurrenceId },
                     resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
-                createServices: () => ({ ...base, storage: { ...createMemoryDaemonStorageFixture().storage, account },
+                createServices: () => ({ ...base, databaseEngines: computerOwnerEngines, storage: { ...createMemoryDaemonStorageFixture().storage, account },
                     secrets: { ...base.secrets, readSavedSecret: async () => pathToFileURL(dbPath).href } }),
             });
             try {

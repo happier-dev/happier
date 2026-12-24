@@ -417,7 +417,7 @@ import { authorizeMachineRpcRequest,
 import type { MachineTerminalAccountReadRuntime, MachineTerminalOwnSessionReadRuntime } from './machine/rpcHandlers.terminal';
 import { resolvePrivateWorkspaceSyncTargetExecution } from './machine/rpcHandlers.workspaceSync';
 import { resolveAdmittedRequesterAccountReadRuntime } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { withProjectMemberWorkspaceSource, inspectProjectSetupFromRuntime, readProjectEffectiveDefinitionFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
+import { createRequesterWorkspaceReaderResolver, withProjectMemberWorkspaceSource, inspectProjectSetupFromRuntime, readProjectEffectiveDefinitionFromRuntime } from '@/workspaces/projectSetup/projectSetupReadiness';
 import type { ManagedActivityRpcOwner } from './machine/rpcHandlers.managedActivity';
 import type { MachineWorkSummaryRpcOwner } from './machine/rpcHandlers.machineWorkSummary';
 import { createAccountServerActionDeps } from './accountServerActionDeps';
@@ -3305,6 +3305,13 @@ export class ApiMachineClient {
             open: (transferSignal, transferCleanup) => this.openPluginWorktreeCheckoutFilesystem({ rootPath, context,
                 signal: transferSignal, retainCleanup: transferCleanup }) });
     }
+
+    readonly resolveRequesterWorkspaceReader = createRequesterWorkspaceReaderResolver({
+        admission: this.filesystemEffectAdmission,
+        readAgentIsolation: () => this.lifecycleDependencies.agentIsolation,
+        nativeOperationRuntime: this,
+        readServer: () => ({ serverId: this.machineRuntimeServerId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl }),
+    });
 
     readonly worktreeReadTransfers = {
         read: (context: ActionExecutorContext, input: Parameters<NonNullable<import('@happier-dev/plugin-sdk').WorktreeEnvironmentServiceV1['readTransfer']>>[0]) =>

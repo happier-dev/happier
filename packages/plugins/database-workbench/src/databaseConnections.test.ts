@@ -12,6 +12,7 @@ import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
 import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import { DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1 } from './actionIdsDatabaseConnections.js';
@@ -19,6 +20,7 @@ import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 describe('the database connection catalog', () => {
     it('loads one owner and project page in a single indexed query without row reads', async () => {
@@ -60,7 +62,7 @@ it('projects the connection engine with its existing value-free login reference'
     const savedSecretRef = formatSharedSavedSecretRefV1('reports-login');
     await collection.put({ ...ref, label: 'Reports', engine: 'postgresql', savedSecretRef,
         placement: 'machine', agentAccess: 'read' }, { expectedRevision: 'absent' });
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         storage: { ...createMemoryDaemonStorageFixture().storage, account: {
             get kv(): never { throw new Error('Connection references come from the Connection collection'); },
             collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, { ...collection, sharing: {
@@ -91,7 +93,7 @@ it('says that the database refused the connection when the saved login no longer
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-        await expect(openDatabaseConnection({ access: 'read',
+        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, access: 'read',
             connectionString: `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable` }))
             .rejects.toMatchObject({ code: 'database_connection_refused',
                 data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '28P01' } } });
@@ -170,7 +172,7 @@ it.skipIf(!existsSync('/usr/bin/openssl'))('saves and reopens a provider-derived
         get kv(): never { throw new Error('Connections are stored in their Collection'); },
         collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
     };
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage as never }, secrets,
         deploymentDatabases: { captureConnectionEndpoint, listTargets: unexpected, resolve: unexpected, admit: unexpected,
             attachReadAccess: unexpected, createReadAccess: unexpected },
@@ -215,7 +217,7 @@ it('connects a database on the chosen Machine without a checkout, named after it
         get kv(): never { throw new Error('Connections are stored in their Collection'); },
         collection: (declared: typeof databaseConnections) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
     } as never;
-    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+    const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage }, secrets } });
     const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
         agentCaller: false, authority: 'present_user' as const };
@@ -228,11 +230,14 @@ it('connects a database on the chosen Machine without a checkout, named after it
         expect(connected).toMatchObject({ label: 'sqlite', engine: 'sqlite',
             placement: { serverId: 'home', accountId: 'alice', machineId: 'laptop', installationId: 'installation' } });
         // Reopening reads the stored connection, on that Machine only.
-        const reopen = (machineId: string) => resolveConnection(connected.target, 'read', { ...invocation, chosenMachine: { machineId, installationId: 'installation' },
+        const reopen = (machineId: string, databaseEngines: DatabaseEnginesServiceV1 | undefined = computerOwnerEngines) => resolveConnection(connected.target, 'read', {
+            ...invocation, chosenMachine: { machineId, installationId: 'installation' }, databaseEngines,
             accountStorage, secrets, signal: new AbortController().signal });
         const reopened = await reopen('laptop');
         await reopened.connection.close();
         expect(reopened.descriptor.placement.machineId).toBe('laptop');
+        await expect(reopen('laptop', { ...computerOwnerEngines, mayUseComputerFiles: async () => false }))
+            .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
         await expect(reopen('desktop')).rejects.toMatchObject({ code: 'database_target_unavailable' });
         await expect(connect('bob')).rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally {
@@ -267,7 +272,7 @@ it('opens a connection shared with a teammate on the teammate’s own Machine', 
         const listed = await listDatabaseConnectionDescriptors({ accountId: 'theo', teamId: 'shop-team' },
             { ...invocation, services: { storage: { account: accountStorage }, logger: { diagnostic: vi.fn() } } } as never);
         expect(listed.targets).toMatchObject([{ target, placement: { serverId: 'home', machineId: 'theo-desktop', installationId: 'theo-installation' } }]);
-        const opened = await resolveConnection(target, 'read', { ...invocation, accountStorage, secrets: {
+        const opened = await resolveConnection(target, 'read', { ...invocation, databaseEngines: computerOwnerEngines, accountStorage, secrets: {
             readSavedSecret: async ref => {
                 if (ref !== teamReadSecretRef) throw new Error('A teammate reads through the Team login only');
                 return `sqlite:${file}`;

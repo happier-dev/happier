@@ -27,4 +27,7 @@ export interface DatabaseEnginesServiceV1 {
     /** Enabled declarations; this cold read never imports engine runtimes. */
     list(): readonly PluginDatabaseEngineContributionV1[];
     open(engineId: DatabaseEngineIdV1, input: PluginDatabaseEngineOpenInputV1): Promise<DatabaseEngineConnectionV1>;
+    /** Whether this requester's connections may use what belongs to the computer itself: files, local sockets
+     * and its own sign-ins. The host decides once per invocation; without an answer they may not. */
+    mayUseComputerFiles?(): Promise<boolean>;
 }

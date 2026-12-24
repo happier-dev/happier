@@ -17,6 +17,7 @@ import { databaseConnections, resolveConnection } from './databaseConnections.js
 import { createDatabaseConnectionResourceRuntime } from './resources.js';
 import { mintOneTimeConnectionId } from './targetIdentity.js';
 import { createWorktreeDatabaseTargets } from './worktreeTargets.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -43,13 +44,17 @@ describe('database connection Resource', () => {
         const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
             context: { kind: 'surface', mountInstanceKey: 'one-time', launchInput: { operation: 'describe', target } },
             requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
-            authority: 'present_user', agentCaller: false, secrets: { readSavedSecret: unavailable },
+            authority: 'present_user', agentCaller: false, databaseEngines: computerOwnerEngines, secrets: { readSavedSecret: unavailable },
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable };
         const connect = { operation: 'describe', target, oneTimeConnection: {
             connectionString: pathToFileURL(path).toString(), placement: descriptor.placement,
         } };
         const read = { operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } };
+        const guest = await runtime.createProducer!({ ...options, databaseEngines: undefined });
+        try {
+            await expect(guest.invoke!(connect, { signal: controller.signal })).rejects.toMatchObject({ code: 'database_shared_computer_refused' });
+        } finally { await guest.dispose(); }
         const producer = await runtime.createProducer!(options);
         try {
             await expect(producer.read(options)).resolves.toBe(JSON.stringify({ oneTimeConnectionPending: true }));
@@ -121,7 +126,7 @@ describe('database connection Resource', () => {
         database.exec('CREATE TABLE first(label TEXT); CREATE TABLE second(label TEXT);'); database.close();
         const secretValue = pathToFileURL(path).toString();
         const runtime = createDatabaseConnectionResourceRuntime({ async resolve(input) {
-            return { descriptor: unavailableSubject, connection: await openDatabaseConnection({
+            return { descriptor: unavailableSubject, connection: await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
                 connectionString: await input.secrets.readSavedSecret(savedSecretRef), access: 'read', signal: input.signal }) };
         } });
         const controller = new AbortController();
@@ -132,7 +137,7 @@ describe('database connection Resource', () => {
             readAction: unavailable, observeAction: unavailable };
         const producer = await runtime.createProducer!(options);
         await producer.read(options);
-        const write = await openDatabaseConnection({ connectionString: secretValue, access: 'write' });
+        const write = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'write' });
         const first = { schema: 'main', name: 'first' };
         const second = { schema: 'main', name: 'second' };
         try {
@@ -163,7 +168,7 @@ describe('database connection Resource', () => {
         const sessions: Awaited<ReturnType<typeof openDatabaseConnection>>[] = [];
         const runtime = createDatabaseConnectionResourceRuntime({
             async resolve(input) {
-                const connection = await openDatabaseConnection({ access: 'read', signal: input.signal,
+                const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, access: 'read', signal: input.signal,
                     connectionString: await input.secrets.readSavedSecret(savedSecretRef, { signal: input.signal }) });
                 sessions.push(connection);
                 return { descriptor, connection };
@@ -233,7 +238,7 @@ describe('database connection Resource', () => {
         const requesterAccount = { accountId: 'alice' };
         const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
             context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } },
-            requesterAccount, secrets, chosenMachine, agentCaller: false, authority: 'present_user',
+            requesterAccount, secrets, chosenMachine, databaseEngines: computerOwnerEngines, agentCaller: false, authority: 'present_user',
             accountStorage,
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable };
@@ -299,7 +304,7 @@ describe('database connection Resource', () => {
             async resolve(context) {
                 const resolved = await owner.resolve({ identity: context, storage: context.daemonStorage,
                     input: context.input, access: 'read', requester: resolveDatabaseRequesterKindV1(context),
-                    signal: context.signal });
+                    databaseEngines: context.databaseEngines, signal: context.signal });
                 sessions.push(resolved.connection);
                 return resolved;
             },
@@ -308,7 +313,7 @@ describe('database connection Resource', () => {
         const producer = await runtime.createProducer!({
             signal: controller.signal, context: { kind: 'surface', mountInstanceKey: 'service',
                 launchInput: { operation: 'describe', target: serviceTarget } },
-            requesterAccount, secrets: { readSavedSecret: unavailable }, chosenMachine, agentCaller: false, authority: 'present_user',
+            requesterAccount, secrets: { readSavedSecret: unavailable }, chosenMachine, databaseEngines: computerOwnerEngines, agentCaller: false, authority: 'present_user',
             daemonStorage: { async get() { return null; }, set: unavailable, delete: unavailable, list: unavailable },
             readAction: unavailable, observeAction: unavailable,
         });
@@ -340,7 +345,7 @@ describe('database connection Resource', () => {
                 resolutions++;
                 expect(input.requesterAccount.accountId).toBe('alice');
                 const secretValue = await input.secrets.readSavedSecret(savedSecretRef, { signal: input.signal });
-                return { descriptor, connection: await openDatabaseConnection({ connectionString: secretValue, access: 'read', signal: input.signal }) };
+                return { descriptor, connection: await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read', signal: input.signal }) };
             },
         });
         const controller = new AbortController();
@@ -374,7 +379,7 @@ describe('database connection Resource', () => {
                 .toMatchObject({ result: { ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'before' }] }] }] } });
             await expect(producer.invoke!({ ...read, target: { ...target, connectionId: 'other' } }, { signal: controller.signal }))
                 .rejects.toMatchObject({ code: 'database_demand_target_mismatch' });
-            const write = await openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write' });
+            const write = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: pathToFileURL(path).toString(), access: 'write' });
             try { expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
                 statements: [{ sql: "UPDATE selected SET label='after'", parameters: [] }] })).toMatchObject({ ok: true }); }
             finally { await write.close(); }

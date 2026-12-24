@@ -65,6 +65,7 @@ import { decodeWorkbenchSubPath } from './subPath.js';
 import { WORKBENCH_PAGE_VIEW_ID } from './views.js';
 import { renderSurface as renderPage } from './WorkbenchPage.js';
 import { WorkbenchRail } from './WorkbenchRail.js';
+import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -202,7 +203,7 @@ async function daemon(
   const kit = await createPluginTestkit({
     manifest: plugin.manifest,
     module: plugin,
-    services: {
+    services: { databaseEngines: computerOwnerEngines,
       logger: {
         debug: vi.fn(),
         info: vi.fn(),
@@ -237,7 +238,7 @@ async function daemon(
     signal.throwIfAborted();
     const resource = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1);
     if (!resource?.createProducer) throw new Error('Expected the Workbench connection producer');
-    const context = createTestResourceInvocationContext({
+    const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
       ...ownerCall, signal, secrets, accountStorage: account, daemonStorage: storage.daemon, resources,
       context: { kind: 'surface', mountInstanceKey: consoleMountId, launchInput: launchInput ?? null },
     });
@@ -973,7 +974,7 @@ describe('saved queries in the Console', () => {
 
     const widget = kit.registration('resources', ANALYTICS_VIEW_DOCUMENT_ID);
     if (!widget) throw new Error('The saved-view document is unavailable');
-    const viewDocument = JSON.parse(String(await widget.read(createTestResourceInvocationContext({
+    const viewDocument = JSON.parse(String(await widget.read(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
       context: { kind: 'surface', mountInstanceKey: 'board-orders-chart', launchInput: { artifactId } },
       readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
     }))));
@@ -990,7 +991,7 @@ describe('saved queries in the Console', () => {
     const detail = kit.registration('resources', ANALYTICS_VIEW_DETAIL_RESOURCE_ID);
     if (!detail) throw new Error('The saved-view detail is unavailable');
     const readDetail = async (mountInstanceKey: string) => {
-      const text = String(await detail.read(createTestResourceInvocationContext({
+      const text = String(await detail.read(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
         context: { kind: 'surface', mountInstanceKey, launchInput: { artifactId } },
         readAction: async (ref, input) => ({ ok: true, result: await invokeAnalyticsView(ref.localId, input, remote) }),
       })));

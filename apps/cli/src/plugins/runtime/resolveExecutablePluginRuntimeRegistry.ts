@@ -10,6 +10,8 @@ import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projec
 import { createProjectDotenvPreparation, databaseDiscoveryEnvironmentNames } from '@/workspaces/projectSetup/projectDotenv';
 import { readAcceptedWorkspaceRequesterRefusal, resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
+import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
+import type { RequesterWorkspaceReader, ResolveRequesterWorkspaceReader } from '@/workspaces/projectSetup/projectSetupReadiness';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { bindWorktreeCheckoutAdmission, type OpenWorktreeCheckout } from './invocation/services/worktreeCheckout';
 import { createDatabaseEnginesService } from './lifecycle/contributions/databaseEngines';
@@ -612,6 +614,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         /** Existing daemon-local transfer carrier for host-authored media bytes. */
         resolveComposerMediaStageTransferRpcHandler?: () => RpcHandlerInvoker | null;
         openWorktreeCheckout?: OpenWorktreeCheckout;
+        /** Decides under which system user this Machine opens files an admitted requester names. */
+        resolveRequesterWorkspaceReader?: ResolveRequesterWorkspaceReader;
         worktreeReadTransfers?: import('@/transfers/worktreeReadTransfer').WorktreeReadTransfers;
         /** Fresh server/machine identity; never a retained feature snapshot. */
         resolveCurrentMachineExecutionOriginContext?: (
@@ -5368,12 +5372,38 @@ export async function resolveExecutablePluginRuntimeRegistry(
         });
     }
     const databaseEngines = createDatabaseEnginesService({ targets: authoritativeContributes.activationTargets, registry: activatedRegistry });
-    function bindWorktreeEnvironment(seed: PluginInvocationServicesSeed,
-        binding: PluginInvocationServiceBinding): PluginInvocationServicesSeed['worktreeEnvironment'] {
+    const readSeedAuthorization = (seed: PluginInvocationServicesSeed) => seed.approvalContext?.externalActionExecutionAuthorization
+        ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+    /** The installed Account's own local request; it carries nobody else's authority. */
+    const isInstalledAccountSeed = (seed: PluginInvocationServicesSeed) => {
+        const context = seed.approvalContext;
+        const requesterAccountId = context?.machineAdmission?.actorAccountId ?? context?.runtimeAccountId;
+        return !readSeedAuthorization(seed) && sessionCredentials !== undefined && sessionCredentials !== null
+            && configuration.activeServerId === sessionCredentialsServerId
+            && !carriesNonLocalRequesterAuthority(context)
+            && (!requesterAccountId || requesterAccountId === readAccountIdFromToken(sessionCredentials.token))
+            && (!seed.requesterAccount || seed.requesterAccount.credentials.token === sessionCredentials.token);
+    };
+    /** Who reads files for this requester, asked of the placement owner once and only when a file is needed. */
+    function bindRequesterWorkspaceReader(seed: PluginInvocationServicesSeed): () => Promise<RequesterWorkspaceReader> {
+        let reader: Promise<RequesterWorkspaceReader> | undefined;
+        return () => reader ??= (async () => {
+            // The computer's owner is never a separated requester, whichever way their own work arrived.
+            if (isInstalledAccountSeed(seed) || seed.admittedRequesterAccountId && seed.admittedRequesterAccountId === notificationAccountId) {
+                return { kind: 'daemon' };
+            }
+            const context = seed.approvalContext;
+            const authorization = readSeedAuthorization(seed);
+            return context && params?.resolveRequesterWorkspaceReader
+                ? await params.resolveRequesterWorkspaceReader({ context, ...(authorization ? { authorization } : {}), signal: seed.signal })
+                : { kind: 'unavailable' };
+        })();
+    }
+    function bindWorktreeEnvironment(seed: PluginInvocationServicesSeed, binding: PluginInvocationServiceBinding,
+        readRequesterReader: () => Promise<RequesterWorkspaceReader>): PluginInvocationServicesSeed['worktreeEnvironment'] {
         const machineId = params?.resolveCurrentMachineId?.();
         if (!machineId) return undefined;
-        const authorization = seed.approvalContext?.externalActionExecutionAuthorization
-            ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+        const authorization = readSeedAuthorization(seed);
         const admitCheckout = params?.openWorktreeCheckout && bindWorktreeCheckoutAdmission({ machineId, seed, binding,
             openFilesystem: params.openWorktreeCheckout,
             async readAccount() {
@@ -5418,13 +5448,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         const readAcceptedWorkspace = async ({ workspace, projectKey }: DotenvScope) => {
             seed.signal.throwIfAborted();
             if (workspace.kind === 'managed' || workspace.machineId !== machineId) return undefined;
-            const context = seed.approvalContext;
-            const requesterAccountId = context?.machineAdmission?.actorAccountId ?? context?.runtimeAccountId;
             const projection = authorization?.requesterAccountProjection;
-            if (!authorization && (!sessionCredentials || configuration.activeServerId !== sessionCredentialsServerId
-                || carriesNonLocalRequesterAuthority(context)
-                || (requesterAccountId && requesterAccountId !== readAccountIdFromToken(sessionCredentials.token))
-                || (seed.requesterAccount && seed.requesterAccount.credentials.token !== sessionCredentials.token))) return undefined;
+            if (!authorization && !isInstalledAccountSeed(seed)) return undefined;
             const serverId = projection?.serverId ?? sessionCredentialsServerId;
             const serverHttpBaseUrl = authorization?.requesterHttpProjection?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl;
             const account = authorization ? projectRuntimeAccountRowsInput({ accountAuthorization: authorization })
@@ -5445,10 +5470,25 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return undefined;
             }
         };
-        const readDeclaredDotenv = async (scope: DotenvScope, variable?: string) => {
+        type AcceptedCheckout = NonNullable<Awaited<ReturnType<typeof readAcceptedWorkspace>>>;
+        /** Read an accepted checkout as whoever this requester's files belong to on this Machine. */
+        const readCheckout = async <T>(scope: DotenvScope, read: (selected: AcceptedCheckout) => Promise<T | undefined>): Promise<T | undefined> => {
             const selected = await readAcceptedWorkspace(scope);
             if (!selected) return undefined;
-            const { accepted, account, serverHttpBaseUrl } = selected;
+            const reader = await readRequesterReader();
+            seed.signal.throwIfAborted();
+            if (reader.kind === 'unavailable') return undefined;
+            if (reader.kind === 'daemon') return await read(selected);
+            try {
+                return await reader.read(selected.accepted.workspace, () => read(selected));
+            } catch (error) {
+                seed.signal.throwIfAborted();
+                // A folder outside the requester's own workspace is no Workspace of theirs.
+                if (parseActionExecuteFailure(error)?.errorCode === 'project_workspace_unavailable') return undefined;
+                throw error;
+            }
+        };
+        const readDeclaredDotenv = (scope: DotenvScope, variable?: string) => readCheckout(scope, async ({ accepted, account, serverHttpBaseUrl }) => {
             try {
                 const root = accepted.workspace.rootPath;
                 const { effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
@@ -5462,7 +5502,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 seed.signal.throwIfAborted();
                 return undefined;
             }
-        };
+        });
         return {
             ...(admitCheckout ? { admitCheckout } : {}),
             ...(params?.worktreeReadTransfers && seed.approvalContext ? {
@@ -5509,18 +5549,21 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 }));
             },
             async resolveExistingFile({ path, ...scope }) {
-                const selected = await readAcceptedWorkspace(scope);
-                if (!selected) return undefined;
-                const file = validatePath(path, selected.accepted.workspace.rootPath);
-                if (!file.valid) return undefined;
-                try {
-                    const info = await stat(file.resolvedPath);
-                    seed.signal.throwIfAborted();
-                    return info.isFile() ? file.resolvedPath : undefined;
-                } catch {
-                    seed.signal.throwIfAborted();
-                    return undefined;
-                }
+                return readCheckout(scope, async ({ accepted }) => {
+                    try {
+                        const source = currentWorkspaceSource();
+                        const file = source.validatePathWithinRoot
+                            ? await source.validatePathWithinRoot(path, accepted.workspace.rootPath)
+                            : validatePath(path, accepted.workspace.rootPath);
+                        if (!file.valid) return undefined;
+                        const info = await source.stat(file.resolvedPath);
+                        seed.signal.throwIfAborted();
+                        return info.isFile() ? file.resolvedPath : undefined;
+                    } catch {
+                        seed.signal.throwIfAborted();
+                        return undefined;
+                    }
+                });
             },
         };
     }
@@ -5539,7 +5582,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
         readCurrentOccurrenceId: readCurrentPluginOccurrenceId,
         readCurrentSourceCustody: readCurrentPluginSourceCustody,
         createServices: (seed, binding) => {
-            const worktreeEnvironment = bindWorktreeEnvironment(seed, binding);
+            const readRequesterReader = bindRequesterWorkspaceReader(seed);
+            const worktreeEnvironment = bindWorktreeEnvironment(seed, binding, readRequesterReader);
             const localInference = params?.localInference;
             const accountExecution = params?.accountExecution;
             const approval = seed.approvalContext;
@@ -5584,7 +5628,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
                             : undefined;
                     }
                     : undefined;
-            return invocationServiceOwners.createServices({ ...seed, databaseEngines, worktreeEnvironment,
+            return invocationServiceOwners.createServices({ ...seed, worktreeEnvironment,
+                databaseEngines: { ...databaseEngines, mayUseComputerFiles: async () => (await readRequesterReader()).kind === 'daemon' },
                 readCheckpointedSourceAutomation,
                 requesterAccount: seed.requesterAccount ?? accountExecution?.savedSecretOperationContext,
                 growthPlacementAccount: carriedGrowthAccount ?? accountGrowthPlacement ?? installedGrowthAccount,

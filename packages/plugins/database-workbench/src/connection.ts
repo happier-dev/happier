@@ -8,7 +8,7 @@ import {
     type DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
 import { isPluginError, PluginError, type DatabaseEngineConnectionV1, type DatabaseEnginesServiceV1, type DeploymentDatabaseEndpointV1 } from '@happier-dev/plugin-sdk';
-import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
+import { bindManagedDatabaseLogin, readManagedDatabaseEndpoint, builtinDatabaseConnectionEngine, databaseConnectionComputerUse, databaseConnectionScheme, databaseConnectionUrl, parseDatabaseConnectionUrl, sqliteDatabaseFileUrl } from '@happier-dev/databases';
 import { builtinDatabaseCapabilities } from './capabilities.js';
 
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
@@ -82,6 +82,17 @@ export function describeDatabaseConnection(connectionString: string, databaseEng
     return descriptor;
 }
 
+/** The host says whether this requester may use the computer's own files; every open passes here once. */
+async function admitComputerUse(selected: NonNullable<ReturnType<typeof selectDatabaseConnection>>, connectionString: string,
+    databaseEngines: DatabaseEnginesServiceV1 | undefined) {
+    // DuckDB is the contributed engine whose address names a file; the others carry their own network login.
+    const use = selected.contributed ? selected.engine === 'duckdb' ? 'file' : undefined : databaseConnectionComputerUse(connectionString);
+    if (!use || await databaseEngines?.mayUseComputerFiles?.()) return;
+    throw new PluginError({ code: 'database_shared_computer_refused', message: use === 'file'
+        ? `${selected.engine === 'duckdb' ? 'DuckDB' : 'SQLite'} files can’t be opened on a shared computer with separate users. Ask the computer’s owner, or open the file on your own computer.`
+        : 'This address uses the shared computer’s own database socket, certificate files or saved password. Use a network address with its own user name and password.' });
+}
+
 /** Credential acquisition and access admission remain with the invoking target owner. */
 export async function openDatabaseConnection(input: Readonly<{
     connectionString: string; access: DatabaseOperationClassV1; signal?: AbortSignal; databaseEngines?: DatabaseEnginesServiceV1;
@@ -95,6 +106,7 @@ export async function openDatabaseConnection(input: Readonly<{
     const connectionString = bound?.connectionString ?? input.connectionString;
     const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
     if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    await admitComputerUse(descriptor, connectionString, input.databaseEngines);
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
         connectionString, access: input.access, signal: input.signal, verify: input.verify,
     });

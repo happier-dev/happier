@@ -7,9 +7,11 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { DatabaseOperationResultV1Schema, type DatabaseConnectionTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection, type DatabaseWorkbenchConnection } from './connection.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'account', connectionId: 'selected' };
 const directories: string[] = [];
@@ -73,6 +75,37 @@ it('parses the selected builtin connection once to describe its engine and publi
     } finally { vi.unstubAllGlobals(); }
 });
 
+describe('what an address takes from a shared computer', () => {
+    const contributed = (scheme: string, engineId: string) => ({ ...computerOwnerEngines, mayUseComputerFiles: undefined,
+        list: () => [{ id: engineId, engineId, scheme, capabilities: [] }],
+        async open() { throw new Error('contributed engine opened'); } }) as unknown as DatabaseEnginesServiceV1;
+
+    it.each([
+        'file:///srv/app.sqlite', 'sqlite:///srv/app.sqlite',
+        'postgresql://app:secret@db.test/shop?host=/var/run/postgresql', 'postgresql://app:secret@%2Fvar%2Frun%2Fpostgresql/shop',
+        'postgresql:///shop?user=app&password=secret', 'postgresql://app@db.test/shop',
+        'postgresql://app:secret@db.test/shop?sslrootcert=/home/owner/notes.txt',
+        'mysql://app:secret@db.test/shop?socketPath=/run/mysqld/mysqld.sock',
+    ])('refuses %s unless the host says this requester may use its files', async connectionString => {
+        for (const databaseEngines of [undefined, { ...computerOwnerEngines, mayUseComputerFiles: undefined }, { ...computerOwnerEngines, mayUseComputerFiles: async () => false }]) {
+            await expect(openDatabaseConnection({ connectionString, access: 'read', databaseEngines }))
+                .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
+        }
+    });
+
+    it('refuses a DuckDB file and leaves a contributed network engine to its own login', async () => {
+        await expect(openDatabaseConnection({ connectionString: 'duckdb:///srv/app.duckdb', access: 'read', databaseEngines: contributed('duckdb', 'duckdb') }))
+            .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
+        await expect(openDatabaseConnection({ connectionString: 'clickhouse://app:secret@db.test/shop', access: 'read', databaseEngines: contributed('clickhouse', 'clickhouse') }))
+            .rejects.toThrow('contributed engine opened');
+    });
+
+    it.each(['postgresql://app:secret@127.0.0.1:1/shop', 'postgresql://app:secret@127.0.0.1:1/shop?host=', 'mysql://app:secret@127.0.0.1:1/shop'])(
+        'lets every requester try the network address %s with its own login', async connectionString => {
+            await expect(openDatabaseConnection({ connectionString, access: 'read' })).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        });
+});
+
 describe('manual Saved Secret native connection selection', () => {
     it.each(['file', 'sqlite'])('opens the selected %s SQLite path and enforces the admitted read or write opening mode', async scheme => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-')); directories.push(directory);
@@ -80,13 +113,13 @@ describe('manual Saved Secret native connection selection', () => {
         const db = openSqliteDatabaseSync(path);
         db.exec("CREATE TABLE selected(id INTEGER PRIMARY KEY, label TEXT); INSERT INTO selected VALUES (1,'selected');"); db.close();
         const secretValue = pathToFileURL(path).toString().replace(/^file:/u, `${scheme}:`);
-        const read = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(read);
+        const read = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read' }); connections.push(read);
         expect(read.engine).toBe('sqlite');
         expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'selected' }] }] }] });
         expect(await read.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='forbidden'", parameters: [] }] }))
             .toMatchObject({ ok: false, status: 'failed' });
-        const write = await openDatabaseConnection({ connectionString: secretValue, access: 'write' }); connections.push(write);
+        const write = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'write' }); connections.push(write);
         expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql: "UPDATE selected SET label='changed'", parameters: [] }] }))
             .toMatchObject({ ok: true });
         expect(await read.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }))
@@ -99,13 +132,13 @@ describe('manual Saved Secret native connection selection', () => {
         const path = join(directory, 'local.sqlite');
         const db = openSqliteDatabaseSync(path); db.exec('CREATE TABLE local_only(id INTEGER)'); db.close();
         const address = pathToFileURL(path); address.hostname = 'other-machine';
-        await expect(openDatabaseConnection({ connectionString: address.toString(), access: 'read' }))
+        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: address.toString(), access: 'read' }))
             .rejects.toMatchObject({ code: 'ERR_INVALID_FILE_URL_HOST' });
     });
 
     it('reports the URL owner error without disclosing malformed secret content', async () => {
         const secretValue = '{"url":"postgresql://user:private-credential@host/db"}';
-        await expect(openDatabaseConnection({ connectionString: secretValue, access: 'read' })).rejects.toMatchObject({
+        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read' })).rejects.toMatchObject({
             code: 'invalid_database_connection_url', message: 'The database connection URL is invalid',
         });
     });
@@ -114,7 +147,7 @@ describe('manual Saved Secret native connection selection', () => {
         const directory = await mkdtemp(join(tmpdir(), 'dbw-manual-abort-')); directories.push(directory);
         const path = join(directory, 'missing.sqlite');
         const controller = new AbortController(); controller.abort();
-        await expect(openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write', signal: controller.signal }))
+        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: pathToFileURL(path).toString(), access: 'write', signal: controller.signal }))
             .rejects.toMatchObject({ name: 'AbortError' });
         expect(existsSync(path)).toBe(false);
     });
@@ -138,13 +171,13 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
         if (directory) await rm(directory, { recursive: true, force: true });
     });
     it('reuses the PostgreSQL startup version without a separate query', async () => {
-        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' });
+        const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read' });
         connections.push(connection);
         expect(connection).toMatchObject({ databaseName: 'postgres', engineVersion: expect.stringMatching(/^\d+(?:\.\d+)+/) });
     });
 
     it('preserves a native PostgreSQL hint through the result contract', async () => {
-        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' });
+        const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read' });
         connections.push(connection);
         const result = await connection.execute({ operation: 'statement.run', target, mode: 'read',
             statement: { sql: 'SELECT i.due_att FROM (VALUES (1)) i(due_at)', parameters: [] } });
@@ -153,7 +186,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
     });
 
     it('uses the acquired address on its private native connection', async () => {
-        const connection = await openDatabaseConnection({ connectionString: secretValue, access: 'read' }); connections.push(connection);
+        const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read' }); connections.push(connection);
         expect(connection.engine).toBe('postgresql');
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-postgresql'::text", parameters: [] } }))
             .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-postgresql' }] }] }] });
@@ -185,7 +218,7 @@ describe('manual Saved Secret selection through the real PostgreSQL driver', () 
 
 const mysqlAddress = process.env.HAPPIER_TEST_MYSQL_URL;
 it.skipIf(!mysqlAddress)('selects the real MySQL adapter for an acquired manual address', async () => {
-    const connection = await openDatabaseConnection({ connectionString: mysqlAddress!, access: 'read' }); connections.push(connection);
+    const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: mysqlAddress!, access: 'read' }); connections.push(connection);
     expect(connection.engine).toBe('mysql');
     expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: { sql: "SELECT 'manual-mysql'", parameters: [] } }))
         .toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: 'manual-mysql' }] }] }] });

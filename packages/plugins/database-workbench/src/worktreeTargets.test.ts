@@ -13,6 +13,7 @@ import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DA
     DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { plugin } from './manifest.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 // The daemon KV is the persistent boundary; discovery and Action handlers stay real.
 const { storage } = createMemoryDaemonStorageFixture();
@@ -284,7 +285,11 @@ it('resolves the discovered service original into a native operation and withdra
             operation: 'statement.run', target, mode: 'read',
             statement: { sql: 'SELECT label FROM selected', parameters: [] },
         } satisfies Parameters<typeof targets.resolve>[0]['input'];
-        const resolved = await targets.resolve({ identity, storage: emptyStorage, requester: 'person', input, access: 'read' });
+        // A guest kept to their own user on this computer can't reach its files through a dev server's address either.
+        await expect(targets.resolve({ identity, storage: emptyStorage, requester: 'person', input, access: 'read' }))
+            .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
+        const resolved = await targets.resolve({ identity, storage: emptyStorage, requester: 'person', input, access: 'read',
+            databaseEngines: computerOwnerEngines });
         connection = resolved.connection;
         expect(resolved.descriptor).toEqual(listed.targets[0]);
         expect(await connection.execute(input)).toMatchObject({ ok: true,
@@ -315,7 +320,7 @@ it('opens only the addressed SQLite file and labels it by its filename', async (
     db.exec("CREATE TABLE selected(label TEXT); INSERT INTO selected VALUES ('chosen-file');");
     db.close();
     const targets = createWorktreeDatabaseTargets();
-    const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
+    const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const, databaseEngines: computerOwnerEngines,
         worktreeEnvironment: {
             async listDotenv() { return undefined; },
             async readDotenv() { return undefined; },
@@ -363,7 +368,7 @@ it('opens only the addressed SQLite file and labels it by its filename', async (
 it('refuses a read-only SQLite file on another Machine, installation or Account before asking the daemon for the file', async () => {
     const targets = createWorktreeDatabaseTargets();
     const asked: unknown[] = [];
-    const request = { identity, storage: emptyStorage, requester: 'agent' as const, access: 'read' as const,
+    const request = { identity, storage: emptyStorage, requester: 'agent' as const, access: 'read' as const, databaseEngines: computerOwnerEngines,
         worktreeEnvironment: {
             async listDotenv() { return undefined; },
             async readDotenv() { return undefined; },
@@ -423,7 +428,7 @@ it('admits a selected network dotenv target and reuses its held demand', async (
     const measuredStorage = { ...storage.daemon, async get() { accessReads++; return null; } };
     const target = { ...scope, source: { kind: 'env_file', path: '.env.local', variable: 'DATABASE_URL' } } as const;
     let dotenvReads = 0;
-    const request = { identity, storage: measuredStorage, requester: 'person' as const, access: 'read' as const,
+    const request = { identity, storage: measuredStorage, requester: 'person' as const, access: 'read' as const, databaseEngines: computerOwnerEngines,
         input: { operation: 'describe' as const, target },
         // The daemon's private prepared input is a system boundary for the plugin.
         worktreeEnvironment: {
@@ -497,7 +502,7 @@ it('refuses a cold dotenv file URL addressed directly outside the selected check
         await mkdir(target.workspace.rootPath);
         openSqliteDatabaseSync(dbPath).close();
         const targets = createWorktreeDatabaseTargets();
-        const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
+        const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const, databaseEngines: computerOwnerEngines,
             input: { operation: 'describe' as const, target },
             // The daemon's private prepared input is a system boundary for the plugin.
             worktreeEnvironment: { async readDotenv() { return pathToFileURL(dbPath).href; }, async listDotenv() { return undefined; } } };
@@ -514,7 +519,7 @@ it('refuses a cold dotenv file URL addressed directly outside the selected check
 it('returns the typed unavailable refusal for a missing env file variable', async () => {
     const targets = createWorktreeDatabaseTargets();
     const target = { ...scope, source: { kind: 'env_file', path: '.env.local', variable: 'MISSING_DATABASE_URL' } } as const;
-    const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const,
+    const request = { identity, storage: emptyStorage, requester: 'person' as const, access: 'read' as const, databaseEngines: computerOwnerEngines,
         input: { operation: 'describe' as const, target },
         worktreeEnvironment: { async readDotenv() { return undefined; }, async listDotenv() { return undefined; } } };
     await expect(targets.admit(request)).rejects.toMatchObject({ code: 'database_target_unavailable' });

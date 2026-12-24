@@ -28,6 +28,7 @@ import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { mintOneTimeConnectionId } from './targetIdentity.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { plugin as databasePlugin } from './manifest.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 /**
  * The deciding canary check: a one-time credential goes through connect, query and disconnect on every
@@ -339,7 +340,7 @@ describe('one-time database connection keeps its credential out of every record'
       const controller = new AbortController();
       const target = { kind: 'connection', ownerAccountId: 'person', connectionId: mintOneTimeConnectionId() } as const;
       const subscriptionId = 'connected-surface';
-      const context = createTestResourceInvocationContext({
+      const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
         ...person, signal: controller.signal, secrets: world.secrets, accountStorage: world.account,
         context: { kind: 'surface', mountInstanceKey: subscriptionId, launchInput: { operation: 'describe', target } },
       });
@@ -356,7 +357,7 @@ describe('one-time database connection keeps its credential out of every record'
       const kit = await createPluginTestkit({
         manifest: databasePlugin.manifest,
         module: databasePlugin,
-        services: { logger: world.logger, secrets: world.secrets,
+        services: { databaseEngines: computerOwnerEngines, logger: world.logger, secrets: world.secrets,
           storage: { ...world.daemon.storage, account: world.account }, resources },
       });
       const outcomes: unknown[] = [];

@@ -2275,6 +2275,8 @@ export async function startDaemon(
           message: 'Requester-bound checkout access is unavailable' });
         return await apiMachineForSessions.openPluginWorktreeCheckout(input);
       },
+      resolveRequesterWorkspaceReader: async input => await apiMachineForSessions?.resolveRequesterWorkspaceReader(input)
+        ?? { kind: 'unavailable' },
       worktreeReadTransfers: {
         read: (context, input) => {
           if (!apiMachineForSessions) throw new PluginError({ code: 'source_unavailable' });

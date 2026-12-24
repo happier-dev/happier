@@ -64,6 +64,17 @@ export function parseDatabaseConnectionUrl(input: string | URL): DatabaseConnect
     return readConnectionUrl(input).connection;
 }
 
+/** What a built-in address takes from the computer it opens on, beyond the network: a database file, a local
+ * socket, or the certificate files and saved passwords the drivers read as the user they run as. */
+export function databaseConnectionComputerUse(input: string | URL): 'file' | 'local' | undefined {
+    const { engine, hostname, password, options } = parseDatabaseConnectionUrl(input);
+    if (engine === 'sqlite') return 'file';
+    if (engine === 'mysql') return options.socketPath === undefined ? undefined : 'local';
+    const host = options.host || decodeURIComponent(hostname);
+    return !host || host.includes('/') || !(options.password || password)
+        || ['sslcert', 'sslkey', 'sslrootcert'].some(name => options[name]) ? 'local' : undefined;
+}
+
 /** Private native-adapter material; the platform owns conversion of this file URL to a path. */
 export function sqliteDatabaseFileUrl(input: string): string {
     const { url, connection } = readConnectionUrl(input);

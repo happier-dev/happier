@@ -6359,6 +6359,16 @@ Account data. The requester retains Run attribution and result visibility;
 comparison shelves and Git retention namespaces use the same Account scope.
 The existing Action and Session admission ceilings still apply.
 
+On such a Machine, a plugin's accepted-worktree dotenv and existing-file reads run
+as the requester's own OS user, so another person's folder gives nothing. The
+placement owner answers once per invocation, and
+`context.services.databaseEngines.mayUseComputerFiles` carries that answer to the
+database workbench. There a requester who isn't the Machine owner can't open SQLite
+or DuckDB files, a local database socket, or a PostgreSQL address that relies on
+certificate files or a password saved on the Machine
+(`database_shared_computer_refused`). Network addresses with their own login still
+open. The Machine owner is unaffected, as is everyone when separate users are off.
+
 `workflow.run.wait` parks in the shared Account Run Action owner. The CLI uses
 the existing user-scoped Account socket; the UI uses its captured Home Account
 change feed. A change or reconnect wakes an exact durable snapshot read from

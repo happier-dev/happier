@@ -54,6 +54,7 @@ import {
 import { resolveSavedDatabaseQueryStatementForRequester, savedDatabaseQueries } from './savedQueries.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { databaseAccountStorageAccess } from './storageAccess.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 const target: DatabaseConnectionTargetV1 = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'selected' };
 const workspace = { serverId: 'server', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } as const;
@@ -104,7 +105,7 @@ describe('semantic database Action runtime', () => {
             const opened = await openFixtureConnection();
             return { ...opened, descriptor: { ...opened.descriptor, target: savedTarget } };
         } });
-        const heldContext = createTestResourceInvocationContext({ requesterAccount: { accountId: 'alice' },
+        const heldContext = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines, requesterAccount: { accountId: 'alice' },
             secrets: { async readSavedSecret() { throw new Error('The SQLite fixture already holds the connection address'); } },
             context: { kind: 'surface', mountInstanceKey: 'saved-query', launchInput: { operation: 'describe', target: savedTarget } } });
         const producer = await demand.createProducer!(heldContext);
@@ -139,7 +140,7 @@ describe('semantic database Action runtime', () => {
         const plugin = definePlugin({ id: databasePlugin.manifest.id, version: '0.0.0', hostAccess: databaseAccountStorageAccess,
             accountCollections: { [savedDatabaseQueries.id]: savedDatabaseQueries }, actions: createDatabaseActions({ ...runtime, useAccountStorage: true }) });
         const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin,
-            services: { resources, storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+            services: { databaseEngines: computerOwnerEngines, resources, storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
         const invocation = { requesterAccount: { accountId: 'alice' }, authority: 'present_user' as const };
         const input = { operation: 'statement.run', mode: 'read', savedQuery,
             parameters: [{ type: 'integer', value: '42' }], demand: { rows: 1 } } as const;
@@ -177,7 +178,7 @@ describe('semantic database Action runtime', () => {
     });
     it('publishes the selected statistics demand only after standalone enablement commits', async () => {
         const postgres = { ...descriptor, engine: 'postgresql' as const };
-        const context = createTestResourceInvocationContext({
+        const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines,
             context: { kind: 'surface', mountInstanceKey: 'mounted-statistics', launchInput: { operation: 'describe', target } },
             requesterAccount: { accountId: 'alice' }, secrets: { async readSavedSecret() { return 'unused'; } },
         });
@@ -194,7 +195,7 @@ describe('semantic database Action runtime', () => {
         };
         const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, resolve });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
-        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { resources } });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines, resources } });
         const enable = databaseActionLocalIdV1(DATABASE_STATS_ENABLE_ACTION_ID_V1);
         const input = { operation: 'stats.enable', target } satisfies JsonValue;
         try {
@@ -228,7 +229,7 @@ describe('semantic database Action runtime', () => {
         };
         const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, resolve: native.resolve });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
-        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions,
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines, actions,
             logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); } },
         } });
         const action = kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), { operation: 'stats.read', target,
@@ -280,7 +281,7 @@ describe('semantic database Action runtime', () => {
             },
         };
         const unexpected = async (): Promise<never> => { throw new Error('Removing a connection cannot administer its Saved Secret'); };
-        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: { databaseEngines: computerOwnerEngines,
             storage, secrets: {
                 async readSavedSecret(ref) {
                     if (ref === secretRef) secretReads++;
@@ -349,7 +350,7 @@ describe('semantic database Action runtime', () => {
         const original = await collection.get(connectionId);
         const unexpected = async (): Promise<never> => { throw new Error('Unexpected Saved Secret operation'); };
         const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin,
-            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account }, secrets: {
+            services: { databaseEngines: computerOwnerEngines, storage: { ...createMemoryDaemonStorageFixture().storage, account }, secrets: {
                 async readSavedSecret(ref) { expect(ref).toBe(privateRef); return privateValue; },
                 async saveShared(id, request) {
                     expect(id).toBe(DATABASE_CONNECTION_SHARED_SECRET_ID);
@@ -464,7 +465,7 @@ describe('semantic database Action runtime', () => {
         const logger = { debug() {}, warn() {}, error() {}, diagnostic() {}, info(message: string, fields?: unknown) {
             if (message === 'Database write committed') writeAudit.push(fields);
         } };
-        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: { storage, secrets, resources, logger } });
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: { databaseEngines: computerOwnerEngines, storage, secrets, resources, logger } });
         try {
             expect({ storageReads, acquisitions }).toEqual({ storageReads: 0, acquisitions: 0 });
             const scope = { kind: 'worktree', accountId: 'alice', installationId: 'installation', projectKey: 'project', workspace } as const;
@@ -511,7 +512,7 @@ describe('semantic database Action runtime', () => {
             await expect(kit.invokeAction(databaseActionLocalIdV1(DATABASE_DESCRIBE_ACTION_ID_V1), { operation: 'describe', target: connection },
                 { ...invocation, authority: undefined })).rejects.toMatchObject({ code: 'database_target_unavailable' });
             const demand = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
-            producer = await demand.createProducer!(createTestResourceInvocationContext({ ...invocation, accountStorage: account, daemonStorage, secrets,
+            producer = await demand.createProducer!(createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines, ...invocation, accountStorage: account, daemonStorage, secrets,
                 context: { kind: 'surface', mountInstanceKey: 'pane', launchInput: { operation: 'describe', target: connection } } }));
             let publications = 0;
             const observation = await producer.observe(() => { publications++; }, resourceContext);
@@ -561,7 +562,7 @@ describe('semantic database Action runtime', () => {
 
     it('returns the typed connection failure for a selected worktree dotenv database', async () => {
         const refusedPort = await reserveEphemeralPort();
-        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: {
+        const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin, services: { databaseEngines: computerOwnerEngines,
             storage: createMemoryDaemonStorageFixture().storage,
             worktreeEnvironment: {
                 async readDotenv() { return `postgresql://fixture@127.0.0.1:${refusedPort}/billing`; },
@@ -604,7 +605,7 @@ describe('semantic database Action runtime', () => {
             for (const demand of opened) await demand.notify!(input.input);
         } };
         const kit = await createPluginTestkit({ manifest: databasePlugin.manifest, module: databasePlugin,
-            services: { storage, resources, worktreeEnvironment } });
+            services: { databaseEngines: computerOwnerEngines, storage, resources, worktreeEnvironment } });
         const publications: Array<() => Promise<void>> = [];
         try {
             const runtime = kit.registration('resources', DATABASE_CONNECTION_RESOURCE_ID_V1)!;
@@ -612,7 +613,7 @@ describe('semantic database Action runtime', () => {
             const readOnly = { ...selected, source: { ...selected.source, readOnly: true } } as const;
             const snapshots: Array<() => Promise<unknown>> = [];
             for (const [index, target] of [selected, readOnly, sibling].entries()) {
-                const context = createTestResourceInvocationContext({ ...person, daemonStorage: storage.daemon, worktreeEnvironment,
+                const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines, ...person, daemonStorage: storage.daemon, worktreeEnvironment,
                     secrets: { async readSavedSecret() { throw new Error('Worktree SQLite needs no Saved Secret'); } },
                     context: { kind: 'surface', mountInstanceKey: `device-${index}`, launchInput: { operation: 'describe', target } } });
                 const demand = await runtime.createProducer!(context);
@@ -662,11 +663,11 @@ describe('semantic database Action runtime', () => {
         });
         it('reads native Activity while the held database demand is busy', async () => {
             const pgDescriptor: DatabaseDescriptorV1 = { ...descriptor, engine: 'postgresql' };
-            const open = (signal?: AbortSignal) => openDatabaseConnection({ connectionString: secretValue, access: 'read', signal });
+            const open = (signal?: AbortSignal) => openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: secretValue, access: 'read', signal });
             const unavailable = async (): Promise<never> => { throw new Error('Unexpected secrets operation'); };
             const secrets = { async readSavedSecret() { return secretValue; },
                 saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
-            const context = createTestResourceInvocationContext({ requesterAccount: { accountId: 'alice' },
+            const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines, requesterAccount: { accountId: 'alice' },
                 secrets,
                 context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } } });
             let heldOpenings = 0;
@@ -684,7 +685,7 @@ describe('semantic database Action runtime', () => {
                 return { descriptor: pgDescriptor, connection: await open(context.signal) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
-            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
                 resources, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
             } });
             const holder = new Client({ connectionString: secretValue });
@@ -760,13 +761,13 @@ describe('semantic database Action runtime', () => {
                 executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
             };
             const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, async resolve(input) {
-                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
+                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
                     connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
             const logger = { debug() {}, info() {}, error() {}, diagnostic() {}, warn: vi.fn() };
-            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { actions, logger } });
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines, actions, logger } });
             // A native Action always carries the routed Machine and invocation identity.
             const identity = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
                 agentCaller: false, authority: 'present_user' as const };
@@ -797,13 +798,13 @@ describe('semantic database Action runtime', () => {
             const warnings: unknown[] = [];
             let publications = 0;
             const runtime = createDatabaseRuntime({ async admit() { throw new Error('No held demand'); }, async resolve(input) {
-                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({
+                return { descriptor: { ...descriptor, engine: 'postgresql' }, connection: await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
                     connectionString: secretValue, access: input.access, signal: input.context.signal,
                 }) };
             } });
             const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
             const resources = createTestResourceInvocationContext().resources;
-            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
                 resources: { ...resources, async notifyDemands() { publications++; } },
                 logger: { debug() {}, info() {}, error() {}, diagnostic() {}, warn(_message, fields) { warnings.push(fields); } },
             } });
@@ -848,12 +849,12 @@ describe('semantic database Action runtime', () => {
         const secrets = { async readSavedSecret() { acquisitions++; return secretValue; },
             saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
         const demand = createDatabaseConnectionResourceRuntime({ async resolve(input) {
-            const connection = await openDatabaseConnection({ connectionString: await input.secrets.readSavedSecret('selected'), access: 'read' });
+            const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: await input.secrets.readSavedSecret('selected'), access: 'read' });
             openings++;
             return { descriptor, connection: { ...connection, async close() { closures++; await connection.close(); } } };
         } });
         const controller = new AbortController();
-        const context = createTestResourceInvocationContext({ signal: controller.signal, requesterAccount: { accountId: 'alice' }, secrets,
+        const context = createTestResourceInvocationContext({ databaseEngines: computerOwnerEngines, signal: controller.signal, requesterAccount: { accountId: 'alice' }, secrets,
             context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } } });
         const producer = await demand.createProducer!(context);
         let publications = 0;
@@ -870,13 +871,13 @@ describe('semantic database Action runtime', () => {
         const resolvedAccesses: string[] = [];
         const runtime = createDatabaseRuntime({ async admit() { return { access: { canRead: true, canWrite: true } }; }, async resolve(input) {
             resolvedAccesses.push(input.access);
-            const connection = await openDatabaseConnection({ connectionString: await input.context.services.secrets.readSavedSecret('selected'), access: input.access });
+            const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: await input.context.services.secrets.readSavedSecret('selected'), access: input.access });
             openings++;
             return { descriptor, connection: { ...connection, async close() { closures++; await connection.close(); } } };
         } });
         const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
         const audit = vi.fn();
-        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { resources, secrets,
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines, resources, secrets,
             logger: { debug() {}, warn() {}, error() {}, diagnostic() {}, info: audit } } });
         const read = { operation: 'statement.run', target, subscriptionId: 'open-pane', mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } } satisfies JsonValue;
         try {

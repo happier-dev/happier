@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { ProjectDefinitionWorkspace } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { projectRuntimeAccountRowsInput, type ProjectRuntimeAccountAccess } from '@/workspaces/projectAccountRows';
@@ -25,7 +26,8 @@ import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '
 import { readProjectAsMember } from '@/workspaces/activation/memberProjectInspection';
 import { createProjectDotenvPreparation } from './projectDotenv';
 import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
-import { resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { isHostAgentIsolationPolicyUnread, resolveHostRequesterAgentPlacementForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { closeFilesystemEffectAfterResult, type FilesystemEffectAdmission } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ProjectManifestV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
@@ -90,6 +92,40 @@ export async function withProjectMemberWorkspaceSource<T>(input: Readonly<{
     } finally { await prepared?.dispose(); }
 }
 
+/** Who reads the files an admitted request names on this Machine: the daemon's own user, the requester's
+ * member user, or nobody because the host cannot tell. Decided once for each invocation. */
+export type RequesterWorkspaceReader = Readonly<{ kind: 'daemon' }> | Readonly<{ kind: 'unavailable' }>
+    | Readonly<{ kind: 'member'; read<T>(workspace: WorkspaceRefV1, read: () => Promise<T>): Promise<T> }>;
+export type ResolveRequesterWorkspaceReader = (input: Readonly<{
+    context: ActionExecutorContext; authorization?: ExternalActionExecutionAuthorizationV1; signal: AbortSignal;
+}>) => Promise<RequesterWorkspaceReader>;
+
+export function createRequesterWorkspaceReaderResolver(host: Readonly<{
+    admission: Pick<FilesystemEffectAdmission, 'resolveActionRequester'>;
+    readAgentIsolation(): ProjectFiniteActionRuntime['agentIsolation'];
+    nativeOperationRuntime: NonNullable<Parameters<typeof withProjectMemberWorkspaceSource>[0]['runtime']['nativeOperationRuntime']>;
+    readServer(): Readonly<{ serverId: string; serverHttpBaseUrl: string }>;
+}>): ResolveRequesterWorkspaceReader {
+    return async ({ context: requested, authorization, signal }) => {
+        const context = { ...requested, signal, ...(authorization ? { externalActionExecutionAuthorization: authorization } : {}) };
+        const requester = await host.admission.resolveActionRequester?.(context);
+        if (!requester) return { kind: 'unavailable' };
+        await closeFilesystemEffectAfterResult(requester.dispose, context.actionRequestId);
+        const requesterIdentity = requester.identity;
+        const agentIsolation = host.readAgentIsolation();
+        const policy = agentIsolation?.read();
+        if (requesterIdentity.kind === 'unknown' || requesterIdentity.kind === 'isolated' && requesterIdentity.separationRequired
+            && (!policy || isHostAgentIsolationPolicyUnread(policy))) return { kind: 'unavailable' };
+        if (!isProjectCheckoutReadAsMember({ requesterIdentity, agentIsolation })) return { kind: 'daemon' };
+        if (!authorization) return { kind: 'unavailable' };
+        const ingress = { ...context, callerAuthority: context.authority, callerInputAuthorization: authorization };
+        return { kind: 'member', read: (workspace, read) => withProjectMemberWorkspaceSource({
+            runtime: { ...host.readServer(), accountAuthorization: authorization, requesterIdentity, agentIsolation,
+                nativeOperationRuntime: host.nativeOperationRuntime },
+            ingress, context, workspace: workspaceAddressFromRefV1(workspace), accepted: workspace, read,
+        }) };
+    };
+}
 
 /** A lazy dotenv snapshot owns its member reader until the complete file family settles. */
 export function createProjectRuntimeDotenvPreparation(input: Readonly<Pick<Parameters<typeof withProjectMemberWorkspaceSource>[0],

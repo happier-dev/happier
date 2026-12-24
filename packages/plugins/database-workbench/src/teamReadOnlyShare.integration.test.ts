@@ -31,6 +31,7 @@ import {
   type ConnectionCollection,
 } from './databaseConnections.js';
 import { plugin as databasePlugin } from './manifest.js';
+import { computerOwnerEngines } from './computerFiles.testkit.js';
 
 const run = promisify(execFile);
 const binaries =
@@ -244,7 +245,7 @@ describe('read-only Team sharing enforced by the database', () => {
     started = true;
     ownerUrl = `postgresql://fixture:${ownerPassword}@localhost/postgres?host=${encodeURIComponent(directory)}`;
     limitedUrl = `postgresql://limited:limited-password@localhost/postgres?host=${encodeURIComponent(directory)}`;
-    const setup = await openDatabaseConnection({
+    const setup = await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
       connectionString: ownerUrl,
       access: 'write',
     });
@@ -293,7 +294,7 @@ describe('read-only Team sharing enforced by the database', () => {
 
   async function loginWorks(connectionString: string): Promise<boolean> {
     try {
-      const connection = await openDatabaseConnection({ connectionString, access: 'read' });
+      const connection = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString, access: 'read' });
       await connection.close();
       return true;
     } catch {
@@ -305,7 +306,7 @@ describe('read-only Team sharing enforced by the database', () => {
     return createPluginTestkit({
       manifest: databasePlugin.manifest,
       module: databasePlugin,
-      services: {
+      services: { databaseEngines: computerOwnerEngines,
         storage: {
           ...createMemoryDaemonStorageFixture().storage,
           account: world.accountStorage('owner'),
@@ -421,7 +422,7 @@ describe('read-only Team sharing enforced by the database', () => {
     ).rejects.toBeInstanceOf(PluginError);
 
     // D1: the member reuses the shared Saved Secret privately; the database itself refuses the write.
-    const reused = await openDatabaseConnection({
+    const reused = await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
       connectionString: await world
         .secretsFor('member')
         .readSavedSecret(teamRef!),

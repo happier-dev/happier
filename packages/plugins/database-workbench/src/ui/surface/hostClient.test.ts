@@ -22,6 +22,7 @@ import { openDatabaseConnection } from '../../connection.js';
 import { databaseOperationActions } from '../../operationActions.js';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { mintOneTimeConnectionId } from '../../targetIdentity.js';
+import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 
 const adapter: PluginUiSemanticSurfaceAdapter<null> = { async mount() { return {
   async snapshot() { return { revision: 1, nodes: [] }; }, async update() {}, async invoke() {}, async dispose() {},
@@ -390,14 +391,14 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
   const controllers = [new AbortController(), new AbortController()];
   const runtime = createDatabaseConnectionResourceRuntime({ resolve: async input => {
     connections++;
-    return { descriptor, connection: await openDatabaseConnection({
+    return { descriptor, connection: await openDatabaseConnection({ databaseEngines: computerOwnerEngines,
       connectionString: await input.secrets.readSavedSecret('selected-secret'), access: 'read', signal: input.signal }) };
   } });
   const unavailable = () => { throw new Error('No nested Action or resource call'); };
   const producers = await Promise.all(controllers.map(async controller => {
     const options: PluginDynamicResourceInvocationOptionsV1 = { signal: controller.signal,
       context: { kind: 'surface', mountInstanceKey: String(controllers.indexOf(controller)), launchInput: { operation: 'describe', target } },
-      requesterAccount: { accountId: 'account' }, secrets: { readSavedSecret: async () => pathToFileURL(path).toString() },
+      requesterAccount: { accountId: 'account' }, databaseEngines: computerOwnerEngines, secrets: { readSavedSecret: async () => pathToFileURL(path).toString() },
       resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
       readAction: unavailable, observeAction: unavailable };
     const producer = await runtime.createProducer!(options);
@@ -465,7 +466,7 @@ it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supp
     await Promise.all(pages.map(page => page.demand()));
     expect(readInvocations).toEqual(before);
     expect(pages.map(page => page.get().data)).toEqual(held);
-    const write = await openDatabaseConnection({ connectionString: pathToFileURL(path).toString(), access: 'write' });
+    const write = await openDatabaseConnection({ databaseEngines: computerOwnerEngines, connectionString: pathToFileURL(path).toString(), access: 'write' });
     try {
       expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
         statements: [{ sql: "UPDATE first SET label='after';", parameters: [] }, { sql: "UPDATE second SET label='after';", parameters: [] }] }))
