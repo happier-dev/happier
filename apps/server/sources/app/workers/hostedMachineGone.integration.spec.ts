@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema, serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { updateSavedSecretResourceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -148,6 +148,9 @@ async function createUsedComputer(connected = false) {
             keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], contentSchema: SavedSecretResourceStoredContentV1Schema,
             content: { t: 'plain', v: { ...(connected ? { v: 3, source: { kind: 'qualified-connected-account', ref } } : { v: 1, value: 'provider-key' }),
                 name: 'E2B', kind: 'token', hostedWorkerConsents: [{ service: 'always_on', purpose: 'cloud_machine_wake' }] } } }) } });
+    const presetContent = { v: 1, name: 'E2B sandbox', hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
+        ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'E2B sandbox',
+            choices: { templateId: 'base', timeoutSeconds: 300 } }, { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }) };
     const app = createAuthenticatedTestApp();
     machinesRoutes(app);
     await app.ready();
@@ -155,15 +158,14 @@ async function createUsedComputer(connected = false) {
         const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create', headers: { 'x-test-user-id': account.id }, payload: {
             homeId, id: presetId, owner: { kind: 'account', accountId: account.id }, contentEncryptionMode: 'plain',
             retention: { kind: 'unused', afterMs: 60_000, effect: 'stop' }, wakeOnAcceptedMessage: true, simultaneousLimit: { maximum: 1 },
-            content: { t: 'plain', v: { v: 1, name: 'E2B sandbox', hostedProviderSecretRef: { resourceId, resourceRevision: 1 },
-                ...withPreparedImage({ provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'E2B sandbox',
-                    choices: { templateId: 'base', timeoutSeconds: 300 } }, { name: 'prepared', templateId: 'kept-image', buildId: 'build-1', launch: { templateId: 'kept-image', size: 'small' } }) } }, recipients: [] } });
+            content: { t: 'plain', v: presetContent }, recipients: [] } });
         expect(saved.statusCode, saved.body).toBe(200);
     } finally { await app.close(); }
-    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 2, triggerEvidence: null,
+    const definition = { v: 2, templateVersion: 2, triggerEvidence: null,
         workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
             inlineDefinition: { version: 1, blocks: [{ kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-                input: { message: { kind: 'literal', value: 'Run' } } }] } } }, presetTarget: { homeId, presetId } });
+                input: { message: { kind: 'literal', value: 'Run' } } }] } } }, presetTarget: { homeId, presetId } } as const;
+    const recipe = serializeAutomationStoredWorkflowDefinitionRecipeV2(definition);
     if (recipe.kind !== 'available') throw new Error('Recipe serialization failed');
     const automation = await db.automation.create({ data: { accountId: account.id, name: 'E2B Run', enabled: true,
         templateVersion: 2, templateCiphertext: recipe.serialized } });
@@ -194,7 +196,26 @@ async function createUsedComputer(connected = false) {
             requestId: randomUUID(), input: { homeId, managedId, intent, when: 'now', expectedRevision: (await read()).intentRevision } } });
         await worker.settled();
     };
-    return { account, credentialRevision, presetId, managedId, machineId, e2b, onError, worker, look, admitRun, read, setPower,
+    return { account, credentialRevision, presetId, managedId, machineId, e2b, onError, worker, look, admitRun, read, setPower, definition,
+        /** What the preset's page saves when the person turns "Allow cloud runs" off. */
+        async turnCloudRunsOff() {
+            const app = createAuthenticatedTestApp();
+            machinesRoutes(app);
+            await app.ready();
+            try {
+                const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
+                const { hostedProviderSecretRef: _off, ...content } = presetContent;
+                const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/update', headers: { 'x-test-user-id': account.id },
+                    payload: { homeId, id: presetId, expectedRevision: revision, patch: { contentEncryptionMode: 'plain', content: { t: 'plain', v: content }, recipients: [] } } });
+                expect(saved.statusCode, saved.body).toBe(200);
+            } finally { await app.close(); }
+        },
+        async remove() {
+            await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: { action: 'machines.managed.delete',
+                requestId: randomUUID(), input: { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: (await read()).intentRevision, reviewedDependencies: true } } });
+            await look();
+            expect(await read()).toMatchObject({ allocation: 'confirmed-absent' });
+        },
         /** A Run that took the computer while it was on, and waits for it since it went off. */
         async admitWaitingRun() {
             await db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date(), managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
@@ -404,6 +425,52 @@ describe.each(['new key', 'new name'] as const)('after its Saved Secret got a %s
         } finally { await used.worker.stop(); }
     }, 120_000);
 });
+
+/** A schedule on the preset itself, as the person sets it up, and its next time coming. */
+async function runDueSchedule(used: Awaited<ReturnType<typeof createUsedComputer>>) {
+    const { id: automationId } = await createAutomation({ accountId: used.account.id, input: { automationId: randomUUID(), name: 'Daily', enabled: true,
+        executionRecipe: AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({ ...used.definition, templateVersion: 1 }), assignments: [],
+        triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+            schedule: { kind: 'interval', scheduleExpr: null, everyMs: 24 * 60 * 60_000, timezone: null } } }] } });
+    const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId } });
+    await runAutomationScheduleWorkerPass({ now: nextRunAt! });
+    await used.look();
+    return await db.automationRun.findFirstOrThrow({ where: { automationId }, include: { assignments: true } });
+}
+
+describe.each(['is as it was', 'got a new name', 'got a new key'] as const)('with "Allow cloud runs" off and a key that %s', key => {
+    it.each(['an off computer', 'no computer'] as const)('a due schedule starts and makes nothing: %s', async has => {
+        const used = await createUsedComputer();
+        try {
+            await used.stop();
+            if (has === 'no computer') await used.remove();
+            if (key !== 'is as it was') await editSecret(key === 'got a new name' ? 'new name' : 'new key', used);
+            await used.turnCloudRunsOff();
+            const before = used.e2b.calls.length;
+            expect(await runDueSchedule(used)).toMatchObject({ assignments: [] });
+            // Nothing reached the provider, so nothing costs money.
+            expect(used.e2b.calls.slice(before)).toEqual([]);
+        } finally { await used.worker.stop(); }
+    }, 120_000);
+});
+
+it.each([
+    ['was deleted', 'credential_unavailable'],
+    ['now holds another provider\'s key', 'credential_unavailable'],
+] as const)('a due schedule makes nothing and says why when its key %s', async (how, errorCode) => {
+    const used = await createUsedComputer();
+    try {
+        await used.stop();
+        await used.remove();
+        if (how === 'was deleted') await loseKey('deleted', used);
+        else {
+            await editSecret('new key', used);
+            used.e2b.state.acceptedKey = 'provider-key';
+        }
+        expect(await runDueSchedule(used)).toMatchObject({ state: 'failed', errorCode, assignments: [] });
+        expect(used.e2b.state.created).toBe(1);
+    } finally { await used.worker.stop(); }
+}, 120_000);
 
 describe.each([
     ['its owner no longer allows the Home to use it', 'automation_resource_consent_required'],
