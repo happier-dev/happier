@@ -1,4 +1,4 @@
-import { AgentExecutionTargetV1Schema, AgentExecutionTargetV1StoredSchema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { AgentExecutionTargetV1Schema, AgentExecutionTargetV1StoredSchema, CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, listAgentExecutionTargetsV1, type AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { parseQualifiedPluginContributionKey, PluginContributionIdentityV1Schema, readPersistedAgentContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { readBackendTargetRefV2, type BackendTargetRefV2, type BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
@@ -47,8 +47,10 @@ export function resolveAgentExecutionTargetForBackendTarget(params: Readonly<{
         : backendTarget.backendId;
     const projectedIdentity = params.daemonMergedProjectionInputs
         ?.mergedProviderProjectionById?.[agentId]?.identity;
-    const parsedProjectedIdentity = PluginContributionIdentityV1Schema.safeParse(projectedIdentity);
-    if (parsedProjectedIdentity.success) {
+    const parsedProjectedIdentity = projectedIdentity === undefined
+        ? null
+        : PluginContributionIdentityV1Schema.safeParse(projectedIdentity);
+    if (parsedProjectedIdentity?.success) {
         const target = AgentExecutionTargetV1Schema.safeParse({
             kind: 'agent',
             identity: parsedProjectedIdentity.data,
@@ -61,11 +63,8 @@ export function resolveAgentExecutionTargetForBackendTarget(params: Readonly<{
         return identity ? AgentExecutionTargetV1Schema.parse({ kind: 'agent', identity }) : null;
     }
 
-    const bundledTarget = AgentExecutionTargetV1Schema.safeParse({
-        kind: 'agent',
-        identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId],
-    });
-    return bundledTarget.success ? bundledTarget.data : null;
+    // This host's own identities, not input; an Agent that only holds configured definitions names no target.
+    return listAgentExecutionTargetsV1(BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[agentId])[0] ?? null;
 }
 
 /**

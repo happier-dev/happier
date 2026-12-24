@@ -1896,13 +1896,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? readCloudCredential(cloudUi)?.purpose.purpose : undefined;
     // Models remembered for an Agent on a Machine belong to its Machine catalog.
     const rememberEngineSelections = rememberLastEngineSelections && homeCloudPurpose === undefined;
-    const connectedServicesAgent = React.useMemo(() => resolveNewSessionConnectedServicesAgent({
-        projection: daemonMergedProjection,
-        selectedBackendTargetKey,
-        catalog: { enabledAgentIds, acpCatalogSnapshot: acpCatalog?.catalog,
-            backendEnabledByTargetKey,
-            collapseConfiguredBackendProviderSentinels: true },
-    }), [daemonMergedProjection.inputs, selectedBackendTargetKey,
+    // The admitted entries already answer this unless they leave out retained declarations.
+    const admittedEntriesHoldDeclarations = currentProjectionInputs === daemonMergedProjection.inputs;
+    const connectedServicesAgent = React.useMemo(() => admittedEntriesHoldDeclarations
+        ? resolvedBackendEntries.find((entry) => entry.backendTargetKey === selectedBackendTargetKey)?.agentCatalogEntry ?? null
+        : resolveNewSessionConnectedServicesAgent({
+            projection: daemonMergedProjection,
+            selectedBackendTargetKey,
+            catalog: { enabledAgentIds, acpCatalogSnapshot: acpCatalog?.catalog,
+                backendEnabledByTargetKey,
+                collapseConfiguredBackendProviderSentinels: true },
+        }), [admittedEntriesHoldDeclarations, resolvedBackendEntries, daemonMergedProjection.inputs, selectedBackendTargetKey,
         enabledAgentIds, acpCatalog?.catalog, backendEnabledByTargetKey]);
     const rememberedEngineSelection = React.useMemo(() => readRememberedEngineSelection({
         enabled: rememberEngineSelections,
