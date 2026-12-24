@@ -87,8 +87,8 @@ describe('what our own plugins answer for another person in the Session', () => 
   });
 
   it.each(Object.entries({
-    // The owner's posts, waiting or published.
-    social: 'scheduled-list replies/inbox',
+    // The owner's posts: drafts, waiting or published.
+    social: 'drafts/list scheduled-list replies/inbox',
     // Setting up a connection, and looking up places and people through the owner's own bot or mailbox.
     channels: 'connection/prepare-v1 connection/retest-v1 connection/pairing-read-v1 binding/resolve-v1 binding/automation-targets-list-v1',
     'channel-discord': 'notifications/setup automation/setup-channel-message-source-v1 discord/prepare-bot discord/inspect-connection discord/choose-channel discord/resolve-user',

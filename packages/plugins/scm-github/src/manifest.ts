@@ -776,7 +776,7 @@ function createGithubPlugin(): GithubPlugin {
     [GITHUB_CHECKS_NOW_ACTION_ID]: {
       title: { key: 'plugins.scmGithub.text.runCheckNow', fallback: 'Run check now' },
       description: 'Reads one saved pull request checks trigger’s current status from GitHub once and starts its Run if the status matches. Repeat the trigger’s own credentialRef.',
-      surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesLocal',
+      surfaces: ['plugin', 'ui', 'agent', 'mcp', 'cli'], dangerLevel: 'writesLocal', changesAccount: true,
       // The App's own button says what it starts, so a person's press there is the decision.
       confirmation: { title: { key: 'plugins.scmGithub.text.runCheckNow', fallback: 'Run check now' } },
       confirmationWhen: { presentUserUi: false },

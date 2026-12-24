@@ -45,7 +45,7 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
     'deploy-railway': 'deploy rollback service-link cancel',
     'deploy-vercel': 'project-link deploy promote rollback cancel deploy-upload-v1',
     'machine-agent37': 'bootstrap exec put-file',
-    'machine-boat': 'bootstrap',
+    'machine-boat': 'bootstrap exec put-file',
     'machine-cua': 'byoc-bootstrap byoc-exec byoc-put-file sandbox-stream space-stream sandbox-prepare-build sandbox-prepare-destroy'
       + ' space-prepare-build space-prepare-destroy sandbox-acquire sandbox-bootstrap sandbox-power sandbox-destroy sandbox-exec'
       + ' sandbox-put-file space-acquire space-bootstrap space-power space-destroy space-exec space-put-file',

@@ -193,7 +193,7 @@ export const actions = {
         title: { key: 'plugins.social.text.cancelAScheduledSocialPost', fallback: 'Cancel a scheduled social post' }, inputSchema: defineProtocolObject({ scheduledPostId: text }, closed), run: cancelScheduled,
     },
     [ids.draftsList]: {
-        ...safe, hostAccess: [storage], title: { key: 'plugins.social.text.listSocialDrafts', fallback: 'List social drafts' },
+        ...safe, readsAccountContent: true, hostAccess: [storage], title: { key: 'plugins.social.text.listSocialDrafts', fallback: 'List social drafts' },
         inputSchema: listDraftsInput, run: listDrafts,
     },
     [ids.draftsSave]: {
