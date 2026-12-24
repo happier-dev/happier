@@ -1184,7 +1184,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     setWorking('on');
     try {
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
-      if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
+      if (starter?.triggerSeed?.kind !== 'schedule' || starter.triggerSeed.schedule.kind !== 'cron') throw new Error('workflow_starter_unavailable');
       const result = await actions.addBackupSchedule({ environment: props.detail.environment,
         // Nightly means this person's night: a new schedule is written in the device's own zone.
         schedule: { ...starter.triggerSeed.schedule, timezone: readDeviceTimeZone() },
