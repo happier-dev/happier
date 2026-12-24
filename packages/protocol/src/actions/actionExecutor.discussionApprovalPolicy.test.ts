@@ -8,9 +8,11 @@ import type { DiscussionAnswerPolicyV1 } from '../discussions/participants.js';
 import { DiscussionAccessGrantMutationResponseV1Schema } from '../discussions/access.js';
 import { DiscussionCreateResultV1Schema } from '../discussions/actions.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
+import { ActionRequestAttributionV1Schema } from './actionRequestAttributionV1.js';
 import { normalizeActionsSettingsV1 } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../sessions/messages/sessionInputAdmission.js';
 import { classifySessionMessageReplyPublicationFailureV1, deriveSessionMessageReplyReturnLocalIdV1 } from '../sessions/messages/sessionMessageReplyV1.js';
@@ -571,6 +573,55 @@ describe('Discussion direct-user invitation policy', () => {
       } }) })).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'invite-approval' } });
     expect(approvals).toHaveLength(2);
     expect(writes).toEqual([actionId, actionId]);
+  });
+});
+
+describe('Discussions another person\'s work may write in', () => {
+  const discussion = { serverId: 'home', discussionId: 'discussion' };
+  const comment = { discussionRef: discussion, target: { ref: { kind: 'doc', artifactId: 'doc' }, revision: { headerVersion: 1, bodyVersion: 1 },
+    range: { start: 0, end: 4 }, quote: 'Text' }, localId: 'comment', content: input.content };
+  const post = { discussionId: 'discussion', localId: 'post', content: input.content };
+  const taskPost = { anchorTask: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') }, localId: 'post', content: input.content };
+  const filed = { actionId: 'discussion.reply', actionArgs: input, summary: 'Ask', createdBy: { surface: 'agent' } };
+  const step: Partial<ActionExecutorContext> = { actionCaller: { kind: 'workflowRun', runId: 'run',
+    authorization: { principal: { kind: 'session', sessionId: 'receiver' }, admittedPermissionCeiling: 'safe-yolo' } } };
+  const asked = (accountId: string, origin: unknown = null): ActionExecutorContext => ({ ...context,
+    actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'turn', requester: { serverId: 'home', accountId },
+      persona: { serverId: 'home', sessionId: 'receiver' }, origin }) });
+  const refusal = { ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Ask the Session owner to send this request') };
+
+  it.each([
+    ['a reply', 'discussion.reply', input, {}],
+    ['a post', 'discussion.post', post, {}],
+    ['an Ask to reply', 'approval.request.create', filed, {}],
+    ['a comment on a document', 'doc.comment.reply', comment, {}],
+    ['a Workflow step', 'discussion.post', post, step],
+  ] as const)('%s: only where this Session takes part', async (_name, actionId, sent, caller) => {
+    const outside = harness();
+    outside.setPolicy(null);
+    expect(await outside.executor.execute(actionId, sent, { ...asked('guest'), ...caller })).toMatchObject(refusal);
+    expect(outside.stored()).toBeNull();
+    expect(outside.publications).toEqual([]);
+    expect(await harness().executor.execute(actionId, sent, { ...asked('guest'), ...caller })).not.toMatchObject(refusal);
+    expect(await outside.executor.execute(actionId, sent, { ...asked('alice'), ...caller })).not.toMatchObject(refusal);
+  });
+
+  it('lets a Workflow step answer the Discussion the request came from', async () => {
+    const h = harness();
+    h.setPolicy(null);
+    const origin = { kind: 'discussion', discussion, messageId: 'question' };
+    expect(await h.executor.execute('discussion.post', post, { ...asked('guest', origin), ...step })).not.toMatchObject(refusal);
+    expect(await h.executor.execute('discussion.post', post,
+      { ...asked('guest', { ...origin, discussion: { ...discussion, discussionId: 'another' } }), ...step })).toMatchObject(refusal);
+  });
+
+  it('opens no Discussion on a Task that has none', async () => {
+    const h = harness('drafts_for_approval', { discussionAction: async ({ actionId }) => {
+      if (actionId !== 'discussion.get') throw new Error(`Unexpected ${actionId}`);
+      return { ok: false, errorCode: 'discussion_not_found', error: 'discussion_not_found' };
+    } });
+    expect(await h.executor.execute('discussion.post', taskPost, asked('guest'))).toMatchObject(refusal);
+    expect(h.stored()).toBeNull();
   });
 });
 

@@ -10089,6 +10089,10 @@ messages. A function answers per input: `session.delete` is `true` for a Session
 write is `false` only on a Session's own Board or Companion, and an Environment change is `false` for its preview.
 A document comment is `true` when it names no thread to answer in, because it then opens a Discussion; a second opinion is
 `true` when it asks and `false` for its preview.
+Which existing Discussion such work may write in is decided with the Session's speaking policy
+(`readDiscussionPublicationPolicy` in `actionExecutor.ts`): one its Session takes part in, or the one the request
+came from. That covers posts, replies, document comments and suggestions, a Workflow's step and a filed Ask; a post
+that would open a Discussion on a Task is refused.
 Starting a Workflow inline, or from a Project file that the owner hasn't approved (`workflowRunActions.ts`), is `true`
 when one of its steps makes a start that would be, or uses a Saved Secret; saved Workflows and approved files stay
 free. Starting a Session is `true` only when it also saves a trigger, lets other people in or hands over Saved

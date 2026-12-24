@@ -16,7 +16,7 @@ import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
 import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
-import { deriveActionActorV1, materializeActionRequestAttributionV1 } from './actionRequestAttributionV1.js';
+import { deriveActionActorV1, materializeActionRequestAttributionV1, readAccountChangeRefusalV1 } from './actionRequestAttributionV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -1424,7 +1424,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
   async function readDiscussionPublicationPolicy(actionId: string, input: unknown, ctx: ActionExecutorContext,
     originalSessionId?: string): Promise<DiscussionPublicationPolicy> {
-    if (actionId !== 'discussion.post' && actionId !== 'discussion.reply') return null;
+    const publishes = actionId === 'discussion.post' || actionId === 'discussion.reply';
+    // Work another person asked for writes only where their Session takes part, or in the Discussion that asked;
+    // the Account's other Discussions are its owner's, also for a document comment, a Workflow step or a filed Ask.
+    const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
+    if (!publishes && !(otherPersonRefusal && (actionId === 'doc.comment.reply' || actionId === 'doc.edit.propose'))) return null;
     const returned = ctx.discussionReplyReturn;
     if (returned && 'kind' in returned) {
       const publication = readRecord(input);
@@ -1439,23 +1443,32 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return exact ? { ok: true, discussionId: returned.origin.discussion.discussionId, answerPolicy: 'when_addressed', informationalReturn: true }
         : { ok: false, errorCode: 'discussion_post_denied', error: 'discussion_post_denied' };
     }
-    const publisherSessionId = originalSessionId || (ctx.actionCaller?.kind === 'session' ? normalizeId(ctx.actionCaller.sessionId)
+    const answeringSessionId = originalSessionId || (ctx.actionCaller?.kind === 'session' ? normalizeId(ctx.actionCaller.sessionId)
       : (ctx.actionCaller?.kind === 'host' || ctx.actionCaller?.kind === 'workflowRun') && ctx.discussionReplyReturn ? normalizeId(ctx.defaultSessionId) : '');
-    if (!publisherSessionId) return null;
+    const starter = ctx.actionCaller?.kind === 'workflowRun' ? ctx.actionCaller.authorization?.principal : undefined;
+    const publisherSessionId = answeringSessionId
+      || (otherPersonRefusal ? normalizeId(starter?.kind === 'session' ? starter.sessionId : ctx.defaultSessionId) : '');
+    if (!publisherSessionId && !otherPersonRefusal) return null;
+    // The Session's speaking policy covers what it says itself.
+    const speaks = publishes && Boolean(answeringSessionId);
     if (!deps.discussionAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const publication = readRecord(input);
-    let discussionId = publication.discussionId;
+    let discussionId = publishes ? publication.discussionId : readRecord(publication.discussionRef
+      ?? readRecord(publication.parentMessageRef ?? publication.replyTo).discussion).discussionId;
     let rawRoster: unknown;
     try {
       if (publication.anchorTask !== undefined) {
         const raw = await deps.discussionAction({ actionId: 'discussion.get', input: { anchorTask: publication.anchorTask },
           context: ctx, ...(ctx.signal ? { signal: ctx.signal } : {}) });
         const refusal = readActionFailureEnvelope(raw);
-        if (refusal) return actionId === 'discussion.post' && refusal.errorCode === 'discussion_not_found' ? null : refusal;
+        if (refusal) return actionId === 'discussion.post' && refusal.errorCode === 'discussion_not_found' ? otherPersonRefusal : refusal;
         const opened = DiscussionDetailsResultV1Schema.safeParse(raw);
         if (!opened.success) return invalidActionOutputFailure(opened.error);
         discussionId = opened.data.discussion.id;
       }
+      const origin = ctx.actionRequestAttributionV1?.origin;
+      if (!speaks && origin?.kind === 'discussion' && origin.discussion.discussionId === discussionId) return null;
+      if (!publisherSessionId) return otherPersonRefusal;
       rawRoster = await deps.discussionAction({ actionId: 'discussion.participants.list',
         input: { discussionId }, context: ctx,
         ...(ctx.signal ? { signal: ctx.signal } : {}) });
@@ -1471,6 +1484,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const participant = roster.data.participants.find(entry => entry.participant.kind === 'session'
       ? entry.participant.sessionId === publisherSessionId : 'sessionId' in entry && entry.sessionId === publisherSessionId);
+    if (participant && !speaks) return null;
     const exactReturn = matchesDiscussionSessionReturn(actionId, publication, ctx, publisherSessionId, discussionId);
     const informationalReturn = Boolean(exactReturn && returned?.workflow
       && (ctx.actionCaller?.kind === 'host' || ctx.actionCaller?.kind === 'workflowRun' && ctx.actionCaller.runId === returned.workflow.runId)
@@ -1481,7 +1495,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     if (participant) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: participant.answerPolicy, informationalReturn,
       ...(exactPersonDiscussionAnswer ? { exactPersonDiscussionAnswer: true } : {}) };
     if (informationalReturn) return { ok: true, discussionId: roster.data.discussionId, answerPolicy: 'when_addressed', informationalReturn };
-    return { ok: false, errorCode: 'discussion_participant_required', error: 'discussion_participant_required' };
+    return otherPersonRefusal ?? { ok: false, errorCode: 'discussion_participant_required', error: 'discussion_participant_required' };
   }
 
   function matchesDiscussionSessionReturn(actionId: string, publication: ReturnType<typeof readRecord>, ctx: ActionExecutorContext,
@@ -3799,6 +3813,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const otherSessionFailure = await resolveOtherPersonSessionScopeFailure(requestedEffect ?? actionId,
         asks ? readRecord(input).actionArgs : input, ctx, deps);
       if (otherSessionFailure) return otherSessionFailure;
+      // The Action itself reads this again below; an Ask would otherwise reach the owner first.
+      const askedDiscussion = asks && requestedEffect && readAccountChangeRefusalV1(ctx)
+        ? await readDiscussionPublicationPolicy(requestedEffect, readRecord(input).actionArgs, ctx) : null;
+      if (askedDiscussion && !askedDiscussion.ok) return askedDiscussion;
       const authorityFailure = requiredAuthorityFailure(spec, ctx, input);
       if (authorityFailure) {
         return actionId === 'execution.run.start'
