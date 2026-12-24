@@ -56,7 +56,8 @@ afterEach(() => standardCleanup());
 afterAll(() => network.dispose());
 
 function resolvedEntryFixture(
-    entry: Omit<ResolvedBackendCatalogEntry, 'agentCatalogEntry' | 'cliAuthBackgroundCheckSafe'>,
+    entry: Omit<ResolvedBackendCatalogEntry, 'agentCatalogEntry' | 'cliAuthBackgroundCheckSafe'>
+        & Partial<Pick<ResolvedBackendCatalogEntry, 'agentCatalogEntry'>>,
 ): ResolvedBackendCatalogEntry {
     return {
         agentCatalogEntry: createResolvedAgentCatalogEntryFixture({ agentId: entry.agentId }),
@@ -313,7 +314,8 @@ describe('useNewSessionBackendTargetState', () => {
         const { serverAccountScopedResourceKey } = await import('@/sync/domains/scope/serverAccountScope');
         const { machineAgentInventoryStore } = await import('@/agents/machineAgents/machineAgentInventoryStore');
         const key = serverAccountScopedResourceKey(scope, 'machine-agents', machine.id);
-        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries: configuredPreferredEntries, ready: true, scope }));
+        const entries = [...configuredPreferredEntries];
+        const row = await renderHook(() => useDefaultRoleEngineEntry({ entries, ready: true, scope }));
         expect(machineAgentInventoryStore.read(key).status !== 'idle').toBe(asked);
         await row.unmount();
     });

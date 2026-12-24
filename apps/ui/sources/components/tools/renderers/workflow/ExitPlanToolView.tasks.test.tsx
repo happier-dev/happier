@@ -74,7 +74,7 @@ async function renderPlan(options: { graph?: unknown; offered?: boolean } = {}) 
         {options.offered
             // An Agent's own choices are a permission: its card answers it, as for every other tool.
             ? <PermissionPromptCard sessionId={source.sessionId} location={null} metadata={null} canApprovePermissions={true}
-                request={{ id: 'native-plan-request', ...request }} />
+                request={{ id: 'native-plan-request', ...request, kind: 'permission' }} />
             : <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: source.sessionId })} />}
     </ModalProvider>, source);
     return { screen, respondToPermission, serverId };

@@ -284,7 +284,7 @@ describe('shared Team defaults through New Session', () => {
             expect({ permission: simple().permissionMode, approval: model.getCurrent().managedDefaults?.approvalProfileId?.value })
                 .toEqual({ permission: 'read-only', approval: 'approval-lead' });
             expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('approvalProfileId');
-            await act(async () => simple().handlePermissionModeChange('default'));
+            await act(async () => simple().handlePermissionModeChange?.('default'));
             expect(simple().permissionMode).toBe('default');
             await act(async () => { await vi.waitFor(() => expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId }))
                 .toMatchObject({ permissionMode: 'default', permissionModeExplicit: true })); });
