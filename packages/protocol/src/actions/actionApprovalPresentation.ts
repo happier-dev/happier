@@ -1302,7 +1302,7 @@ function describeContributedActionInvocation(actionArgs: unknown, preview: unkno
   if (!invocation.success) return null;
   const declared = invocation.data.input;
   const { localId } = invocation.data.action;
-  const rows: ApprovalActionFieldRow[] = review ? review.fields.flatMap((field): readonly ApprovalActionFieldRow[] => {
+  const rows: ApprovalActionFieldRow[] = review && declared !== undefined ? review.fields.flatMap((field): readonly ApprovalActionFieldRow[] => {
     if (field.valueLabels || field.path.includes('[]')) {
       return projectTargetActionApprovalOperandRows({ input: declared, confidentialPaths: [] }, [field]);
     }
