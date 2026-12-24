@@ -22,6 +22,20 @@ describe('normalizeParsedReviewContent', () => {
     });
   });
 
+  it('keeps a diff as the patch and moves plain replacement code to the suggested fix', () => {
+    const read = (fields: Record<string, unknown>) => normalizeParsedReviewContent({ generatedAtMs: 1, value: {
+      summary: 'Reviewed.', reviewOutcome: 'complete',
+      findings: [{ id: 'f1', title: 'Issue', severity: 'high', category: 'correctness', summary: 'Fix it.', ...fields }],
+    } })?.findings[0];
+    for (const patch of ['@@ -1 +1 @@\n-wrong\n+right\n', '-wrong\n+right', '+fixed']) expect(read({ patch })).toMatchObject({ patch });
+    const code = 'def may_read(user, owner):\n    return user == owner\n';
+    const replaced = read({ patch: code, suggestion: 'Compare for equality.' });
+    expect(replaced).not.toHaveProperty('patch');
+    expect(replaced?.suggestion).toBe(`Compare for equality.\n\n\`\`\`\n${code}\`\`\``);
+    expect(read({ patch: 'use ``` here' })?.suggestion).toBe('````\nuse ``` here\n````');
+    expect(JSON.stringify(buildNativeReviewOutputSchema(undefined))).toContain('unified diff');
+  });
+
   it.each([null, {}, { summary: 'Reviewed.', findings: [null] }, { summary: 'Reviewed.', findings: [], proposedComments: {} }])(
     'returns invalid content without fabricating a native run for %j', (value) => {
       expect(normalizeParsedReviewContent({ value, generatedAtMs: 1 })).toBeNull();

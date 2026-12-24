@@ -46,6 +46,10 @@ export const ReviewFindingContentSchema = lazyZodSchema(() => z.object({
 export type ReviewFindingContent = z.infer<typeof ReviewFindingContentSchema>;
 
 /** Model-authored content excludes host references and plugin-owned evidence namespaces. */
-export const ReviewModelFindingSchema = lazyZodSchema(() => z.strictObject(z.omit(ReviewFindingSchema, {
-  comment: true, attributionConfidence: true, scopeAttribution: true, extensions: true,
-}).shape));
+export const ReviewModelFindingSchema = lazyZodSchema(() => z.strictObject({
+  ...z.omit(ReviewFindingSchema, {
+    comment: true, attributionConfidence: true, scopeAttribution: true, extensions: true,
+  }).shape,
+  patch: z.optional(z.string().check(z.minLength(1),
+    z.describe('The suggested fix as a unified diff against the reviewed file, with @@ hunk headers and - and + lines. Omit it when there is no exact fix.'))),
+}));

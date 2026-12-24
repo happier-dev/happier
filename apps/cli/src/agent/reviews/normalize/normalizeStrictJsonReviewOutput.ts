@@ -37,6 +37,12 @@ function parseModelFinding(value: unknown) {
   const { comment: _modelComment, scopeAttribution: _modelScopeAttribution, ...finding } = value as Record<string, unknown>;
   // Models use an empty patch to report that no replacement was proposed.
   if (finding.patch === '') delete finding.patch;
+  // Replacement code without diff markers would be drawn as the reviewed code itself.
+  else if (typeof finding.patch === 'string' && !/^(?:@@ |[+-])/m.test(finding.patch)) {
+    const fence = '`'.repeat(Math.max(3, ...Array.from(finding.patch.matchAll(/`+/g), run => run[0].length + 1)));
+    finding.suggestion = [finding.suggestion, `${fence}\n${finding.patch.replace(/\n$/, '')}\n${fence}`].filter(Boolean).join('\n\n');
+    delete finding.patch;
+  }
   const parsed = ReviewFindingSchema.safeParse(decodeReviewModelValue(finding, ReviewFindingSchema));
   return parsed.success ? { ...parsed, data: redactTranscriptSecretsExcept(parsed.data,
     ['id', 'severity', 'category', 'filePath', 'startLine', 'endLine', 'confidence']) } : parsed;
