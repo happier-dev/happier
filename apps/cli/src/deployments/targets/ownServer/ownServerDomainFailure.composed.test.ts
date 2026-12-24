@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { readDeploymentTargetLinkArtifactV1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentApprovalScopeResolverV1, DeploymentEnvironmentGetResultV1Schema, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentActionInputSchemasV1, DeploymentChildRpcV1Schema } from '@happier-dev/protocol';
+import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -274,10 +275,14 @@ it.each(['service', 'missing_artifact', 'root_verify'] as const)('preserves nati
             }
             const previousNamedDetails = { ok: false, error: 'deployment_invalid', diagnostic: {
                 step: 'target_link.environment_read', field: 'environmentId', rule: 'path_mismatch' } };
-            stored = ApprovalRequestV2Schema.parse({ ...settled, execution: { ...settled.execution,
+            const execution = projectApprovalExecutionFailureV2({ request: settled, executedAtMs: 1, failure: { ok: false,
                 errorCode: 'deployment_invalid', error: 'deployment_invalid', details: previousNamedDetails } });
-            expect(await executor.execute('approval.request.get', { artifactId: 'approval' }, { surface: 'cli', ...context }))
-                .toMatchObject({ ok: true, result: { request: { execution: { details: previousNamedDetails } } } });
+            // The settlement binds its details to a digest; receipts from before that have none.
+            for (const receipt of [execution, { ...execution, receiptDetailsDigest: undefined }]) {
+                stored = ApprovalRequestV2Schema.parse({ ...settled, execution: receipt });
+                expect(await executor.execute('approval.request.get', { artifactId: 'approval' }, { surface: 'cli', ...context }))
+                    .toMatchObject({ ok: true, result: { request: { execution: { details: previousNamedDetails } } } });
+            }
             expect(printed.error).not.toHaveProperty('effectAttempted');
             expect(process.exitCode).toBe(1);
             expect(JSON.stringify(result)).not.toMatch(/never-log|Bearer|signature/);
