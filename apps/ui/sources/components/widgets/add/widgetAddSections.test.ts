@@ -137,7 +137,7 @@ describe('buildCompanionWidgetAddSections', () => {
             inputs: { fields: [{ path: 'period', title: 'Period', widget: 'text', required: true }] } };
         const sections = buildCompanionWidgetAddSections({ refs: [{ kind: 'widget', widgetId: 'note' }], snapshot: BOARD,
             glanceCandidates: [candidate('pr', 'PR'), yours], pluginProjection: null, addItem });
-        expect(sections.map(section => section.id)).toEqual(['builtins', 'plugin:happier.channels', 'yours', 'board', 'panes']);
+        expect(sections.map(section => section.id)).toEqual(['board', 'builtins', 'plugin:happier.channels', 'yours', 'panes']);
         expect(sections.find(section => section.id === 'plugin:happier.channels')!.entries.map(entry => entry.title)).toEqual(['PR']);
         const entry = sections.find(section => section.id === 'yours')!.entries[0]!;
         await expect(entry.setup!().submit({ bindings: { period: { kind: 'value', value: '7d' } } })).resolves.toEqual({ ok: true });
@@ -162,7 +162,7 @@ describe('buildCompanionWidgetAddSections', () => {
         expect(refs.some(ref => ref.instance.id === result.instance.id)).toBe(false);
         expect(refs.map(ref => ref.instance.bindings.session.value.sessionId)).toEqual(['A', 'B']);
     });
-    it('groups widgets by provenance, then lists Board items and pane links with their existing references', () => {
+    it('lists Board items first, then widgets by provenance and pane links with their existing references', () => {
         const addItem = vi.fn();
         const sections = buildCompanionWidgetAddSections({
             refs: [
@@ -181,10 +181,10 @@ describe('buildCompanionWidgetAddSections', () => {
         });
         const byId = new Map(sections.map((section) => [section.id, section.entries]));
         expect(sections.map(section => [section.id, section.title, section.pluginId])).toEqual([
+            ['board', 'widgetAdd.onBoard', undefined],
             ['builtins', 'widgetAdd.builtIn', undefined],
             ['plugin:happier.channels', 'Channels (happier.channels)', 'happier.channels'],
             ['plugin:happier.checks', 'Channels (happier.checks)', 'happier.checks'],
-            ['board', 'widgetAdd.onBoard', undefined],
             ['panes', 'widgetAdd.panes', undefined],
         ]);
         const builtins = byId.get('builtins')!;

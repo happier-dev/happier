@@ -277,13 +277,14 @@ export function buildCompanionWidgetAddSections(input: Readonly<{
             onPick: () => runWidgetSetupCommand(() => addItem({ kind: 'pane', paneId: tab.id }), t('widgetAdd.addFailed')),
         }));
     return [
+        // The few things somebody already put on this Session's Board, before the long general lists.
+        { id: 'board', title: t('widgetAdd.onBoard'), hint: t('widgetAdd.onBoardHint'), entries: board },
         { id: 'builtins', title: t('widgetAdd.builtIn'), entries: entriesFor(candidatesBySource.builtIn) },
         ...groupWidgetCandidatesByPlugin(candidatesBySource.fromPlugins).map(group => ({
             id: `plugin:${group.id}`, title: group.title, hint: t('widgetAdd.pluginTag'), pluginId: group.id, entries: entriesFor(group.candidates),
         })),
         ...(candidatesBySource.yours.length ? [{ id: 'yours', title: t('widgetDefinition.yourWidgets'), hint: t('widgetDefinition.yourWidgetsHint'),
             entries: entriesFor(candidatesBySource.yours) }] : []),
-        { id: 'board', title: t('widgetAdd.onBoard'), hint: t('widgetAdd.onBoardHint'), entries: board },
         { id: 'panes', title: t('widgetAdd.panes'), hint: t('widgetAdd.panesHint'), entries: panes },
     ];
 }
