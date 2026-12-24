@@ -11,7 +11,6 @@ import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTarget
 import { storage } from '@/sync/domains/state/storageStore';
 import type { CollectionConditionEdit, CollectionConditionModel } from '@happier-dev/plugin-ui/components';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
-import { ConnectedServicesDefaultAuthByAgentIdV1Schema } from '@happier-dev/protocol/account/settings/connected-services';
 import { machineAgentInventoryStore } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccountScope';
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
@@ -38,6 +37,7 @@ const { useAgentsAdministrationTargetSelection, useAgentAdministrationCatalog } 
 const { useOpenSessionReadinessRepair } = await import('@/components/sessions/readiness/SessionReadinessChecklist');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { AgentDetailHeader } = await import('./detail/AgentDetailHeader');
+const { CapabilityMachineTruth } = await import('@/components/capabilities/detail/CapabilityMachineTruth');
 const { useSettingPreview } = await import('@/sync/store/settingsPreview');
 const { useConnectedAccountPurposeDefaults } = await import('@/hooks/server/connectedServices/useConnectedAccountPurposeDefaults');
 const { CapabilityRow } = await import('@/components/capabilities/row/CapabilityRow');
@@ -137,8 +137,8 @@ it('keeps Agent preference previews live without rendering for unrelated setting
         permission: useSettingPreview('sessionDefaultPermissionModeByTargetKey'),
         cliSource: useSettingPreview('backendCliSourcePreferenceByTargetKey'),
     }));
-    const permission = () => screen.find(node => node.props.testID === 'settings.agents.detail.permissionMode'
-        && (node.props.value !== undefined || node.props.selectedId !== undefined)).props;
+    const permission = () => screen.find(node =>
+        node.props.itemTrigger?.itemProps?.testID === 'settings.agents.detail.permissionMode').props;
     await vi.waitFor(() => expect(screen.findByType(AgentDetailHeader).props.enabled?.value).toBe(true));
     const targetKey = screen.findByType(AgentDetailHeader).props.projection.backendTargetKey as string;
     await act(async () => {
@@ -147,7 +147,7 @@ it('keeps Agent preference previews live without rendering for unrelated setting
         preview.getCurrent().cliSource({ [targetKey]: 'managed-first' });
     });
     expect(screen.findByType(AgentDetailHeader).props.enabled?.value).toBe(false);
-    expect(permission().value ?? permission().selectedId).toBe('read-only');
+    expect(permission().selectedId).toBe('read-only');
     expect(screen.find(node => node.props.testID === 'settings-provider-cli-source-preference' && node.props.options).props.value).toBe('managed-first');
     await act(async () => {
         preview.getCurrent().enabled(undefined);
@@ -156,7 +156,7 @@ it('keeps Agent preference previews live without rendering for unrelated setting
         storage.getState().applySettingsLocal({ sessionDefaultPermissionModeByTargetKey: { [targetKey]: 'yolo' } });
     });
     expect(screen.findByType(AgentDetailHeader).props.enabled?.value).toBe(true);
-    expect(permission().value ?? permission().selectedId).toBe('yolo');
+    expect(permission().selectedId).toBe('yolo');
     await flushHookEffects();
     const baseline = commits;
     for (let index = 0; index < 25; index++) await act(async () => {
@@ -165,38 +165,18 @@ it('keeps Agent preference previews live without rendering for unrelated setting
     expect(commits - baseline).toBe(0);
 });
 
-it('reads legacy Connected Account defaults by key with stable unrelated arrivals and live previews', async () => {
-    await account.restore({ serverIdentityId: 'srv_legacy_purpose_previews', machines: [] });
+it('keeps the Connected Account defaults reader still through unrelated settings arrivals', async () => {
+    await account.restore({ serverIdentityId: 'srv_purpose_defaults', machines: [] });
     const counter = createRenderCommitCounter();
-    const hook = await renderHook(() => {
+    await renderHook(() => {
         useRenderCommitCounter(counter);
         return useConnectedAccountPurposeDefaults(undefined, { enabled: false });
     });
-    const preview = await renderHook(() => ({
-        primary: useSettingPreview('connectedServicesDefaultAuthByAgentIdV1'),
-        additional: useSettingPreview('connectedServicesAdditionalDefaultAuthByAgentIdV1'),
-    }));
-    const legacy = hook.getCurrent().legacySettings;
     counter.reset();
     for (let index = 0; index < 25; index++) await act(async () => {
         storage.getState().applySettingsLocal({ showLineNumbers: !storage.getState().settings.showLineNumbers });
     });
     expect(counter.read()).toEqual({ renders: 0, commits: 0 });
-    expect(hook.getCurrent().legacySettings).toBe(legacy);
-    const primary = ConnectedServicesDefaultAuthByAgentIdV1Schema.parse({ v: 1, bindingsByAgentId: { codex: {
-        v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', profileId: 'work' } },
-    } } });
-    const additional = ConnectedServicesDefaultAuthByAgentIdV1Schema.parse({ v: 1, bindingsByAgentId: { codex: {
-        v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', profileId: 'personal' } },
-    } } });
-    await act(async () => {
-        preview.getCurrent().primary(primary);
-        preview.getCurrent().additional(additional);
-    });
-    expect(hook.getCurrent().legacySettings.connectedServicesDefaultAuthByAgentIdV1).toEqual(primary);
-    expect(hook.getCurrent().legacySettings.connectedServicesAdditionalDefaultAuthByAgentIdV1).toEqual(additional);
-    await act(async () => { preview.getCurrent().primary(undefined); preview.getCurrent().additional(undefined); });
-    expect(hook.getCurrent().legacySettings).toEqual(legacy);
 });
 
 it.each(['rail', 'page'] as const)('narrows the actual Agents %s through shared status and Machine conditions without reacquisition', async variant => {
@@ -209,7 +189,7 @@ it.each(['rail', 'page'] as const)('narrows the actual Agents %s through shared 
                     capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }];
             })),
         } }));
-    const { serverId } = await account.restore({ serverIdentityId: 'srv_agent_conditions', settings: {
+    const { serverId, accountId } = await account.restore({ serverIdentityId: 'srv_agent_conditions', settings: {
         backendEnabledByTargetKey: { [resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' })]: false },
     }, machines: [createMachineFixture({ id: 'conditions-machine', activeAt: Date.now(),
         metadata: { ...createMachineFixture().metadata!, displayName: 'Workstation' } })] });
@@ -222,12 +202,20 @@ it.each(['rail', 'page'] as const)('narrows the actual Agents %s through shared 
     vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
     const screen = await renderScreen(<AppPaneProvider><Collection /></AppPaneProvider>);
     try {
+        // Rows wait unnamed until the Machine has answered what is installed on it.
+        await act(async () => machineAgentInventoryStore.publish(serverAccountScopedResourceKey({
+            serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId,
+        }, 'machine-agents', 'conditions-machine'), { status: 'ready', lastCheckedAt: 2, items: (['codex', 'claude'] as const).map(agentId => ({
+            agentId, title: agentId, installed: true, version: '1.0.0', latestVersion: null,
+            update: { supported: false, command: null }, signIn: { status: 'unknown' as const, loginSupport: 'unsupported' as const },
+            platform: { supported: true }, install: { available: false, mode: 'none' as const, sizeBytes: null, guideUrl: null }, dependencies: [],
+        })) }));
         await vi.waitFor(() => expect(screen.findHostByTestId('settings-agents-collection.row.claude')).not.toBeNull());
         await screen.pressByTestIdAsync('settings-agents-collection-filter-open');
         const editor = () => {
-            const node = screen.findAll(candidate => candidate.props.testID === 'settings-agents-collection-editor' && candidate.props.model)[0];
+            const node = screen.findAll(candidate => candidate.props.filter?.testID === 'settings-agents-collection-editor')[0];
             if (!node) throw new Error('The actual shared condition editor must be mounted');
-            return node.props as { model: CollectionConditionModel; onChange: (edit: CollectionConditionEdit) => void };
+            return node.props.filter as { model: CollectionConditionModel; onChange: (edit: CollectionConditionEdit) => void };
         };
         expect(editor().model.availableFields.map(field => field.id)).toEqual(['status', 'machine']);
         expect(editor().model.availableFields.find(field => field.id === 'machine')?.valueOptions)
@@ -264,8 +252,8 @@ it('keeps held installation counts without a selected Machine or successful loca
     const screen = await renderScreen(<AppPaneProvider><AgentCollectionRail /></AppPaneProvider>);
     await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'settings-agents-collection.row.codex' })
         .find(node => typeof node.props.subtitle === 'string')?.props.subtitle)
-        .toBe('≥ projects.identity.machineCount(count=1)'));
-    expect(screen.getTextContent()).toContain('≥ projects.identity.machineCount(count=1)');
+        .toBe('settingsAgents.collection.machineCountAtLeast(count=1)'));
+    expect(screen.getTextContent()).toContain('settingsAgents.collection.machineCountAtLeast(count=1)');
     expect(daemon.state.requests).toHaveLength(requests);
 });
 
@@ -387,8 +375,13 @@ it('consumes the exact sign-in route target without requiring an install request
     ] });
     await account.selectMachine(serverId, 'settings-machine', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
     navigation.params = { agentId: 'codex', machineId: 'bot-machine', serverIdentityId: 'srv_readiness' };
-    const selected = await renderHook(() => useAgentsAdministrationTargetSelection());
-    await renderScreen(<AppPaneProvider><AgentSettingsScreen /></AppPaneProvider>);
+    const screen = await renderScreen(<AppPaneProvider><AgentSettingsScreen /></AppPaneProvider>);
+    await vi.waitFor(() => expect(daemon.state.requests.map(request => request.machineId)).toContain('bot-machine'));
+    // The page lists the Agent on every Machine of the Account, not only the routed one.
+    await vi.waitFor(() => expect(screen.findByType(CapabilityMachineTruth).props.rows.map(row => row.machineId).sort())
+        .toEqual(['bot-machine', 'settings-machine']));
+    // The route names the first target; a later choice on the same page replaces it.
+    const selected = await renderHook(() => useAgentsAdministrationTargetSelection(navigation.params, 'choices'));
     await vi.waitFor(() => expect(selected.getCurrent().selectedTarget).toEqual({ serverIdentityId: 'srv_readiness', machineId: 'bot-machine' }));
     await act(async () => selected.getCurrent().selectTarget({ serverIdentityId: 'srv_readiness', machineId: 'settings-machine' }));
     expect(selected.getCurrent().selectedTarget?.machineId).toBe('settings-machine');

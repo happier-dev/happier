@@ -95,7 +95,7 @@ export function RegistryAgentDetailScreen(
     [backendEnabledByTargetKey, definition],
   );
   const writePreference = useAgentPreferenceWriter();
-  const targetSelection = useAgentsAdministrationTargetSelection();
+  const targetSelection = useAgentsAdministrationTargetSelection(undefined, 'choices');
   const activeServer = useActiveServerSnapshot();
   const serverId = activeServer.serverId || null;
   const origin = definition.origin;

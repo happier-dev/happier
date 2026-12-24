@@ -923,6 +923,7 @@ export const AgentSettingsScreen = React.memo(function AgentSettingsScreen() {
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const administrationTargetSelection = useAgentsAdministrationTargetSelection(
         params.machineId !== undefined || params.serverIdentityId !== undefined ? params : undefined,
+        'choices',
     );
     // "On your machines" lists the machines of the active server's Account.
     const activeServer = useActiveServerSnapshot();

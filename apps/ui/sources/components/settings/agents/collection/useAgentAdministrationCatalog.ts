@@ -189,15 +189,16 @@ export type AgentAdministrationCatalog = Readonly<{
 export function useAgentAdministrationCatalog(options?: Readonly<{
     /** `false`: read the machine's cached projection only, never load it (a summary elsewhere). */
     loadProjection?: boolean;
-    /** Read the selected Machine for a summary that has no chooser. */
-    targetRows?: 'selected';
+    /** A summary that shows only the selected Machine passes `selected`; the catalog counts every Machine. */
+    targetRows?: 'choices' | 'selected';
 }>): AgentAdministrationCatalog {
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     const retainedSelection = React.useRef<MachineAdministrationTargetSelectionV1 | undefined>(undefined);
-    const liveSelection = useAgentsAdministrationTargetSelection(undefined, options?.targetRows);
+    const targetRows = options?.targetRows ?? 'choices';
+    const liveSelection = useAgentsAdministrationTargetSelection(undefined, targetRows);
     const targetSelection = retainCatalogTargetSelection(retainedSelection.current, liveSelection);
     retainedSelection.current = targetSelection;
-    const scope = useAgentsMachineScope(targetSelection, options?.targetRows);
+    const scope = useAgentsMachineScope(targetSelection, targetRows);
     const { selectedTarget, selectedTargetServerMatchesActiveAccount, state } = targetSelection;
     const unavailableTarget = selectedTarget !== null && !selectedTargetServerMatchesActiveAccount
         && (scope.projectionScope === null || state.kind === 'missing' || state.kind === 'revoked')
