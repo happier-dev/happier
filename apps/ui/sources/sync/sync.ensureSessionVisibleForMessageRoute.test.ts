@@ -148,6 +148,11 @@ function createSession(params: { sessionId: string; serverId?: string }): Sessio
     };
 }
 
+/** The Session reads a case caused; the Account's metadata-upgrade census runs on its own. */
+function sessionReads(): unknown[] {
+    return requestMock.mock.calls.map(([path]) => path).filter(path => path !== '/v2/sessions/metadata-upgrades');
+}
+
 function tokenForSub(sub: string): string {
     const payload = globalThis.btoa(JSON.stringify({ sub }))
         .replaceAll('+', '-')
@@ -696,22 +701,14 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             createSessionFixture({ id: `snapshot-exact-${index}`, access: { ...createSessionAccessFixture('view'),
                 sources: [{ kind: 'direct', shareId: `snapshot-share-${index}` }] } }),
         ).session);
-        const snapshotCurrentnessRequested = createDeferred<void>();
-        const snapshotCurrentnessResponse = createDeferred<void>();
-        const originalFetch = runtimeFetchMock.getMockImplementation()!;
-        let heldSnapshotCurrentness = false;
-        runtimeFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-            if (new URL(url).pathname === '/v1/account/encryption/currentness' && !heldSnapshotCurrentness) {
-                heldSnapshotCurrentness = true;
-                snapshotCurrentnessRequested.resolve();
-                await snapshotCurrentnessResponse.promise;
-            }
-            return originalFetch(url, init);
-        });
+        const snapshotPageRequested = createDeferred<void>();
+        const snapshotPageResponse = createDeferred<void>();
         const reads = new Map<string, number>();
         const snapshotOwner = createPlainSessionCurrentProjectionRecordFixture({ id: 'snapshot-unrelated-owner' });
         requestMock.mockImplementation(async (path: string) => {
             if (path.startsWith('/v2/sessions?')) {
+                snapshotPageRequested.resolve();
+                await snapshotPageResponse.promise;
                 return Response.json({ sessions: [createCompactSessionListRowFixture(snapshotOwner)], nextCursor: null, hasNext: false, observationCursor: 10 });
             }
             if (path === `/v2/sessions/${snapshotOwner.id}`) return Response.json({ session: snapshotOwner });
@@ -721,13 +718,13 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             return Response.json({ session: row, observationCursor: 11 });
         });
         const snapshot = sync.refreshSessions({ awaitSessionListHydration: true });
-        // Its HTTP page has already arrived; only Account identity processing is
-        // held. The following exact reads therefore observe genuinely newer data.
-        await snapshotCurrentnessRequested.promise;
+        // The Home read this page before the exact reads below and answers it after
+        // them, so they observe genuinely newer data.
+        await snapshotPageRequested.promise;
         for (const row of rows) {
             await expect(sync.ensureSessionVisibleForMessageRoute(row.id, { hydrateMessages: false })).resolves.toMatchObject({ kind: 'available' });
         }
-        snapshotCurrentnessResponse.resolve();
+        snapshotPageResponse.resolve();
         await snapshot;
         for (const row of rows) {
             await expect(sync.ensureSessionVisibleForMessageRoute(row.id, { hydrateMessages: false })).resolves.toMatchObject({ kind: 'available' });
@@ -832,7 +829,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         let holdExact = false;
         requestMock.mockImplementation(async (path: string) => {
             if (path.startsWith('/v2/sessions?')) return Response.json({ sessions: [], nextCursor: null, hasNext: false, observationCursor: 20 });
-            if (path !== `/v2/sessions/${row.id}`) return undefined;
+            if (path.split('?')[0] !== `/v2/sessions/${row.id}`) return undefined;
             if (!holdExact) return Response.json({ session: row, observationCursor: 10 });
             heldRequested.resolve();
             return heldResponse.promise;
@@ -867,7 +864,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
                 sessions: [createCompactSessionListRowFixture(boundary)], nextCursor, hasNext: true, observationCursor: 20,
             });
             if (path === `/v2/sessions/${boundary.id}`) return Response.json({ session: boundary, observationCursor: 20 });
-            if (path !== `/v2/sessions/${row.id}`) return undefined;
+            if (path.split('?')[0] !== `/v2/sessions/${row.id}`) return undefined;
             exactReads += 1;
             return Response.json({ session: row, observationCursor: 10 });
         });
@@ -891,7 +888,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const heldResponse = createDeferred<Response>();
         let holdExact = false;
         requestMock.mockImplementation(async (path: string) => {
-            if (path !== `/v2/sessions/${row.id}`) return undefined;
+            if (path.split('?')[0] !== `/v2/sessions/${row.id}`) return undefined;
             if (!holdExact) return Response.json({ session: row, observationCursor: 10 });
             heldRequested.resolve();
             return heldResponse.promise;
@@ -942,7 +939,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         requestMock.mockImplementation(async (path: string) => {
             // Collective-only rows are outside the legacy ordinary list scope.
             if (path.startsWith('/v2/sessions?')) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
-            if (path !== `/v2/sessions/${row.id}`) return undefined;
+            if (path.split('?')[0] !== `/v2/sessions/${row.id}`) return undefined;
             if (withdrawn) {
                 exactAbsences += 1;
                 return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
@@ -2665,7 +2662,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             await expect(sync.ensureSessionVisibleForMessageRoute(sessionId)).resolves.toMatchObject({
                 kind: 'available', sessionId,
             });
-            expect(requestMock).not.toHaveBeenCalled();
+            expect(sessionReads()).toEqual([]);
         } finally {
             await hook.unmount();
         }
@@ -3268,9 +3265,9 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             const decrypting = createDeferred<void>();
             const decryptRelease = createDeferred<void>();
             if (encryptionMode === 'e2ee') {
-                const crypto = await import('rn-encryption');
-                const decrypt = crypto.decryptAsyncAES;
-                const boundary = vi.spyOn(crypto, 'decryptAsyncAES').mockImplementation(async (...args) => {
+                const { subtle } = globalThis.crypto;
+                const decrypt = subtle.decrypt.bind(subtle);
+                const boundary = vi.spyOn(subtle, 'decrypt').mockImplementation(async (...args) => {
                     decrypting.resolve();
                     await decryptRelease.promise;
                     return decrypt(...args);
@@ -3314,11 +3311,11 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         Reflect.set(sync, 'activeServerSessionIds', new Set<string>());
         storage.getState().applySessions([createSession({ sessionId })]);
         requestMock.mockImplementation(async () => Response.json({ session: fixture.row }));
-        // The third-party native crypto adapter is the asynchronous boundary.
-        // Keep its actual AES implementation while replacing Account presentation.
-        const crypto = await import('rn-encryption');
-        const decrypt = crypto.decryptAsyncAES;
-        const boundary = vi.spyOn(crypto, 'decryptAsyncAES').mockImplementation(async (...args) => {
+        // The platform's asynchronous AES is the boundary.
+        // Keep its actual implementation while replacing Account presentation.
+        const { subtle } = globalThis.crypto;
+        const decrypt = subtle.decrypt.bind(subtle);
+        const boundary = vi.spyOn(subtle, 'decrypt').mockImplementation(async (...args) => {
             Reflect.set(sync, 'encryption', replacement);
             return decrypt(...args);
         });
@@ -4230,7 +4227,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const hook = await renderHook(() => useHydrateSessionForRoute(session.id, 'alias-home', { serverId: legacy.id }));
 
         expect(hook.getCurrent()).toMatchObject({ kind: 'available', sessionId: session.id, serverId: legacy.id });
-        expect(requestMock).not.toHaveBeenCalled();
+        expect(sessionReads()).toEqual([]);
     });
 
     it('ignores localStorage read errors while evaluating debug hydration logging', async () => {

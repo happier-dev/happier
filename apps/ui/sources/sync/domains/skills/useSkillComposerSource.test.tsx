@@ -8,6 +8,7 @@ import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/prompt
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSeededSkillsHome } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import { SkillFoundListResultV1Schema } from '@happier-dev/protocol/prompts/library/skills/skillActionSchemasV1';
+import { FIRST_PARTY_SKILLS_V1 } from '@happier-dev/protocol/prompts/library/skills/firstPartySkillsV1';
 import { SessionCapabilitySelectionAuthoringV1Schema, type SessionCapabilitySelectionV1 } from '@happier-dev/protocol/reach/sessionCapabilitySelectionV1';
 import { prepareWarmCacheEncryptionKey } from '../state/warmCacheEncryptionKey';
 import type { ActiveSuggestionsHandler } from '@/components/autocomplete/useActiveSuggestions';
@@ -17,6 +18,9 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 
 installDisconnectedServerSocketBoundary();
+/** Every Account's library opens with the skills Happier ships. */
+const shippedSkills = FIRST_PARTY_SKILLS_V1.map(skill => skill.name);
+const shippedLibraryRows = shippedSkills.map(name => `Your library:${name}`);
 const transport = vi.hoisted(() => vi.fn<(input: unknown) => Promise<unknown>>());
 const sessionTransport = vi.hoisted(() => vi.fn<(input: unknown) => Promise<unknown>>());
 // Native scan is an OS/network boundary. Account, Actions, catalog and selection logic remain real.
@@ -159,8 +163,8 @@ it.each(['http', 'header'] as const)('opens the same mounted Session composer af
         await hook.rerender({ query: null });
         await hook.rerender({ query: '$' });
         await vi.waitFor(() => expect(hook.getCurrent().commandMenuOpen, JSON.stringify(home.requests)).toBe(true), { timeout: 10_000 });
-        expect(hook.getCurrent().items.map(item => [item.group, item.label])).toEqual([['Your library', 'happier']]);
-        expect(completed).toEqual([[], ['happier']]);
+        expect(hook.getCurrent().items.map(item => [item.group, item.label])).toEqual(shippedSkills.map(name => ['Your library', name]));
+        expect(completed).toEqual([[], shippedSkills]);
     } finally { await hook.unmount(); await home.dispose(); }
 });
 
@@ -238,11 +242,12 @@ it.each([
             // Partial rows paint without the Machine. The producer owns terminal completion.
             gate.resolve(SessionSkillCatalogListResponseV1Schema.parse({ skills: [] }));
             expect((await pending).map(row => `${row.group}:${row.label}`)).toEqual(readyCatalog
-                ? ['In this session:review', 'Your library:happier'] : ['Your library:happier']);
+                ? ['In this session:review', ...shippedLibraryRows] : shippedLibraryRows);
         } else {
             gate.resolve(producer);
             const rows = await pending;
-            expect(rows.map(row => `${row.group}:${row.label}`)).toEqual(['In this session:happier', 'In this session:review']);
+            expect(rows.map(row => `${row.group}:${row.label}`)).toEqual(['In this session:happier', 'In this session:review',
+                ...shippedLibraryRows.filter(row => row !== 'Your library:happier')]);
         }
     } finally {
         inventory.resolve();
@@ -279,6 +284,11 @@ it('applies a known library pick to its Session when the unrelated Account inven
     let inventoryUnavailable = false;
     let selectedSkillUnavailable = false;
     let skillId: string;
+    const selectionWrites: string[] = [];
+    const readSelection = (ownerMetadata: typeof row.ownerMetadata) => {
+        if (ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
+        return JSON.stringify(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: ownerMetadata.v }).skillSelectionV1 ?? null);
+    };
     const catalog = createPromptLibraryCatalogBoundary();
     const sessionReadRequest = createSessionReadBatchFetchBoundary(async (input, init) => {
             const url = new URL(String(input));
@@ -290,7 +300,10 @@ it('applies a known library pick to its Session when the unrelated Account inven
             if (path.startsWith(`/v2/sessions/${sessionId}`)) {
                 if (init?.method === 'PATCH') {
                     const patch = SessionMetadataOwnerPatchV1Schema.parse(JSON.parse(String(init.body)));
-                    expect(patch.sharedMetadata.expectedVersion).toBe(row.metadataVersion);
+                    // The App also fills in a row's missing display projection. Refuse it like the Home when a selection landed first.
+                    if (patch.sharedMetadata.expectedVersion !== row.metadataVersion) return Response.json({ code: 'session_metadata_version_conflict',
+                        metadataLayoutVersion: 1, sharedMetadata: { version: row.metadataVersion } }, { status: 409 });
+                    if (readSelection(patch.ownerMetadata) !== readSelection(row.ownerMetadata)) selectionWrites.push(path);
                     row = { ...row, ownerMetadata: patch.ownerMetadata, metadata: patch.sharedMetadata.ciphertext,
                         metadataVersion: row.metadataVersion + 1, agentState: patch.agentState.ciphertext,
                         agentStateVersion: row.agentStateVersion! + 1 };
@@ -350,13 +363,13 @@ it('applies a known library pick to its Session when the unrelated Account inven
         if (row.ownerMetadata?.t !== 'plain') throw new Error('Expected plain owner metadata');
         expect(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: { v: 1 }, ownerMetadata: row.ownerMetadata.v }))
             .toMatchObject({ skillSelectionV1: { forceIncludeSkillIds: [skillId] } });
-        expect(home.requests.filter(request => request.method === 'PATCH').map(request => request.path)).toEqual([`/v2/sessions/${sessionId}`]);
+        expect(selectionWrites).toEqual([`/v2/sessions/${sessionId}`]);
         // Addressing one id still validates its current content and custody.
         // A refusal leaves the input and the acknowledged Session selection alone.
         selectedSkillUnavailable = true;
         await act(async () => { expect(await select(picked!)).toEqual({ handled: false, preserveInput: true }); });
         expect(hook.getCurrent().capabilities.selection.skills?.forceIncludeSkillIds).toEqual([skillId]);
-        expect(home.requests.filter(request => request.method === 'PATCH')).toHaveLength(1);
+        expect(selectionWrites).toHaveLength(1);
         // Generated callers can still use a name; exact-id precedence remains with the shared resolver.
         selectedSkillUnavailable = false;
         inventoryUnavailable = false;
@@ -409,7 +422,7 @@ it('offers the library and Found groups through the real `$` kind, and a library
             catalogs: { skills: [{ name: 'review', origin: 'vendor', backendId: 'codex', path: '/skills/review/SKILL.md' }] } });
         const menu = buildAgentInputCommandMenuItems(suggestions);
         expect(menu.map(item => [item.group, item.label])).toEqual([
-            ['In this session', 'review'], ['Your library', 'happier'], ['Found on MacBook Pro', 'native'],
+            ['In this session', 'review'], ...shippedSkills.map(name => ['Your library', name]), ['Found on MacBook Pro', 'native'],
         ]);
         // The Session row keeps the payload the send path reads.
         expect(suggestions[0]!.structuredInput).toMatchObject({ kind: 'skill', name: 'review', path: '/skills/review/SKILL.md' });
@@ -458,7 +471,7 @@ it.each([
             catalogs: { skills: [{ name: 'review', origin: 'vendor', backendId: 'codex', path: '/skills/review/SKILL.md' }] } });
         const library = suggestions.find(item => item.group === 'Your library')!;
         // The row stays visible either way, and the Session's own and Found rows are never affected.
-        expect(suggestions.map(item => item.label)).toEqual(['review', 'happier', 'native']);
+        expect(suggestions.map(item => item.label)).toEqual(['review', ...shippedSkills, 'native']);
         expect(suggestions.filter(item => item.group !== 'Your library').some(item => item.disabled)).toBe(false);
         if (pickable) {
             expect(library.disabled).toBeUndefined();

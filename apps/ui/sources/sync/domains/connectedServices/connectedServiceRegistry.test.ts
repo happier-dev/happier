@@ -155,9 +155,10 @@ describe('connectedServiceRegistry', () => {
   it('offers the bundled Account-direct key declaration without inventing a Machine executable', () => {
     const entries = projectConnectedServiceRegistryEntries({ scopeKey: 'no-machine-home', status: 'ready',
       descriptors: [], conflicts: [], errorReason: null });
-    const entry = entries.find(entry => entry.service?.pluginId === 'happier.agent.claude' && entry.service.localId === 'anthropic');
+    const entry = entries.find(entry => entry.service?.pluginId === 'happier.agent.gemini' && entry.service.localId === 'gemini-account');
     expect(entry).toMatchObject({ executable: false, projectionStatus: 'ready',
-      authenticationModes: [expect.objectContaining({ id: 'api-key', accountDirectSave: true })] });
+      authenticationModes: expect.arrayContaining([
+        expect.objectContaining({ id: 'api-key', accountDirectSave: { fieldKeys: { token: 'apiKey' } } })]) });
     expect(canExecuteConnectedServiceAction(entry!, 'advertised-v4')).toBe(true);
     expect(canExecuteConnectedServiceAction({ ...entry!, availability: { state: 'disabled', reason: 'disabled' } }, 'advertised-v4')).toBe(false);
   });
@@ -182,7 +183,7 @@ describe('connectedServiceRegistry', () => {
     }
   });
   it('admits retained bundled Account-direct authoring without borrowing missing native execution or bypassing real policy', () => {
-    const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
+    const service = { pluginId: 'happier.agent.gemini', localId: 'gemini-account' };
     const declared = projectConnectedServiceRegistryEntries({ scopeKey: 'declaration', status: 'ready',
       descriptors: [], conflicts: [], errorReason: null }).find(entry => entry.service?.pluginId === service.pluginId && entry.service.localId === service.localId)!;
     const resolved = mergeConnectedAccountDescriptorProjections([{ kind: 'ready', descriptors: [declared.projectedDescriptor!],
@@ -196,7 +197,7 @@ describe('connectedServiceRegistry', () => {
     expect(entry.availability).toEqual({ state: 'blocked', reason: 'execution_origin_unavailable' });
     expect(entry.executable).toBe(false);
     expect(canExecuteConnectedServiceAction(entry, 'advertised-v4')).toBe(true);
-    expect(getAccountConnectedServiceConfigurationMode({ service, modeId: 'api-key' }, lifetime.scope)).toMatchObject({ accountDirectSave: true });
+    expect(getAccountConnectedServiceConfigurationMode({ service, modeId: 'api-key' }, lifetime.scope)).toMatchObject({ accountDirectSave: { fieldKeys: { token: 'apiKey' } } });
     for (const availability of [{ state: 'disabled' as const, reason: 'disabled' },
       { state: 'blocked' as const, reason: 'plugin_declaration_unusable' }]) {
       installConnectedAccountDescriptorProjection({ ...projection, status: 'ready', answeredDescriptorIdentities: undefined,
