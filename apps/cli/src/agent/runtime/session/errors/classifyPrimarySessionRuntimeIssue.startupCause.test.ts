@@ -6,7 +6,8 @@ import { sanitizeNativeAgentSessionBoundaryError } from '@/agent/runtime/registr
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { withRetry } from '@/agent/acp/withRetry';
-import { readNativeStartupFailureDetail } from './nativeStartupFailureDetail';
+import { createPublicAcpDiagnostic } from '@/agent/acp/runtime/publicSession/diagnostic';
+import { projectNativeStartupFailureCauseMessage, readNativeStartupFailureDetail } from './nativeStartupFailureDetail';
 import { createRuntimeFailureTranscriptProjector } from '../transcripts/runtimeFailureTranscript';
 import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
@@ -97,6 +98,16 @@ describe('native startup failure cause retention', () => {
     expect(issue.failureCause).toMatchObject({ providerErrorCode: -32603,
       providerErrorMessage: expect.stringContaining('Configuration value not found: GOOSE_PROVIDER') });
     expect(JSON.stringify(issue)).not.toMatch(/synthetic-private-token|PRIVATE_STDERR/);
+  });
+
+  it('says why an Agent refused the chosen mode while the Session was being opened', () => {
+    const reason = 'Cannot enable privileged approval modes in an untrusted folder.';
+    const diagnostic = createPublicAcpDiagnostic('acp_configuration_update_failed', 'Internal error',
+      new RequestError(-32603, 'Internal error', reason));
+    const error = sanitizeNativeAgentSessionBoundaryError(Object.assign(new Error('Agent refused its settings'), { diagnostic }), true);
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start', error });
+    expect(issue.failureCause).toMatchObject({ phase: 'client_start', providerErrorCode: -32603 });
+    expect(projectNativeStartupFailureCauseMessage(issue.failureCause)).toBe(reason);
   });
 
   it('retains a native string rejection without serializing surrounding context', async () => {

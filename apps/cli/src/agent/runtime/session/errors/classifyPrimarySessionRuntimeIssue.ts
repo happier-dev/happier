@@ -570,13 +570,16 @@ export function classifyPrimarySessionRuntimeIssue(
   const typedDiagnostic = diagnostic?.success ? diagnostic.data : null;
   const diagnosticDetails = readRecord(typedDiagnostic?.details);
   const structuredInputFailure = readStructuredInputPreparationFailure(input.error);
-  const privateCause = (typedDiagnostic
+  const reportedCause = (typedDiagnostic
     ? projectProviderSessionFailureCause(typedDiagnostic, input.startupPhase ?? 'turn', { diagnosticCode: typedDiagnostic.code })
     : readSessionRuntimeFailureCause(input.error, input.startupPhase))
     ?? (input.startupPhase === 'client_start' ? readMcpCatalogStartupFailureCause(input.error) : undefined)
     ?? (structuredInputFailure?.preparationCause ? {
       phase: 'turn_start', failureReason: 'unknown', preparationCause: structuredInputFailure.preparationCause,
     } : undefined);
+  // No turn exists yet while the Agent is being opened, so a cause reported as a turn's belongs to the start.
+  const privateCause = input.startupPhase === 'client_start' && reportedCause?.phase === 'turn'
+    ? { ...reportedCause, phase: input.startupPhase } : reportedCause;
   // The startup response addresses the requester. Runtime issues can reach Session viewers.
   const actionCause = privateCause?.actionCause;
   const failureCause = SessionRuntimeFailureCauseV1Schema.safeParse(actionCause && 'reasoningEffort' in actionCause
