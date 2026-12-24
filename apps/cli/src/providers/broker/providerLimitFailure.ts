@@ -37,11 +37,13 @@ export async function readProviderLimitFailure(response: Readonly<{
   const providerCode = code.length <= 128 ? code : '';
   // A 403 is about permission unless it names the key's own spending limit.
   if (status !== 429 && !providerCode || status === 403 && metadata.scope !== 'key_limit') return null;
-  const resetAtMs = Date.parse(text(metadata.resets_at));
+  // A budget names its reset in the body, the free requests of a day only in this header.
+  const resetAtMs = source && !metadata.resets_at
+    ? Number(response.headers['x-ratelimit-reset'] ?? Number.NaN) : Date.parse(text(metadata.resets_at));
   const { retryAfterMs } = parseRetryAfterHeader(response.headers['retry-after'], { nowMs: Date.now() });
   return { class: 'quota', evidence: { httpStatus: status, limitCategory: status === 429 ? 'rate_limit' : 'usage_limit',
     // The status alone does not say who owns the limit.
     quotaScope: 'unknown', evidenceSource: { kind: 'structured' },
-    ...(providerCode ? { providerCode } : {}), ...(resetAtMs >= 0 ? { resetAtMs } : {}),
+    ...(providerCode ? { providerCode } : {}), ...(Number.isSafeInteger(resetAtMs) && resetAtMs >= 0 ? { resetAtMs } : {}),
     ...(retryAfterMs !== null && retryAfterMs <= MAX_RETRY_AFTER_MS ? { retryAfterMs } : {}) } };
 }

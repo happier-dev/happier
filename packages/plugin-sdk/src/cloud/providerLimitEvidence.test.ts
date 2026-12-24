@@ -249,7 +249,7 @@ describe('provider limit evidence classification', () => {
       ['openrouter_key_limit', 'usage_limit', 'account'],
       ['openrouter_credits:weight_exceeds_budget', 'unknown', 'unknown'],
       ['openrouter_in_flight_budget:in_flight_budget_exhausted', 'unknown', 'unknown'],
-      ['openrouter_free_tier_daily', 'unknown', 'unknown'],
+      ['openrouter_free_tier_daily', 'usage_limit', 'account'],
       // Every budget of this refusal belongs to the account that owns the key
       // (https://vercel.com/docs/ai-gateway/observability-and-spend/budgets).
       ['quota_for_entity_exceeded', 'usage_limit', 'account'],
@@ -265,6 +265,20 @@ describe('provider limit evidence classification', () => {
       expect(classifyProviderLimitEvidence({ status: 429, error: { type, message: 'x' } }))
         .toMatchObject({ category, confidence: 'high', quotaScope: 'unknown' });
     }
+  });
+
+  it('reads the free requests of a day as used up, and the free requests of a minute as a throttle', () => {
+    // OpenRouter's answer of 2026-12-24. Agents pass on the body or only its sentence.
+    const message = 'Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day';
+    for (const answer of [
+      { status: 429, error: { code: 429, message, metadata: { limit_source: 'openrouter_free_tier_daily' } } },
+      { status: 429, error: { code: 'rate_limit_exceeded', type: 'rate_limit_error', message } },
+      { code: -32603, message: `Ran into this error: Rate limit exceeded: ${message}.` },
+    ]) {
+      expect(classifyProviderLimitEvidence(answer)).toMatchObject({ category: 'usage_limit', quotaScope: 'account' });
+    }
+    expect(classifyProviderLimitEvidence({ status: 429, error: { code: 429, message: 'Rate limit exceeded: free-models-per-min.' } }))
+      .toMatchObject({ category: 'rate_limit', quotaScope: 'unknown' });
   });
 
   it('does not call a 403 permission or policy refusal an invalid credential', () => {

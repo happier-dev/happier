@@ -476,7 +476,7 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
         current = { ...current, memberStatesByProfileId: new Map(current.memberStatesByProfileId).set(profileId,
           buildConnectedServiceAuthGroupObservedFailureMemberState({
             ...failure, existing: current.memberStatesByProfileId.get(profileId) ?? {},
-            retryAtMs: null, cooldownMs: current.policy.cooldownMs, planType: null, observedAtMs: 1_000,
+            retryAtMs: failure.resetsAtMs ?? null, cooldownMs: current.policy.cooldownMs, planType: null, observedAtMs: 1_000,
           })) };
       },
       commitSwitch: async ({ toProfileId }) => {
@@ -506,6 +506,21 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     await expect(coordinator.switchAfterClassifiedFailure({
       ...ordinaryRequest, observedProfileId: 'third',
     })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'primary', generation: 4 });
+  });
+
+  it('leaves an account out only for free models once its free requests of the day are used up', async () => {
+    const { coordinator, request } = rejectedStartFixture();
+    const freeLimit = { ...request, reason: 'usage_limit', limitCategory: 'usage_limit', quotaScope: 'account',
+      providerLimitId: 'openrouter_free_tier_daily', resetsAtMs: 90_000, rejectedStart: false };
+    for (const [observedProfileId, activeProfileId] of [['primary', 'backup'], ['backup', 'third']]) {
+      await expect(coordinator.switchAfterClassifiedFailure({ ...freeLimit, observedProfileId }))
+        .resolves.toMatchObject({ status: 'switched', activeProfileId });
+    }
+    await expect(coordinator.switchAfterClassifiedFailure({ ...freeLimit, observedProfileId: 'third' }))
+      .resolves.toMatchObject({ status: 'no_eligible_member', groupExhausted: true, retryAtMs: 90_000 });
+    // The third account's credit is spent: a paid model goes on with the first account.
+    await expect(coordinator.switchAfterClassifiedFailure({ ...freeLimit, providerLimitId: 'openrouter_credits',
+      resetsAtMs: null, observedProfileId: 'third' })).resolves.toMatchObject({ status: 'switched', activeProfileId: 'primary' });
   });
 
   it('exhausts model-ineligible members', async () => {

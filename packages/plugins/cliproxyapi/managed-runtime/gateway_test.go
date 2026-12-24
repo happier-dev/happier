@@ -537,15 +537,17 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 	t.Parallel()
 
 	resetAt := time.Date(2026, 10, 12, 0, 0, 0, 0, time.UTC).UnixMilli()
+	freeResetAt := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC).UnixMilli()
 	for _, testCase := range []struct {
-		name         string
-		status       int
-		retryAfter   string
-		body         string
-		wantReported bool
-		wantCode     string
-		wantCategory string
-		wantResetAt  *int64
+		name           string
+		status         int
+		retryAfter     string
+		rateLimitReset string
+		body           string
+		wantReported   bool
+		wantCode       string
+		wantCategory   string
+		wantResetAt    *int64
 	}{
 		{name: "account credits", status: 402, wantReported: true, wantCode: "openrouter_credits", wantCategory: "usage_limit",
 			body: `{"error":{"code":402,"message":"Insufficient credits","metadata":{"limit_source":"openrouter_credits","remedy_hint":"Add credits"}}}`},
@@ -557,8 +559,9 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 			body: `{"error":{"code":402,"metadata":{"reason":"weight_exceeds_budget","limit_source":"openrouter_credits"}}}`},
 		{name: "requests in flight", status: 402, retryAfter: "8", wantReported: true, wantCode: "openrouter_in_flight_budget:in_flight_budget_exhausted", wantCategory: "usage_limit",
 			body: `{"error":{"code":402,"metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}}`},
-		{name: "free-model daily limit", status: 429, wantReported: true, wantCode: "openrouter_free_tier_daily", wantCategory: "rate_limit",
-			body: `{"error":{"code":429,"message":"Daily free-model limit reached","metadata":{"limit_source":"openrouter_free_tier_daily"}}}`},
+		{name: "free-model daily limit", status: 429, wantReported: true, rateLimitReset: "1798156800000",
+			wantCode: "openrouter_free_tier_daily", wantCategory: "rate_limit", wantResetAt: &freeResetAt,
+			body: `{"error":{"code":429,"message":"Rate limit exceeded: free-models-per-day.","metadata":{"limit_source":"openrouter_free_tier_daily"}}}`},
 		{name: "plain 429", status: 429, wantReported: true, wantCategory: "rate_limit",
 			body: `{"error":{"code":429,"message":"Rate limited"}}`},
 		{name: "another service's code", status: 402, wantReported: true, wantCode: "credit_balance_exhausted", wantCategory: "usage_limit",
@@ -574,6 +577,9 @@ func TestLeaseTransportReportsTheLimitARefusalNames(t *testing.T) {
 				header := make(http.Header)
 				if testCase.retryAfter != "" {
 					header.Set("Retry-After", testCase.retryAfter)
+				}
+				if testCase.rateLimitReset != "" {
+					header.Set("X-RateLimit-Reset", testCase.rateLimitReset)
 				}
 				return &http.Response{StatusCode: testCase.status, Header: header,
 					Body: io.NopCloser(strings.NewReader(testCase.body)), Request: request}, nil

@@ -52,6 +52,9 @@ export function resolveConnectedServiceAuthGroupFailureRetryAtMs(
     return readNonNegativeNumber(input.retryAtMs);
 }
 
+/** Used-up limits that cover only an account's free models; its paid models still answer. */
+const FREE_MODEL_LIMIT_IDS: ReadonlySet<string> = new Set(['openrouter_free_tier_daily']);
+
 export function buildConnectedServiceAuthGroupObservedFailureMemberState(
     input: Readonly<{
         existing: ConnectedServiceAuthGroupMemberStateV1;
@@ -69,6 +72,16 @@ export function buildConnectedServiceAuthGroupObservedFailureMemberState(
     const state: ConnectedServiceAuthGroupMemberStateV1 = { ...input.existing };
     const newerObservation = (state.lastObservedAtMs ?? -1) > input.observedAtMs;
     const providerLimitId = input.providerLimitId?.trim();
+    if (input.reason === 'usage_limit' && providerLimitId && FREE_MODEL_LIMIT_IDS.has(providerLimitId)) {
+        // Selection looks a refusal's limit up here, so only a request this limit refused skips the account.
+        return {
+            ...state,
+            modelUnavailableUntilMsByModelId: {
+                ...readModelCooldowns(state.modelUnavailableUntilMsByModelId),
+                [providerLimitId]: resolveUsageLimitRetryAtMs(input) ?? input.observedAtMs,
+            },
+        };
+    }
     if (!newerObservation) {
         state.lastFailureKind = input.reason;
         state.lastObservedAtMs = input.observedAtMs;

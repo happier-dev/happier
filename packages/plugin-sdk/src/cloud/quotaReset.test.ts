@@ -67,3 +67,12 @@ describe('parseProviderResetAt', () => {
       .toEqual({ retryAfterMs: 3_600_000, resetAtMs: NOW_MS + 3_600_000 });
   });
 });
+
+it('reads when the free requests of a day return, from the answer or from the UTC day it counts', () => {
+  const nowMs = Date.UTC(2026, 11, 24, 11, 23);
+  const message = 'Rate limit exceeded: free-models-per-day. Add 5 credits to unlock 1000 free model requests per day';
+  expect(parseProviderResetAt({ nowMs, body: { message } }).resetAtMs).toBe(Date.UTC(2026, 11, 25));
+  expect(parseProviderResetAt({ nowMs, body: { message }, headers: { 'X-RateLimit-Reset': '1798156800000' } }).resetAtMs)
+    .toBe(Date.UTC(2026, 11, 25));
+  expect(parseProviderResetAt({ nowMs, body: { message: 'Rate limit exceeded: free-models-per-min.' } }).resetAtMs).toBeNull();
+});

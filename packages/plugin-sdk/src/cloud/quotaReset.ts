@@ -97,6 +97,13 @@ function timingFromZaiResetText(text: string, nowMs: number): ProviderResetTimin
   return match ? timingFromTimestamp(`${match[1]}T${match[2]}+08:00`, nowMs) : null;
 }
 
+// OpenRouter counts an account's free requests per UTC day (openrouter.ai/docs/api_reference/limits).
+function timingFromFreeModelDayText(text: string, nowMs: number): ProviderResetTiming | null {
+  if (!/\bfree-models-per-day\b/iu.test(text)) return null;
+  const now = new Date(nowMs);
+  return timingFromEpochMilliseconds(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1), nowMs);
+}
+
 function collectStringCandidates(value: unknown, output: string[]): void {
   if (typeof value === 'string') {
     output.push(value);
@@ -178,6 +185,8 @@ export function parseProviderResetAt(input: Readonly<{
     if (embeddedTiming) return embeddedTiming;
     const zaiTiming = timingFromZaiResetText(candidate, input.nowMs);
     if (zaiTiming) return zaiTiming;
+    const freeModelDayTiming = timingFromFreeModelDayText(candidate, input.nowMs);
+    if (freeModelDayTiming) return freeModelDayTiming;
     for (const parseTextEvidence of input.textEvidenceParsers ?? []) {
       const textEvidenceTiming = parseTextEvidence(candidate, { nowMs: input.nowMs });
       if (textEvidenceTiming) return textEvidenceTiming;

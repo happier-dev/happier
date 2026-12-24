@@ -87,9 +87,10 @@ export const PROVIDER_LIMIT_EVIDENCE_CLASSIFIER_PROJECTION_V1 = Object.freeze({
       quotaScope: 'unknown' as const,
     }),
     Object.freeze({
-      // Spent credits or the key's own limit (openrouter.ai/docs/api_reference/limits). A request
-      // larger than the remaining credit counts too unless its code names that reason.
-      pattern: '^openrouter_(credits(?!:weight_exceeds_budget$)|key_limit)(:.+)?$',
+      // Spent credits, the key's own limit, or the account's free requests of the UTC day
+      // (openrouter.ai/docs/api_reference/limits). A request larger than the remaining credit
+      // counts too unless its code names that reason.
+      pattern: '^openrouter_(credits(?!:weight_exceeds_budget$)|key_limit|free_tier_daily)(:.+)?$',
       category: 'usage_limit' as const,
       quotaScope: 'account' as const,
     }),
@@ -363,6 +364,12 @@ export function classifyProviderLimitEvidence(
 
   if (status === 429 && evidence.spentAllowance) {
     return structuredClassification('usage_limit', { status, quotaScope: evidence.spentAllowance });
+  }
+
+  // The free requests of a day, which OpenRouter names only in its sentence once an Agent or a
+  // gateway has replaced the body. `free-models-per-min` stays a throttle.
+  if ((status === null || status === 429) && /\bfree-models-per-day\b/u.test(text)) {
+    return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
   }
 
   for (const code of evidence.codes) {

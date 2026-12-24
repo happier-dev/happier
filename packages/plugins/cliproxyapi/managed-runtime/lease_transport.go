@@ -241,6 +241,7 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	case http.StatusTooManyRequests:
 		failure := normalizedHTTPFailure("quota", response)
 		failure.Evidence.ProviderCode = refusal.code
+		failure.Evidence.ResetAtMS = refusal.resetAtMS
 		_, _ = t.broker.ReportQuotaFailure(request.Context(), ConnectedAccountQuotaFailureRequest{
 			CredentialContext: lease.CredentialContext,
 			NormalizedFailure: failure,
@@ -372,6 +373,11 @@ func readProviderLimitRefusal(response *http.Response) (providerLimitRefusal, er
 	if resetAt, errParse := time.Parse(time.RFC3339, failure.Metadata.ResetsAt); errParse == nil && resetAt.UnixMilli() >= 0 {
 		resetAtMS := resetAt.UnixMilli()
 		refusal.resetAtMS = &resetAtMS
+	} else if failure.Metadata.LimitSource != "" && failure.Metadata.ResetsAt == "" {
+		// A budget names its reset in the body, the free requests of a day only in this header.
+		if resetAtMS, errParse := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); errParse == nil && resetAtMS >= 0 {
+			refusal.resetAtMS = &resetAtMS
+		}
 	}
 	return refusal, nil
 }
