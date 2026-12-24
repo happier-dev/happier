@@ -208,6 +208,9 @@ describe('useDaemonMergedProjectionInputs', () => {
     afterEach(async () => {
         standardCleanup();
         clearDaemonMergedProjectionCacheForTests();
+        // The device keeps an Account's section bodies across reloads, so the next case would read none.
+        const { forgetDaemonProjectionSectionStore } = await import('@/sync/ops/machineProjectionSectionStore');
+        await forgetDaemonProjectionSectionStore({ serverId, accountId: 'account-a' });
         await disconnectActiveServerConnection();
         await serverScopedRpcSocketPool.stopAll();
         serverScopedRpcSocketPool.resetForTests();
@@ -853,6 +856,10 @@ describe('useDaemonMergedProjectionInputs', () => {
         expect(settledLifetimeB?.isCurrent()).toBe(true);
         const focusedMachineB = resolveServerScopedMachine(storage.getState(), homeB.id, machine.id);
         expect(focusedMachineB && isMachineOnline(focusedMachineB)).toBe(true);
+        // Taking the connection down says nothing about the Home: its online verdict stands until the next one.
+        expect(hook.getCurrent().background).toMatchObject({ phase: 'current', interactionEnabled: true });
+        await act(async () => { storage.getState().setEndpointConnectivity({ status: 'offline', reason: null, attempt: 1,
+            nextRetryAt: null, lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null }); });
         expect(hook.getCurrent().background).toMatchObject({
             phase: 'retainedOffline', interactionEnabled: false, pluginBrowserProjection: null,
         });

@@ -65,7 +65,8 @@ export function createAccountSessionRowActionSource(onRun: (sessionId: string) =
         id: 'com.acme.account-review', version: '1.0.0',
         actions: { inspect: {
             title: 'Inspect Account review', scopes: ['session'], surfaces: ['ui'], dangerLevel: 'safe',
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } },
+            // Runs in the app itself, so it needs no computer.
+            execution: { target: 'account', invokingUi: true, account: { artifactId: 'account-runtime', exportName: 'activate' } },
             placementBindings: ['contextMenu', 'rowAction'], sessionTarget: { field: 'sessionId', cardinality: 'one' },
             inputSchema: inspectInput,
             ...(form ? { inputHints: { fields: [{ path: 'sessionId', title: 'Session', widget: 'text' as const }] } } : {}),
