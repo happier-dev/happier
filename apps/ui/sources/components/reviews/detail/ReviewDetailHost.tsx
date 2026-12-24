@@ -851,6 +851,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team }) : t('artifacts.browser.facts.shared') }] : []),
     ];
   }, [audience?.shared, audience?.team, lastOrdinal, record, requesterByline, review]);
+  const openReviewRun = useOpenReviewRun(scope);
   const waitingReviewer = round?.state === 'running'
     ? selectedRoundProjection?.reviewers.find(reviewer => reviewRoundReviewerWaitingLabel(reviewer) !== null) : undefined;
   const glance = React.useMemo(
@@ -939,7 +940,13 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   // Wait for findings before choosing the primary, so Implement does not replace a premature New round (U8 R5 B6).
   // Runs does not demand the findings page.
   const findingsKnown = !scope || activeTab === 'runs' || comments.status === 'loaded' || comments.status === 'failed';
+  // A reviewer that waits for the person leads to its Run, where they answer; Stop then waits under "…".
+  const openWaitingRun = waitingReviewer ? openReviewRun(round?.runs.find(item => item.runId === waitingReviewer.runId),
+    waitingReviewer.runId ? null : runningWorkflowRunId) : null;
+  const answerAction = openWaitingRun ? { title: t('inbox.work.detail.openApproval'), testID: 'review-detail:waiting-run',
+    onPress: openWaitingRun } : null;
   const primaryAction = submitLeads ? { title: t('reviewWalkthrough.detail.submitReview'), onPress: () => setSubmitOpen(true) }
+    : answerAction ? answerAction
     : stopAction ? stopAction
     : personPending || !findingsKnown ? null
     : implementAction ?? settledNewRoundAction;
@@ -1121,6 +1128,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         title: t('reviewWalkthrough.detail.submitReview'), onSelect: () => setSubmitOpen(true) }] : []),
         ...(submitLeads && implementAction ? [{ id: 'implement', testID: 'review-detail:implement-menu', title: implementAction.title,
         disabled: implementAction.disabled, onSelect: implementFindings }] : []),
+        ...(answerAction && stopAction ? [{ id: 'stop', testID: stopAction.testID, title: stopAction.title,
+        disabled: stopAction.disabled, loading: stopAction.loading, onSelect: () => stopAction.onPress() }] : []),
         ...(newRoundAction && primaryAction !== newRoundAction ? [{ id: 'new-round', testID: 'review-detail:new-round',
         title: newRoundAction.title, onSelect: newRoundAction.onPress }] : []),
         ...(canEditPeople ? [{ id: 'edit-reviewers', testID: 'review-detail:edit-reviewers', title: t('reviewWalkthrough.detail.people'),
@@ -1152,7 +1161,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         const count = findings.rows.filter(row => keys.has(row.rowId) && row.decision === 'accept' && !row.fixed).length;
         const selectedImplement = implementAction && count > 0 ? { ...implementAction,
           title: t('runPage.review.implementFixes', { count }) } : null;
-        const selectedPrimary = submitLeads || stopAction || personPending || !findingsKnown
+        const selectedPrimary = submitLeads || answerAction || stopAction || personPending || !findingsKnown
           ? primaryAction : selectedImplement ?? settledNewRoundAction;
         return { primaryAction: selectedPrimary, menu: headerMenu.flatMap(item => item.id === 'implement'
           ? selectedImplement ? [{ ...item, title: selectedImplement.title }] : []
@@ -1178,8 +1187,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       glance={glance!}
       glanceAction={round?.state === 'failed' ? <ReviewRunLink testID="review-detail:failed-run" run={round.runs.find(item => item.kind === 'execution')}
         scope={scope} workflowRunId={reviewRoundWorkflowRunId(round, detail.data?.review.workflowRunId ?? null)} />
-        : waitingReviewer ? <ReviewRunLink testID="review-detail:waiting-run" run={round?.runs.find(item => item.runId === waitingReviewer.runId)}
-          scope={scope} workflowRunId={waitingReviewer.runId ? null : runningWorkflowRunId} /> : null}
+        : null}
       quality={roundQuality.quality}
       qualityRange={round ? readReviewRoundRangeV1(round) : undefined}
       qualityUnavailableReason={roundQuality.unavailableReason}
@@ -1304,18 +1312,23 @@ function reviewRoundWorkflowRunId(round: ReviewArtifactV1['rounds'][number], ori
   return round.runs.find(run => run.kind === 'workflow')?.runId ?? (round.ordinal === 1 ? originalWorkflowRunId ?? null : null);
 }
 
-/** The way from the verdict to the run behind it (the one that failed or waits): its Workflow run, else its reviewer's own. */
-function ReviewRunLink(props: Readonly<{ testID: string; run: ReviewRecordRound['runs'][number] | undefined;
-  scope: ServerAccountScope | null; workflowRunId: string | null }>) {
+/** Opens the run behind a verdict (the one that failed or waits): its Workflow run, else its reviewer's own; null when neither can open. */
+function useOpenReviewRun(scope: ServerAccountScope | null) {
   const router = useRouter();
   const openRunDetails = useOpenExecutionRunDetails();
-  const { run, scope, workflowRunId } = props;
-  if (!scope || (!workflowRunId && run?.kind !== 'execution')) return null;
-  return <TextLinkButton size="meta" testID={props.testID} label={t('runs.openRun')} onPress={() => {
-    if (workflowRunId) router.push(createWorkflowRunRoute(workflowRunId, scope.serverId));
-    else if (run?.kind === 'execution') void openRunDetails({ sessionId: run.sessionId ?? null, serverId: scope.serverId,
-      machineId: run.machineId, runId: run.runId });
-  }} />;
+  return (run: ReviewRecordRound['runs'][number] | undefined, workflowRunId: string | null): (() => void) | null => {
+    if (!scope) return null;
+    if (workflowRunId) return () => router.push(createWorkflowRunRoute(workflowRunId, scope.serverId));
+    return run?.kind === 'execution' ? () => { void openRunDetails({ sessionId: run.sessionId ?? null, serverId: scope.serverId,
+      machineId: run.machineId, runId: run.runId }); } : null;
+  };
+}
+
+/** The way from a failed verdict to the run behind it. */
+function ReviewRunLink(props: Readonly<{ testID: string; run: ReviewRecordRound['runs'][number] | undefined;
+  scope: ServerAccountScope | null; workflowRunId: string | null }>) {
+  const open = useOpenReviewRun(props.scope)(props.run, props.workflowRunId);
+  return open ? <TextLinkButton size="meta" testID={props.testID} label={t('runs.openRun')} onPress={open} /> : null;
 }
 
 export function ReviewRoundRuns(props: Readonly<{

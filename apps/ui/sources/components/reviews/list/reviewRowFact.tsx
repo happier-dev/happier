@@ -13,17 +13,19 @@ type ReviewRow = ReviewListResponseV1['items'][number];
 export type ReviewRowFact = Readonly<{
     label: string;
     tone: HappierTone;
-    /** The fact is the Review's state word ("Couldn't finish"), so the row's byline does not repeat it. */
+    /** The fact is the Review's state word ("Couldn't finish", "Needs you"), so the row's byline does not repeat it. */
     saysState?: true;
 }>;
 
 /**
  * A row's one fact (lab list-home): what needs the person, else how the Review came out. A failed Review says so here,
- * with the failure glyph in the failed tone; a running one says so in its state word, so it adds nothing here. Amber
+ * with the failure glyph in the failed tone; a running one says so in its state word, so it adds nothing here, unless
+ * it `waits` for the person (useReviewWaits). Amber
  * only when the person is needed. Every list of Reviews (the collection, Home, a Team's shared Reviews) reads its rows
  * through this.
  */
-export function reviewRowFact(item: ReviewRow): ReviewRowFact | null {
+export function reviewRowFact(item: ReviewRow, waits = false): ReviewRowFact | null {
+    if (waits) return { label: t('inbox.needsYou'), tone: 'attention', saysState: true };
     const glance = projectHappierReviewGlance(undefined, item, {
         running: '', failed: t('reviewWalkthrough.collection.stateFailed'),
         noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
@@ -43,9 +45,9 @@ export function reviewRowFact(item: ReviewRow): ReviewRowFact | null {
  * core list row (a Team's shared Reviews) draw it alike without a plugin UI environment. A failure keeps its semantic
  * glyph at every size (DESIGN.md "States are part of the design").
  */
-export function ReviewRowFactText({ item, suffix }: Readonly<{ item: ReviewRow; suffix?: string }>): React.ReactElement | null {
+export function ReviewRowFactText({ item, waits, suffix }: Readonly<{ item: ReviewRow; waits?: boolean; suffix?: string }>): React.ReactElement | null {
     const { theme } = useUnistyles();
-    const fact = reviewRowFact(item);
+    const fact = reviewRowFact(item, waits);
     if (!fact) return null;
     const color = fact.tone === 'attention' ? theme.colors.state.attention.textForeground
         : fact.tone === 'danger' ? theme.colors.state.danger.textForeground : theme.colors.text.secondary;

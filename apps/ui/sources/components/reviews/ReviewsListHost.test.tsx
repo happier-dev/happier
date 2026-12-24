@@ -29,6 +29,7 @@ import { AppShellColumnContext } from '@/components/navigation/shell/appRail/app
 import { WorkspaceRouteBody } from '@/app/(app)/reviews';
 import { ReviewsListHost } from './ReviewsListHost';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
+import { workflowRunListWindowStoreKey } from '@/sync/store/domains/workflowRuns';
 import { findHomeHubBuiltinSection } from '@/components/hub/homeHubSections';
 import { presentReadyHome } from '@/components/hub/homeArrival';
 import { HOME_HUB_BUILTIN_DEFINITIONS, getHomeHubDefaultLayoutV1, resolveHomeHubLayout } from '@/components/hub/layout/homeHubLayout';
@@ -648,7 +649,7 @@ describe('/reviews live host', () => {
                 startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 3, needsDecision: 1 },
                 needsYou: { reviewId: 'review-live', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } },
-                { reviewId: 'review-running', projectSourceId: null, workflowId: null, subjectKind: 'repository', sourceKind: 'direct',
+                { reviewId: 'review-running', projectSourceId: null, workflowId: null, workflowRunId: 'run-waiting', subjectKind: 'repository', sourceKind: 'direct',
                     state: 'running', currentRoundOrdinal: 1, startedAt: 1, finishedAt: null, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                     needsYou: { reviewId: 'review-running', roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                         requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false } }], cursor: 'next-page' } };
@@ -668,6 +669,16 @@ describe('/reviews live host', () => {
             // A Review still at work carries the shared live mark on its glyph; a settled one carries none (J5 D6).
             expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).not.toBeNull();
             expect(screen.findByTestId('reviews:row:review-live:glyph-badge')).toBeNull();
+            // Once the Account's attention window holds its Run, the row says it needs the person instead of running, with no read of its own.
+            const beforeAttention = homes.requests.length;
+            const running = () => screen.findHostByTestId('reviews:row:review-running')?.props.accessibilityLabel as string;
+            expect(running()).toContain(t('reviewWalkthrough.collection.stateRunning'));
+            await act(async () => storage.setState(state => ({ workflowRunListWindows: { ...state.workflowRunListWindows,
+                [workflowRunListWindowStoreKey('attention', { serverId, accountId: 'alice' })]: { runIds: ['run-waiting'], nextCursor: null } } })));
+            expect(running()).toContain(t('inbox.needsYou'));
+            expect(running()).not.toContain(t('reviewWalkthrough.collection.stateRunning'));
+            expect(screen.findByTestId('reviews:row:review-running:glyph-badge')).toBeNull();
+            expect(homes.requests).toHaveLength(beforeAttention);
             // Its sealed title hasn't opened yet: the title's place holds a skeleton bar, never the word "Review" (U8 R8 L3).
             expect(screen.findByTestId('reviews:row:review-live:title-pending')).not.toBeNull();
             // One fact: what needs the person, never the total beside it (U8 A2).

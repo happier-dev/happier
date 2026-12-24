@@ -155,6 +155,7 @@ it('says a reviewer needs approval and opens its Run to answer', async () => {
     await vi.waitFor(() => expect(screen.findByType(ReviewDetailView).props.rounds[0].groups[0].participants[0])
       .toMatchObject({ state: label, tone: 'attention' }), { timeout: 5000 });
     expect(screen.findByType(ReviewDetailView).props.glance).toMatchObject({ sentence: label, tone: 'attention' });
+    expect(screen.findByType(ReviewDetailView).props.primaryAction).toMatchObject({ testID: 'review-detail:waiting-run' });
     await screen.pressByTestIdAsync('review-detail:waiting-run');
     await vi.waitFor(() => expect(modal.spies.show).toHaveBeenCalledWith(expect.objectContaining({
       props: expect.objectContaining({ runId, serverId: scope.serverId, workspace: { machineId: scope.machineId } }) })));

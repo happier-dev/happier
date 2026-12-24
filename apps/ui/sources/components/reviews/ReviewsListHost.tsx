@@ -52,6 +52,7 @@ import {
     type ReviewsCollectionView,
 } from './list/useReviewsCollectionView';
 import { reviewRowFact, ReviewRowFactText } from './list/reviewRowFact';
+import { useReviewWaits } from './list/useReviewWaits';
 import { reviewSubjectIcon } from './list/reviewSubjectLabel';
 import { ReviewsEmptyInvitation } from './habit/ReviewsEmptyInvitation';
 import { openSavedReviewImport } from './list/openSavedReviewImport';
@@ -164,11 +165,12 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
     });
     // The Artifact owner opens the sealed titles and subject kinds.
     const { titles, comparisonSubjects } = view;
+    const waits = useReviewWaits(scope);
     const anatomy = React.useMemo((): CollectionAnatomy<ReviewRow> => {
         const factCache = new WeakMap<ReviewRow, ReturnType<typeof reviewRowFact>>();
         const rowFactOf = (item: ReviewRow) => {
             if (factCache.has(item)) return factCache.get(item) ?? null;
-            const computed = reviewRowFact(item);
+            const computed = reviewRowFact(item, waits(item));
             factCache.set(item, computed);
             return computed;
         };
@@ -178,7 +180,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             ? t('reviewWalkthrough.detail.round', { round: item.currentRoundOrdinal }) : undefined;
         // No fact, no lead: an empty lead would still draw its separator.
         const factOf = (item: ReviewRow) => rowFactOf(item)
-            ? <ReviewRowFactText item={item} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
+            ? <ReviewRowFactText item={item} waits={waits(item)} suffix={narrowRows ? roundOf(item) : undefined} /> : null;
         // A fact that already says the state ("Couldn't finish") is not repeated in the byline. The glyph shows the kind,
         // so the visible byline leads with the state ("Running · Round 3"); the row's name still says the kind (J5 D6).
         const bylineOf = (item: ReviewRow) => [rowFactOf(item)?.saysState ? null : reviewStateLabel(item.state), roundOf(item)]
@@ -189,8 +191,8 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
                 {children}
             </WorkspaceDestinationRow>,
             glyph: item => <Icon name={reviewSubjectIcon(item, comparisonSubjects.get(item.reviewId))} size={ICON_SIZE.sm} color={glyphColor} />,
-            // A Review still at work carries the shared live mark on its glyph (J5 D6).
-            glyphBadge: item => item.state === 'running' ? RUNNING_GLYPH_BADGE : null,
+            // A Review still at work carries the shared live mark on its glyph (J5 D6); one that waits for the person doesn't.
+            glyphBadge: item => item.state === 'running' && !waits(item) ? RUNNING_GLYPH_BADGE : null,
             title: titleOf,
             // A long title ellipsizes on its one line on every Reviews list; the row keeps its height (N3).
             titleTruncates: true,
@@ -204,7 +206,7 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             age: ageOf,
             testID: item => `${surface === 'hub' ? 'reviews:home:row' : surface === 'column' ? 'reviews:column:row' : 'reviews:row'}:${item.reviewId}`,
         };
-    }, [comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles]);
+    }, [comparisonSubjects, glyphColor, narrowRows, reviewLabel, scope, surface, titles, waits]);
     const rowSecondaryActions = React.useMemo((): readonly ReviewRowSecondaryAction[] => {
         const actions: ReviewRowSecondaryAction[] = [
             ...view.spaces.filter(space => resolveReviewSpaceAddEligibility(space, view.activeSpace?.id ?? null) === 'allowed').map(space => ({

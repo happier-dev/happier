@@ -15,6 +15,7 @@ import { DiscussionRow } from '@/components/discussions/DiscussionRow';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import { readDiscussionListFailureLine } from '@/components/discussions/discussionListFailureLine';
 import { reviewRowFact, ReviewRowFactText } from '@/components/reviews/list/reviewRowFact';
+import { useReviewWaits } from '@/components/reviews/list/useReviewWaits';
 import { reviewSubjectLabel } from '@/components/reviews/list/reviewSubjectLabel';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -72,6 +73,7 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
 }>) {
     const router = useRouter();
     const { item, scope } = review;
+    const waits = useReviewWaits(scope)(item);
     const runRow = useWorkflowRun(run?.runId ?? null, { scope, enabled: run !== null });
     const runHref = run === null ? null : runRow
         ? createWorkflowRunListRowRoute(runRow, run.serverId) : createWorkflowRunRoute(run.runId, run.serverId);
@@ -85,7 +87,7 @@ const ReviewWorkRow = React.memo(function ReviewWorkRow({ review, run, showKindM
             icon={showKindMark ? <View testID={`my-work-review:${item.reviewId}:kind-mark`}>
                 <Icon name="check-square" size={markSize} />
             </View> : undefined}
-            subtitle={reviewRowFact(item) ? <ReviewRowFactText item={item} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
+            subtitle={reviewRowFact(item, waits) ? <ReviewRowFactText item={item} waits={waits} suffix={reviewSubjectLabel(item.subjectKind)} /> : reviewSubjectLabel(item.subjectKind)}
             detail={age} detailStyle={styles.age} detailTestID={`my-work-review:${item.reviewId}:age`}
             onPress={() => router.push(href as never)}
             rightElementOutsidePressable
