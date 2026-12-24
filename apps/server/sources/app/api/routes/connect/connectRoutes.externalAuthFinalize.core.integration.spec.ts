@@ -3,6 +3,7 @@ import { createExternalOAuthFinalizeContinuationV1 } from "@happier-dev/protocol
 import { createKeyChallengeProofSigningInputV3, type KeyChallengeProofSuite } from "@happier-dev/protocol/auth/keyChallenge";
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from "@happier-dev/protocol/crypto/accountMlDsa65";
 import { issueKeyChallengeV2 } from "@/app/auth/keyChallengeV2";
+import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { createHash, randomBytes } from "node:crypto";
 import sharp from "sharp";
@@ -10,7 +11,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 
 // The GitHub endpoints and avatar host are faked through the global fetch stub below.
 vi.mock("@/app/net/outboundIdentityFetch", () => import("@/testkit/outboundFetchViaGlobalFetch"));
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 
@@ -29,14 +30,15 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
 
+import { deleteAccountFixtures } from "@/testkit/deleteAccountFixtures";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 
 function createTestApp() {
     const app = Fastify({ logger: false, trustProxy: true });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as any;
     enableAuthentication(typed);
     return trackApp(typed);
@@ -48,22 +50,8 @@ function createAuthBody(seedByte = 7) {
     return {
         publicKeyHex: privacyKit.encodeHex(new Uint8Array(kp.publicKey)),
         signingKeyPair: kp,
-        body: async (pending: string, options: { reset?: true; username?: string } = {}) => {
-            const proofSuite = "ed25519";
-            const operation = createExternalOAuthFinalizeContinuationV1({ providerId: "github", pending, ...options });
-            const challenge = await issueKeyChallengeV2({ purpose: "account", continuation: operation, env: process.env });
-            if (!challenge) throw new Error("OAuth finalization challenge unavailable");
-            const input = createKeyChallengeProofSigningInputV3({
-                proofSuite, purpose: operation.kind, credentialKind: "account",
-                locator: kp.publicKey, challenge, continuation: operation.digest,
-            });
-            return {
-                publicKey: privacyKit.encodeBase64(kp.publicKey),
-                challengeId: challenge.challengeId,
-                proofSuite,
-                signature: privacyKit.encodeBase64(tweetnacl.sign.detached(input, kp.secretKey)),
-            };
-        },
+        body: (pending: string, options: { reset?: true; username?: string } = {}) =>
+            signExternalOAuthFinalize({ providerId: "github", pending, signingKeyPair: kp, ...options }),
     };
 }
 
@@ -113,7 +101,7 @@ describe("connectRoutes (external auth finalize) (integration)", () => {
         await db.accountIdentity.deleteMany();
         await db.teamMembership.deleteMany();
         await db.team.deleteMany();
-        await db.account.deleteMany();
+        await deleteAccountFixtures();
     });
 
     afterAll(async () => {

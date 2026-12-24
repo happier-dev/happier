@@ -17,7 +17,7 @@ import { viewerMayRemoveDiscussionAttachment } from '@/app/discussions/attachmen
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { storePlainArtifactDbBytes, type ArtifactStorageOwner } from "./artifactStoredContent";
 import { selectArtifactOrphanBlobs } from "./artifactOrphanBlobs";
-import { uploadedPublicImageUrlReuseKeyPrefix } from "@/storage/blob/uploadImage";
+import { accountAvatarObjectPrefix } from '@/app/account/profile/accountAvatar';
 import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseKey,
     publicProfilePictureWritingReuseKey } from "@/storage/privateFiles/accountPrivateFileCustody";
 import { z } from 'zod/mini';
@@ -387,7 +387,7 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             if (profilePictures || avatars) {
                 const picture = sql.sql`${name("reuseKey")} IN (${sql.join([publicProfilePictureAppliedReuseKey,
                     publicProfilePictureRejectedReuseKey, publicProfilePictureWritingReuseKey])})`;
-                const avatar = sql.sql`${name("reuseKey")} LIKE ${uploadedPublicImageUrlReuseKeyPrefix + '%'}`;
+                const avatar = sql.sql`${name("path")} LIKE ${accountAvatarObjectPrefix(accountId) + '%'}`;
                 const kind = profilePictures && avatars ? sql.sql`CASE WHEN ${picture} THEN 'profilePictures' ELSE 'avatars' END`
                     : profilePictures ? sql.sql`'profilePictures'` : sql.sql`'avatars'`;
                 const filter = profilePictures && avatars ? sql.sql`(${picture} OR ${avatar})` : profilePictures ? picture : avatar;
