@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import Fastify from 'fastify';
 import { decodeBase64 } from 'privacy-kit';
 import type { Prisma } from '@prisma/client';
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
+import { ZodTypeProvider } from 'fastify-type-provider-zod';
 
 import {
     SESSION_DRAFT_V2_SOCKET_EVENT,
@@ -19,6 +19,7 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { eventRouter } from '@/app/events/connectionEventRouter';
 
@@ -261,8 +262,7 @@ describe('sessionDraftService (SQLite integration)', () => {
             })),
         });
         const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof registerSessionDraftRoutes>[0];
         typed.decorate('authenticate', async (request: { userId: string; authAuthority: 'present_user' }) => {
             request.userId = account.id;
@@ -401,8 +401,7 @@ describe('sessionDraftService (SQLite integration)', () => {
             content: encryptionMode === 'plain' ? plainContent(siblingAddress) : legacyContent,
         });
         const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         // Fastify authentication is the transport boundary; the real route/service/DB path remains intact.
         const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof registerSessionDraftRoutes>[0];
         typed.decorate('authenticate', async (request: { userId: string; authAuthority: 'present_user' }) => {
@@ -690,8 +689,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
         const address = { kind: 'newSession' as const, draftId: randomUUID() };
         const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         const typed = app.withTypeProvider<ZodTypeProvider>() as any;
         typed.decorate('authenticate', async (request: any) => {
             request.userId = account.id;
@@ -1049,8 +1047,7 @@ describe('sessionDraftService (SQLite integration)', () => {
         });
         const runAddress = { kind: 'run' as const, sessionId: session.id, runId: 'r1' };
         const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         const typed = app.withTypeProvider<ZodTypeProvider>() as any;
         typed.decorate('authenticate', async (request: any) => {
             request.userId = account.id;

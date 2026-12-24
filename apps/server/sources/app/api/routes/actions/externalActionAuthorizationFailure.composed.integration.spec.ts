@@ -1,7 +1,7 @@
 import Fastify from 'fastify';
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
+import { type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Server } from 'socket.io';
-import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, expect, it } from 'vitest';
 import { decodeBase64 } from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -11,8 +11,9 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createSocketRoomDiscoveryHarness } from '@/app/api/testkit/socketHarness';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
-import { auth } from '@/app/auth/auth';
+import { ApiTokenOperationError, auth } from '@/app/auth/auth';
 import { db } from '@/storage/db';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerExternalActionRoutes } from './registerExternalActionRoutes';
 
@@ -43,8 +44,7 @@ it.each([
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-    instance.setValidatorCompiler(validatorCompiler);
-    instance.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(instance);
     enableAuthentication(instance);
     let forwarded = false;
     registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({
@@ -82,29 +82,14 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
         operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
     const instance = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
-    instance.setValidatorCompiler(validatorCompiler);
-    instance.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(instance);
     enableAuthentication(instance);
     let forwarded = false;
+    let mintFailure: Error = new Error('PRIVATE_MINT_CAUSE');
     registerExternalActionRoutes(instance, { dispatch: createExternalActionDaemonDispatcher({ io: {} as Server,
+        // The mint fails before it admits anything; dispatch and HTTP projection stay real.
+        mintExecutionAuthorization: async () => { throw mintFailure; },
         forwardRpc: async () => { forwarded = true; return { ok: false, error: 'RPC_METHOD_NOT_AVAILABLE' }; } }) });
-    // Genuine persistence boundary: the default Home mint reads Machine custody here.
-    // Admission uses its real transaction delegate; no authorization logic is replaced.
-    let custodyDisappeared = false;
-    const findMachine = db.machine.findUnique.bind(db.machine);
-    const custodyRead = vi.spyOn(db.machine, 'findUnique').mockImplementation(args => {
-        if (!custodyDisappeared && args.select?.accountId && args.select.installationId && Object.keys(args.select).length === 2) {
-            throw new Error('PRIVATE_MINT_CAUSE');
-        }
-        return findMachine(args);
-    });
-    const findAccount = db.account.findUnique.bind(db.account);
-    const accountRead = vi.spyOn(db.account, 'findUnique').mockImplementation(args => {
-        if (custodyDisappeared && args.select?.encryptionMode && Object.keys(args.select).length === 1) {
-            return findAccount({ ...args, where: { id: 'expired-authorization-account' } });
-        }
-        return findAccount(args);
-    });
     try {
         const request = { method: 'POST' as const, url: '/v1/actions/machines.services.list',
             headers: { authorization: `Bearer ${token}` }, payload: { v: 1,
@@ -117,7 +102,7 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
             },
         });
         expect(unexpected.body).not.toMatch(/PRIVATE_MINT_CAUSE|machine_offline|reconnect_machine|target_unavailable/);
-        custodyDisappeared = true;
+        mintFailure = new ApiTokenOperationError('invalid_token');
         const refused = await instance.inject(request);
         expect(refused.statusCode, refused.body).toBe(200);
         expect(ExternalActionResponseEnvelopeV1Schema.parse(refused.json()).execution).toMatchObject({
@@ -126,5 +111,5 @@ it('distinguishes a typed execution authorization refusal from an unexpected exc
             },
         });
         expect(forwarded).toBe(false);
-    } finally { accountRead.mockRestore(); custodyRead.mockRestore(); await instance.close(); }
+    } finally { await instance.close(); }
 });

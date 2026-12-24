@@ -43,12 +43,13 @@ describe('external Action authority refusals through real authentication', () =>
         };
         try {
             for (const suffix of ['/execution-authorization', '']) {
-                for (const actionId of ['machines.terminal.list', 'approval.request.decide']) {
+                // Only the person's own press makes a reaction; other host automation reaches the approval policy instead.
+                for (const actionId of ['discussion.reaction.mutate', 'session.message.reaction.mutate']) {
                     for (const [token, lowered] of [[terminal, false], [person, true]] as const) {
                         const denied = await request(actionId, token, suffix, lowered);
-                        expect([denied.statusCode, denied.json()], `${actionId}${suffix}`)
-                            .toEqual([403, { error: 'present_user_required' }]);
-                        expect(ExternalActionHttpErrorSchema.parse(denied.json())).toEqual({ error: 'present_user_required' });
+                        expect(denied.statusCode, `${actionId}${suffix}`).toBe(403);
+                        expect(ExternalActionHttpErrorSchema.parse(denied.json()))
+                            .toMatchObject({ error: 'credential_scope_denied', authorizationRefusal: 'credential_action_admission' });
                     }
                 }
                 const invalid = await request('machines.terminal.list', 'invalid-credential', suffix);

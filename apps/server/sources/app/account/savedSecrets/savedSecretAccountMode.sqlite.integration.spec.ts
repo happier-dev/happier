@@ -3,18 +3,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import {
-  attachAccountEncryptionMigrateProofSignatureV1,
   buildAccountStoredContentCompatibilityHttpHeadersV1,
-  createAccountEncryptionMigrateProofSigningInputV1,
   CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
   formatSharedSavedSecretRefV1,
-  openEncryptedDataKeyEnvelopeV1,
   openSavedSecretResourceStoredContentV1,
-  sealEncryptedDataKeyEnvelopeV1,
   sealQualifiedConnectedAccountContentEnvelope,
   sealSavedSecretResourceStoredContentV1,
-  signAccountContentKeyBindingV1,
-  verifyAccountContentKeyBindingV1,
   type AccountEncryptionMigrateUnsignedRequest,
 } from '@happier-dev/protocol';
 
@@ -22,6 +16,14 @@ import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import type { Fastify } from '@/app/api/types';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import {
+  createAccountPqMigrationRecipient,
+  createConversionRecipientFixture,
+  createSignedAccountContentBinding,
+  signAccountPqModeConversion,
+} from '@/testkit/accountEncryption';
 import {
   createLightSqliteHarness,
   type LightSqliteHarness,
@@ -49,45 +51,23 @@ const EMPTY_DOMAINS = {
 const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
 const accountRef = { service, accountId: 'work' };
 
-function createKeys() {
-  const signing = tweetnacl.sign.keyPair();
-  const content = tweetnacl.box.keyPair();
-  const contentPublicKeySig = signAccountContentKeyBindingV1({
-    accountSigningSecretKey: signing.secretKey,
-    contentPublicKey: content.publicKey,
-  });
-  const verified = verifyAccountContentKeyBindingV1({
-    accountSigningPublicKey: signing.publicKey,
-    contentPublicKey: content.publicKey,
-    signature: contentPublicKeySig,
-  });
-  if (!verified) throw new Error('test binding must verify');
-  return {
-    signing,
-    content,
-    contentPublicKeySig,
-    fingerprint: verified.contentPublicKeyFingerprint,
-    row: {
-      publicKey: privacyKit.encodeHex(new Uint8Array(signing.publicKey)),
-      contentPublicKey: new Uint8Array(content.publicKey),
-      contentPublicKeySig: new Uint8Array(contentPublicKeySig),
-    },
-  };
-}
-
 function plainContent(name: string, kind: 'apiKey' | 'token', value: string) {
   return { t: 'plain' as const, v: { v: 1 as const, name, kind, value } };
 }
 
-/** Owner-side reseal of one resource to E2EE, exactly what the client sends. */
-function resealToOwner(
+/** Owner-side reseal of one resource to E2EE for the Account's current recipient, exactly what the client sends. */
+async function resealToOwner(
   resourceId: string,
   content: ReturnType<typeof plainContent>['v'],
-  accountId: string,
-  keys: ReturnType<typeof createKeys>,
-  fingerprint = keys.fingerprint,
+  { owner, conversion }: Pick<PlainSeed, 'owner' | 'conversion'>,
 ) {
   const dataKey = tweetnacl.randomBytes(32);
+  const envelope = await sealAccountRecipientDataKey({
+    recipient: { kind: 'other', recipient: conversion.recipient },
+    purpose: 'saved-secret',
+    dataKey,
+    randomBytes: tweetnacl.randomBytes,
+  });
   return {
     resourceId,
     storedContent: sealSavedSecretResourceStoredContentV1({
@@ -97,31 +77,21 @@ function resealToOwner(
       content,
       randomBytes: tweetnacl.randomBytes,
     }),
-    ownerKeyEnvelope: {
-      recipientAccountId: accountId,
-      recipientContentPublicKeyFingerprint: fingerprint,
-      encryptedDataKey: privacyKit.encodeBase64(
-        sealEncryptedDataKeyEnvelopeV1({
-          purpose: 'saved-secret',
-          suite: 'legacy',
-          dataKey,
-          recipientPublicKey: keys.content.publicKey,
-          randomBytes: tweetnacl.randomBytes,
-        }),
-      ),
-    },
+    ownerKeyEnvelope: { recipientAccountId: owner.id, ...envelope },
   };
 }
 
-function openAsOwner(
+type PlainSeed = Readonly<{
+  owner: Awaited<ReturnType<typeof createAccountPqMigrationRecipient>>;
+  conversion: Awaited<ReturnType<typeof createConversionRecipientFixture>>;
+}>;
+
+async function openAsOwner(
   row: { id: string; storedContent: unknown },
   envelope: Uint8Array,
-  keys: ReturnType<typeof createKeys>,
+  conversion: PlainSeed['conversion'],
 ) {
-  const dataKey = openEncryptedDataKeyEnvelopeV1({
-    envelope,
-    recipientSecretKeyOrSeed: keys.content.secretKey,
-  });
+  const dataKey = await conversion.openDataKey(privacyKit.encodeBase64(new Uint8Array(envelope)), 'saved-secret');
   if (!dataKey) return null;
   return openSavedSecretResourceStoredContentV1({
     resourceId: row.id,
@@ -133,6 +103,8 @@ function openAsOwner(
 
 describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => {
   let harness: LightSqliteHarness;
+  // Each seeded Account gets its own recovery secret.
+  let ownerMarker = 40;
   beforeAll(async () => {
     harness = await createLightSqliteHarness({
       tempDirPrefix: 'happier-saved-secret-account-mode-',
@@ -172,14 +144,12 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
     await db.savedSecretAccountGrant.deleteMany();
     await db.savedSecretResource.deleteMany();
     harness.resetEnv({
+      HAPPIER_PUBLIC_SERVER_URL: 'https://saved-secrets.example.test',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
       HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
     });
-    const keys = createKeys();
-    const owner = await db.account.create({
-      data: { encryptionMode: 'plain', settingsVersion: 2, ...keys.row },
-      select: { id: true },
-    });
+    const owner = await createAccountPqMigrationRecipient('plain', (ownerMarker += 2), 2);
+    const conversion = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
     const friend = await db.account.create({
       data: { encryptionMode: 'plain' },
       select: { id: true },
@@ -257,14 +227,14 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         createdByAccountId: owner.id,
       },
     });
-    return { keys, owner, friend, keyContent, privateContent, sharedContent };
+    return { conversion, owner, friend, keyContent, privateContent, sharedContent };
   }
 
   async function toE2eeRequest(
     seed: Awaited<ReturnType<typeof seedPlainAccount>>,
     savedSecretResources?: unknown,
   ) {
-    const { keys, owner } = seed;
+    const { owner } = seed;
     const captured = await db.account.findUniqueOrThrow({
       where: { id: owner.id },
     });
@@ -281,7 +251,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
       throw new Error('credential must be revisioned');
     const material = {
       type: 'dataKey' as const,
-      machineKey: keys.content.secretKey,
+      machineKey: owner.recoverySecret,
     };
     const unsigned = {
       toMode: 'e2ee',
@@ -290,12 +260,6 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
       expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
       expectedSettingsVersion: captured.settingsVersion,
       settingsContent: null,
-      keyProof: {
-        v: 1,
-        publicKey: privacyKit.encodeBase64(new Uint8Array(keys.signing.publicKey)),
-        contentPublicKey: privacyKit.encodeBase64(new Uint8Array(keys.content.publicKey)),
-        contentPublicKeySig: privacyKit.encodeBase64(keys.contentPublicKeySig),
-      },
       connectedServices: {
         action: 'migrate',
         credentials: [],
@@ -327,17 +291,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
       ...EMPTY_DOMAINS,
       ...(savedSecretResources ? { savedSecretResources } : {}),
     } as AccountEncryptionMigrateUnsignedRequest;
-    const signingInput = createAccountEncryptionMigrateProofSigningInputV1({
-      request: unsigned,
-      accountId: owner.id,
-      sourceMode: 'plain',
-    });
-    return attachAccountEncryptionMigrateProofSignatureV1({
-      request: unsigned,
-      signature: privacyKit.encodeBase64(
-        new Uint8Array(tweetnacl.sign.detached(signingInput, keys.signing.secretKey)),
-      ),
-    });
+    return signAccountPqModeConversion(unsigned, owner);
   }
 
   const readResources = (ownerAccountId: string) =>
@@ -372,19 +326,14 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
 
   it('reseals the converted key and the private secret to the owner atomically with the credential, and keeps a shared one readable', async () => {
     const seed = await seedPlainAccount();
-    const { owner, keys } = seed;
+    const { owner, conversion } = seed;
     const items = [
       {
-        ...resealToOwner('anthropic-key', seed.keyContent.v, owner.id, keys),
+        ...(await resealToOwner('anthropic-key', seed.keyContent.v, seed)),
         expectedRevision: 1,
       },
       {
-        ...resealToOwner(
-          'private-token',
-          seed.privateContent.v,
-          owner.id,
-          keys,
-        ),
+        ...(await resealToOwner('private-token', seed.privateContent.v, seed)),
         expectedRevision: 1,
       },
     ];
@@ -395,12 +344,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         items: [
           ...items,
           {
-            ...resealToOwner(
-              'shared-token',
-              seed.sharedContent.v,
-              owner.id,
-              keys,
-            ),
+            ...(await resealToOwner('shared-token', seed.sharedContent.v, seed)),
             expectedRevision: 1,
           },
         ],
@@ -417,7 +361,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
             ...items[1],
             ownerKeyEnvelope: {
               ...items[1]!.ownerKeyEnvelope,
-              recipientContentPublicKeyFingerprint: createKeys().fingerprint,
+              recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(tweetnacl.box.keyPair().publicKey),
             },
           },
         ],
@@ -462,7 +406,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
           envelope.recipientAccountId,
           envelope.recipientContentPublicKeyFingerprint,
         ]),
-      ).toEqual([[owner.id, keys.fingerprint]]);
+      ).toEqual([[owner.id, items[0]!.ownerKeyEnvelope.recipientContentPublicKeyFingerprint]]);
       const material = (
         await inTx((tx) =>
           listSavedSecretResourceMaterialsForAccountInTx(tx, owner.id),
@@ -479,10 +423,10 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         { resourceId: string }
       >;
       expect(
-        openAsOwner(
+        await openAsOwner(
           { id, storedContent: projected.storedContent },
           projected.encryptedDataKey!,
-          keys,
+          conversion,
         ),
       ).toMatchObject({ value });
     }
@@ -514,8 +458,8 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
   });
 
   it('on an E2EE Account, never writes Plain material: create and rotate are refused or re-sealed to E2EE', async () => {
-    const keys = createKeys();
-    const owner = await db.account.create({ data: { encryptionMode: 'plain', ...keys.row }, select: { id: true } });
+    const owner = await createAccountPqMigrationRecipient('plain', (ownerMarker += 2));
+    const conversion = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
     const friend = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
     const content = plainContent('Shared token', 'token', 'old-value');
     // A shared resource a Plain-to-E2EE switch left Plain: created Plain, shared, then the Account mode flips.
@@ -546,7 +490,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
         where: { id: 'left-plain' },
       }),
     ).toEqual(stored);
-    const resealed = resealToOwner('left-plain', rotated.v, owner.id, keys);
+    const resealed = await resealToOwner('left-plain', rotated.v, { owner, conversion });
     expect(
       await inTx((tx) =>
         updateSavedSecretResourceInTx(tx, {
@@ -597,13 +541,10 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
       HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
       HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none',
     });
-    const keys = createKeys();
-    const owner = await db.account.create({
-      data: { encryptionMode: 'e2ee', ...keys.row, settings: null },
-      select: { id: true },
-    });
+    const owner = await createAccountPqMigrationRecipient('e2ee', (ownerMarker += 2));
+    const conversion = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
     const content = plainContent('Private token', 'token', 'private-value');
-    const sealed = resealToOwner('e2ee-token', content.v, owner.id, keys);
+    const sealed = await resealToOwner('e2ee-token', content.v, { owner, conversion });
     expect(
       await inTx((tx) =>
         createSavedSecretResourceInTx(tx, {
@@ -726,10 +667,10 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
   });
   it('the legacy empty-only PATCH cannot switch E2EE to Plain while owned E2EE Saved Secrets would be stranded', async () => {
     harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' });
-    const keys = createKeys();
-    const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...keys.row, settings: null }, select: { id: true } });
+    const owner = await createAccountPqMigrationRecipient('e2ee', (ownerMarker += 2));
+    const conversion = await createConversionRecipientFixture(owner.id, owner.recoverySecret);
     const content = plainContent('Private token', 'token', 'private-value');
-    const sealed = resealToOwner('patch-e2ee-token', content.v, owner.id, keys);
+    const sealed = await resealToOwner('patch-e2ee-token', content.v, { owner, conversion });
     expect(await inTx((tx) => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId: 'patch-e2ee-token', displayName: content.v.name,
       kind: 'token', encryptionMode: 'e2ee', storedContent: sealed.storedContent,
       keyEnvelopes: [{ ...sealed.ownerKeyEnvelope, encryptedDataKey: privacyKit.decodeBase64(sealed.ownerKeyEnvelope.encryptedDataKey) }] }))).toMatchObject({ ok: true });
@@ -738,8 +679,7 @@ describe('Saved Secret resources follow Account.encryptionMode (SQLite)', () => 
   });
 
   it('on an E2EE Account, a Plain rotation of a resource that is still Plain needs the confirmed Home-managed directive', async () => {
-    const keys = createKeys();
-    const owner = await db.account.create({ data: { encryptionMode: 'plain', ...keys.row }, select: { id: true } });
+    const owner = await db.account.create({ data: { encryptionMode: 'plain', ...createSignedAccountContentBinding() }, select: { id: true } });
     const content = plainContent('Shared token', 'token', 'old-value');
     expect(await inTx((tx) => createSavedSecretResourceInTx(tx, { accountId: owner.id, resourceId: 'still-plain', displayName: content.v.name,
       kind: 'token', encryptionMode: 'plain', storedContent: content }))).toMatchObject({ ok: true });

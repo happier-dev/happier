@@ -1,6 +1,7 @@
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { io as ioClient } from "socket.io-client";
 import { AccountSessionsSignOutEverywhereServerOutputV1Schema } from "@happier-dev/protocol/auth/accountSessions";
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from "@happier-dev/protocol/auth/accountErasure";
@@ -26,8 +27,7 @@ const SIGN_OUT_EVERYWHERE_PATH = "/v1/auth/sessions/sign-out-everywhere";
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     enableAuthentication(typed);
     startSocket(typed);
@@ -270,7 +270,6 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
                     currentPassword: "fixture-current-password", newPassword: "fixture-new-password",
                 }),
                 post(ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, { v: 1, email: "machine@example.test" }),
-                post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId: crypto.randomUUID(), label }),
                 post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, { signInId: ownerSignIn.id }),
                 post(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {}),
                 post(ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, { tokenId, label }),
@@ -280,6 +279,8 @@ describe("authRoutes (sign out everywhere) (integration)", () => {
             expect(responses.map((response) => response.json())).toEqual(
                 Array.from({ length: responses.length }, () => ({ error: "present_user_required" })),
             );
+            // Its own CLI may create a token, because the Machine has full access to the Account.
+            expect((await post(ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, { tokenId: crypto.randomUUID(), label })).statusCode).toBe(200);
             const everywhere = await post(SIGN_OUT_EVERYWHERE_PATH, { revokeApiTokens: true });
             expect(everywhere.statusCode).toBe(403);
             expect(everywhere.json()).toEqual({ error: "present_user_required" });

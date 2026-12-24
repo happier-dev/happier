@@ -1,9 +1,10 @@
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { acceptPasswordTextV1, parseAccountPasswordCredentialV1, createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1 } from "@happier-dev/protocol";
 import { createHash } from "node:crypto";
 import { createMtlsClaimCode } from "@/app/auth/providers/mtls/mtlsClaimCode";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
 import { hashPasswordMaterial, verifyPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
@@ -46,7 +47,7 @@ describe("native Plain password reset", () => {
             await db.accountEmail.create({ data: { accountId: prepared.account.id, normalizedEmail: email, address: email } });
             const oldIdentity = await db.accountIdentity.findUniqueOrThrow({ where: { accountId_provider: { accountId: prepared.account.id, provider: "email" } } });
             const issued = await prepared.issue();
-            const token = await auth.createToken(prepared.account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user", authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
+            const token = await auth.createToken(prepared.account.id, undefined, { signIn: "new", kind: "account", authority: "present_user", authenticationEvidence: [{ kind: "home_method", methodId: "mtls" }] });
             const post = (url: string, payload: Record<string, unknown>) => prepared.app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
             const changed = await post("/v1/account/password/change", { v: 1, kind: "plain", expectedCredentialRevision: 1, currentPassword: original, newPassword: changedPassword });
             expect(changed.statusCode, changed.body).toBe(200);
@@ -96,8 +97,7 @@ describe("native Plain password reset", () => {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         const disconnectAccountSockets = vi.fn();
         app.decorate("disconnectAccountSockets", disconnectAccountSockets);
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -131,8 +131,7 @@ describe("native Plain password reset", () => {
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
         const disconnectAccountSockets = vi.fn();
         app.decorate("disconnectAccountSockets", disconnectAccountSockets);
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app, routeContext);
         await app.ready();

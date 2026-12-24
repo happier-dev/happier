@@ -1,3 +1,4 @@
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { accountRoutes } from './accountRoutes';
@@ -8,12 +9,9 @@ import type { Fastify } from '@/app/api/types';
 import { db } from '@/storage/db';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
-import tweetnacl from 'tweetnacl';
-import { encodeHex } from 'privacy-kit';
-import { signAccountContentKeyBindingV1, attachAccountEncryptionMigrateProofSignatureV1, createAccountEncryptionMigrateProofSigningInputV1,
-    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
-    type AccountEncryptionMigrateUnsignedRequest } from '@happier-dev/protocol';
+import { createAccountPqMigrationRecipient, createSignedAccountContentBinding, signAccountPqModeConversion } from '@/testkit/accountEncryption';
+import {
+    buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from '@happier-dev/protocol';
 import { sealPromptLibraryContentV1, openPromptLibraryContentV1, buildPromptLibraryPhysicalKeyV1,
     PromptLibraryRowsListResponseV1Schema, PromptLibraryCatalogKeyV1Schema, PROMPT_LIBRARY_ACCOUNT_ROW_PREFIX_V1,
     type AccountEncryptionMigratePromptLibraryDirectiveV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -185,7 +183,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         const url = '/v1/account/entity-rows/prompt-library/role-overrides';
         const headers = { 'x-test-user-id': account.id };
         const content = { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {
-            reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: 'Review only' },
+            reviewer: { roleId: 'reviewer', workspaceWrites: 'deny', instructionsOverride: roleInstructionsFromTextV1('Review only') },
         } } } };
         try {
             expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
@@ -282,16 +280,13 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
     });
 
     it.each(['plain', 'e2ee'] as const)('converts populated prompt catalogs atomically in both directions and preserves tombstones (%s source)', async fromMode => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: 'none' });
-        const signing = tweetnacl.sign.keyPair();
-        const recipient = new Uint8Array(tweetnacl.box.keyPair().publicKey);
-        const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient });
-        const account = await db.account.create({ data: { encryptionMode: fromMode, publicKey: encodeHex(new Uint8Array(signing.publicKey)),
-            contentPublicKey: recipient, contentPublicKeySig, settings: null } });
+        const owner = await createAccountPqMigrationRecipient(fromMode, fromMode === 'plain' ? 61 : 63);
+        const account = await db.account.findUniqueOrThrow({ where: { id: owner.id } });
         const material = { type: 'legacy' as const, secret: new Uint8Array(32).fill(41) };
         const record = { key: 'role-overrides' as const, value: { v: 1 as const, overrides: {
-            reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' as const, instructionsOverride: 'Keep this restriction' },
+            reviewer: { roleId: 'reviewer', workspaceWrites: 'deny' as const, instructionsOverride: roleInstructionsFromTextV1('Keep this restriction') },
         } } };
         const toMode = fromMode === 'plain' ? 'e2ee' as const : 'plain' as const;
         const source = sealPromptLibraryContentV1({ writePolicy: admitAccountWritePolicy({ mode: fromMode, accountScopedWriteV2At: null }), record, mode: fromMode, material: fromMode === 'plain' ? null : material });
@@ -300,7 +295,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         await db.userKVStore.create({ data: { accountId: account.id, key, version: 5, value: new TextEncoder().encode(JSON.stringify(source)) } });
         const tombstone = await db.userKVStore.create({ data: { accountId: account.id, key: buildPromptLibraryPhysicalKeyV1('folders'), version: 9, value: null } });
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
-        const buildRequest = (items?: AccountEncryptionMigratePromptLibraryDirectiveV1['items']) => {
+        const buildRequest = async (items?: AccountEncryptionMigratePromptLibraryDirectiveV1['items']) => {
             const base = { toMode, expectedAccountVersion: account.seq, expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
                 expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint, expectedSettingsVersion: 0, settingsContent: null,
                 connectedServices: { action: 'assert_empty' as const }, automations: { action: 'assert_empty' as const }, machines: { action: 'assert_empty' as const },
@@ -308,11 +303,7 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
                 reviewComments: { action: 'assert_empty' as const }, sessionOrganization: { action: 'assert_empty' as const }, pets: { action: 'assert_empty' as const },
                 ...(items === undefined ? {} : { promptLibrary: { items } }) };
             if (toMode === 'plain') return base;
-            const request: AccountEncryptionMigrateUnsignedRequest = { ...base, keyProof: { v: 1,
-                publicKey: Buffer.from(signing.publicKey).toString('base64'), contentPublicKey: Buffer.from(recipient).toString('base64'),
-                contentPublicKeySig: Buffer.from(contentPublicKeySig).toString('base64') } };
-            const signed = createAccountEncryptionMigrateProofSigningInputV1({ request, accountId: account.id, sourceMode: 'plain' });
-            return attachAccountEncryptionMigrateProofSignatureV1({ request, signature: Buffer.from(tweetnacl.sign.detached(signed, signing.secretKey)).toString('base64') });
+            return signAccountPqModeConversion(base, owner);
         };
         const app = createAuthenticatedTestApp() as Fastify;
         accountRoutes(app);
@@ -321,12 +312,12 @@ describe('Account prompt-library reserved rows (SQLite)', () => {
         try {
             const refusedInventories: readonly (AccountEncryptionMigratePromptLibraryDirectiveV1['items'] | undefined)[] = [undefined, [], [{ key: record.key, expectedRevision: 4, content }]];
             for (const items of refusedInventories) {
-                const refused = await app.inject({ ...options, payload: buildRequest(items) });
+                const refused = await app.inject({ ...options, payload: await buildRequest(items) });
                 expect(refused.statusCode, refused.body).toBe(400);
                 expect((await db.account.findUniqueOrThrow({ where: { id: account.id } })).encryptionMode).toBe(fromMode);
                 expect((await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: account.id, key } } })).version).toBe(5);
             }
-            const response = await app.inject({ ...options, payload: buildRequest([{ key: record.key, expectedRevision: 5, content }]) });
+            const response = await app.inject({ ...options, payload: await buildRequest([{ key: record.key, expectedRevision: 5, content }]) });
             expect(response.statusCode, response.body).toBe(200);
             const result = response.json();
             expect(result).toMatchObject({ mode: toMode, promptLibrary: { rows: [{ key: record.key, revision: 6, content }] } });

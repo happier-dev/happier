@@ -27,7 +27,7 @@ describe("identity-connection OAuth test result", () => {
             emailVerified: false,
             groups: { state: "complete" as const, count: 2 },
             eligibility: { status: "ineligible" as const, rules: [{ kind: "email_domains" as const, matched: false }] },
-            mappedGroups: [{ id: "group-1", name: "Engineering" }],
+            mappedGroups: [{ id: "group-1", name: { kind: "available" as const, label: { content: { t: "plain" as const, v: "Engineering" }, recipientEnvelope: null } } }],
         };
         const expiresAt = new Date(Date.now() + 60_000);
         const created = await createIdentityConnectionTestResult({

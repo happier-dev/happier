@@ -168,6 +168,7 @@ describe("identity-connection test diagnostics", () => {
         env: process.env,
         profile: input.profile,
         securityBinding: input.securityBinding,
+        recipientAccountId: "initiating-admin",
     });
 
     it("maps only this Team connection's bindings and never returns claim values", async () => {
@@ -196,7 +197,7 @@ describe("identity-connection test diagnostics", () => {
                     { kind: "groups_any", matched: true },
                 ],
             },
-            mappedGroups: [{ id: engineeringGroupId, name: "Engineering" }],
+            mappedGroups: [{ id: engineeringGroupId, name: { kind: "available", label: { content: { t: "plain", v: "Engineering" }, recipientEnvelope: null } } }],
         });
         const serialized = JSON.stringify(diagnostics);
         expect(serialized).not.toContain("subject-do-not-return");

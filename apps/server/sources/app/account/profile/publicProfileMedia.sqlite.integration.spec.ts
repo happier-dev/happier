@@ -25,18 +25,16 @@ import { registerAccountPublicProfileRoutes } from '@/app/api/routes/account/reg
 import { registerPublicProfileReadRoutes } from '@/app/api/routes/account/registerPublicProfileReadRoutes';
 import { HAPPIER_PUBLIC_PROFILE_HERO_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
-// Real font IO is the asynchronous system boundary after publication admission.
-const fontIo = vi.hoisted(() => ({ afterRead: undefined as (() => Promise<void>) | undefined }));
-vi.mock('node:fs/promises', async original => {
-    const actual = await original<typeof import('node:fs/promises')>();
-    return { ...actual, readFile: async (...args: Parameters<typeof actual.readFile>) => {
-        const bytes = await actual.readFile(...args);
-        if (String(args[0]).endsWith('Inter-Regular.ttf') && fontIo.afterRead) {
-            const afterRead = fontIo.afterRead;
-            fontIo.afterRead = undefined;
-            await afterRead();
-        }
-        return bytes;
+// The native image library is the asynchronous system boundary after publication admission.
+const paint = vi.hoisted(() => ({ onStart: undefined as (() => Promise<void>) | undefined }));
+vi.mock('@/storage/blob/sharpRuntime', async original => {
+    const actual = await original<typeof import('@/storage/blob/sharpRuntime')>();
+    return { ...actual, loadSharp: async () => {
+        const sharp = await actual.loadSharp();
+        const onStart = paint.onStart;
+        paint.onStart = undefined;
+        await onStart?.();
+        return sharp;
     } };
 });
 
@@ -81,21 +79,21 @@ describe('public-profile media admission', () => {
     beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-profile-delivery-', initFiles: true,
         env: { NODE_OPTIONS: [process.env.NODE_OPTIONS, '--conditions=happier-source'].filter(Boolean).join(' ') } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
-    afterEach(async () => { fontIo.afterRead = undefined; vi.restoreAllMocks(); await db.uploadedFile.deleteMany(); await db.account.deleteMany(); });
+    afterEach(async () => { paint.onStart = undefined; vi.restoreAllMocks(); await db.uploadedFile.deleteMany(); await db.account.deleteMany(); });
 
-    it.each(['hide', 'withdraw'] as const)('finishes captured painting when %s occurs during font IO and revokes on the next request', async change => {
+    it.each(['hide', 'withdraw'] as const)('finishes captured painting when %s occurs while painting and revokes on the next request', async change => {
         harness.resetEnv(env);
         const owner = await publishedAccount();
         await withAuthenticatedTestApp(app => { registerAccountPublicProfileRoutes(app); registerPublicProfileReadRoutes(app); }, async app => {
             for (const suffix of ['/badge/tokens.svg', '/card.svg', '/card.png?theme=light', '/og.png',
                 '/background?theme=light&viewport=phone&density=1']) {
                 const body = publishBody({ ...DEFAULT_PUBLIC_PROFILE_APPEARANCE_V1,
-                    atmosphere: { source: 'planet', planet: { placement: 'side', style: 'airy', digits: true } } });
+                    atmosphere: { source: 'planet', planet: { intensity: 'full', digits: true } } });
                 expect((await publishPublicProfile(owner.id, body, env, deps)).kind).toBe('updated');
                 const admitted = await app.inject({ method: 'GET', url: `/@delivery_owner${suffix}` });
                 expect(admitted.statusCode, suffix).toBe(200);
                 let changed = false;
-                fontIo.afterRead = async () => {
+                paint.onStart = async () => {
                     changed = true;
                     if (change === 'withdraw') await unpublishPublicProfile(owner.id);
                     else {
@@ -106,7 +104,7 @@ describe('public-profile media admission', () => {
                 };
                 // A miss starts a finite render under the captured admission.
                 const response = await app.inject({ method: 'GET', url: `/@delivery_owner${suffix}`, headers: { 'if-none-match': '"stale-render"' } });
-                expect(changed, `font IO reached for ${suffix || 'HTML'}`).toBe(true);
+                expect(changed, `painting started for ${suffix || 'HTML'}`).toBe(true);
                 expect(response.statusCode, suffix).toBe(200);
                 expect(response.headers.etag, suffix).toBe(admitted.headers.etag);
                 expect(response.rawPayload, suffix).toEqual(admitted.rawPayload);
@@ -122,15 +120,15 @@ describe('public-profile media admission', () => {
         harness.restoreEnv();
     });
 
-    it('reports a real paint failure even when the captured publication is withdrawn during font IO', async () => {
+    it('reports a real paint failure even when the captured publication is withdrawn while painting', async () => {
         harness.resetEnv(env);
         const owner = await publishedAccount();
         await withAuthenticatedTestApp(app => registerPublicProfileReadRoutes(app), async app => {
-            fontIo.afterRead = async () => { throw new Error('physical font read failed'); };
+            paint.onStart = async () => { throw new Error('native paint failed'); };
             const unchanged = await app.inject({ method: 'GET', url: '/@delivery_owner/card.svg' });
             expect(unchanged.statusCode).toBe(503);
             expect(unchanged.headers.etag).toBeUndefined();
-            fontIo.afterRead = async () => {
+            paint.onStart = async () => {
                 await unpublishPublicProfile(owner.id);
                 throw new Error('retired paint failed');
             };
@@ -169,12 +167,10 @@ describe('public-profile media admission', () => {
             expect(normalized.code.match(/@media not\s*\(min-width:640px\)\{\.public-profile-wide\{display:none\}\.public-profile-phone\{display:block\}\}/)?.[0]).toBeDefined();
             expect(first.body).toContain('Ada &lt;Painter&gt; · Local collection');
             expect(first.body).not.toContain('data:image/png;base64,');
-            const images = new Set([...first.body.matchAll(/https:[^"\s,]+\/background\?[^"\s,]+/g)].map(match => match[0].replaceAll('&amp;', '&')));
+            const images = new Set([...first.body.matchAll(/\/prefix\/@delivery_owner\/background\?[^"\s,]+/g)].map(match => match[0].replaceAll('&amp;', '&')));
             expect(images.size).toBe(8);
             const dimensions = await Promise.all([...images].map(async source => {
-                const image = new URL(source);
-                expect(image.origin).toBe('https://profiles.example.test');
-                expect(image.pathname).toBe('/prefix/@delivery_owner/background');
+                const image = new URL(source, env.HAPPIER_PUBLIC_SERVER_URL);
                 const response = await app.inject({ method: 'GET', url: `/@delivery_owner/background${image.search}` });
                 expect(response.statusCode).toBe(200);
                 expect(response.headers['cache-control']).toBe('public, no-cache, must-revalidate');

@@ -1,3 +1,4 @@
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import Fastify from "fastify";
 import {
@@ -8,11 +9,7 @@ import {
     expect,
     it,
 } from "vitest";
-import {
-    serializerCompiler,
-    validatorCompiler,
-    ZodTypeProvider,
-} from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import {
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
     CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
@@ -195,8 +192,7 @@ async function createLiveIdentityCollectionBlocker(accountId: string) {
 
 function createTestApp() {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     // Narrow boundary fixture: this app installs the production decorations below.
     const typed =
         app.withTypeProvider<ZodTypeProvider>() as any;
@@ -208,6 +204,8 @@ function createTestApp() {
                 userId?: string;
                 authAuthority?: "present_user";
                 authTokenKind?: "account";
+                authMachineId?: string | null;
+                authTokenLegacy?: boolean;
             },
             reply: {
                 code: (status: number) => {
@@ -228,6 +226,8 @@ function createTestApp() {
             request.userId = accountId;
             request.authAuthority = "present_user";
             request.authTokenKind = "account";
+            request.authMachineId = null;
+            request.authTokenLegacy = false;
             captureAccountStoredContentCompatibilityForHttpRequest(
                 request as any,
             );

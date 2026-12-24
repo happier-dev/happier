@@ -1,6 +1,7 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
+import { createSavedSecretWriteRecipient } from '@/testkit/savedSecretWriteRecipient';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { accountRoutes } from '@/app/api/routes/account/accountRoutes';
@@ -14,8 +15,6 @@ import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { sealRemoteHostCatalogContentV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretCatalogReferenceCensusV1Schema, SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { verifyAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { mutateRemoteHostCatalogRowInTx } from './remoteHostRows';
 
 const route = '/v1/account/entity-rows/remote-hosts';
@@ -130,25 +129,19 @@ describe('Remote host Account catalog (SQLite integration)', () => {
     });
 
     it('requires a captured complete old-reference witness for an encrypted host resource packet', async () => {
-        const binding = createSignedAccountContentBinding();
-        const verified = verifyAccountContentKeyBindingV1({ accountSigningPublicKey: Buffer.from(binding.publicKey, 'hex'),
-            contentPublicKey: binding.contentPublicKey, signature: binding.contentPublicKeySig });
-        if (!verified) throw new Error('Expected a verified Account content-key binding');
-        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', settingsVersion: 4, publicKey: binding.publicKey,
-            contentPublicKey: Buffer.from(binding.contentPublicKey), contentPublicKeySig: Buffer.from(binding.contentPublicKeySig) } });
+        const recipient = await createSavedSecretWriteRecipient(21);
+        const owner = await db.account.update({ where: { id: recipient.id }, data: { settingsVersion: 4, accountScopedWriteV2At: null } });
         const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(3) };
-        const createPacket = (resourceId: string, value: string) => {
+        const createPacket = async (resourceId: string, value: string) => {
             const dataKey = new Uint8Array(32).fill(7);
+            const envelope = await recipient.seal(dataKey);
             return SharedSavedSecretCreateInputV1Schema.parse({ resourceId, displayName: 'SSH credential', kind: 'password', encryptionMode: 'e2ee',
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: dataKey,
                     content: { v: 1, name: 'SSH credential', kind: 'password', value }, randomBytes: length => new Uint8Array(length).fill(8) }),
-                keyEnvelopes: [{ recipientAccountId: owner.id,
-                    encryptedDataKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey: binding.contentPublicKey,
-                        randomBytes: length => new Uint8Array(length).fill(9) })).toString('base64'),
-                    recipientContentPublicKeyFingerprint: verified.contentPublicKeyFingerprint }] });
+                keyEnvelopes: [{ ...envelope, encryptedDataKey: envelope.encryptedDataKey.toString('base64') }] });
         };
-        const oldPassword = createPacket('ssh-e2ee-old-password', 'old-password-fixture');
-        const retainedKey = createPacket('ssh-e2ee-retained-key', 'retained-key-fixture');
+        const oldPassword = await createPacket('ssh-e2ee-old-password', 'old-password-fixture');
+        const retainedKey = await createPacket('ssh-e2ee-retained-key', 'retained-key-fixture');
         for (const resource of [oldPassword, retainedKey]) {
             expect(await inTx(tx => createSavedSecretResourceInTx(tx, { ...resource, accountId: owner.id,
                 keyEnvelopes: resource.keyEnvelopes?.map(envelope => ({ ...envelope,
@@ -164,7 +157,7 @@ describe('Remote host Account catalog (SQLite integration)', () => {
             referencedSavedSecretRevisions: [oldPassword, retainedKey].map(resource => ({ resourceId: resource.resourceId, revision: 1 })) })))
             .toMatchObject({ status: 'updated', revision: 0 });
         await db.account.update({ where: { id: owner.id }, data: { settingsVersion: 5 } });
-        const password = createPacket('ssh-e2ee-new-password', 'new-password-fixture');
+        const password = await createPacket('ssh-e2ee-new-password', 'new-password-fixture');
         const nextContent = sealRemoteHostCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material,
             record: { v: 1, hosts: [{ ...oldHosts[0]!, ssh: { ...oldHosts[0]!.ssh,
                 passwordSecretRef: formatSharedSavedSecretRefV1(password.resourceId) } }] },

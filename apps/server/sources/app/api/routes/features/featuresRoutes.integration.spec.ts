@@ -1335,7 +1335,7 @@ describe("featuresRoutes", () => {
                 await mkdir(join(homeDir, ".happier", "relay", "access"), { recursive: true });
                 await writeFile(
                     join(homeDir, ".happier", "relay", "access", "local.json"),
-                    JSON.stringify({ providerId: "tailscaleFunnel" }),
+                    JSON.stringify({ provider: { kind: "builtin", id: "tailscaleFunnel" }, config: {}, credentialRefs: [] }),
                     "utf8",
                 );
 

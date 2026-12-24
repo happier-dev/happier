@@ -1,5 +1,5 @@
 import Fastify from "fastify";
-import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
+import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
     computeCanonicalDomainSeparatedDigest,
@@ -10,6 +10,7 @@ import {
     PasswordMutationChallengeV1Schema,
     PlainAccountPasswordCredentialV1Schema,
 } from "@happier-dev/protocol";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { emailPasswordAuthMethodModule } from "@/app/auth/methods/modules/emailPasswordAuthMethodModule";
@@ -62,11 +63,10 @@ describe("password mutation preparation for Account conversion", () => {
                 ciphertext: encodePasswordCredentialFieldV1(new Uint8Array(48)),
             },
         };
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();
@@ -131,11 +131,10 @@ describe("password mutation preparation for Account conversion", () => {
         await db.accountIdentity.create({ data: {
             accountId: account.id, provider: "email", providerUserId: nativeEmail, profile: {},
         } });
-        const token = await auth.createToken(account.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+        const token = await auth.createToken(account.id, undefined, { signIn: "new", kind: "account", authority: "present_user",
             authenticationEvidence: [{ kind: "home_method", methodId: "email_password" }] });
         const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         enableAuthentication(app);
         emailPasswordAuthMethodModule.registerRoutes(app);
         await app.ready();

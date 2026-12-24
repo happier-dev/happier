@@ -1,7 +1,8 @@
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import fastifyRateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyRequest } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
+import { ZodTypeProvider } from "fastify-type-provider-zod";
 import { z } from "zod/mini";
 
 import { enableErrorHandlers } from "@/app/api/utils/enableErrorHandlers";
@@ -64,8 +65,7 @@ async function createTestApp(
 ): Promise<AppFastify> {
     const app = Fastify({ logger: false });
     await app.register(fastifyRateLimit, resolveApiRateLimitPluginOptions(process.env));
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    enableSchemaValidation(app);
     const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as AppFastify;
     if (authenticate) typed.decorate("authenticate", authenticate);
     else enableAuthentication(typed);
@@ -249,6 +249,7 @@ describe("Account Directory route error contract", () => {
             expect(response.statusCode).toBe(500);
             expect(response.json()).toEqual({
                 error: "Internal Server Error",
+                code: "internal_error",
                 message: "An unexpected error occurred",
                 statusCode: 500,
             });
