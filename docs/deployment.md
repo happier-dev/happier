@@ -4389,6 +4389,18 @@ Machine-grant observations keep their existing authority. Home issuance of the
 Environment-only operation-read root remains subject to the original operation's
 custody, not the current controller's identity.
 
+In 0.3 development, a token limited to an Environment can also name
+`deployments.rollback`, `deployments.restart` and `deployments.backups.run`;
+`API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1` is the one list and
+`evaluateApiTokenGrantV1` the one place that decides. As soon as the grant lists
+Environments, that Environment alone admits the call: Home binds it at mint, the
+installed computer compares it with the decoded input, and a computer in the same
+grant does not open another Environment on it. A token without Environments keeps
+its computer grant for these Actions. Each of them records the originating token
+like a deploy does, so only that token can follow the operation. Naming the Action
+is the person's yes for it. The Deploy from CI sheet offers the three as
+switches that start off.
+
 In 0.3 development, `happier actions get deployments.deploy --github-actions
 --environment <id> --server-id <profile>` emits a copyable GitHub Actions steps
 array. Generation checks the selected Home's current Account mode and repository
@@ -4406,9 +4418,9 @@ It does not embed a token value or select a deployment Machine.
 Placement for an API token reads one content-free fact before submission:
 `GET /v1/deployments/environments/:environmentId/controller?serverId=<Home>`
 returns `{ serverId, environmentId, controllerMachineId }`. Home answers only when
-the token's grant admits `deployments.deploy` on that exact Environment (checked
-before any row read, so an ungranted Environment refuses the same way whether or
-not it exists) and the Account may deploy it now. The answer is routing, never a
+the token's grant admits a deploy, rollback, restart or backup there (an ungranted
+Environment refuses the same way whether or not it exists) and the Account may
+deploy it now. The answer is routing, never a
 Machine grant; the submission is still admitted at Home against the current
 controller. Its success also confirms the authenticated Home identity, so a fresh
 CI runner needs no saved Home profile. The full Environment read stays closed to
@@ -5099,6 +5111,21 @@ Failed backup runs remain in the existing operation history, projected by
 `projectDeploymentBackupHistory` through `deployments.backups.history` with their
 terminal state, safe error code and step. Backups failure notices consume those
 facts; an enabled schedule alone does not establish that its last backup succeeded.
+
+In 0.3 development, one service that isn't running doesn't cost the others their
+backup. `runDeploymentBackupV1` leaves out a source whose native producer reports
+`backup_source_not_running` and names its service in `missingServices` on the
+result, in the history and in the last backup. That covers a service a rollback
+took out of what runs, whose volume and backup source stay, and a stopped
+database that is read through its own server. A volume of a stopped service is
+still backed up. Such a run succeeds but isn't a full backup: its notice stays
+open and backup health reports `backup_incomplete`. Pruning stays safe, because
+retention counts each source's snapshots separately. The run fails with
+`backup_source_not_running` when nothing could be saved, or when the missing
+source is the one a pre-migration backup or a restore's safety backup exists for
+(`requiresSource`). A backup that fails on its Machine without a more exact cause
+reports `backup_failed`, whose recovery never opens a deployment's log.
+
 The development-source `workflow.trigger.list` Action also accepts a
 `deploymentBackup` target, derived from the public backup-run input without the
 Environment revision. Its existing owner resolves saved and inline Workflows,

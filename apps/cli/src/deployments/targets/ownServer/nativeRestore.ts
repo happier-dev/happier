@@ -437,6 +437,10 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                 if (!attachment || !input.runtimeImage || !access) return unsupported();
                 const runtimeImage = input.runtimeImage;
                 if (!source) return executeAdmittedServiceCommand(await admitRestic(request));
+                const notRunning = (): never => { throw new PluginError({ code: 'backup_source_not_running',
+                    message: 'The service that holds this data is not running' }); };
+                // A rollback takes a service added later out of what runs, while its data and its backup source stay.
+                if (!input.render.review.services.some(service => service.name === source.service)) return notRunning();
                 if (source.kind === 'volume') {
                     const mounted = input.render.review.services.filter(service => service.mounts.some(mount =>
                         mount.type === 'volume' && mount.source === source.volume));
@@ -468,9 +472,13 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                     }, { protected: true, onStopPending: input.onStopPending });
                 }
                 const selected = backupTargets.find(target => target.service === source.service) ?? destination;
-                if (!selected || source.service !== selected.service) return unsupported();
+                // It is deployed, yet the value that reaches it isn't there.
+                if (!selected || source.service !== selected.service) throw new PluginError({ code: 'secret_missing',
+                    message: 'The configured database binding is unavailable' });
                 if ('path' in selected) return sqlite.backup(request, selected);
                 if (!('database' in selected)) return unsupported();
+                // These databases are read through their own running server; one that is stopped can't answer.
+                if ((await services.readRunning([source.service]))?.length === 0) return notRunning();
                 if (selected.adapter === 'mysql-v1') {
                     const containers = input.activation.nativeFactsForService(source.service).containerImages;
                     const container = containers.length === 1 ? containers[0] : undefined;

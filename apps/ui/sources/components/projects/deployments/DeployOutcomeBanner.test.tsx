@@ -48,4 +48,22 @@ describe('DeployOutcomeBanner', () => {
       await screen.unmount();
     }
   });
+
+  it('says that the backup failed and which service was not running, never that a setting or a deployment did', async () => {
+    const refused = (code: string, details: object) => ({ outcome: { kind: 'refused' as const, reason: 'failed' as const, code,
+      failure: { ok: false as const, errorCode: code, error: code, details } },
+    pending: false, openReview: null, async retry() {}, openRecovery: vi.fn() });
+    for (const [copy, action] of [['backupRun', 'databaseHistoryBackup'], ['backupVerify', 'databaseHistoryVerify'], ['backupPrune', 'databaseHistoryPrune']] as const) {
+      for (const [code, details] of [['backup_source_not_running', { step: 'source', code: 'backup_source_not_running', missingServices: ['database-2'] }],
+        ['backup_failed', { step: 'backupStdin', code: 'backup_failed', failureCause: { phase: 'deployment.backup.native', errorCode: 'native_failed' } }]] as const) {
+        const screen = await renderScreen(<DeployOutcomeBanner machine="prod-box" copy={copy} controller={refused(code, details)} />);
+        const text = screen.getTextContent();
+        expect(text).toContain(t('projects.deployments.databaseHistoryFailed', { action: t(`projects.deployments.${action}`) }));
+        expect(text).not.toContain(t('projects.deployments.settingChangeFailedTitle'));
+        expect(text).not.toContain(t('projects.deployments.refusedBeforeLogs'));
+        if (code === 'backup_source_not_running') expect(text).toContain('database-2');
+        await screen.unmount();
+      }
+    }
+  });
 });

@@ -188,6 +188,50 @@ describe('backup Action parent', () => {
     await expect(run(native)).resolves.toMatchObject({ kind: 'verified', manifests: [{ repositoryId, snapshot: { snapshotId } }] });
   });
 
+  describe('a service that is not running', () => {
+    const second: CapturedData = { engine: 'postgres', service: 'db-2', logicalBackup: { adapter: 'postgres-v1', database: 'DB_2' } };
+    const sources = [{ kind: 'dump', sourceId: 'second', service: 'db-2', consistency: 'logical' }, ...configuration.sources];
+    const natives = { db: nativeBoundary(), 'db-2': nativeBoundary({ filename: 'db-2.dump', sourceId: 'second' }) };
+    let native = natives.db;
+    const input = (stopped: readonly string[]) => ({ environmentId,
+      configuration: DeploymentBackupConfigurationV1Schema.parse({ ...configuration, sources }), data: [data, second], access,
+      signal: new AbortController().signal,
+      // The native adapter alone knows what runs; it refuses the one source it can't read.
+      execute: (async (request, source) => {
+        if (source && stopped.includes(source.service)) throw Object.assign(new Error('not running'), { code: 'backup_source_not_running' });
+        if (source) native = natives[source.service as keyof typeof natives];
+        return native.execute(request);
+      }) as owners.DeploymentBackupRunInputV1['execute'] });
+
+    it('is left out by name while every other source is still saved', async () => {
+      const settled: unknown[] = [];
+      const result = await owners.runDeploymentBackupV1({ ...input(['db-2']), onSettled: async (...facts) => { settled.push(facts); } });
+      expect(result).toMatchObject({ kind: 'verified', manifests: [{ sourceId: 'main' }], missingServices: ['db-2'] });
+      expect(result.manifests).toHaveLength(1);
+      expect(settled).toEqual([['succeeded', 1, undefined, ['db-2']]]);
+    });
+    it('fails the backup by name when nothing could be saved', async () => {
+      const settled: unknown[] = [];
+      await expect(owners.runDeploymentBackupV1({ ...input(['db', 'db-2']), onSettled: async (...facts) => { settled.push(facts); } }))
+        .rejects.toMatchObject({ code: 'backup_source_not_running', details: { missingServices: ['db-2', 'db'] } });
+      expect(settled).toEqual([['failed', 1, 'backup_source_not_running', ['db-2', 'db']]]);
+    });
+    it('stops a safety copy that lacks the data about to be replaced, and only that one', async () => {
+      const requiresSource: owners.DeploymentBackupRunInputV1['requiresSource'] = source => source.service === 'db-2';
+      await expect(owners.runDeploymentBackupV1({ ...input(['db-2']), requiresSource }))
+        .rejects.toMatchObject({ code: 'backup_source_not_running', details: { missingServices: ['db-2'] } });
+      await expect(owners.runDeploymentBackupV1({ ...input(['db-2']), requiresSource: source => source.service === 'db' }))
+        .resolves.toMatchObject({ kind: 'verified', missingServices: ['db-2'] });
+    });
+    it('stops a pre-migration backup that lacks the database about to be migrated', async () => {
+      const captured: unknown[] = [];
+      await expect(owners.runDeploymentBackupV1({ ...input(['db']), preMigrationBackup: { sourceFormat: 'postgresCustom',
+        target: { service: 'db', adapter: 'postgres-v1', database: 'main' }, async writeCapture(capture) { captured.push(capture); } } }))
+        .rejects.toMatchObject({ code: 'backup_source_not_running', details: { missingServices: ['db'] } });
+      expect(captured).toEqual([]);
+    });
+  });
+
   it.each([1, 11, 12, 130, 99])('never initializes on restic refusal exit %s', async repositoryExitCode => {
     const native = nativeBoundary({ repositoryExitCode });
     await expect(run(native)).rejects.toMatchObject({ code: 'backup_failed', step: 'repository' });

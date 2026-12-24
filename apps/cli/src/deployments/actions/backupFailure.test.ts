@@ -26,6 +26,24 @@ it('projects an unexpected backup failure with its native step', async () => {
             details: { step: 'native', code: 'action_failed' } });
 });
 
+it('names a failed backup as a backup and keeps the service that was not running', async () => {
+    const identity = await withTempDir('backup-failure-', async root =>
+        identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json')));
+    vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+    vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+    const run = (error: Error) => createDeploymentBackupActionForHost({ serverId: 'home', machineId: 'machine', assertCurrent: async () => {},
+        // The Machine's native run is the boundary.
+        backup: async () => { throw error; } })('deployments.backups.run', { serverId: 'home', environmentId: 'environment',
+        machineId: 'machine', installationId: identity.installationId, targetLinkId: 'target', deploymentId: 'deployment',
+        expectedRevision: 1, configRevision: 1 }, { operationAcceptance: { actionId: 'deployments.backups.run', operationId: 'run', accept() {} } });
+    const missing = await run(Object.assign(new Error('x'), { code: 'backup_source_not_running', step: 'source',
+        details: { missingServices: ['database-2'] } }));
+    expect(missing).toMatchObject({ ok: false, errorCode: 'backup_source_not_running', details: { missingServices: ['database-2'] } });
+    const native = await run(Object.assign(new Error('x'), { code: 'native_failed', step: 'backupStdin' }));
+    expect(native).toMatchObject({ ok: false, errorCode: 'backup_failed', details: { step: 'backupStdin', code: 'backup_failed' } });
+    expect(JSON.stringify(native)).not.toMatch(/deployment log/i);
+});
+
 it('preserves the receipt owner’s typed unavailability through restore and backup history', async () => {
     await withTempDir('backup-history-refusal-', async root => {
         const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));

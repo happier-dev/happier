@@ -51,6 +51,7 @@ export async function publishBackupFreshnessNotices(host: BackupFreshnessHost,
                     : `${occurrence.automationId}:${occurrence.triggerId}:${occurrence.dueAt}`,
                 configRevision: recovered ? successfulBackup.configRevision : retryTarget?.configRevision,
                 retryTarget, ...(recovered ? {} : { missedSchedule: occurrence }), outcome: recovered ? 'succeeded' : 'failed',
+                ...(recovered ? { missingServices: successfulBackup.missingServices } : {}),
                 delivery: alertDelivery });
         }
     }

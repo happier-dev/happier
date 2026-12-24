@@ -131,6 +131,7 @@ import {
   readDeploymentRefusal,
   type DeploymentActionOutcome,
   type DeploymentOutcomeController,
+  type DeploymentPressCopy,
   type DeploymentRecoveryTarget,
 } from './deploymentActionOutcome';
 import { Modal } from '@/modal';
@@ -2196,7 +2197,7 @@ export function DeployOutcomeBanner(
     machine: string | null;
     /** The Machine a Machine-scoped remedy opens (its Setup), when the refusal concerns one runtime Machine. */
     machineId?: string | null;
-    copy?: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting';
+    copy?: DeploymentPressCopy;
     placement?: 'inline';
     onRebindManagedDatabase?: () => void;
   }>,
@@ -2210,7 +2211,9 @@ export function DeployOutcomeBanner(
   if (!outcome || !hasDeploymentPressAttention(controller, props.copy)) return null;
   const rollback = props.copy === 'rollback';
   const cancel = props.copy === 'cancel';
-  const domain = props.copy === 'domain' || props.copy === 'domainAdd' || props.copy === 'domainDns' || props.copy === 'setting';
+  const backup = props.copy === 'backupRun' ? 'databaseHistoryBackup' as const : props.copy === 'backupVerify' ? 'databaseHistoryVerify' as const
+    : props.copy === 'backupPrune' ? 'databaseHistoryPrune' as const : null;
+  const domain = props.copy === 'domain' || props.copy === 'domainAdd' || props.copy === 'domainDns' || props.copy === 'setting' || backup !== null;
   const setting = props.copy === 'setting';
   if (outcome.kind === 'approval') {
     return (
@@ -2305,6 +2308,8 @@ export function DeployOutcomeBanner(
               ? t('projects.deployments.promotion.refused')
             : cancel
               ? t('projects.deployments.cancelFailedTitle')
+              : backup
+                ? t('projects.deployments.databaseHistoryFailed', { action: t(`projects.deployments.${backup}`) })
               : setting
                 ? t('projects.deployments.settingChangeFailedTitle')
                 : props.copy === 'domainAdd'

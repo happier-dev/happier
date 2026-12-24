@@ -22,6 +22,7 @@ export function readDeploymentMoveStorageFailureDetailsV1(code: unknown, details
     return DeploymentMoveStorageFailureDetailsV1Schema.safeParse(details).data ?? null;
 }
 import {
+    DeploymentBackupMissingServicesV1Schema,
     DeploymentImageResolutionFailureV1Schema, DeploymentFailureRecoveryV1Schema,
     DeploymentMachinePlacementDiagnosticV1Schema, DeploymentNativeActivationFailureV1Schema,
 } from './deploymentFailureFactsV1.js';
@@ -70,6 +71,7 @@ export type DeploymentRecoveryNamedSentenceV1 =
         values: Readonly<{ service: string; image?: string }> }>
     | Readonly<{ id: 'service_exited'; values: Readonly<{ service: string; exitStatus: number }> }>
     | Readonly<{ id: 'service_exited_variable_missing'; values: Readonly<{ service: string; exitStatus: number; variable: string }> }>
+    | Readonly<{ id: 'backup_service_not_running'; values: Readonly<{ service: string }> }>
     | Readonly<{ id: 'installation_key_unbound_on'; values: Readonly<{ machine: string }> }>
     | Readonly<{ id: 'secret_recipient_review_required_of'; values: Readonly<{ person: string }> }>
     | Readonly<{ id: 'domain_admin_access_on_machine'; values: Readonly<{ machine: string }> }>;
@@ -226,6 +228,7 @@ const recoveries = {
     backup_repository_reseal_required: recovery('Save your backup settings again to give the current controller access to the repository, then retry.', 'settings', 'Open backup settings'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_repository_missing: recovery('The backup folder or bucket has no backups any more. If it is on another disk, connect that disk and try again. Otherwise set up backups again to start new ones there.', 'backupSetup', 'Open backup settings'),
+    backup_source_not_running: recovery('Nothing was backed up, because the services that hold the data aren\'t running. Get them running again, or leave them out in the backup settings.', 'settings', 'Open backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),
     restore_prepare_required: recovery('This restore needs a fresh review of the backup and destination. Prepare the restore again.', 'settings', 'Prepare restore'),
     restore_failed: recovery('The data restore failed. Review the restore result before restarting the app or attempting another restore.', 'history', 'Review restore result'),
@@ -555,6 +558,14 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         return namedRecovery({ id: 'docker_socket_access_denied_at', values: { endpoint: details.dockerEndpoint } },
             dockerSocketRemedy(details.dockerEndpoint), 'machines', 'Review Docker access');
     }
+    if (code === 'backup_source_not_running') {
+        const missing = DeploymentBackupMissingServicesV1Schema.safeParse(details.missingServices).data;
+        if (missing) return namedRecovery({ id: 'backup_service_not_running', values: { service: missing.join(', ') } },
+            `Not backed up: ${missing.join(', ')} (not running). Get it running again, or leave it out in the backup settings.`,
+            'settings', recoveries[code].nextAction.label);
+    }
+    // A backup that failed on its Machine has no deployment log: the last deployment's says nothing about it.
+    if (code && errorCode === 'backup_failed' && recoveries[code].nextAction.destination === 'logs') return recoveries.backup_failed;
     const recipient = DeploymentFailureRecoveryV1Schema.shape.secretRecipient.safeParse(details.secretRecipient).data;
     if (recipient && code === 'installation_key_unbound') return namedRecovery({ id: 'installation_key_unbound_on', values: { machine: recipient } },
         unboundRecipientRemedy(recipient), 'machines', recoveries[code].nextAction.label);

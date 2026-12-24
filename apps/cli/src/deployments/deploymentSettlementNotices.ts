@@ -15,7 +15,7 @@ import { createDeploymentNoticeRollbackHistoryStop, deploymentNoticeMigrationRec
   deploymentNoticeRollbackChoice, isOlderThanReceipt, readDeploymentNoticeHistory } from './deploymentNoticeRecovery';
 import { readDeploymentNoticeMachineLabels, readDeploymentNoticeSubject } from './deploymentNoticeLabels';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { buildDeploymentBackupActionInputV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { buildDeploymentBackupActionInputV1, deploymentBackupFailureCodeV1, type DeploymentBackupTargetV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { MIGRATION_STEP } from './targets/ownServer/migration';
@@ -63,6 +63,8 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     outcome: Parameters<NonNullable<DeploymentBackupRunInputV1['onSettled']>>[0];
     /** The typed cause of a failed outcome; its owner's words lead the notice. */
     failureCode?: string;
+    /** Services this backup left out because they weren't running; with any, the condition stays open. */
+    missingServices?: readonly string[];
     degradedWriters?: readonly string[];
     delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>;
   }>) => {
@@ -70,8 +72,10 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
     if (!accountId || signal.aborted || input.outcome === 'cancelled') return;
     const { environment } = input;
     const degradedWriters = input.degradedWriters?.length ? [...new Set(input.degradedWriters)] : undefined;
-    const recovered = input.outcome === 'succeeded' && !degradedWriters;
-    const reason = input.outcome === 'failed' && input.failureCode ? readDeploymentRefusalRecoveryV1(input.failureCode)?.remedy : undefined;
+    const incomplete = input.outcome === 'succeeded' && !!input.missingServices?.length;
+    const recovered = input.outcome === 'succeeded' && !degradedWriters && !incomplete;
+    const code = incomplete ? 'backup_source_not_running' : input.outcome === 'failed' && input.failureCode ? deploymentBackupFailureCodeV1(input.failureCode) : undefined;
+    const reason = code ? readDeploymentRefusalRecoveryV1(code, { missingServices: input.missingServices })?.remedy : undefined;
     try {
       const source = { kind: 'host' as const, topic: 'service_health' as const, subject: { kind: 'backup' as const,
         environmentId: environment.environment.id, check: degradedWriters ? 'writer_restart' as const : input.check } };
@@ -83,10 +87,11 @@ export function createBackupSettlementNotices(host: BackupNoticeHost) {
             environmentId: environment.environment.id } },
         title: `${subjectName}: backup ${input.check} ${recovered ? 'recovered'
           : degradedWriters ? 'completed with writer restart failure'
+          : incomplete ? 'incomplete'
           : input.missedSchedule ? 'missed'
           : input.outcome === 'outcome_unknown' ? 'outcome unknown' : 'failed'}`,
         type: 'update', healthPhase: recovered ? 'recovered' : 'open', resolved: false,
-        ...(input.outcome === 'failed' && input.retryTarget && input.configRevision !== undefined
+        ...((input.outcome === 'failed' || incomplete) && input.retryTarget && input.configRevision !== undefined
           ? { recoveryChoices: [{ actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1,
             label: input.missedSchedule ? 'Run backup now' : 'Run backup again',
             input: buildDeploymentBackupActionInputV1(DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, { ...input.retryTarget,

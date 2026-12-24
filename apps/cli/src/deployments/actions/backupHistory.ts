@@ -25,7 +25,7 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         if (snapshot.actionId !== DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 || snapshot.state !== 'succeeded') return [];
         const result = DeploymentBackupRunReceiptSchema.safeParse(snapshot.result);
         return result.success && result.data.operationId === snapshot.operationId
-            ? [{ snapshot, manifests: result.data.manifests, restoreCaptures: result.data.restoreCaptures }] : [];
+            ? [{ snapshot, manifests: result.data.manifests, restoreCaptures: result.data.restoreCaptures, missingServices: result.data.missingServices }] : [];
     });
     // Every backup this history can restore: a restore's own safety copy is the way back, never a backup someone made.
     const restorable = [...captures, ...completed.flatMap(({ snapshot }) => {
@@ -69,6 +69,7 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         if (!('configRevision' in input)) continue;
         let action: 'backup' | 'verify' | 'prune';
         let snapshotIds: string[] = [];
+        let missingServices: readonly string[] | undefined;
         let excludedPostgresSchemas: DeploymentBackupHistoryV2['entries'][number]['excludedPostgresSchemas'];
         switch (snapshot.actionId) {
             case DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1: {
@@ -76,6 +77,8 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
                 const capture = captures.find(item => item.snapshot.operationId === snapshot.operationId);
                 if (snapshot.state === 'succeeded' && !capture) continue;
                 snapshotIds = capture?.manifests.map(manifest => manifest.snapshot.snapshotId) ?? [];
+                missingServices = capture ? capture.missingServices
+                    : readDeploymentBackupMaintenanceFailureEvidenceV1({ details: snapshot.result })?.missingServices;
                 const scopedManifest = capture?.manifests.find(manifest => manifest.schemaVersion === 2);
                 excludedPostgresSchemas = scopedManifest?.postgresScope.excludedSchemas;
                 scoped ||= scopedManifest !== undefined;
@@ -108,6 +111,7 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
             configRevision: input.configRevision, startedAt: snapshot.startedAt ?? snapshot.createdAt,
             completedAt: snapshot.settledAt!, snapshotIds,
             ...(excludedPostgresSchemas?.length ? { excludedPostgresSchemas } : {}),
+            ...(missingServices ? { missingServices: [...missingServices] } : {}),
             ...(snapshot.error ? { code: snapshot.error.errorCode } : {}), ...(step ? { step } : {}) });
     }
     const latestBackup = captures.find(capture => capture.manifests[0]?.configRevision === configRevision);
@@ -119,7 +123,8 @@ export function projectDeploymentBackupHistory(operations: readonly DeploymentBa
         }) : entries },
         ...(latestBackup ? { lastSuccessfulBackup: { operationId: latestBackup.snapshot.operationId,
             completedAt: latestBackup.snapshot.settledAt!, configRevision: latestBackup.manifests[0]!.configRevision,
-            snapshotIds: latestBackup.manifests.map(manifest => manifest.snapshot.snapshotId) } } : {}),
+            snapshotIds: latestBackup.manifests.map(manifest => manifest.snapshot.snapshotId),
+            ...(latestBackup.missingServices ? { missingServices: latestBackup.missingServices } : {}) } } : {}),
         ...(latestVerification ? { lastVerification: latestVerification.evidence } : {}),
     };
     return { backups, captures, restorable, verifications,

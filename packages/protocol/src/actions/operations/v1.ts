@@ -69,7 +69,7 @@ import { DeploymentBackupFailureResultV1Schema, readDeploymentBackupMaintenanceF
   type DeploymentBackupFailureResultV1 } from '../../deployments/deploymentBackupActionsV1.js';
 import { MachineProvisionerSnapshotResultV1Schema } from '../../plugins/contributions/machineProvisioners.js';
 import { DeploymentRestoreFailureResultV1Schema, type DeploymentRestoreFailureResultV1 } from '../../deployments/deploymentBackupRestoreV1.js';
-import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentBackupActionIdV1, isDeploymentTargetLinkActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentBackupActionIdV1, isDeploymentTargetLinkActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
 export { ActionOperationIdentifierV1Schema, ACTION_OPERATION_REQUEST_ID_MAX_LENGTH_V1 } from './identifierV1.js';
 export { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from './methodsV1.js';
 export { ACTION_OPERATION_PROGRESS_PHASE_MAX_LENGTH_V1, ActionOperationProgressPhaseV1Schema } from './progressV1.js';
@@ -804,10 +804,13 @@ export type ActionOperationSnapshotV1 = Readonly<z.infer<typeof ActionOperationS
 /**
  * Lists retain lifecycle facts while the full owner read carries terminal results.
  * A refused Session start keeps its result: that typed refusal is the only reason a list row can show.
+ * So does a failed backup that names the services it could not read.
  */
 export function projectActionOperationListSnapshotV1(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
   if (snapshot.result === undefined
     || snapshot.actionId === 'session.spawn_new' && snapshot.state === 'failed'
+    || snapshot.actionId === DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && snapshot.state === 'failed'
+      && readDeploymentBackupMaintenanceFailureEvidenceV1({ details: snapshot.result })?.missingServices
     || snapshot.state !== 'succeeded' && snapshot.state !== 'failed' && snapshot.state !== 'cancelled') return snapshot;
   const { result: _result, ...summary } = snapshot;
   return summary;

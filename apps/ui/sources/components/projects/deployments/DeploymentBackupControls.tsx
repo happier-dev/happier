@@ -22,7 +22,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { backupSourceTitle } from './databasePresentation';
 import { deploymentBackupTargetOperands, deploymentDataTargetOperands, prepareDeploymentBackupConfigurationV1 } from '@happier-dev/deployments';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
-import { readDeploymentActionError, useDeploymentChangePress } from './deploymentActionOutcome';
+import { readDeploymentActionError, useDeploymentChangePress, type DeploymentBackupPress } from './deploymentActionOutcome';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import type { DeploymentBackupTestResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -90,7 +90,12 @@ export { retentionFromDraft } from './deploymentBackupRetention';
 
 const noop = () => {};
 /** The press position Back up now records, so its progress is told apart from a check or a prune. */
-const BACKUP_RUN_AT = 'backupRun';
+const BACKUP_RUN_AT = 'backupRun' satisfies DeploymentBackupPress;
+const BACKUP_VERIFY_AT = 'backupVerify' satisfies DeploymentBackupPress;
+const BACKUP_PRUNE_AT = 'backupPrune' satisfies DeploymentBackupPress;
+/** Why some services' data isn't in a backup and what helps, in the recovery owner's words. */
+const missingServicesText = (missingServices: readonly string[]) =>
+  readDeploymentRefusalRecovery('backup_source_not_running', { missingServices })?.remedy;
 type BackupHistoryEntry = NonNullable<DeploymentBackupHistoryResult['history']>['entries'][number];
 type ActionsFactoryForOperations = ReturnType<typeof createDeploymentActions>;
 
@@ -117,7 +122,9 @@ export function useDeploymentBackupOperations(props: Readonly<{
   const run = actions && input ? () => change.press(async () => {
     setResult(null);
     const capture = await actions.runBackup(input);
-    setResult(t('projects.deployments.backupCompleted', { count: capture.manifests.length }));
+    const missing = capture.missingServices && missingServicesText(capture.missingServices);
+    setResult(missing ? joinHappierFacts(t('projects.deployments.databaseHistorySnapshots', { count: capture.manifests.length }), missing)
+      : t('projects.deployments.backupCompleted', { count: capture.manifests.length }));
     return { ok: true };
   }, BACKUP_RUN_AT) : null;
   // A recorded backup names its run and snapshots, so it is checked without reading the destination's inventory.
@@ -130,7 +137,7 @@ export function useDeploymentBackupOperations(props: Readonly<{
       ? t('projects.deployments.backupRepositoryCheck') : t('projects.deployments.backupManifestReadBack'),
       time: formatAsOfTime(entry.completedAt) }));
     return { ok: true };
-  }) : null;
+  }, BACKUP_VERIFY_AT) : null;
   const retention = configuration?.retention.kind === 'keep' ? configuration.retention : null;
   const prune = actions && input && retention ? () => change.press(async () => {
     setResult(null);
@@ -139,10 +146,11 @@ export function useDeploymentBackupOperations(props: Readonly<{
       ? t('projects.deployments.settingsSections.pruned', { count: pruned.forgottenSnapshotIds.length })
       : t('projects.deployments.settingsSections.prunedNothing'));
     return { ok: true };
-  }) : null;
+  }, BACKUP_PRUNE_AT) : null;
   // Back up now shows its own progress in place; a check or a prune running beside it does not borrow it (R16-D7).
   const backingUp = change.running && change.outcomeAt === BACKUP_RUN_AT;
-  return { change, result, run, verify, prune, backingUp, machineId: input?.machineId ?? null,
+  const pressed: DeploymentBackupPress = change.outcomeAt === BACKUP_VERIFY_AT || change.outcomeAt === BACKUP_PRUNE_AT ? change.outcomeAt : BACKUP_RUN_AT;
+  return { change, result, run, verify, prune, backingUp, pressed, machineId: input?.machineId ?? null,
     configRevision: input?.configRevision ?? null,
     deployed: props.backupInput !== undefined ? props.backupInput !== null : deploymentId !== null };
 }
@@ -213,9 +221,9 @@ export function DeploymentBackupControls(props: Readonly<{
   // The rows part by the section's own row rule even though this component, not the section, lists them.
   return withItemGroupDividers(
     <>
-      {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} mode="info" /> : null}
+      {operations.result ? <Item testID={`${props.testID}.result`} title={operations.result} titleLines={0} mode="info" /> : null}
       {operations.change.outcome ? <DeployOutcomeBanner controller={controller}
-        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting"
+        machine={operations.machineId ? props.machineName(operations.machineId) : null} copy={operations.pressed}
         onRebindManagedDatabase={operations.change.outcomeAt === BACKUP_RUN_AT ? props.onRebindManagedDatabase : undefined} /> : null}
       {setupChange.outcome ? <DeployOutcomeBanner controller={setupChange.banner}
         machine={operations.machineId ? props.machineName(operations.machineId) : null} copy="setting" /> : null}
@@ -246,7 +254,11 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
   ] : null;
   const verify = operations.verify;
   // Only the newest run says why it failed: that is what stands now, also for the older backups under it.
-  const reason = props.latest && entry.state === 'failed' && entry.code ? readDeploymentRefusalRecovery(entry.code)?.remedy : undefined;
+  const reason = props.latest && entry.state === 'failed' && entry.code
+    ? readDeploymentRefusalRecovery(entry.code, { missingServices: entry.missingServices })?.remedy : undefined;
+  const missing = entry.state !== 'succeeded' || !entry.missingServices ? undefined
+    : props.latest ? missingServicesText(entry.missingServices)
+      : `${t('projects.deployments.notBackedUp')}: ${entry.missingServices.join(', ')}`;
   const { theme } = useUnistyles();
   const excludedSchemas = formatDeploymentBackupExcludedSchemas(
     'excludedPostgresSchemas' in entry ? entry.excludedPostgresSchemas : undefined);
@@ -256,14 +268,15 @@ function BackupRow(props: Readonly<{ entry: BackupHistoryEntry; operations: Depl
       // A run's rows share their section with the saved setup: a leading glyph would indent every row of it (R16-D7).
       // A failure speaks with the section's own dot beside its words; a kept backup says nothing extra.
       subtitleLeading={entry.state === 'failed'
-        ? <StatusDot size={6} color={theme.colors.state.danger.foreground} /> : undefined}
+        ? <StatusDot size={6} color={theme.colors.state.danger.foreground} />
+        : missing ? <StatusDot size={6} color={theme.colors.state.warning.foreground} /> : undefined}
       title={formatAsOfTime(entry.completedAt)}
       subtitle={entry.state === 'failed' ? reason ?? t('projects.deployments.databaseHistoryFailed', { action: backup })
         : entry.state === 'cancelled' ? t('projects.deployments.databaseHistoryCancelled', { action: backup })
         : [t('projects.deployments.databaseHistorySnapshots', { count: entry.snapshotIds.length }),
           ...(props.verified ? [t('projects.deployments.databaseBackupVerified')] : []),
-          ...(excludedSchemas ? [excludedSchemas] : [])].join(' · ')}
-      subtitleLines={excludedSchemas || reason ? 0 : undefined}
+          ...(excludedSchemas ? [excludedSchemas] : []), ...(missing ? [missing] : [])].join(' · ')}
+      subtitleLines={excludedSchemas || reason || missing ? 0 : undefined}
       detail={formatElapsedDuration(entry.completedAt - entry.startedAt)}
       mode="info"
       rightElement={checks && verify ? (
@@ -418,7 +431,7 @@ export function DeploymentBackupPruneRow(props: Readonly<{
         }
       />
       {prune.outcome && props.review ? <DeployOutcomeBanner controller={prune.banner}
-        machine={props.machineName(machineId)} copy="setting" /> : null}
+        machine={props.machineName(machineId)} copy={operations.pressed} /> : null}
     </>
   );
 }

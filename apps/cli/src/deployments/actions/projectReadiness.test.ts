@@ -329,6 +329,20 @@ describe('Project readiness through the public Action', () => {
           backupOperationId: 'capture', snapshotId: manifests[1]!.snapshot.snapshotId, level: 'manifestReadBack', result: 'verified' },
       }) })]) } });
 
+    // The next backup had to leave one service out: the earlier, checked copy of it is no sign that it is still backed up.
+    const partial = record('partial', 'deployments.backups.run', target, DeploymentBackupRunResultV1Schema.parse({ kind: 'verified',
+      operationId: 'partial', manifests: [manifests[0]], missingServices: ['database-2'] }));
+    record('verify-partial', 'deployments.backups.verify', { ...target, backupOperationId: 'partial',
+      snapshotId: manifests[0]!.snapshot.snapshotId, level: 'manifestReadBack' }, DeploymentBackupVerifyResultV1Schema.parse({
+      kind: 'verified', operationId: 'verify-partial', backupOperationId: 'partial', environmentId: 'production', configRevision: 2,
+      repositoryId: 'c'.repeat(64), snapshotId: manifests[0]!.snapshot.snapshotId, level: 'manifestReadBack', verified: true }));
+    expect(await executor.execute('projects.readiness.read', input, context)).toMatchObject({ ok: true, result: { facts:
+      expect.arrayContaining([expect.objectContaining({ kind: 'backups', status: 'actionNeeded', reason: 'backup_incomplete',
+        backups: expect.objectContaining({
+          lastSuccessfulBackup: expect.objectContaining({ operationId: 'partial', completedAt: partial.settledAt, missingServices: ['database-2'] }),
+          history: { entries: expect.arrayContaining([expect.objectContaining({ operationId: 'partial', missingServices: ['database-2'] })]) },
+        }) })]) } });
+
     // The backups move to another place: what was made and checked in the old one says nothing about the new one.
     detail.content.backup = { ...backup, configRevision: 3, destinationRef: { ...backup.destinationRef, localId: 'offsite' } };
     const moved = await executor.execute('projects.readiness.read', { ...input, environments: [{ ...input.environments[0]!,

@@ -206,6 +206,10 @@ describe('Action operation v1 contract', () => {
     expect(projectActionOperationListSnapshotV1(summary)).toBe(summary);
     const active = { ...full, state: 'running' as const, settledAt: undefined };
     expect(projectActionOperationListSnapshotV1(active)).toBe(active);
+    // The service a failed backup could not read is the only reason its list row can show.
+    const backup = { ...full, actionId: 'deployments.backups.run', state: 'failed' as const,
+      result: { step: 'source', code: 'backup_source_not_running', missingServices: ['database-2'] } };
+    expect(projectActionOperationListSnapshotV1(backup)).toBe(backup);
   });
   it('keeps why a Session could not start in the list projection', () => {
     const result = { type: 'error', code: 'spawn_failed', retryable: false, launchError: {

@@ -368,6 +368,14 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
             } finally { await prepared.dispose(); }
             const prepareRun = Reflect.get(hostRuntime, 'prepareOwnServerBackupRunOperandsForHost');
             expect(prepareRun).toBeTypeOf('function');
+            // A database that isn't deployed (added since, or left behind by a rollback) has no value to open. It must not cost the others their backup.
+            const undeployed = { engine: 'postgres', service: 'database-2', logicalBackup: { adapter: 'postgres-v1', database: 'ABSENT' } } as const;
+            const partial = await prepareRun({ ...operands, data: [undeployed, data], configuration: { ...configuration, sources: [
+                { kind: 'dump', sourceId: 'added', service: 'database-2', consistency: 'logical' }, ...configuration.sources] } });
+            try {
+                expect(partial.data.map((row: { service: string }) => row.service)).toEqual(['database-2', 'postgres']);
+                expect(partial.destinations.map((row: { service: string }) => row.service)).toEqual(['postgres']);
+            } finally { await partial.dispose(); }
             if (kind === 'first-party') {
                 const sqlite = { engine: 'sqlite', service: 'application', logicalBackup: {
                     adapter: 'sqlite-v1', path: '/data/application.sqlite' } } as const;

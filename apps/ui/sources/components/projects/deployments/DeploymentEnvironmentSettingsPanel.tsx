@@ -1025,9 +1025,10 @@ function BackupRows(props: SectionProps) {
           ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
           : attention.failed
             ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
+            : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
             : backupFacts.facts === null ? t('projects.deployments.backupStatusUnavailable') : undefined}
-        subtitleLeading={attention.missed || attention.failed ? (
-          <StatusDot size={6} color={attention.missed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
+        subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
+          <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
         ) : undefined}
         mode="info"
       /> : null}

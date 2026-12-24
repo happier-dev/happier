@@ -16,6 +16,22 @@ const { deploymentBackupAttention, useDeploymentBackupFacts } = await import('./
 beforeEach(() => homes.reset());
 afterEach(() => standardCleanup());
 
+it('never calls a backup that left a service out that service’s last backup', () => {
+  const run = (operationId: string, completedAt: number, missingServices?: string[]) => ({ operationId, action: 'backup' as const,
+    state: 'succeeded' as const, configRevision: 1, startedAt: completedAt, completedAt, snapshotIds: [operationId],
+    ...(missingServices ? { missingServices } : {}) });
+  const entries = [run('partial', 20, ['database-2']), run('full', 10)];
+  const { action: _action, state: _state, startedAt: _startedAt, ...lastSuccessfulBackup } = entries[0]!;
+  const facts = { status: 'ready' as const, missed: [], restorePoints: null, entries,
+    history: { kind: 'history' as const, environmentId: 'environment', configRevision: 1, lastSuccessfulBackup, history: { entries } } };
+  expect(deploymentBackupAttention(facts)).toMatchObject({ failed: null, incomplete: { operationId: 'partial' }, lastGood: { operationId: 'partial' } });
+  expect(deploymentBackupAttention(facts, 'database-2')).toMatchObject({ incomplete: { operationId: 'partial' }, lastGood: { operationId: 'full' } });
+  // The database that was saved has nothing to worry about.
+  expect(deploymentBackupAttention(facts, 'db')).toMatchObject({ incomplete: null, lastGood: { operationId: 'partial' } });
+  const only = { ...facts, entries: entries.slice(0, 1) };
+  expect(deploymentBackupAttention(only, 'database-2').lastGood).toBeNull();
+});
+
 it('counts only currently kept database snapshots, including captures whose receipt expired, and preserves unknown reads', async () => {
   const serverId = await homes.addHome({ name: 'Kept backups', serverUrl: 'https://kept-backups.test',
     serverIdentityId: 'srv_kept_backups', accountId: 'owner', currentAccount: true });

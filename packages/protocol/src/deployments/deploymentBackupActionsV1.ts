@@ -8,6 +8,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import type { DeploymentBackupActionIdV1 } from './deploymentActionIdsV1.js';
 import { DeploymentBackupHistoryResultSchema } from './deploymentBackupHistoryV1.js';
 import { DeploymentFailureRecoveryV1Schema } from './deploymentFailureRecoveryV1.js';
+import { DeploymentBackupMissingServicesV1Schema } from './deploymentFailureFactsV1.js';
 import { DeploymentBackupRetentionV1Schema } from './deploymentBackupRetentionV1.js';
 import { DeploymentPostgresBackupScopeV1Schema } from './deploymentPostgresBackupScopeV1.js';
 export { DeploymentBackupRetentionV1Schema, type DeploymentBackupRetentionV1 } from './deploymentBackupRetentionV1.js';
@@ -44,6 +45,7 @@ const backupFailureFields = () => ({
   step: z.string(), code: z.string(),
   probe: z.optional(z.strictObject({ key: text, cleanup: z.enum(['deleted', 'failed', 'unknown']) })),
   nativeFailure: z.optional(DeploymentBackupNativeFailureV1Schema),
+  missingServices: z.optional(DeploymentBackupMissingServicesV1Schema),
 });
 const backupFailureVariants = () => [
   z.strictObject(backupFailureFields()),
@@ -63,7 +65,13 @@ export type DeploymentBackupMaintenanceFailureEvidenceV1 = Readonly<{
   removedSnapshotIds?: readonly string[]; uncertainSnapshotIds?: readonly string[];
   probe?: DeploymentBackupFailureResultV1['probe'];
   nativeFailure?: DeploymentBackupNativeFailureV1;
+  missingServices?: readonly string[];
 }>;
+
+/** A native step that failed inside a backup is a failed backup. Its generic code would send the person to a deployment's log. */
+export function deploymentBackupFailureCodeV1(code: string): string {
+  return code === 'native_failed' ? 'backup_failed' : code;
+}
 
 /** The Action failure presenter may disclose these native identities, never arbitrary thrown details or payloads. */
 export function readDeploymentBackupMaintenanceFailureEvidenceV1(error: unknown): DeploymentBackupMaintenanceFailureEvidenceV1 | undefined {
@@ -75,6 +83,7 @@ export function readDeploymentBackupMaintenanceFailureEvidenceV1(error: unknown)
     ...('uncertainSnapshotIds' in details ? { uncertainSnapshotIds: details.uncertainSnapshotIds } : {}),
     ...('probe' in details && details.probe !== undefined ? { probe: details.probe } : {}),
     ...('nativeFailure' in details && details.nativeFailure !== undefined ? { nativeFailure: details.nativeFailure } : {}),
+    ...('missingServices' in details && details.missingServices !== undefined ? { missingServices: details.missingServices } : {}),
   };
   if (!Object.keys(candidate).length) return undefined;
   const parsed = DeploymentBackupFailureResultV1Schema.safeParse({ step: '', code: '', ...candidate });
@@ -256,6 +265,7 @@ export const DeploymentBackupInventoryResultV1Schema = lazyZodSchema(() => z.str
 export const DeploymentBackupRunResultV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('verified'), operationId: id, manifests: z.array(DeploymentBackupManifestV1Schema).check(z.minLength(1)),
   restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureV1Schema)),
+  missingServices: z.optional(DeploymentBackupMissingServicesV1Schema),
 }));
 /** Existing unscoped receipts retain the V1 shape. */
 export const DeploymentBackupRunReceiptSchema = lazyZodSchema(() => z.strictObject({

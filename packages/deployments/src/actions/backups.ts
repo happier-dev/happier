@@ -18,13 +18,19 @@ export type DeploymentBackupNativeResultV1 = Readonly<{ kind: 'outcome_unknown' 
     postgresScope?: DeploymentPostgresBackupScopeV1;
 }>;
 export type DeploymentBackupRunResultV1 = Readonly<{ kind: 'verified'; manifests: readonly DeploymentBackupManifest[];
-    restoreCaptures?: readonly DeploymentBackupRestoreCapture[] }>;
+    restoreCaptures?: readonly DeploymentBackupRestoreCapture[];
+    /** Services left out because they weren't running; with any, this is not a full backup. */
+    missingServices?: readonly string[] }>;
 type CapturedData = NonNullable<NonNullable<DeploymentEnvironmentContentV1['template']>['data']>[number];
 export type DeploymentBackupRunInputV1 = Readonly<{
     environmentId: string; configuration: DeploymentBackupConfigurationV1; data?: readonly CapturedData[];
     access: ResticAccessV1; signal: AbortSignal;
     /** The admitted host publishes this run's outcome, including safety/pre-migration runs. */
-    onSettled?(outcome: 'succeeded' | 'failed' | 'outcome_unknown' | 'cancelled', configRevision: number, failureCode?: string): Promise<void>;
+    onSettled?(outcome: 'succeeded' | 'failed' | 'outcome_unknown' | 'cancelled', configRevision: number, failureCode?: string,
+        missingServices?: readonly string[]): Promise<void>;
+    /** The source this copy exists for (the data a restore replaces). Any other source whose service isn't running is
+     * left out and named; without this one there is no safety copy, so the run fails. */
+    requiresSource?(source: DeploymentBackupSourceV1): boolean;
     /** Exact database resolved by the admitted native producer, never a binding key. */
     restoreTargets?: readonly DeploymentBackupRestoreCapture['target'][];
     /** The pre-migration caller binds this completion to its existing receipt CAS.
@@ -37,7 +43,7 @@ export type DeploymentBackupRunInputV1 = Readonly<{
      * stream/checksum/terminal custody. Never rematerialize secrets or consume a single-use attachment per step. */
     execute: (request: ResticRequestV1, source?: DeploymentBackupSourceV1) => Promise<DeploymentBackupNativeResultV1>;
 }>;
-type FailureCode = 'backup_failed' | 'backup_integrity_failed' | 'outcome_unknown' | 'cancelled' | 'unsupported_action';
+type FailureCode = 'backup_failed' | 'backup_integrity_failed' | 'outcome_unknown' | 'cancelled' | 'unsupported_action' | 'backup_source_not_running';
 type SnapshotEvidence = Readonly<{ environmentId: string; sourceId: string; configRevision: number; repositoryId: string; snapshotId: string }>;
 function refuse(code: FailureCode, step?: string): never { throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { ...(step ? { step } : {}) }); }
 function failureCode(error: unknown): string {
@@ -62,16 +68,20 @@ export async function runDeploymentBackupV1(input: DeploymentBackupRunInputV1): 
     catch (error) {
         const code = failureCode(error);
         if (code === 'outcome_unknown' || code === 'cancelled') await input.onSettled?.(code, input.configuration.configRevision);
-        else await input.onSettled?.('failed', input.configuration.configRevision, code);
+        else {
+            const missing = readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.missingServices;
+            await input.onSettled?.('failed', input.configuration.configRevision, code, ...(missing ? [missing] : []));
+        }
         throw error;
     }
-    await input.onSettled?.('succeeded', input.configuration.configRevision);
+    await input.onSettled?.('succeeded', input.configuration.configRevision, ...(result.missingServices ? [undefined, result.missingServices] : []));
     return result;
 }
 
 async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promise<DeploymentBackupRunResultV1> {
     const manifests: DeploymentBackupManifest[] = [], snapshots: SnapshotEvidence[] = [];
     const restoreCaptures: DeploymentBackupRestoreCapture[] = [];
+    let missingServices: string[] = [];
     const repository = { repository: input.access.repository, ...(input.access.s3 ? { s3: input.access.s3 } : {}) };
     const checkCancelled = () => { if (input.signal.aborted) refuse('cancelled', 'backup'); };
     const execute = async (command: ResticCommandV1, source?: DeploymentBackupSourceV1) => {
@@ -104,9 +114,21 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
         const { repositoryId } = await backupOperationStepV1('repository', () =>
             readResticRepositoryConfigV1(configResult.stdout, configResult.exitCode, configResult.stdoutTruncated), configResult);
         for (const { source, filename, data } of recipes) {
-            const backup = await execute(source.kind === 'volume'
-                ? { kind: 'backupPaths', sourceId: source.sourceId, paths: [RESTIC_VOLUME_SOURCE_PATH_V1] }
-                : { kind: 'backupStdin', sourceId: source.sourceId, filename: filename! }, source);
+            let backup: Awaited<ReturnType<typeof execute>>;
+            try {
+                backup = await execute(source.kind === 'volume'
+                    ? { kind: 'backupPaths', sourceId: source.sourceId, paths: [RESTIC_VOLUME_SOURCE_PATH_V1] }
+                    : { kind: 'backupStdin', sourceId: source.sourceId, filename: filename! }, source);
+            } catch (error) {
+                if (failureCode(error) !== 'backup_source_not_running') throw error;
+                // One service that isn't running must not cost the others their backup.
+                if (recording ? source.service === recording.target.service : input.requiresSource?.(source)) {
+                    missingServices = [source.service];
+                    throw error;
+                }
+                if (!missingServices.includes(source.service)) missingServices.push(source.service);
+                continue;
+            }
             if (source.kind === 'dump' && (!backup.producer || backup.producer.exitCode !== 0)) {
                 return backupOperationStepV1('producer', () => refuse('backup_failed', 'producer'), backup);
             }
@@ -170,10 +192,12 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             }
         }
         checkCancelled();
+        if (missingServices.length && !manifests.length) return refuse('backup_source_not_running', 'source');
     } catch (error) {
         const code = failureCode(error);
         const step = error && typeof error === 'object' && 'step' in error ? error.step : 'source';
-        throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { step, details: { snapshots, manifests, ...readDeploymentBackupMaintenanceFailureEvidenceV1(error) } });
+        throw Object.assign(createActionExecuteFailureError({ ok: false, errorCode: code, error: code }), { step, details: { snapshots, manifests, ...readDeploymentBackupMaintenanceFailureEvidenceV1(error),
+            ...(code === 'backup_source_not_running' ? { missingServices } : {}) } });
     }
     const recording = input.preMigrationBackup;
     if (recording) {
@@ -181,5 +205,6 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             source.sourceId === item.source.sourceId && source.kind === 'dump' && source.service === recording.target.service))!;
         await recording.writeCapture(capture);
     }
-    return { kind: 'verified', manifests, ...(restoreCaptures.length ? { restoreCaptures } : {}) };
+    return { kind: 'verified', manifests, ...(restoreCaptures.length ? { restoreCaptures } : {}),
+        ...(missingServices.length ? { missingServices } : {}) };
 }

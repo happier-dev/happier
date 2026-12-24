@@ -28,6 +28,7 @@ import { DeploymentDomainsList, EnvironmentNameCell } from './DeploymentDomainRo
 import { deploymentDomainNeedKind } from './deploymentDomainAttention';
 import { deploymentProjectBands } from './deploymentProjectGroups';
 import { SERVICES_ONE_SHEET, ServicesPageList } from './DeploymentEnvironmentRows';
+import { serviceBackupCoverage } from './deploymentBackupCoverage';
 import { useVisibleBackupCoverage } from './useVisibleBackupCoverage';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import {
@@ -153,10 +154,12 @@ export function ServicesDatabasesView(
   const items = read.snapshot.value?.items ?? NO_ITEMS;
   const environments = React.useMemo(() => items.map((item) => item.environment), [items]);
   const backups = useVisibleBackupCoverage(props.lifetime, environments, props.demand.visible);
-  const coverage = React.useMemo(() => new Map(backups.coverage?.rows.map((row) => [row.environment.id, row.status])),
-    [backups.coverage]);
-  const lastBackups = React.useMemo(() => new Map(backups.coverage?.rows.map((row) => [row.environment.id, row.lastBackupAt])),
-    [backups.coverage]);
+  const coverage = React.useMemo(() => new Map(backups.coverage?.rows.map((row) => [row.environment.id, row])), [backups.coverage]);
+  const backupOf = React.useCallback((row: DatabaseRow) => {
+    const environment = row.outsideBackup ? undefined : coverage.get(row.environmentId);
+    return environment ? serviceBackupCoverage(environment, row.service)
+      : { status: row.outsideBackup ? 'uncovered' as const : undefined, lastBackupAt: null };
+  }, [coverage]);
   const rows = React.useMemo<readonly DatabaseRow[]>(() => items.length === 0 ? NO_DATABASES : items.flatMap((item) =>
     (item.databaseSizes ?? []).map((database) => {
       const declared = item.content?.template?.data?.find((data) => data.service === database.service);
@@ -190,7 +193,7 @@ export function ServicesDatabasesView(
   }, [router, rows, serverId]);
   const model = useHappierCollection<DatabaseRow>({ items: rows, keyOf: keyOfDatabase, groups, openKey: null, onOpenChange: open });
   const anatomy = React.useMemo<CollectionAnatomy<DatabaseRow>>(() => {
-    const statusOf = (row: DatabaseRow) => row.outsideBackup ? 'uncovered' : coverage.get(row.environmentId);
+    const statusOf = (row: DatabaseRow) => backupOf(row).status;
     const backupWord = (row: DatabaseRow) => {
       const status = statusOf(row);
       return status === 'uncovered' ? <Status tone="warning" label={t('projects.deployments.notBackedUp')} presentation="inline" />
@@ -218,7 +221,7 @@ export function ServicesDatabasesView(
           render: (row) => row.size },
         // Lab svcDb "Last backup": when the Environment's last backup completed, from the same coverage read.
         { key: 'lastBackup', title: t('projects.deployments.databaseLastBackup'), minWidth: 136, priority: 0, listColumn: true,
-          render: (row) => { const at = row.outsideBackup ? null : lastBackups.get(row.environmentId); return at ? formatRelativeTimeShort(at, Date.now()) : null; } },
+          render: (row) => { const at = backupOf(row).lastBackupAt; return at ? formatRelativeTimeShort(at, Date.now()) : null; } },
         { key: 'backups', title: t('projects.deployments.services.columnBackups'), minWidth: 140, priority: 1, align: 'end',
           listColumn: true, render: backupWord },
       ],
@@ -226,8 +229,8 @@ export function ServicesDatabasesView(
       testID: (row) => `services.databases.row.${row.environmentId}.${row.service}`,
       columnTitles: { title: t('projects.deployments.services.columnDatabase') },
     };
-  }, [coverage, lastBackups, theme.colors.text.secondary]);
-  const uncovered = rows.filter((row) => row.outsideBackup || coverage.get(row.environmentId) === 'uncovered').length;
+  }, [backupOf, theme.colors.text.secondary]);
+  const uncovered = rows.filter((row) => backupOf(row).status === 'uncovered').length;
   const countParts = React.useMemo(() => read.snapshot.value ? [
     rows.length > 0 ? t('projects.deployments.services.countDatabases', { count: rows.length }) : null,
     uncovered > 0 ? { text: t('projects.deployments.notBackedUpCount', { count: uncovered }), tone: 'warning' as const } : null,

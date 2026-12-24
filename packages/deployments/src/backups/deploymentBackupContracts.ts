@@ -5,6 +5,7 @@ import { DeploymentEnvironmentUpdateInputV1BaseSchema } from '@happier-dev/proto
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocolComposableSchema';
 import { DeploymentRestoreStepV1Schema, DeploymentRestoreEarlierCopiesV1Schema, DeploymentRestoreActivationReferenceV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentBackupMissingServicesV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureFactsV1';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 export { DeploymentRestoreStepV1Schema, deploymentRestoreStepProgressV1, readDeploymentRestoreStepProgressV1,
     type DeploymentRestoreStepV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -81,7 +82,8 @@ const restorePreparedFields = {
     kind: z.literal('prepared'), operationId: z.string(), steps: z.optional(z.array(DeploymentRestoreStepV1Schema)),
     destination: restoreDestination,
     safetyBackup: z.optional(z.strictObject({ kind: z.literal('verified'),
-        manifests: z.array(DeploymentBackupManifestSchema), restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureSchema)) })),
+        manifests: z.array(DeploymentBackupManifestSchema), restoreCaptures: z.optional(z.array(DeploymentBackupRestoreCaptureSchema)),
+        missingServices: z.optional(DeploymentBackupMissingServicesV1Schema) })),
     earlierCopies: z.optional(DeploymentRestoreEarlierCopiesV1Schema),
 };
 export const DeploymentRestorePreparationV1Schema = lazyZodSchema(() => z.union([

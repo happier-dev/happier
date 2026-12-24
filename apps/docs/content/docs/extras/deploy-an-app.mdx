@@ -779,6 +779,13 @@ another Environment too, or asks before it runs.
 The Workflow backs up the configured data, verifies each
 returned snapshot, then applies the selected retention policy.
 
+In 0.3 development builds, a service that isn't running doesn't stop the backup
+of the others. This happens to a database you added later, when you roll back to
+a version from before it. The backup keeps everything it can read, and the
+backup settings and your Inbox name the service that is missing. Get that
+service running again, or leave it out in the backup settings. A restore still
+stops when it can't first save the data it is about to replace.
+
 To rehearse a restore, open **Restore drill** in the Environment's backup
 settings or in the menu beside **Backups** on the database's page. It opens a
 copy of the Environment with its latest backup already chosen. Create the copy,

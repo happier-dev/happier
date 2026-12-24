@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
+import { DeploymentFailureRecoveryV1Schema, isDeploymentRepositoryComposeFileMissingV1, projectDeploymentCheckoutDestinationOccupiedV1, projectDeploymentFailureRecoveryV1, projectDeploymentSourceCheckoutRequiredV1, readDeploymentFailureRecoverySentencesV1, readDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from './deploymentFailureRecoveryV1.js';
 import { DeploymentReceiptFailureV1Schema } from './deploymentReceiptEventsV1.js';
 import { readDeploymentInstallationReplacementRefusalV1 } from './deploymentFailureRecoveryV1.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
@@ -218,6 +218,7 @@ const reachableFailures = [
     ['backup_required', 'settings'],
     ['backup_failed', 'settings'],
     ['backup_repository_missing', 'backupSetup'],
+    ['backup_source_not_running', 'settings'],
     ['backup_integrity_failed', 'settings'],
     ['restore_prepare_required', 'settings'],
     ['restore_failed', 'history'],
@@ -608,6 +609,23 @@ it('explains maintenance window deferral for outside_window diagnostics instead 
         nextAction: { kind: 'navigate', destination: 'machines', label: 'Check machines' },
     });
     expect(fromUnavailable?.remedy).not.toBe(genericMachine.remedy);
+});
+
+it('names the service a backup could not read, in words another language can place', () => {
+    const details = { step: 'source', code: 'backup_source_not_running', missingServices: ['database-2'] };
+    expect(readDeploymentRefusalRecoveryV1('backup_source_not_running', details)).toMatchObject({
+        remedy: expect.stringContaining('database-2'), nextAction: { destination: 'settings' } });
+    expect(readDeploymentFailureRecoverySentencesV1('backup_source_not_running', details).remedy)
+        .toEqual({ id: 'backup_service_not_running', values: { service: 'database-2' } });
+});
+
+it('never sends a failed backup to the deployment log, which belongs to the last deployment', () => {
+    const failureCause = { errorCode: 'native_failed', phase: 'deployment.native.exec' };
+    expect(readDeploymentRefusalRecoveryV1('backup_failed', { step: 'backupStdin', code: 'backup_failed', failureCause }))
+        .toEqual(expect.objectContaining({ remedy: readDeploymentFailureRecoveryV1('backup_failed').remedy,
+            nextAction: expect.objectContaining({ destination: 'settings' }) }));
+    // The same native cause of a deployment still leads to its log.
+    expect(readDeploymentRefusalRecoveryV1('deployment_failed', { failureCause })?.nextAction.destination).toBe('logs');
 });
 
 it('explains Team resource access removal for resource_forbidden instead of falling back to the generic Deploy remedy', () => {

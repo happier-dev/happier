@@ -28,6 +28,7 @@ import type { MachineSetupRetryV1 } from '@happier-dev/protocol/machines/setup/m
 import type { DeploymentRecoveryAddress } from '@/components/projects/deployments/deploymentRecoveryNavigation';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { backupSourceTitle } from '@/components/projects/deployments/databasePresentation';
+import { readDeploymentFailureRecoveryText } from '@/components/projects/deployments/deploymentRecoveryText';
 import { describeProjectCommandSource } from '@/components/projects/projectSetup/projectScriptPresentation';
 import { presentManagedDeleteWarning } from '@/components/machines/managed/managedDeleteResultPresentation';
 
@@ -225,6 +226,8 @@ function projectDeploymentBackupRun(snapshot: ActionOperationSnapshot): Omit<Act
             value: formatMachineBytes(manifest.totalBytesProcessed, 'storage'),
         })),
         resultTechnicalLines: [],
+        ...(parsed.data.missingServices ? { warning: { code: 'backup_source_not_running', message: '', title: t('projects.deployments.notBackedUp'),
+            description: readDeploymentFailureRecoveryText('backup_source_not_running', { missingServices: parsed.data.missingServices }).remedy } } : {}),
         nextAction: reference?.kind === 'deployment'
             ? { kind: 'open_deployment_backups', serverId: reference.serverId, environmentId: reference.environmentId } : null,
     };

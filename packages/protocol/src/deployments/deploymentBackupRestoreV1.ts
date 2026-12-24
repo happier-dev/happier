@@ -3,6 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
 import { DeploymentBackupNativeFailureV1Schema } from './deploymentBackupActionsV1.js';
+import { DeploymentBackupMissingServicesV1Schema } from './deploymentFailureFactsV1.js';
 import { createManagedMachineV1BaseShape, ManagedControllerV1Schema } from '../machines/managed/managedMachineV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -120,6 +121,7 @@ export function readDeploymentRestoreStepProgressV1(phase: unknown): DeploymentR
 export const DeploymentRestoreFailureResultV1Schema = lazyZodSchema(() => z.strictObject({
   steps: z.array(DeploymentRestoreStepV1Schema),
   nativeFailure: z.optional(DeploymentBackupNativeFailureV1Schema),
+  missingServices: z.optional(DeploymentBackupMissingServicesV1Schema),
   snapshot: z.optional(asProtocolZod(MachineProvisionerSnapshotResultV1Schema)),
 }));
 export type DeploymentRestoreFailureResultV1 = z.infer<typeof DeploymentRestoreFailureResultV1Schema>;

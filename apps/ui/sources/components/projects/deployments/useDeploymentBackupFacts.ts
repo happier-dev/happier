@@ -95,15 +95,22 @@ export function useDeploymentBackupFacts(
   };
 }
 
-/** What the facts say needs the person: an overdue unstarted run first, then a latest backup that failed. */
-export function deploymentBackupAttention(facts: DeploymentBackupFacts | null) {
+/** What the facts say needs the person: an overdue unstarted run first, then a latest backup that failed or left a service out.
+ * With `service`, only that service's data counts: a run that left it out is not its last backup. */
+export function deploymentBackupAttention(facts: DeploymentBackupFacts | null, service?: string) {
   const ready = facts?.status === 'ready' ? facts : null;
   const missed = ready?.missed[0] ?? null;
   const latestBackup = ready?.entries.find(entry => entry.action === 'backup') ?? null;
+  const leftOut = (run: Readonly<{ missingServices?: readonly string[] }>) => !!run.missingServices
+    && (service === undefined || run.missingServices.includes(service));
+  const last = ready?.history?.lastSuccessfulBackup ?? null;
+  const lastGood = !last || service === undefined || !leftOut(last) ? last : ready?.entries.find(entry => entry.action === 'backup'
+    && entry.state === 'succeeded' && entry.configRevision === last.configRevision && !leftOut(entry)) ?? null;
   return {
     missed,
     failed: latestBackup?.state === 'failed' ? latestBackup : null,
-    lastGood: ready?.history?.lastSuccessfulBackup ?? null,
+    incomplete: latestBackup?.state === 'succeeded' && leftOut(latestBackup) ? latestBackup : null,
+    lastGood,
     entries: ready?.entries ?? [],
   };
 }

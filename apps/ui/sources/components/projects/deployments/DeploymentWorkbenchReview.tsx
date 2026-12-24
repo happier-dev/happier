@@ -72,7 +72,7 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
         actions: detail?.environment.capabilities.manage ? actions : null,
         configuration, detail: detail ?? null, review, onSettled: backup.reload,
     });
-    const { lastGood } = deploymentBackupAttention(backup.facts);
+    const { lastGood } = deploymentBackupAttention(backup.facts, target.kind === 'deployment_service' ? target.serviceId : undefined);
     return <Stack gap="small">
         {/* The last backup, then the way to make a newer one beside it: the action follows from the fact. */}
         {input ? <Row gap="small" align="center" wrap>
@@ -85,7 +85,7 @@ export function DeploymentWorkbenchProductionBackup({ target, scope }: Readonly<
                 disabled={operations.change.running} onPress={operations.run} /> : null}
         </Row> : null}
         {operations.change.outcome ? <DeployOutcomeBanner controller={operations.change.banner}
-            machine={operations.machineId ?? ''} copy="setting" /> : null}
+            machine={operations.machineId ?? ''} copy={operations.pressed} /> : null}
         {operations.result ? <Text tone="secondary" variant="meta" value={operations.result} /> : null}
         {record.snapshot.status === 'unavailable' ? <ErrorState layout="line" kind="unavailable"
             title={unavailable} details={record.snapshot.failure?.code} /> : null}

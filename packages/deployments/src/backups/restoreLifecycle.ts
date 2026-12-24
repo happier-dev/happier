@@ -468,7 +468,9 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         if (destination.adapter === 'sqlite-v1' && input.source.kind !== 'upload')
             completed(await input.execute({ kind: 'sqliteStage', destination, source: input.source, operationId: input.operationId }));
         const safetyBackup = destination.adapter !== 'managed-postgres-v1' && destination.hasMeaningfulData && input.safetyBackup
-            ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal }) : undefined;
+            ? await runDeploymentBackupV1({ ...input.safetyBackup, signal: input.signal,
+                requiresSource: source => source.service === destination.service && (destination.adapter === 'volume-v1'
+                    ? source.kind === 'volume' && source.volume === destination.volume : source.kind === 'dump') }) : undefined;
         let earlierCopies: readonly DeploymentRestoreCopyV1[] = [];
         // Only an app that runs again ends them, so without one there is nothing to announce.
         if (input.removeEarlierCopies && (destination.adapter === 'volume-v1' && destination.runningServices.length

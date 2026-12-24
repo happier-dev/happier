@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
+import { DeploymentBackupMissingServicesV1Schema } from './deploymentFailureFactsV1.js';
 import { DeploymentPostgresBackupScopeV1Schema } from './deploymentPostgresBackupScopeV1.js';
 
 const historyEntryFields = () => ({
@@ -9,6 +10,8 @@ const historyEntryFields = () => ({
   completedAt: z.number().check(z.int(), z.nonnegative()),
   state: z.enum(['succeeded', 'failed', 'cancelled']),
   configRevision: revision, snapshotIds: z.array(id), code: z.optional(id), step: z.optional(id),
+  /** Services this run couldn't read. A successful run that has them is not a full backup. */
+  missingServices: z.optional(DeploymentBackupMissingServicesV1Schema),
 });
 
 /** Safe projection of retained, scoped operation receipts, never native output. */
@@ -27,7 +30,7 @@ export const DeploymentBackupRecordedFactsV1Schema = lazyZodSchema(() => z.stric
   history: z.optional(DeploymentBackupHistoryV1Schema),
   lastSuccessfulBackup: z.optional(z.strictObject({
     operationId: id, completedAt: z.number().check(z.int(), z.nonnegative()), configRevision: revision,
-    snapshotIds: z.array(id),
+    snapshotIds: z.array(id), missingServices: z.optional(DeploymentBackupMissingServicesV1Schema),
   })),
   lastVerification: z.optional(z.strictObject({
     operationId: id, completedAt: z.number().check(z.int(), z.nonnegative()), configRevision: revision,

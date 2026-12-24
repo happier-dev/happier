@@ -17,6 +17,9 @@ export const DeploymentMachinePlacementDiagnosticV1Schema = lazyZodSchema(() => 
 ]));
 export type DeploymentMachinePlacementDiagnosticV1 = z.infer<typeof DeploymentMachinePlacementDiagnosticV1Schema>;
 
+/** Services a backup could not read because they aren't part of what runs now, so their data isn't in it. */
+export const DeploymentBackupMissingServicesV1Schema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))).check(z.minLength(1)));
+
 export const DeploymentImageResolutionFailureV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('deploymentImageResolutionFailure'),
     service: z.string().check(z.regex(/^[a-z0-9_.-]+$/iu)),

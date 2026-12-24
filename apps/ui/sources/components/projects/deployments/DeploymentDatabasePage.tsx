@@ -301,7 +301,8 @@ export function DeploymentDatabasePage(
 
   const facts = backup.facts;
   const ready = facts?.status === 'ready' ? facts : null;
-  const { missed, failed: failedBackup } = deploymentBackupAttention(facts);
+  // This page is about one database: a run that left it out is not its backup.
+  const { missed, failed: failedBackup, incomplete, lastGood } = deploymentBackupAttention(facts, backupServiceId ?? undefined);
   const failed = failedBackup !== null;
   const status = missed
     ? {
@@ -313,7 +314,7 @@ export function DeploymentDatabasePage(
           variant: 'danger' as const,
           label: t('projects.deployments.databaseStatusFailed'),
         }
-      : null;
+      : incomplete ? { variant: 'warning' as const, label: t('projects.deployments.notBackedUp') } : null;
 
   const providerConsole = database.kind === 'managed' ? database.link.content.data?.providerConsole : undefined;
   const managedTarget = dataLink?.targetLink.source.kind === 'plugin'
@@ -510,7 +511,6 @@ export function DeploymentDatabasePage(
     });
   } : null;
 
-  const lastGood = ready?.history?.lastSuccessfulBackup ?? null;
   // The data-service owner resolves identity; a failed or pending read keeps the shared section in place.
   const workbenchTarget = dataRead.status === 'ready' ? dataItem?.workbenchTarget : undefined;
   const workbenchTargetPending = dataRead.status === 'idle'

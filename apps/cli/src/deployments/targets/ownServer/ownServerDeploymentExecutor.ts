@@ -12,7 +12,7 @@ import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/re
 import { join } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, getDeploymentTargetLinkLineageV1, environmentSecretBindingIdentityV1, hasNativeDeploymentCommitStartedV1, isDeploymentSettledV1 } from '@happier-dev/deployments/contracts/v1';
-import { projectDeploymentReceiptFactsV1 } from '@happier-dev/deployments';
+import { projectDeploymentReceiptFactsV1, readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments';
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import type { DeploymentEnvironmentDetailV1, OwnServerDeploymentInputBasisV1, OwnServerDeploymentRuntimeProjectionV1, DeploymentMachineResultV1 } from '@happier-dev/deployments/contracts/v1';
 import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
@@ -93,9 +93,10 @@ function projectRestorePreparationForHost(prepared: NativeRestorePreparation): P
     const { destination, steps, safetyBackup, earlierCopies, ...evidence } = prepared;
     const projectSafetyBackup = () => {
         if (!safetyBackup) return {};
-        const { manifests, restoreCaptures, ...backup } = safetyBackup;
+        const { manifests, restoreCaptures, missingServices, ...backup } = safetyBackup;
         return { safetyBackup: { ...backup, manifests: [...manifests],
-            ...(restoreCaptures ? { restoreCaptures: [...restoreCaptures] } : {}) } };
+            ...(restoreCaptures ? { restoreCaptures: [...restoreCaptures] } : {}),
+            ...(missingServices ? { missingServices: [...missingServices] } : {}) } };
     };
     return { ...evidence,
         destination: destination.adapter === 'volume-v1'
@@ -205,8 +206,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
     const backupRunNotice = (environment: DeploymentEnvironmentDetailV1, targetLinkId: string,
         operationId: string, delivery: Awaited<ReturnType<typeof readEnvironmentAlertDeliveryForHost>>,
-        retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision, failureCode) =>
-        publishBackupSettlementNotice({ environment, targetLinkId, operationId, configRevision, check: 'run', outcome, delivery, retryTarget, failureCode });
+        retryTarget?: Parameters<ReturnType<typeof createBackupSettlementNotices>>[0]['retryTarget']): NonNullable<OwnServerNativeRestoreInput['onBackupSettled']> => (outcome, configRevision, failureCode, missingServices) =>
+        publishBackupSettlementNotice({ environment, targetLinkId, operationId, configRevision, check: 'run', outcome, delivery, retryTarget, failureCode, missingServices });
     const observeServices = (input: Readonly<{
         environment: DeploymentEnvironmentDetailV1;
         receipt: OwnServerDeploymentReceipt;
@@ -756,9 +757,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     targetLinkId, ...(deploymentId === undefined ? {} : { deploymentId }), machineId: host.machineId,
                     installationId: input.installationId } } : {}) };
             const dispatchSettlementNotice = (outcome: Parameters<typeof publishBackupSettlementNotice>[0]['outcome'],
-                failedWriters?: readonly string[], failureCode?: string) => {
+                failedWriters?: readonly string[], failureCode?: string, missingServices?: readonly string[]) => {
                 void deliveryPromise
-                    .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome, failureCode,
+                    .then(delivery => publishBackupSettlementNotice({ ...settlementBase, delivery, outcome, failureCode, missingServices,
                         ...(failedWriters?.length ? { degradedWriters: failedWriters } : {}) }))
                     .catch(noticeError => {
                         if (!deliverySignal.aborted) logger.warnLocalFile('[deploymentHealth] Backup settlement notice unavailable', {
@@ -770,13 +771,15 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const result = await admitted.execute();
                 // Keep everything returns before checking the repository and supplies no prune recovery evidence.
                 if (result.kind !== 'noop' || configuration.retention.kind !== 'keepEverything') {
-                    dispatchSettlementNotice('succeeded', degradedWriters?.size ? [...degradedWriters] : undefined);
+                    dispatchSettlementNotice('succeeded', degradedWriters?.size ? [...degradedWriters] : undefined, undefined,
+                        'missingServices' in result ? result.missingServices : undefined);
                 }
                 return result;
             } catch (error) {
                 dispatchSettlementNotice(
                     backupFailureOutcome(error, failureCode(error, signal.aborted)),
                     degradedWriters?.size ? [...degradedWriters] : undefined, codeOf(error),
+                    readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.missingServices,
                 );
                 throw error;
             }

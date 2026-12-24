@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import type { ProjectReadinessReadResultV1 } from '@happier-dev/protocol/projects/readinessV1';
-import { planVisibleBackupReadiness, projectBackupCoverage } from './deploymentBackupCoverage';
+import { planVisibleBackupReadiness, projectBackupCoverage, serviceBackupCoverage } from './deploymentBackupCoverage';
 const headers = Array.from({ length: 120 }, (_, index) => createDeploymentEnvironmentHeaderV1({ id: 'env-' + index,
   projectSourceId: index < 60 ? 'project-a' : 'project-b', controllerMachineId: 'machine-a' }));
 describe('visible Environment backup coverage', () => {
@@ -65,6 +65,19 @@ describe('visible Environment backup coverage', () => {
   const coverage = projectBackupCoverage(visible, [{ input, result, pending: false, failureCode: null }]);
   expect(coverage.rows.map(row => row.status)).toEqual(['unverified', 'uncovered']);
   expect(coverage).toMatchObject({ uncovered: 1, unverified: 1 });
+ });
+ it('calls only the service a backup left out not backed up, never the databases it did save', () => {
+  const visible = headers.slice(0, 1); const input = planVisibleBackupReadiness(visible, true)[0]!;
+  const result: ProjectReadinessReadResultV1 = { serverId: input.serverId, projectId: input.projectId, status: 'ready', facts: [
+    { kind: 'backups', owner: 'deploymentBackups', environmentId: 'env-0', status: 'actionNeeded', reason: 'backup_incomplete',
+      backups: { lastSuccessfulBackup: { operationId: 'op-1', completedAt: 1_700_000_000_000, configRevision: 1, snapshotIds: ['snap-1'],
+        missingServices: ['database-2'] } } },
+  ] };
+  const row = projectBackupCoverage(visible, [{ input, result, pending: false, failureCode: null }]).rows[0]!;
+  // The Environment itself still needs someone.
+  expect(row.status).toBe('uncovered');
+  expect(serviceBackupCoverage(row, 'db')).toEqual({ status: 'unverified', lastBackupAt: 1_700_000_000_000 });
+  expect(serviceBackupCoverage(row, 'database-2')).toEqual({ status: 'uncovered', lastBackupAt: null });
  });
  it('settles missing, failed and pending reads without claiming coverage or fetching', () => {
   const visible = headers.slice(0, 1); const input = planVisibleBackupReadiness(visible, true)[0]!;

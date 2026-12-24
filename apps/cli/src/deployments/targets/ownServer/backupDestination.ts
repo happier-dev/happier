@@ -401,21 +401,20 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
         const databaseKey = data.logicalBackup.database;
         const binding = input.preparation.bindings.find(binding => binding.purpose === 'variable'
             && binding.phase === 'runtime' && binding.name === databaseKey);
-        if (!binding || binding.purpose !== 'variable') throw new PluginError({ code: 'secret_missing',
-            message: 'The configured database binding is unavailable' });
-        return { data, binding };
+        // A database that isn't deployed has no value yet. The run names it as not running and still saves the others.
+        return { data, ...(binding?.purpose === 'variable' ? { binding } : {}) };
     });
     const { opened, preparation, backupVaultCredentials } = await captureBackupDestination(input);
     const databaseBindings = [...new Map(selected.flatMap(row => row.binding ? [[row.binding.name, row.binding] as const] : [])).values()];
     const prepared = await prepareDeploymentBackupEnvironmentForHost({ ...opened, databaseBindings, backupVaultCredentials,
         signal: input.signal, isCurrent: input.isCurrent, preparation });
-    return { ...prepared, configuration, data: selected.map(row => row.data), destinations: selected.map(row => ({
+    return { ...prepared, configuration, data: selected.map(row => row.data), destinations: selected.flatMap(row => !row.path && !row.binding ? [] : [{
         environmentId: input.preparation.environmentId, service: row.data.service,
         ...(row.path ? { adapter: 'sqlite-v1' as const, path: row.path }
             : { adapter: row.data.logicalBackup!.adapter === 'mysql-v1' ? 'mysql-v1' as const
                 : row.data.logicalBackup!.adapter === 'mongo-v1' ? 'mongo-v1' as const : 'postgres-v1' as const,
                 database: prepared.databases.get(row.binding!.name)! }),
-    })) };
+    }]) };
 }
 
 /** Canonical P45 pre-migration backup owner & support check using non-secret Environment metadata only.
@@ -467,7 +466,8 @@ export async function prepareOwnServerPreMigrationBackupOperandsForHost(input: B
         if (!('destinations' in prepared)) return refuse('unsupported_action');
         const source = prepared.configuration.sources.find(source => source.kind === 'dump');
         const destination = prepared.destinations.find(target => target.service === source?.service);
-        if (!destination || destination.adapter !== 'postgres-v1') return refuse('unsupported_action');
+        if (!destination) throw new PluginError({ code: 'secret_missing', message: 'The configured database binding is unavailable' });
+        if (destination.adapter !== 'postgres-v1') return refuse('unsupported_action');
         return { ...prepared, destination };
     } catch (error) {
         if ('dispose' in prepared) {

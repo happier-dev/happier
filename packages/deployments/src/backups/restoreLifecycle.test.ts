@@ -612,6 +612,24 @@ describe('exact PostgreSQL restore semantic owner', () => {
         await expect(prepare(boundary(), { destination: target, safetyBackup: safetyBackup(1) })).rejects.toMatchObject({ code: 'backup_failed' });
     });
 
+    it.each([
+        ['db', 'refuses'], ['db-2', 'goes on'],
+    ] as const)('when the service %s is not running, a restore into db %s', async (stopped, outcome) => {
+        const native = boundary(); const backup = safetyBackup();
+        const configuration = { ...backup.configuration, sources: [...backup.configuration.sources,
+            { kind: 'dump' as const, sourceId: 'second', service: 'db-2', consistency: 'logical' as const }] };
+        const prepared = prepare(native, { destination: { ...destination, hasMeaningfulData: true }, safetyBackup: { ...backup, configuration,
+            data: [...backup.data, { ...backup.data[0]!, service: 'db-2' }],
+            async execute(request, source) {
+                if (source?.service === stopped) throw Object.assign(new Error('not running'), { code: 'backup_source_not_running' });
+                return backup.execute(request, source);
+            } } });
+        if (outcome === 'refuses') {
+            await expect(prepared).rejects.toMatchObject({ code: 'backup_source_not_running', details: { missingServices: ['db'] } });
+        } else await expect(prepared).resolves.toMatchObject({ kind: 'prepared', safetyBackup: { kind: 'verified', missingServices: ['db-2'] } });
+        expect(native.names).toEqual(['app']);
+    });
+
     it('retains the exact safety backup settlement when Stop arrives after its canonical final check', async () => {
         const native = boundary(); const controller = new AbortController();
         const target = { ...destination, hasMeaningfulData: true };

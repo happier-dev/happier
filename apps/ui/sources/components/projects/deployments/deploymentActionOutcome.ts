@@ -32,8 +32,12 @@ export type DeploymentOutcomeController = Readonly<{
 }>;
 
 /** Whether the result still has an attention banner on the page that made this press. */
+/** What was pressed, so the outcome names that: a failed backup is neither a setting nor a deployment. */
+export type DeploymentPressCopy = 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting' | DeploymentBackupPress;
+export type DeploymentBackupPress = 'backupRun' | 'backupVerify' | 'backupPrune';
+
 export function hasDeploymentPressAttention(controller: DeploymentOutcomeController,
-  copy: 'deploy' | 'rollback' | 'promote' | 'cancel' | 'domain' | 'domainAdd' | 'domainDns' | 'setting' | undefined): boolean {
+  copy: DeploymentPressCopy | undefined): boolean {
   switch (controller.outcome?.kind) {
     case 'approval': return controller.pending;
     case 'started': return copy !== 'cancel' && copy !== 'domain' && copy !== 'domainAdd' && copy !== 'domainDns' && copy !== 'setting';

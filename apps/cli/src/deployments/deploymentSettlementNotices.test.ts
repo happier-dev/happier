@@ -446,6 +446,18 @@ describe('settlement notice admission and arrival cost', () => {
       }
     }
 
+    // A backup without one of its services is not good news: it stays open, says which one and what helps.
+    for (const [outcome, title] of [['succeeded', 'incomplete'], ['failed', 'failed']] as const) {
+      rows.clear();
+      await publishBackup({ environment, targetLinkId: link.id, operationId: `backup-missing-${outcome}`, check: 'run', outcome,
+        configRevision: 1, retryTarget, ...(outcome === 'failed' ? { failureCode: 'backup_source_not_running' } : {}),
+        missingServices: ['database-2'], delivery: { kind: 'available', alerts: { channels: [], phases: ['open', 'recovered'] } } });
+      const artifact = await runWithServerHttpBaseUrl(baseUrl, () => store.read([...rows.keys()][0]!, { includeSharedAudience: false }));
+      const notice = artifact && readOwnedNoticeArtifactV1(artifact, 'account-owner');
+      expect(notice).toMatchObject({ healthPhase: 'open', title: expect.stringContaining(title) });
+      expect(notice?.body).toContain(readDeploymentFailureRecoveryV1('backup_source_not_running', { missingServices: ['database-2'] }).remedy);
+    }
+
     environment.content.backup = {
       configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 's3' },
       occurrenceId: 'storage', config: { bucket: 'recovery' },

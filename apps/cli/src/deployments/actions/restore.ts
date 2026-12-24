@@ -266,15 +266,15 @@ export function createDeploymentRestoreActionForHost(host: Readonly<{
                 const step = DeploymentRestoreStepV1Schema.safeParse(value); return step.success ? [step.data] : [];
             }) : [];
             const projected = projectDeploymentException(error, { signal: context.signal, phase: `deployment.restore.${input.mode}` });
-            const nativeFailure = readDeploymentBackupMaintenanceFailureEvidenceV1(error)?.nativeFailure;
+            const { nativeFailure, missingServices } = readDeploymentBackupMaintenanceFailureEvidenceV1(error) ?? {};
             const { effectAttempted: nativeEffectAttempted, ...projectedFailure } = projected;
             const effectAttempted = snapshot?.kind === 'confirmed' ? true
                 : nativeEffectAttempted === false && (snapshot?.kind === 'unknown' || snapshot?.kind === 'failed')
                     ? undefined : nativeEffectAttempted;
             return carryActionFailureDiagnostic({ ...projectedFailure, ...(effectAttempted === undefined ? {} : { effectAttempted }),
-                ...(steps.length || nativeFailure || snapshot ? { details: {
+                ...(steps.length || nativeFailure || missingServices || snapshot ? { details: {
                 ...(isRecord(projected.details) ? projected.details : {}), steps,
-                ...(nativeFailure ? { nativeFailure } : {}), ...(snapshot ? { snapshot } : {}),
+                ...(nativeFailure ? { nativeFailure } : {}), ...(missingServices ? { missingServices } : {}), ...(snapshot ? { snapshot } : {}),
             } } : {}) }, projected);
         } finally { upload?.release(); }
     };

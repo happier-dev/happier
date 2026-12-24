@@ -32,7 +32,8 @@ export async function executeOwnServerBackupOperationForHost(
             const result = await runDeploymentBackupV1({ ...common, ...('data' in operands
                 ? { data: operands.data, restoreTargets } : {}) });
             return { kind: 'verified', operationId, manifests: [...result.manifests],
-                ...(result.restoreCaptures ? { restoreCaptures: [...result.restoreCaptures] } : {}) };
+                ...(result.restoreCaptures ? { restoreCaptures: [...result.restoreCaptures] } : {}),
+                ...(result.missingServices ? { missingServices: [...result.missingServices] } : {}) };
         }
         case 'deployments.backups.inventory': {
             const evidence = request.verificationEvidence ?? [];

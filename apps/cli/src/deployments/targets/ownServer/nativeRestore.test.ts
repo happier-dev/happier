@@ -149,7 +149,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'rollbackUnhealthyCandidate', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreNoHealthCheck', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore', 'backupNotRunning', 'backupNoneRunning', 'backupUnbound'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -311,6 +311,40 @@ describe('native restore adapter', () => {
                             const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
                             expect(events.some(row => row.kind === 'sqlite' && row.operation === 'vacuum')).toBe(true);
                             expect(events.some(row => row.kind === 'nativeControl' && row.operation === 'stop')).toBe(false);
+                            return;
+                        }
+                        if (mode === 'backupNotRunning' || mode === 'backupNoneRunning' || mode === 'backupUnbound') {
+                            // A rollback took database-2 out of what runs; its volume and its backup source stayed.
+                            const configuration: DeploymentBackupConfigurationV1 = { configRevision: 1,
+                                destinationRef: { pluginId: 'example.storage', localId: 's3' }, occurrenceId: 'storage', config: { bucket: 'backup' },
+                                credentialBindings: roles.map(role => ({ purpose: 'backupDestination', configKey: 'destination', role })),
+                                sources: [{ kind: 'dump', sourceId: 'added', service: 'database-2', consistency: 'logical' },
+                                    { kind: 'volume', sourceId: 'added-files', service: 'database-2', volume: 'database-2-data', consistency: 'stopDuringCopy' },
+                                    { kind: 'dump', sourceId: 'database', service: 'worker', consistency: 'logical' }],
+                                ownership: { environmentId: source.environmentId, prefix: source.environmentId }, retention: { kind: 'keepEverything' } };
+                            const targets = (['database-2', 'worker'] as const).map(service => ({ service, adapter: 'postgres-v1' as const, database }));
+                            const backup = () => adapter.withOwnServerNativeBackup(input, mode === 'backupUnbound' ? targets.slice(0, 1) : targets,
+                                native => runDeploymentBackupV1({ environmentId: source.environmentId, configuration,
+                                    data: targets.map(target => ({ engine: 'postgres', service: target.service,
+                                        logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } })),
+                                    restoreTargets: targets, access: native.access, signal: native.signal, execute: native.executeBackup }));
+                            if (mode === 'backupUnbound') {
+                                // The database runs, but its connection variable is missing: that is what the person has to fix.
+                                await expect(backup()).rejects.toMatchObject({ code: 'secret_missing' });
+                                return;
+                            }
+                            if (mode === 'backupNotRunning') {
+                                await expect(backup()).resolves.toMatchObject({ kind: 'verified', manifests: [{ sourceId: 'database' }],
+                                    missingServices: ['database-2'] });
+                                return;
+                            }
+                            // The same holds for a database that is still part of the app but stopped.
+                            const dockerStatePath = `${root}/tools/docker-state.json`;
+                            const dockerState = JSON.parse(await readFile(dockerStatePath, 'utf8'));
+                            for (const row of dockerState.containers) if (row.Config.Labels['com.docker.compose.service'] === 'worker') row.State.Status = 'exited';
+                            await writeFile(dockerStatePath, JSON.stringify(dockerState));
+                            await expect(backup()).rejects.toMatchObject({ code: 'backup_source_not_running',
+                                details: { missingServices: ['database-2', 'worker'] } });
                             return;
                         }
                         if (mode === 'mongoBackupRestore') {
@@ -858,7 +892,7 @@ describe('native restore adapter', () => {
                         else expect(command.argv).toContain(`--username=${username}`);
                     }
                 }
-                if (mode === 'sqliteBackup' || mode === 'mongoBackupRestore' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure') {
+                if (mode === 'backupNotRunning' || mode === 'backupNoneRunning' || mode === 'backupUnbound' || mode === 'sqliteBackup' || mode === 'mongoBackupRestore' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreNoHealthCheck' || mode === 'volumeRestoreFailure') {
                     expect(await docker.readOperationContainerIds()).toEqual([]);
                     expect(events.some(row => row.kind === 'imported')).toBe(false);
                     return;

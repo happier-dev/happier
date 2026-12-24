@@ -15,6 +15,7 @@ import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/d
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { OwnServerDeploymentTargetForHost } from '../targets/ownServer/ownServerDeploymentTarget';
 import { OwnServerRestorePreparationForHostSchema } from '../targets/ownServer/restorePreparation';
+import { deploymentBackupFailureCodeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { projectDeploymentBackupHistory } from './backupHistory';
 import { projectDeploymentException } from '../deploymentFailure';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -41,7 +42,9 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
         const operations = await host.readBackupOperations?.(input, context);
         if (!operations) return failure('service_operation_unavailable', 'capture');
         const { backups, captures, verifications } = projectDeploymentBackupHistory(operations, configuration.configRevision);
-        const allVerified = configuration.sources.every(source => {
+        // A copy an earlier run made of a service the latest one left out doesn't show that it is still backed up.
+        const incomplete = backups.lastSuccessfulBackup?.missingServices !== undefined;
+        const allVerified = !incomplete && configuration.sources.every(source => {
             const capture = captures.find(item => item.manifests.some(manifest => manifest.sourceId === source.sourceId
                 && manifest.kind === source.kind && manifest.configRevision === configuration.configRevision));
             const latest = verifications.find(item => item.manifest?.sourceId === source.sourceId
@@ -50,7 +53,8 @@ export function createDeploymentBackupRecordedHealthForHost(host: Readonly<{
                 && latest.evidence.backupOperationId === capture.snapshot.operationId;
         });
         return { status: allVerified ? 'ready' : 'actionNeeded',
-            reason: allVerified ? 'configured_sources_verified' : !backups.lastSuccessfulBackup ? 'no_verified_backup_yet' : 'backup_verification_required',
+            reason: allVerified ? 'configured_sources_verified' : !backups.lastSuccessfulBackup ? 'no_verified_backup_yet'
+                : incomplete ? 'backup_incomplete' : 'backup_verification_required',
             backups };
     };
 }
@@ -146,8 +150,12 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 ? error.step : 'native';
             const partial = readDeploymentBackupMaintenanceFailureEvidenceV1(error);
             const projected = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.backup.native' });
-            return carryActionFailureDiagnostic({ ...projected, details: {
-                ...(isRecord(projected.details) ? projected.details : {}), step, code: projected.errorCode, ...partial,
+            // A cause its owner typed (the backup tool's image could not be pulled) keeps its own words.
+            const generic = !(isRecord(projected.details) && 'kind' in projected.details)
+                && deploymentBackupFailureCodeV1(projected.errorCode) !== projected.errorCode;
+            const errorCode = generic ? deploymentBackupFailureCodeV1(projected.errorCode) : projected.errorCode;
+            return carryActionFailureDiagnostic({ ...projected, ...(generic ? { errorCode, error: errorCode } : {}), details: {
+                ...(!generic && isRecord(projected.details) ? projected.details : {}), step, code: errorCode, ...partial,
             } }, projected);
         }
     };
