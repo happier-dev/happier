@@ -366,7 +366,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
         callerAuthority: sourceContext.callerAuthority, sessionActionOrigin: sourceContext.sessionActionOrigin,
         callerInputConstraints: sourceContext.callerInputConstraints };
       const result = await requesterWorkspaceSyncTargetInstallationFiles.exit(() => receiver.handleRequest(received));
-      return { ok: true, result };
+      return { ok: true, result, ...(routing.carrierPublicKey ? {
+        workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(routing.carrierPublicKey) } : {}) };
     } }));
   const homeActionRequests: ReturnType<typeof ExternalActionDaemonDispatchRequestSchema.parse>[] = [];
   const homeActionRefusals: string[] = [];

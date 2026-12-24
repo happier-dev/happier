@@ -12,6 +12,9 @@ import { createIrohNodeNativeModule, IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_A
 import { readSettings, updateSettings, type StoredCredentials } from '@/persistence';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { computeWorkspaceSyncPolicyDigest, createDirectRouteGrantSigningInputV2 } from '@happier-dev/protocol';
+import type { DirectRouteGrantRequestV2, SignedDirectRouteGrantV2 } from '@happier-dev/protocol';
+import { DIRECT_ROUTE_GRANT_TTL_MS } from '@happier-dev/protocol/machines/peer/mediation/directRouteGrantCachePolicyV1';
+import { WorkspaceSyncSeedCarrierV1Schema } from '@happier-dev/protocol/socketRpc';
 import { resolveHomeTargetFromDescriptor, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
@@ -75,6 +78,9 @@ export async function createStartedProductionDaemonWorkspaceSyncRuntime(...args:
 // serving registry's home between tests. Process/OS temp cleanup owns this home.
 let pluginRuntimeHome: Promise<string> | undefined;
 let pluginRuntimeDevelopmentRoots: ReturnType<typeof createDaemonPluginDevelopmentRootsOwner> | undefined;
+
+// Read before any test replaces it: a caller's own spy would otherwise call itself.
+const nativeFetch = globalThis.fetch;
 
 /** Install the same daemon-applied SCM runtime used by composed native fixtures. */
 export async function acquireWorkspaceSyncTestScmRuntime(onPhase?: (phase: string) => void): Promise<PluginRuntimeRegistryLease> {
@@ -318,7 +324,6 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
   // Otherwise provide only the actual Home's canonical features response; the
   // fresh observer and all bind admission logic remain production-owned.
   let seedTransferLifecycle: import('@/machines/transfer/directTransferServerLifecycle').DirectTransferServerLifecycle | undefined;
-  const nativeFetch = globalThis.fetch;
   const fetchBoundary = options.homeTarget ? undefined : vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const endpoint = new URL(url);
@@ -564,6 +569,24 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     return { port: Number(response.headers[IROH_MACHINE_APPLICATION_PORT_HEADER.toLowerCase()]),
       ...(typeof capability === 'string' ? { localCapability: capability } : {}) };
   };
+  const signSeedCarrierGrant = ({ kind, ttlMs, ...binding }: DirectRouteGrantRequestV2, accountId: string): SignedDirectRouteGrantV2 => {
+    const now = Date.now();
+    const payload = { ...binding, grantId: `seed-carrier-grant-${++seedGrantCount}`, accountId, iat: now, exp: now + ttlMs,
+      aud: 'happier-daemon-route-grant' as const, proofKind: kind };
+    return { payload, signature: { keyId: 'seed-carrier-key', alg: 'Ed25519',
+      valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
+  };
+  /** Home answers an admitted seed export with the grant that opens its carrier; the receiver dials the exporter. */
+  const mintAdmittedSeedCarrier = (carrierPublicKey: string) => {
+    const endpointId = seedEndpointId(sourceRef.machineId);
+    return WorkspaceSyncSeedCarrierV1Schema.parse({ endpoint: { endpointId, directAddresses: ['127.0.0.1:7777'] },
+      grant: signSeedCarrierGrant({ v: 2, kind: 'ephemeral_ed25519', ephemeralPublicKeyBase64Url: carrierPublicKey,
+        machineId: sourceRef.machineId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer', endpointFingerprint: endpointId,
+        ttlMs: DIRECT_ROUTE_GRANT_TTL_MS.finiteTransferCarrier, scope: { kind: 'bounded_transfer', mode: 'carrier' },
+        iroh: { operationKind: 'finite_transfer',
+          initiator: { kind: 'machine', machineId: targetRef.machineId, endpointId: seedEndpointId(targetRef.machineId) },
+          target: { machineId: sourceRef.machineId, endpointId } } }, readAccountIdFromToken(credentials.token)!) });
+  };
   /** The real opener and the real source admission. Only the native stream between them is replaced. */
   const createSeedCarrier = (machineId: string, accountId: string) => {
     async function openTunnel(request: MachineCarrierTransportOpenInput): Promise<never> {
@@ -578,13 +601,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       resolveVerifiedHomeId: async () => managedHomeId,
       readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
         irohMachineEndpoint: { protocolVersions: [1], endpointId: seedEndpointId(id), directAddresses: ['127.0.0.1:7777'] } } }),
-      mintGrant: async ({ kind, ttlMs, ...binding }) => {
-        const now = Date.now();
-        const payload = { ...binding, grantId: `seed-carrier-grant-${++seedGrantCount}`, accountId, iat: now, exp: now + ttlMs,
-          aud: 'happier-daemon-route-grant' as const, proofKind: kind };
-        return { payload, signature: { keyId: 'seed-carrier-key', alg: 'Ed25519' as const,
-          valueBase64Url: Buffer.from(tweetnacl.sign.detached(Buffer.from(createDirectRouteGrantSigningInputV2(payload)), seedCarrierKey.secretKey)).toString('base64url') } };
-      },
+      mintGrant: async request => signSeedCarrierGrant(request, accountId),
     });
   };
   const workerAdmissions = new Map<string, ReturnType<typeof createProjectWorkerAdmission>>();
@@ -972,7 +989,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     },
     targetChild, targetParentRpcHandlers: targetParentHandlers, targetChildRef, targetChildInstallationId, targetProjection, managedTargetChild,
     credentials, targetCredentials, serverId, parentServerId, managedHomeId, controller: managedChild.controller,
-    projectRowsFromHttp: options.projectRowsFromHttp === true, registerSeedExport, seedExportFailures,
+    projectRowsFromHttp: options.projectRowsFromHttp === true, registerSeedExport, seedExportFailures, mintAdmittedSeedCarrier,
     // External enrollment/socket/native boundaries now report the replacement
     // gap; existing parent custody is deliberately not modified by this fact.
     retireTargetChild: () => { targetChildRetired = true; delete managedTargetChild.enrolledMachineId; },
