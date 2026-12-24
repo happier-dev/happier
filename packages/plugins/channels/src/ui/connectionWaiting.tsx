@@ -3,6 +3,7 @@ import { Banner, Button, Text, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { useMachineRoleOff, useWaitingMachine, type PluginUiMachineRoleOff, type PluginUiWaitingMachine } from '@happier-dev/plugin-ui/advanced';
 import { conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 
+import { WORK_INTAKE_ROLE_ID } from '../actionIds.js';
 import type { Translate } from './conversationRows.js';
 
 /** The connection facts that decide what it waits for. */
@@ -13,9 +14,6 @@ type WaitingConnection = Readonly<{
   enabled: boolean;
   deletionState: string;
 }>;
-
-/** Channels run under this built-in Machine role: without it a machine takes in no messages and answers nobody. */
-const WORK_INTAKE_ROLE_ID = 'intake';
 
 /** The machine this page connects apps on, while it doesn't take in messages. */
 export function usePageMachineIntakeOff(): PluginUiMachineRoleOff | null {

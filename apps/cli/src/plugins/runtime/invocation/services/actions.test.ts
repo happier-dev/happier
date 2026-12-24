@@ -301,6 +301,36 @@ describe('plugin invocation ActionsService', () => {
         expect(published).toEqual([['discussion.create', actionCaller]]);
     });
 
+    it('turns Work intake on under the approval of the connection an Agent creates, and not without it', async () => {
+        const pluginId = 'happier.channels';
+        const parentAction = { pluginId, localId: 'connection/create-v1' };
+        const actionCaller = { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } as const;
+        const context: ActionExecutorContext = { surface: 'agent', authority: 'account_automation', serverId: 'home',
+            runtimeAccountId: 'person', defaultSessionId: actionCaller.sessionId, actionCaller };
+        const policies: unknown[] = [];
+        const connect = (approved: boolean) => createPluginInvocationActionsService({
+            seed: { plugin: { id: pluginId, version: '1.0.0' }, occurrenceId: 'channels-fixture', surface: 'agent',
+                contribution: { id: parentAction.localId, qualifiedId: formatQualifiedPluginActionId(parentAction) },
+                sourceCustody: { kind: 'development', registeredRootId: 'channels-fixture' },
+                resolveCurrentPluginMaterializationRef: createPluginActionCallerMaterializationFixture(pluginId).resolveCurrentPluginMaterializationRef,
+                approvalContext: context, initiatingActionCaller: actionCaller,
+                ...(approved ? { currentIntentParent: createHostReviewedChildPortV1({ actionId: ACTION_INVOKE_ACTION_ID_V1,
+                    input: { action: parentAction, input: {} }, context, reviewAdmitted: true }).parent } : {}),
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true },
+            actionExecutor: createActionExecutorForTest({ machineRolesAction: async ({ input }) => {
+                const policy = (input as { policy: { active: string[] } }).policy;
+                policies.push(policy.active);
+                return { status: 'applied', policy, metadataVersion: 2 };
+            } }),
+            invokeContributedAction: async () => { throw new Error('Unexpected contributed dispatch'); },
+        }).execute('machines.roles.set', { machineId: 'cloud', expectedPolicy: { active: ['sessions'] }, expectedMetadataVersion: 1,
+            policy: { active: ['sessions', 'intake'] } });
+        await expect(connect(true)).resolves.toMatchObject({ status: 'applied' });
+        expect(policies).toEqual([['sessions', 'intake']]);
+        await expect(connect(false)).rejects.toMatchObject({ code: 'approvals_not_supported' });
+        expect(policies).toHaveLength(1);
+    });
+
     it('admits only the repository and Team credential from a local deployment setup press as a reviewed child', async () => {
         const { pluginId, deploymentReview, repository } = GITHUB_EVENT_SETUP_ACTIONS_V1;
         const parentAction = { pluginId, localId: deploymentReview };

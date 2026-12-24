@@ -222,7 +222,7 @@ describe('connecting Slack with the app this Home runs', () => {
         expect(screen.findByTestId('channels-home-app-failed')).toBeNull();
     });
 
-    it.each([['manage'], ['use']] as const)('says what a computer without Work intake needs, and turns it on for a person who may (%s)', async role => {
+    it.each([['manage'], ['use']] as const)('says before the press what a computer without Work intake needs (%s)', async role => {
         answerFeatures();
         const roleChanges: unknown[] = [];
         machineRpc.mockImplementation(async input => {
@@ -242,7 +242,8 @@ describe('connecting Slack with the app this Home runs', () => {
         expect(roleChanges).toEqual([]);
         await screen.pressByTestIdAsync('channels-provider-setup-create');
         await waitForHomeGovernance(() => expect(creations).toHaveLength(1));
-        await waitForHomeGovernance(() => expect(roleChanges).toEqual(role === 'use' ? [] : [{ active: ['sessions', 'intake'] }]));
+        // The Action that saves the connection turns it on, for every caller; the page adds no second change.
+        expect(roleChanges).toEqual([]);
     });
 
     it('offers only the own-app way on a Home without its own Slack app', async () => {

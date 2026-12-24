@@ -850,7 +850,7 @@ describe('Channels core activation', () => {
     const core = await createPluginTestkit({
       manifest: PLUGIN_MANIFEST,
       module: { activate },
-      services: { storage },
+      services: { storage, logger: { debug() {}, info() {}, warn() {}, error() {} } },
       targetedContributionContributors: [setupProvider],
     });
     const reconciliationTarget = await createPluginTestkit({

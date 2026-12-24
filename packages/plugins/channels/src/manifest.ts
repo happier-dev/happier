@@ -808,7 +808,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         confirmationWhen: { presentUserUi: false },
         confirmation: {
           title: { key: 'plugins.channels.text.createConversationConnectionQuestion', fallback: 'Create conversation connection?' },
-          body: { key: 'plugins.channels.text.thisSavesTheConnectionAndItsCurrent', fallback: 'This saves the connection and its current transport configuration to this Happier Account.' },
+          body: { key: 'plugins.channels.text.thisSavesTheConnectionAndItsCurrent', fallback: 'This saves the connection in your Happier account and lets the computer it runs on take in messages.' },
           confirmLabel: { key: 'plugins.channels.text.createConnection', fallback: 'Create connection' },
         },
         hostAccess: ['account-storage'],
@@ -883,7 +883,7 @@ function createChannelsPlugin(): ChannelsPlugin {
           title: { key: 'plugins.channels.prBinding.approval.title', fallback: 'Change this session’s pull request binding?' },
           body: {
             key: 'plugins.channels.prBinding.approval.body',
-            fallback: 'This can change which pull requests are linked to this session or which pull request events start a Workflow.',
+            fallback: 'This can change which pull requests are linked to this session or which pull request events start a Workflow. Events that start a Workflow also let the computer of the connection take in messages.',
           },
           confirmLabel: { key: 'plugins.channels.surface.bindingCreateContinue', fallback: 'Continue' },
           inputFields: [
@@ -952,7 +952,7 @@ function createChannelsPlugin(): ChannelsPlugin {
         dangerLevel: 'destructive',
         confirmation: {
           title: { key: 'plugins.channels.text.transferConversationConnectionQuestion', fallback: 'Transfer conversation connection?' },
-          body: { key: 'plugins.channels.text.thisReplacesTheSavedProviderSetupAnd', fallback: 'This replaces the saved provider setup and transport while retaining exact old-stop custody.' },
+          body: { key: 'plugins.channels.text.thisReplacesTheSavedProviderSetupAnd', fallback: 'This replaces the saved setup and lets the computer it now runs on take in messages. Linked conversations stay.' },
           confirmLabel: { key: 'plugins.channels.text.transferConnection', fallback: 'Transfer connection' },
         },
         hostAccess: ['account-storage'],

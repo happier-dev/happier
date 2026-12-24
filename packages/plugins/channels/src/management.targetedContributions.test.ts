@@ -179,7 +179,10 @@ function invocationContext(input: Readonly<{
     invokedAtMs: 1_700_000_000_000,
     signal: input.signal ?? new AbortController().signal,
     services: {
-      actions: input.actions,
+      // The machine of these connections takes in messages; the role cases bring their own answer.
+      actions: { ...input.actions, execute: (async (...call: Parameters<ActionsService['execute']>) => call[0] === 'machines.roles.get'
+        ? { status: 'ready', policy: { active: ['sessions', 'intake'] }, source: 'stored', metadataVersion: 1 }
+        : await input.actions.execute(...call)) as ActionsService['execute'] },
       targetedContributions: input.targetedContributions,
       logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
       ...(input.stateCollection === undefined ? {} : {
@@ -389,6 +392,26 @@ describe('connection Create acknowledgement recovery', () => {
     expect([...collection.rows.values()].filter(row => row.value['record-kind'] === 'connection')).toHaveLength(1);
   });
 
+  it.each([
+    { name: 'turns Work intake on where it is off', active: ['sessions'], sets: [['sessions', 'intake']] },
+    { name: 'changes nothing where it is on', active: ['sessions', 'intake'], sets: [] },
+    { name: 'keeps the connection when the role may not be changed', active: ['sessions'], sets: [['sessions', 'intake']], refused: true },
+  ])('$name', async ({ active, sets, refused }) => {
+    const collection = createMutableConnectionStateCollection();
+    seedConnectionIdentityKey(collection);
+    const { context } = readyConnectionCreateContext({ stateCollection: collection });
+    const changed: unknown[] = [];
+    Object.assign(context.services.actions, { execute: async (actionId: string, input: { machineId: string; policy?: { active: string[] } }) => {
+      expect(input.machineId).toBe('machine-example');
+      if (actionId === 'machines.roles.get') return { status: 'ready', policy: { active }, source: 'stored', metadataVersion: 4 };
+      changed.push(input.policy?.active);
+      if (refused) throw new PluginError({ code: 'machine_access_denied', message: 'Not the manager' });
+      return { status: 'applied', policy: input.policy, metadataVersion: 5 };
+    } });
+    expect((await createConversationConnectionForInvocation(connectionCreateInput, context)).kind).toBe('created');
+    expect(changed).toEqual(sets);
+  });
+
   it('refuses to reuse a connection that is still being removed', async () => {
     const collection = createMutableConnectionStateCollection();
     seedConnectionIdentityKey(collection);
@@ -581,6 +604,14 @@ describe('native SCM session PR binding owner', () => {
         return targeted.observeForSelf(point, options);
       } },
     });
+    const roleChanges: string[] = [];
+    const { execute } = context.services.actions;
+    Object.assign(context.services.actions, { execute: async (...call: Parameters<ActionsService['execute']>) => {
+      if (call[0] === 'machines.roles.get') return { status: 'ready', policy: { active: ['sessions'] }, source: 'stored', metadataVersion: 1 };
+      if (call[0] !== 'machines.roles.set') return await execute(...call);
+      roleChanges.push((call[1] as { machineId: string }).machineId);
+      return { status: 'applied', policy: (call[1] as { policy: unknown }).policy, metadataVersion: 2 };
+    } });
     const link = { kind: 'attach', sessionId: 'session-1', pullRequest: { repository: 'acme/widgets', number: 12 } };
     actions.executeAdmittedTargetedOperationWithExecutionOrigin.mockImplementationOnce(async () => ({
       result: { ...setup, credentialRef: { ...credentialRef, accountId: 'another-account' } }, executionOrigin: origin,
@@ -627,8 +658,11 @@ describe('native SCM session PR binding owner', () => {
     collection.loseNextUpdatedBatchResponse();
     await expect(manageSessionPullRequestBindingForInvocation(scoped, context)).rejects.toThrow('simulated response loss after Account write commit');
     expectOneAdmission();
+    // A plain link takes in nothing; the first one that starts a Workflow needs its connection's machine to.
+    expect(roleChanges).toEqual([]);
     const second = await manageSessionPullRequestBindingForInvocation(scoped, context);
     expectOneAdmission();
+    expect(roleChanges).toEqual(['machine-example']);
     await expect(manageSessionPullRequestBindingForInvocation(scoped, context)).resolves.toEqual(second);
     expectOneAdmission();
     await expect(manageSessionPullRequestBindingForInvocation({ ...scoped, target: { ...scoped.target, triggerRevision: 1 } }, context)).resolves.toEqual(second);

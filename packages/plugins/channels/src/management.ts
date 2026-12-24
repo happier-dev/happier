@@ -20,6 +20,7 @@ import { applyAccountSessionPullRequestUnlinks, prepareAccountSessionPullRequest
   readPullRequestSessionCheckout } from './sessionPullRequestRelationWrite.js';
 export { observeSessionPullRequestBindingAction } from './sessionPullRequestRelations.js';
 import { parseSessionPullRequestUrl, sessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
+import { WORK_INTAKE_ROLE_ID } from './actionIds.js';
 import { archiveSessionPullRequestWatchAfterMerge } from './sessionPullRequestWatchLifecycle.js';
 import { resolveSessionPullRequestFixResolutionProgress } from './sessionPullRequestWatchProgress.js';
 import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -5012,6 +5013,8 @@ export async function manageSessionPullRequestBindingForInvocation(input: JsonVa
       exceptBindingIds: new Set(attachedBindingIds),
     }, context);
   }
+  // Only a link that starts a Workflow takes anything in, so only it turns the role on.
+  if (request.target !== undefined) await takeInMessagesOnConnectionMachine(connectionResult, context);
   const failures = await completeSessionPullRequestLink({ v: 1, session: {
     serverId: acceptedWorkspace.workspace.checkout.serverId, sessionId: request.sessionId,
   } }, context);
@@ -5445,10 +5448,42 @@ export async function createConversationConnectionForInvocation(
     );
   }
   const reapproved = await reapproveExistingConversationConnection(createInput, providerForPersistence, prepared, context);
-  if (reapproved !== null) return reapproved;
+  if (reapproved !== null) {
+    if (reapproved.kind === 'rejoined') await takeInMessagesOnMachine(prepared.transportOrigin.machineId, context);
+    return reapproved;
+  }
   const result = await persistPreparedConversationConnection(createInput, providerForPersistence, prepared, connectionId, context);
+  if (!('connectionRow' in result)) return result;
+  await takeInMessagesOnConnectionMachine(result, context);
   // The row is private continuation data, never a public Action result.
-  return 'connectionRow' in result ? { kind: result.kind, connectionId: result.connectionId } : result;
+  return { kind: result.kind, connectionId: result.connectionId };
+}
+
+async function takeInMessagesOnConnectionMachine(
+  connection: Readonly<{ connectionId: string; connectionRow: StateRow }>,
+  context: PluginInvocationContext,
+): Promise<void> {
+  const { transportOrigin } = readConversationConnectionUpdateRow({ row: connection.connectionRow, connectionId: connection.connectionId });
+  await takeInMessagesOnMachine(transportOrigin.machineId, context);
+}
+
+/**
+ * Connecting an app on a machine is the wish that it takes in messages there, and that runs under its Work intake
+ * role. The approval of this Action names it and covers it. Without the right to change roles the connection stays
+ * saved, and its row says what is missing.
+ */
+async function takeInMessagesOnMachine(machineId: string, context: PluginInvocationContext): Promise<void> {
+  try {
+    const current = await context.services.actions.execute('machines.roles.get', { machineId }, { signal: context.signal });
+    if (isPluginActionApprovalRequestCreated(current) || current.status !== 'ready'
+      || current.policy.active.includes(WORK_INTAKE_ROLE_ID)) return;
+    await context.services.actions.execute('machines.roles.set', {
+      machineId, expectedPolicy: current.policy, expectedMetadataVersion: current.metadataVersion,
+      policy: { active: [...current.policy.active, WORK_INTAKE_ROLE_ID] },
+    }, { signal: context.signal });
+  } catch (error) {
+    context.services.logger.debug('Work intake stays off on the machine of a connection', { machineId, error });
+  }
 }
 
 /**
@@ -6070,7 +6105,11 @@ export async function transferConversationConnectionForInvocation(
   const current = readConversationConnectionUpdateRow({ row, connectionId: transferInput.connectionId });
   const preparation = await prepareTransferProviderAndRereadRetainedRow({ collection, transferInput, basis: current }, context);
   if (preparation.kind === 'notReady') return preparation.result;
-  return await transferPreparedConversationConnection({ ...preparation, transferInput, basis: current }, context);
+  const result = await transferPreparedConversationConnection({ ...preparation, transferInput, basis: current }, context);
+  if (result.kind === 'transferred' || result.kind === 'rejoined') {
+    await takeInMessagesOnMachine(preparation.prepared.transportOrigin.machineId, context);
+  }
+  return result;
 }
 
 /** The one commit of a prepared transfer: `basis` was read before provider setup, `current` after it. */

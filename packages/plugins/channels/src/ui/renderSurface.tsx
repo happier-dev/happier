@@ -11700,7 +11700,6 @@ function ConnectionTransferControls(props: Readonly<{
         retireSelectedProviderSetup();
         setSelectedOperationKey(undefined);
         setTransferFailed(false);
-        void intakeOff?.turnOn?.();
         props.onRefresh();
         return;
       }
@@ -11783,11 +11782,9 @@ function ConnectionTransferControls(props: Readonly<{
     retireSelectedProviderSetup();
     setSelectedOperationKey(undefined);
     setTransferFailed(false);
-    void intakeOff?.turnOn?.();
     props.onRefresh();
   }, [
     ensureEndpointAction,
-    intakeOff,
     operations,
     props.connection.connectionId,
     props.connection.revision,
@@ -13656,8 +13653,6 @@ function ProviderSetupPicker(props: Readonly<{
       setProviderSetupDraft(undefined);
       setFeedback(undefined);
       props.onConnectionCreated(outcome.connectionId, outcome.kind);
-      // Connecting here is the wish that this machine takes in messages; the notice above the press said so.
-      void intakeOff?.turnOn?.();
     };
 
     // A newly ensured endpoint is not necessarily provider-ready yet. Keep
@@ -13912,7 +13907,6 @@ function ProviderSetupPicker(props: Readonly<{
     endpointSetupRequired,
     endpointEnsurePending,
     ensureEndpointAction,
-    intakeOff,
     prepareAction.execution.status,
     prepareOutcomeUnknown,
     preparedConnection,

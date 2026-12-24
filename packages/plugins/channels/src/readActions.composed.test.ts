@@ -35,7 +35,8 @@ async function readerKit() {
     if (definition.id === CHANNEL_DELIVERIES_COLLECTION.id) return deliveries;
     throw new Error('Unexpected Collection');
   } } } as unknown as PluginServices['storage'];
-  const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: { storage } });
+  const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: { storage,
+    logger: { debug() {}, info() {}, warn() {}, error() {} } } });
   return { kit, state, deliveries };
 }
 
