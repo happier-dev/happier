@@ -33,6 +33,7 @@ import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-de
 import { CODEX_KEY_ENVIRONMENT_USES } from '../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { resolveSelectedBuiltInContributions } from '@/plugins/projection/registry/selected';
 import { buildTrackedSessionFromMarker } from '@/daemon/sessions/trackedSessionFromMarker';
+import type { RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { ACTION_OPERATION_RPC_METHODS_V2, ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -1904,7 +1905,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 accounts: [{ ref: account, authenticationModeId: 'api-key', status: 'connected', ...revision, configurationReady: true, scopes: [] }] } };
             if (key && pathname === '/v4/connect/qualified/credential') return { status: 200, data: QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
                 ref: account, authenticationModeId: 'api-key', ...revision, metadata: { scopes: [] },
-                content: { t: 'plain', v: buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai', profileId: 'work', kind: 'token', expiresAt: null,
+                content: { t: 'plain', v: buildConnectedServiceCredentialRecord({ now: 1, serviceId: 'openai', profileId: 'work', kind: 'token',
                     token: { token: key, providerAccountId: null, providerEmail: null } }) } }) };
             throw new Error(`Unexpected Home read ${pathname}`);
         });
@@ -1998,7 +1999,7 @@ describe('startDaemonSessionControlRuntime', () => {
             expect.soft(inherited.text).not.toContain('owner-key');
 
             signIns.length = 0;
-            await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }))
+            await expect.soft(switchAccount({ sessionId: 'parent', agentId: 'codex', bindings: named }, new AbortController().signal))
                 .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
             expect.soft(signIns).toEqual([]);
 
