@@ -9382,7 +9382,7 @@ const es: typeof en = {
         relayOff: 'Desactivado',
         relayCustom: ({ count }: { count: number }) => `Tus relés (${count}) · Se aplica tras reiniciar`,
         relayServers: 'Servidores de retransmisión',
-        relayServersDescription: 'Tus propios relés, en lugar de los integrados. Déjalo vacío para usar los integrados.',
+        relayServersDescription: 'Los navegadores y los dispositivos que no pueden llegar directamente a este Home se conectan a través de un relé. No hay ninguno integrado: añade el tuyo.',
         appliesAfterRestart: 'Se aplica tras reiniciar',
         appliesAfterRestartPending: 'Se aplica tras reiniciar · Pendiente',
         exposureInternetTitle: ({ method }: { method: string }) => `Accesible desde internet a través de ${method}`,

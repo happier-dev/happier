@@ -9404,7 +9404,7 @@ const zhHant: typeof en = {
         relayOff: '關閉',
         relayCustom: ({ count }: { count: number }) => `你的中繼（${count}）· 重新啟動後生效`,
         relayServers: '中繼伺服器',
-        relayServersDescription: '使用你自己的中繼，而非內建中繼。留空則使用內建中繼。',
+        relayServersDescription: '瀏覽器以及無法直接連線到此 Home 的裝置會透過中繼連線。沒有內建中繼，請新增你自己的中繼。',
         appliesAfterRestart: '重新啟動後生效',
         appliesAfterRestartPending: '重新啟動後生效 · 待處理',
         exposureInternetTitle: ({ method }: { method: string }) => `可透過 ${method} 從網際網路存取`,

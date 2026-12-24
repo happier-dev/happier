@@ -746,7 +746,7 @@ export const en = {
         relayOff: 'Off',
         relayCustom: ({ count }: { count: number }) => `Your relays (${count}) · Applies after restart`,
         relayServers: 'Relay servers',
-        relayServersDescription: 'Your own relays, used instead of the built-in ones. Leave empty to use the built-in relays.',
+        relayServersDescription: 'Browsers, and devices that can\'t reach this Home directly, connect through a relay. None is built in, so add your own.',
         appliesAfterRestart: 'Applies after restart',
         appliesAfterRestartPending: 'Applies after restart · Pending',
         exposureInternetTitle: ({ method }: { method: string }) => `Reachable from the internet through ${method}`,

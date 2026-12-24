@@ -9520,7 +9520,7 @@ const fr: typeof en = {
         relayOff: 'Désactivé',
         relayCustom: ({ count }: { count: number }) => `Tes relais (${count}) · S’applique après redémarrage`,
         relayServers: 'Serveurs relais',
-        relayServersDescription: 'Vos propres relais, à la place des relais intégrés. Laissez vide pour utiliser les relais intégrés.',
+        relayServersDescription: 'Les navigateurs et les appareils qui ne peuvent pas joindre ce Home directement passent par un relais. Aucun n’est intégré : ajoutez le vôtre.',
         appliesAfterRestart: 'S’applique après redémarrage',
         appliesAfterRestartPending: 'S’applique après redémarrage · En attente',
         exposureInternetTitle: ({ method }: { method: string }) => `Accessible depuis Internet via ${method}`,

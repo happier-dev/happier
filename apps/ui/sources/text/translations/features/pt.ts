@@ -9481,7 +9481,7 @@ const pt: typeof en = {
         relayOff: 'Desativado',
         relayCustom: ({ count }: { count: number }) => `Seus relays (${count}) · Aplica-se após reiniciar`,
         relayServers: 'Servidores de retransmissão',
-        relayServersDescription: 'Os seus próprios relays, em vez dos integrados. Deixe vazio para usar os integrados.',
+        relayServersDescription: 'Os navegadores e os dispositivos que não conseguem chegar diretamente a este Home ligam-se através de um relay. Não há nenhum integrado: adicione o seu.',
         appliesAfterRestart: 'Aplica-se após reiniciar',
         appliesAfterRestartPending: 'Aplica-se após reiniciar · Pendente',
         exposureInternetTitle: ({ method }: { method: string }) => `Acessível pela internet via ${method}`,

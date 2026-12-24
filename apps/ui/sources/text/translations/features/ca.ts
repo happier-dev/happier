@@ -9487,7 +9487,7 @@ const ca: typeof en = {
         relayOff: 'Desactivat',
         relayCustom: ({ count }: { count: number }) => `Els teus relés (${count}) · S’aplica després de reiniciar`,
         relayServers: 'Servidors de retransmissió',
-        relayServersDescription: 'Els vostres propis relés, en lloc dels integrats. Deixeu-ho buit per fer servir els integrats.',
+        relayServersDescription: 'Els navegadors i els dispositius que no poden arribar directament a aquest Home es connecten a través d’un relé. No n’hi ha cap d’integrat: afegiu-hi el vostre.',
         appliesAfterRestart: 'S’aplica després de reiniciar',
         appliesAfterRestartPending: 'S’aplica després de reiniciar · Pendent',
         exposureInternetTitle: ({ method }: { method: string }) => `Accessible des d’internet mitjançant ${method}`,

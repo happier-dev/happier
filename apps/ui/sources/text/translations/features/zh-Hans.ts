@@ -9384,7 +9384,7 @@ const zhHans: typeof en = {
         relayOff: '关闭',
         relayCustom: ({ count }: { count: number }) => `你的中继（${count}）· 重启后生效`,
         relayServers: '中继服务器',
-        relayServersDescription: '使用你自己的中继，而不是内置中继。留空则使用内置中继。',
+        relayServersDescription: '浏览器以及无法直接连接到此 Home 的设备会通过中继连接。没有内置中继，请添加你自己的中继。',
         appliesAfterRestart: '重启后生效',
         appliesAfterRestartPending: '重启后生效 · 待处理',
         exposureInternetTitle: ({ method }: { method: string }) => `可通过 ${method} 从互联网访问`,

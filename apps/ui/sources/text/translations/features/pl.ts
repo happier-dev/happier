@@ -9515,7 +9515,7 @@ const pl: typeof en = {
         relayOff: 'Wyłączony',
         relayCustom: ({ count }: { count: number }) => `Twoje przekaźniki (${count}) · Działa po ponownym uruchomieniu`,
         relayServers: 'Serwery przekaźnikowe',
-        relayServersDescription: 'Własne przekaźniki zamiast wbudowanych. Zostaw puste, aby używać wbudowanych.',
+        relayServersDescription: 'Przeglądarki i urządzenia, które nie mogą połączyć się z tym Home bezpośrednio, łączą się przez przekaźnik. Żaden nie jest wbudowany, więc dodaj własny.',
         appliesAfterRestart: 'Działa po ponownym uruchomieniu',
         appliesAfterRestartPending: 'Działa po ponownym uruchomieniu · Oczekuje',
         exposureInternetTitle: ({ method }: { method: string }) => `Dostępny z internetu przez ${method}`,

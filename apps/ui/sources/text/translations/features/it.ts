@@ -9495,7 +9495,7 @@ const it: typeof en = {
         relayOff: 'Disattivato',
         relayCustom: ({ count }: { count: number }) => `I tuoi relay (${count}) · Si applica dopo il riavvio`,
         relayServers: 'Server relay',
-        relayServersDescription: 'I tuoi relay, al posto di quelli integrati. Lascia vuoto per usare quelli integrati.',
+        relayServersDescription: 'I browser e i dispositivi che non possono raggiungere direttamente questo Home si collegano tramite un relay. Non ce n’è uno integrato: aggiungi il tuo.',
         appliesAfterRestart: 'Si applica dopo il riavvio',
         appliesAfterRestartPending: 'Si applica dopo il riavvio · In attesa',
         exposureInternetTitle: ({ method }: { method: string }) => `Raggiungibile da internet tramite ${method}`,

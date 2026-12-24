@@ -9524,7 +9524,7 @@ const ru: typeof en = {
         relayOff: 'Выключен',
         relayCustom: ({ count }: { count: number }) => `Ваши ретрансляторы (${count}) · Применится после перезапуска`,
         relayServers: 'Серверы-ретрансляторы',
-        relayServersDescription: 'Свои ретрансляторы вместо встроенных. Оставьте пустым, чтобы использовать встроенные.',
+        relayServersDescription: 'Браузеры и устройства, которые не могут связаться с этим Home напрямую, подключаются через ретранслятор. Встроенных нет, поэтому добавьте свой.',
         appliesAfterRestart: 'Применится после перезапуска',
         appliesAfterRestartPending: 'Применится после перезапуска · Ожидает',
         exposureInternetTitle: ({ method }: { method: string }) => `Доступен из интернета через ${method}`,

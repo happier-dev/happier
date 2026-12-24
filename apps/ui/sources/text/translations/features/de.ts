@@ -9496,7 +9496,7 @@ const de: typeof en = {
         relayOff: 'Aus',
         relayCustom: ({ count }: { count: number }) => `Eigene Relays (${count}) · Gilt nach dem Neustart`,
         relayServers: 'Relay-Server',
-        relayServersDescription: 'Eigene Relays statt der eingebauten. Leer lassen, um die eingebauten Relays zu nutzen.',
+        relayServersDescription: 'Browser und Geräte, die dieses Home nicht direkt erreichen, verbinden sich über ein Relay. Es ist keines eingebaut, füge also ein eigenes hinzu.',
         appliesAfterRestart: 'Gilt nach dem Neustart',
         appliesAfterRestartPending: 'Gilt nach dem Neustart · Ausstehend',
         exposureInternetTitle: ({ method }: { method: string }) => `Über ${method} aus dem Internet erreichbar`,

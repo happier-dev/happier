@@ -9444,7 +9444,7 @@ const ja: typeof en = {
         relayOff: 'オフ',
         relayCustom: ({ count }: { count: number }) => `独自のリレー（${count}）· 再起動後に適用`,
         relayServers: 'リレーサーバー',
-        relayServersDescription: '組み込みのリレーの代わりに使う独自のリレー。空のままにすると組み込みのリレーを使います。',
+        relayServersDescription: 'ブラウザや、この Home に直接接続できないデバイスは、リレーを経由して接続します。組み込みのリレーはないため、独自のリレーを追加してください。',
         appliesAfterRestart: '再起動後に適用',
         appliesAfterRestartPending: '再起動後に適用 · 保留中',
         exposureInternetTitle: ({ method }: { method: string }) => `${method} 経由でインターネットから到達可能`,
