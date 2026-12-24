@@ -2251,7 +2251,6 @@
     "sources/components/ui/scroll/useScrollRectIntoView.ts",
     "sources/components/ui/scroll/useScrollViewWheelScrollTo.ts",
     "sources/components/ui/scroll/useViewableItemIndices.ts",
-    "sources/components/ui/scroll/useWebScrollLockBypass.ts",
     "sources/components/ui/scroll/webScrollReadingAnchor.ts",
     "sources/components/ui/selection/AdaptiveSelectionSection.tsx",
     "sources/components/ui/selection/SelectionBarVerbStrip.tsx",
