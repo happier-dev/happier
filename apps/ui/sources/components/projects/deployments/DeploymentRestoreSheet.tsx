@@ -294,7 +294,8 @@ function DeploymentRestoreSheet(
     } catch { if (!controller.signal.aborted) setRefusal({ code: 'restore_upload_unavailable', stale: false }); }
     finally { uploadController.current = null; setBusy(false); }
   };
-  const uploadForm = uploadTarget && !freshRestore && step.kind !== 'settled' && step.kind !== 'prepared' ? (
+  // A file is the other way to choose a backup: once a saved one is chosen, its own facts say what it replaces.
+  const uploadForm = uploadTarget && (step.kind === 'choose' || step.kind === 'check' && !target?.backup) ? (
     <ItemGroup title={t('projects.deployments.settingsSections.restoreExtended.uploadTitle')}>
       {uploadTarget.destinations.length > 1 ? uploadTarget.destinations.map((destination, index) => (
         // Each choice says what it replaces in the words Backups uses for what it copies ("postgres-data on database").
@@ -402,6 +403,8 @@ function DeploymentRestoreSheet(
       : { key: 'database', label: t(destination.adapter === 'mysql-v1' ? 'projects.deployments.settingsSections.restoreExtended.freshTarget'
         : freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshSource' : 'projects.deployments.restoreDatabase'),
         value: linkedDatabase && 'database' in destination && !destination.database ? managedDatabaseTitle(linkedDatabase.content)
+          // A copy names its service; the database it holds is known once the backup is checked.
+          : 'database' in destination && !destination.database ? destination.service
           : t('projects.deployments.restoreDatabaseValue', {
         service: linkedDatabase ? managedDatabaseTitle(linkedDatabase.content)
           : destination.adapter === 'mysql-v1' ? destination.targetName : destination.service,

@@ -401,6 +401,29 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     expect(screen.getTextContent()).toContain('db · orders-data');
   });
 
+  it('leaves the file way in once a saved dump is chosen, and names only its service until the check knows the database', async () => {
+    const { ModalProvider } = await import('@/modal');
+    const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
+    const operands = { environmentId: 'environment', targetLinkId: 'link', machineId: 'machine', installationId: 'installation', expectedRevision: 1 };
+    await act(async () => showDeploymentRestoreSheet({
+      serverId: `srv_${'a'.repeat(32)}`, name: 'Shop', machine: 'Server',
+      loadChoices: async () => [{ snapshotId, takenAtMs: Date.parse(snapshotTime), kind: 'scheduled',
+        backupSource: { kind: 'dump', sourceId: 'orders', service: 'orders', consistency: 'logical' },
+        restore: { backup: { restoreBackupId: snapshotId, takenAtMs: Date.parse(snapshotTime), service: 'orders', database: '', versionLabel: null },
+          operands: { ...operands, source: { kind: 'repository', snapshotId, backupOperationId: 'backup-op' } } } }],
+      uploadTarget: { scope: { serverId: 'server', accountId: 'account' }, operands, destinations: [{ kind: 'database', service: 'orders' }] },
+      onApproval() {},
+      restore: async () => { throw new Error('Not pressed'); },
+    }));
+    expect(screen.findByTestId('project-deployments.restore.upload')).not.toBeNull();
+    await screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
+    expect(screen.findByTestId('project-deployments.restore.upload')).toBeNull();
+    expect(screen.findByTestId('project-deployments.restore.uploadDatabase')).toBeNull();
+    expect(screen.findByTestId('project-deployments.restore.fact.database')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('orders');
+    expect(screen.getTextContent()).not.toContain(' on orders');
+  });
+
   it('offers the backup the page already knows while the full list is still being read', async () => {
     const { ModalProvider } = await import('@/modal');
     const screen = await renderScreen(<ModalProvider><React.Fragment /></ModalProvider>);
@@ -466,8 +489,6 @@ describe('Environment → Database → Restore: restore a backup (L3B)', () => {
     try {
       await view.until(restoreOpener);
       await view.screen.pressByTestIdAsync(restoreOpener);
-      await view.until(`project-deployments.restore.choice.${snapshotId}`);
-      await view.screen.pressByTestIdAsync(`project-deployments.restore.choice.${snapshotId}`);
       await view.until('project-deployments.restore.upload');
       await view.screen.pressByTestIdAsync('project-deployments.restore.upload');
       await view.until('project-deployments.restore.uploaded');
