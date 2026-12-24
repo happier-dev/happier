@@ -16,7 +16,7 @@ type VendorSession = Readonly<{
   messages: readonly Readonly<Record<string, unknown>>[];
 }>;
 
-function v1Session(params: Readonly<{ text?: string; directory?: string; projectID?: string }> = {}): VendorSession {
+function v1Session(params: Readonly<{ text?: string; directory?: string; projectID?: string; answers?: readonly string[] }> = {}): VendorSession {
   return {
     info: {
       id: SESSION_ID,
@@ -27,7 +27,10 @@ function v1Session(params: Readonly<{ text?: string; directory?: string; project
     messages: [{
       info: { id: 'msg_1', sessionID: SESSION_ID, role: 'user' },
       parts: [{ id: 'prt_1', messageID: 'msg_1', sessionID: SESSION_ID, type: 'text', text: params.text ?? 'hello' }],
-    }],
+    }, ...(params.answers ?? []).map((text, index) => ({
+      info: { id: `msg_${index + 2}`, sessionID: SESSION_ID, role: 'assistant' },
+      parts: [{ id: `prt_${index + 2}`, messageID: `msg_${index + 2}`, sessionID: SESSION_ID, type: 'text', text }],
+    }))],
   };
 }
 
@@ -235,6 +238,34 @@ describe('openCodeHandoffSurface', () => {
 
     await expect(move(createComputer({ version, session }), target)).resolves.toMatchObject({ ok: true });
 
+    expect(target.commands).toEqual([]);
+  });
+
+  it('continues an OpenCode 1 conversation here with what was written on the other computer', async () => {
+    const present = reorderKeys(v1Session({ directory: '/target', projectID: 'target-project' }));
+    const session = v1Session({ answers: ['written on the other computer'] });
+    const target = createComputer({ version: '1.19.6', session: present });
+
+    await expect(move(createComputer({ version: '1.19.6', session }), target)).resolves.toMatchObject({ ok: true });
+    expect(target.readStored()?.messages).toEqual(session.messages);
+
+    // The other way round this computer has the newer messages: nothing here is replaced.
+    const ahead = createComputer({ version: '1.19.6', session });
+    await expect(move(createComputer({ version: '1.19.6', session: v1Session() }), ahead))
+      .resolves.toMatchObject({ ok: false, code: 'target_identity_conflict' });
+    expect(ahead.commands).toEqual([]);
+  });
+
+  it('says that OpenCode 2 cannot add messages to a conversation it already has', async () => {
+    const [first] = v2Session().messages;
+    const present = { ...v2Session(), messages: [first!] };
+    const target = createComputer({ version: '2.6.7', session: present });
+
+    await expect(move(createComputer({ version: '2.6.7', session: v2Session() }), target)).resolves.toMatchObject({
+      ok: false, code: 'target_identity_conflict', message: expect.stringContaining('OpenCode 2'),
+    });
+
+    expect(target.readStored()).toEqual(present);
     expect(target.commands).toEqual([]);
   });
 

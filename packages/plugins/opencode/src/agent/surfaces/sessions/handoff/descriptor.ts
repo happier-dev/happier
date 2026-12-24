@@ -231,13 +231,19 @@ export const openCodeHandoffSurface = {
           sessionId: bundle.remoteSessionId,
         });
         if (target.exportJson !== null) {
-          return readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId)?.messages === incoming.messages
-            ? imported
-            : {
+          const present = readOpenCodeSessionExport(target.exportJson, bundle.remoteSessionId)?.messages;
+          const isBeginning = present?.every((message, index) => message === incoming.messages[index]) ?? false;
+          if (isBeginning && present?.length === incoming.messages.length) return imported;
+          // OpenCode 1 adds the messages it doesn't have yet. OpenCode 2 changes nothing and still reports success.
+          if (!isBeginning || target.dialect === 'v2') {
+            return {
               ok: false,
               code: 'target_identity_conflict',
-              message: `This computer already has the OpenCode conversation ${bundle.remoteSessionId} with other messages`,
+              message: isBeginning
+                ? 'This computer has an earlier copy of this conversation, and OpenCode 2 can\'t add the newer messages to it'
+                : `This computer already has the OpenCode conversation ${bundle.remoteSessionId} with other messages`,
             };
+          }
         }
         if (source.baseUrl) {
           return {

@@ -28,3 +28,5 @@ export type { ConnectedAccountNativeHomeState } from '../connected-accounts/nati
 export { openSqliteDatabaseSync } from './sqlite.js';
 export type { SqliteDatabaseSync, SqliteStatementSync } from './sqlite.js';
 export { createHappierTempDir, removeHappierTempDirAsync, type HappierTempDirInput } from './tempDirectory.js';
+export { inspectArrivingFile, placeArrivingFile } from './arrivingFile.js';
+export type { ArrivingFileContent, ArrivingFileState } from './arrivingFile.js';

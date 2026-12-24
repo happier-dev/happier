@@ -81,6 +81,17 @@ Both daemons must support the same no-transfer handoff protocol; otherwise the t
 The toggle is hidden for a move to another directory on the same machine. That move keeps
 its ordinary transfer behavior; it does not automatically infer that no transfer is needed.
 
+### Moving a session back
+
+You can continue a session on the other machine and later move it back. The machine you
+return to still has the earlier copy of the conversation, and the newer messages are added
+to it. If the conversation also continued there in the meantime, the move is refused and
+both copies stay as they are.
+
+OpenCode 2 can't add messages to a conversation it already has. A session with new messages
+can't move back to a machine that has the earlier copy; the move is refused and nothing
+changes on either machine.
+
 ## What handoff preserves
 
 When handoff succeeds:

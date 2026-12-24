@@ -26,7 +26,8 @@ const targetPathSuffixes = (
 );
 
 function isBundleTargetPath(path: unknown): boolean {
-  const normalizedPath = String(path).replaceAll('\\', '/');
+  // A rollout is written beside its place first, under its own name with this prefix and an ending.
+  const normalizedPath = String(path).replaceAll('\\', '/').replace(/\/\.happier-import-([^/]+)\.[0-9a-f-]+\.tmp$/u, '/$1');
   return targetPathSuffixes.some((suffix) => normalizedPath.endsWith(`/${suffix}`));
 }
 

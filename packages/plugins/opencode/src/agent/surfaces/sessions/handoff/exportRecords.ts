@@ -23,7 +23,7 @@ function normalizeJsonValue(value: unknown): unknown {
 
 /**
  * What a target must know about one exported conversation: which OpenCode
- * generation can open it, and whether another copy holds the same messages.
+ * generation can open it, and its messages in a form that two copies can be compared by.
  * `null` is not an export of this conversation.
  *
  * Only messages decide sameness. OpenCode gives an imported conversation the
@@ -32,7 +32,7 @@ function normalizeJsonValue(value: unknown): unknown {
 export function readOpenCodeSessionExport(
   text: string,
   expectedSessionId: string,
-): Readonly<{ dialect: OpenCodeServerDialect; messages: string }> | null {
+): Readonly<{ dialect: OpenCodeServerDialect; messages: readonly string[] }> | null {
   let parsed: Record<string, unknown> | null;
   try {
     parsed = asRecord(JSON.parse(text) as unknown);
@@ -51,7 +51,7 @@ export function readOpenCodeSessionExport(
   const dialect = messages.length === 0
     ? asRecord(asRecord(parsed?.info)?.location) ? 'v2' : 'v1'
     : isV1 ? 'v1' : isV2 ? 'v2' : null;
-  return dialect && { dialect, messages: JSON.stringify(normalizeJsonValue(messages)) };
+  return dialect && { dialect, messages: messages.map(message => JSON.stringify(normalizeJsonValue(message))) };
 }
 
 export function parseOpenCodeSessionExportRecords(text: string): readonly unknown[] {

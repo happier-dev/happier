@@ -789,6 +789,33 @@ describe('codex session handoff bundle', () => {
     await expect(readFile(importedPath)).resolves.toEqual(content);
   });
 
+  it('continues here what was written on the other computer after the first move', async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-import-back-'));
+    const rootPath = 'sessions/2026/03/08/rollout-back.jsonl';
+    const childPath = 'sessions/2026/03/08/rollout-back-child.jsonl';
+    const before = nativeRolloutContent({ sessionId: 'thread_back', body: { event: 'first' } });
+    const after = Buffer.concat([before, Buffer.from('{"event":"written on the other computer"}\n')]);
+    const child = nativeRolloutContent({ sessionId: 'thread_back_child', rootSessionId: 'thread_back', body: { event: 'child' } });
+    const moveHere = async (files: Readonly<Record<string, Buffer>>) => await importCodexSessionBundle({
+      bundle: {
+        agentId: 'codex',
+        remoteSessionId: 'thread_back',
+        files: Object.entries(files).map(([relativePath, content]) => ({ relativePath, contentBase64: content.toString('base64') })),
+      },
+      targetPath: '/repo-target',
+      env: { CODEX_HOME: codexHome },
+    });
+    await moveHere({ [rootPath]: before });
+
+    await expect(moveHere({ [rootPath]: after, [childPath]: child })).resolves.toMatchObject({ remoteSessionId: 'thread_back' });
+
+    await expect(readFile(join(codexHome, rootPath))).resolves.toEqual(after);
+    await expect(readFile(join(codexHome, childPath))).resolves.toEqual(child);
+    // The other way round this computer has the newer messages: nothing here is replaced.
+    await expect(moveHere({ [rootPath]: before, [childPath]: child })).rejects.toMatchObject({ code: 'target_identity_conflict' });
+    await expect(readFile(join(codexHome, rootPath))).resolves.toEqual(after);
+  });
+
   it('rejects mixed equal, divergent, and missing rollouts before creating or rewriting any file', async () => {
     const codexHome = await mkdtemp(join(tmpdir(), 'happier-codex-handoff-import-conflict-'));
     const rolloutDir = join(codexHome, 'sessions', '2026', '03', '08');

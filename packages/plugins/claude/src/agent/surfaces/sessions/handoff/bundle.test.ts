@@ -647,6 +647,34 @@ describe('Claude handoff bundle leaf', () => {
         await expect(readFile(transcriptPath, 'utf8')).resolves.toBe(transcript);
     });
 
+    it('continues here what was written on the other computer after the first move', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-claude-plugin-handoff-back-'));
+        const targetPath = join(root, 'workspace');
+        const configDir = join(root, '.claude-target');
+        const projectDir = join(configDir, 'projects', resolveClaudeProjectId(targetPath));
+        const transcriptPath = join(projectDir, 'session-back.jsonl');
+        const before = '{"type":"user","text":"first"}\n';
+        const after = `${before}{"type":"assistant","text":"written on the other computer"}\n`;
+        const moveHere = (transcript: string) => importClaudeSessionBundle({
+            bundle: {
+                agentId: 'claude',
+                remoteSessionId: 'session-back',
+                transcriptBase64: Buffer.from(transcript, 'utf8').toString('base64'),
+            },
+            targetPath,
+            env: { HAPPIER_CLAUDE_CONFIG_DIR: configDir },
+        });
+        await moveHere(before);
+
+        await expect(moveHere(after)).resolves.toMatchObject({ providerSessionId: 'session-back' });
+
+        await expect(readFile(transcriptPath, 'utf8')).resolves.toBe(after);
+        expect(readdirSync(projectDir)).toEqual(['session-back.jsonl']);
+        // The other way round this computer has the newer messages: nothing here is replaced.
+        await expect(moveHere(before)).rejects.toMatchObject({ code: 'target_identity_conflict' });
+        await expect(readFile(transcriptPath, 'utf8')).resolves.toBe(after);
+    });
+
     it('returns a typed identity conflict and preserves a divergent native target', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-claude-plugin-handoff-conflict-'));
         const targetPath = join(root, 'workspace');

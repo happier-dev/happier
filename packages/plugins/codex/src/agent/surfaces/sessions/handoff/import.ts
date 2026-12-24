@@ -1,13 +1,16 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, open, realpath } from 'node:fs/promises';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   expandHomePath,
+  inspectArrivingFile,
   isCanonicalAbsolutePathInsideRoot,
+  placeArrivingFile,
   resolveHomeDirFromEnvironment,
   withExclusiveFileLock,
+  type ArrivingFileState,
 } from '@happier-dev/plugin-sdk/fs';
 
 import { collectCodexRootSessionRolloutFiles } from '../../../rollout/discovery/sessionsForHome.js';
@@ -107,102 +110,6 @@ type PreparedCodexImportFile = ValidatedCodexSessionHandoffFile & Readonly<{
 }>;
 
 const CODEX_NATIVE_SESSION_IMPORT_LOCK_TIMEOUT_MS = 15_000;
-const HANDOFF_COPY_CHUNK_BYTES = 1024 * 1024;
-type CodexContentReader = (offsetBytes: number, buffer: Buffer) => Promise<number>;
-
-function contentSize(file: ValidatedCodexSessionHandoffFile): number {
-  return file.content ? file.content.length : file.contentFile.sizeBytes;
-}
-
-async function withContentReader<TResult>(
-  file: ValidatedCodexSessionHandoffFile,
-  effect: (reader: CodexContentReader) => Promise<TResult>,
-): Promise<TResult> {
-  if (file.content) {
-    return await effect(async (offsetBytes, buffer) => {
-      const bytes = Math.min(buffer.length, Math.max(0, file.content!.length - offsetBytes));
-      file.content!.copy(buffer, 0, offsetBytes, offsetBytes + bytes);
-      return bytes;
-    });
-  }
-  const source = await open(file.contentFile.filePath, 'r');
-  try {
-    return await effect(async (offsetBytes, buffer) => {
-      const bytes = Math.min(buffer.length, Math.max(0, file.contentFile.sizeBytes - offsetBytes));
-      if (bytes === 0) return 0;
-      return (await source.read(buffer, 0, bytes, file.contentFile.offsetBytes + offsetBytes)).bytesRead;
-    });
-  } finally {
-    await source.close();
-  }
-}
-
-async function contentsEqual(
-  left: ValidatedCodexSessionHandoffFile,
-  right: ValidatedCodexSessionHandoffFile,
-): Promise<boolean> {
-  const size = contentSize(left);
-  if (size !== contentSize(right)) return false;
-  return await withContentReader(left, async (readLeft) => await withContentReader(right, async (readRight) => {
-    const leftBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-    const rightBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-    for (let offset = 0; offset < size; offset += HANDOFF_COPY_CHUNK_BYTES) {
-      const [leftBytes, rightBytes] = await Promise.all([
-        readLeft(offset, leftBuffer),
-        readRight(offset, rightBuffer),
-      ]);
-      if (leftBytes !== rightBytes || !leftBuffer.subarray(0, leftBytes).equals(rightBuffer.subarray(0, rightBytes))) {
-        return false;
-      }
-    }
-    return true;
-  }));
-}
-
-async function contentEqualsFile(file: ValidatedCodexSessionHandoffFile, path: string): Promise<boolean> {
-  const entry = await lstat(path);
-  const size = contentSize(file);
-  if (!entry.isFile() || (file.isHistoryBase ? entry.size < size : entry.size !== size)) return false;
-  const target = await open(path, 'r');
-  try {
-    return await withContentReader(file, async (readContentChunk) => {
-      const sourceBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-      const targetBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-      for (let offset = 0; offset < size; offset += HANDOFF_COPY_CHUNK_BYTES) {
-        const requested = Math.min(HANDOFF_COPY_CHUNK_BYTES, size - offset);
-        const [sourceBytes, targetRead] = await Promise.all([
-          readContentChunk(offset, sourceBuffer),
-          target.read(targetBuffer, 0, requested, offset),
-        ]);
-        if (
-          sourceBytes !== requested
-          || targetRead.bytesRead !== requested
-          || !sourceBuffer.subarray(0, requested).equals(targetBuffer.subarray(0, requested))
-        ) return false;
-      }
-      return true;
-    });
-  } finally {
-    await target.close();
-  }
-}
-
-async function writeContentExclusive(file: ValidatedCodexSessionHandoffFile, path: string): Promise<void> {
-  const target = await open(path, 'wx', 0o600);
-  try {
-    await withContentReader(file, async (readContentChunk) => {
-      const buffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-      const size = contentSize(file);
-      for (let offset = 0; offset < size; offset += HANDOFF_COPY_CHUNK_BYTES) {
-        const bytesRead = await readContentChunk(offset, buffer);
-        if (bytesRead === 0) throw new Error('Invalid session handoff transfer payload');
-        await target.write(buffer.subarray(0, bytesRead));
-      }
-    });
-  } finally {
-    await target.close();
-  }
-}
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (!signal?.aborted) return;
@@ -223,10 +130,10 @@ function targetIdentityConflict(relativePath: string, reason: string, cause?: un
   }, cause === undefined ? undefined : { cause });
 }
 
-async function prepareCodexImportFiles(
+function prepareCodexImportFiles(
   codexHome: string,
   files: readonly ValidatedCodexSessionHandoffFile[],
-): Promise<readonly PreparedCodexImportFile[]> {
+): readonly PreparedCodexImportFile[] {
   const filesByDestination = new Map<string, PreparedCodexImportFile>();
 
   for (const file of files) {
@@ -236,12 +143,8 @@ async function prepareCodexImportFiles(
       relativePath,
       destinationPath: resolveContainedCodexPath(codexHome, relativePath),
     } satisfies PreparedCodexImportFile;
-    const previous = filesByDestination.get(prepared.destinationPath);
-    if (previous) {
-      if (!await contentsEqual(previous, prepared)) {
-        throw targetIdentityConflict(relativePath, 'the bundle contains divergent content for one destination');
-      }
-      continue;
+    if (filesByDestination.has(prepared.destinationPath)) {
+      throw targetIdentityConflict(relativePath, 'the bundle names this destination twice');
     }
     filesByDestination.set(prepared.destinationPath, prepared);
   }
@@ -325,56 +228,28 @@ async function assertExistingParentDirectoriesAreSafe(
   }
 }
 
+const refusedDestinationReasons: Partial<Record<ArrivingFileState, string>> = {
+  absent: 'the destination disappeared',
+  not_a_file: 'the existing destination is not a regular file',
+  unreadable: 'the existing destination could not be compared safely',
+};
+
+/** Another conversation's base may have gone on here: it only has to contain what this one needs. */
+function isCodexImportFileInPlace(file: PreparedCodexImportFile, state: ArrivingFileState): boolean {
+  return state === 'same' || (state === 'longer' && file.isHistoryBase === true);
+}
+
+function assertCodexImportFileInPlace(file: PreparedCodexImportFile, state: ArrivingFileState): void {
+  if (isCodexImportFileInPlace(file, state)) return;
+  throw targetIdentityConflict(file.relativePath, refusedDestinationReasons[state] ?? 'the existing file has other content');
+}
+
 async function inspectCodexImportDestination(
   codexHome: string,
   file: PreparedCodexImportFile,
-): Promise<'identical' | 'missing'> {
+): Promise<ArrivingFileState> {
   await assertExistingParentDirectoriesAreSafe(codexHome, file);
-
-  let entry;
-  try {
-    entry = await lstat(file.destinationPath);
-  } catch (error) {
-    if (isNodeErrorWithCode(error, 'ENOENT')) {
-      return 'missing';
-    }
-    throw targetIdentityConflict(file.relativePath, 'the destination identity could not be inspected safely', error);
-  }
-  if (!entry.isFile()) {
-    throw targetIdentityConflict(file.relativePath, 'the existing destination is not a regular file');
-  }
-
-  try {
-    if (!await contentEqualsFile(file, file.destinationPath)) {
-      throw targetIdentityConflict(file.relativePath, 'the existing file has divergent content');
-    }
-  } catch (error) {
-    if (isPluginError(error)) throw error;
-    throw targetIdentityConflict(file.relativePath, 'the existing destination could not be compared safely', error);
-  }
-  return 'identical';
-}
-
-async function createMissingCodexImportFile(
-  codexHome: string,
-  file: PreparedCodexImportFile,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  throwIfAborted(signal);
-  await mkdir(dirname(file.destinationPath), { recursive: true });
-  throwIfAborted(signal);
-  try {
-    throwIfAborted(signal);
-    await writeContentExclusive(file, file.destinationPath);
-    throwIfAborted(signal);
-  } catch (error) {
-    if (!isNodeErrorWithCode(error, 'EEXIST')) throw error;
-
-    const racedState = await inspectCodexImportDestination(codexHome, file);
-    if (racedState !== 'identical') {
-      throw targetIdentityConflict(file.relativePath, 'the destination changed during exclusive creation');
-    }
-  }
+  return await inspectArrivingFile({ path: file.destinationPath, content: file.content ?? file.contentFile });
 }
 
 export async function importCodexSessionBundle(params: Readonly<{
@@ -430,7 +305,7 @@ export async function importCodexSessionBundle(params: Readonly<{
     bundle.remoteSessionId,
     params.signal,
     async (physicalCodexHome) => {
-      const preparedFiles = await prepareCodexImportFiles(physicalCodexHome, validatedFiles);
+      const preparedFiles = prepareCodexImportFiles(physicalCodexHome, validatedFiles);
       throwIfAborted(params.signal);
       await assertExistingCodexNativeSessionBelongsToBundle(
         physicalCodexHome,
@@ -438,20 +313,22 @@ export async function importCodexSessionBundle(params: Readonly<{
         preparedFiles,
       );
       throwIfAborted(params.signal);
-      const destinationStates = await Promise.all(
-        preparedFiles.map(async (file) => ({
-          file,
-          state: await inspectCodexImportDestination(physicalCodexHome, file),
-        })),
-      );
-      throwIfAborted(params.signal);
-      for (const destination of destinationStates) {
+      // Every file is checked before the first one is written.
+      const waiting = (await Promise.all(preparedFiles.map(async (file) => {
+        const state = await inspectCodexImportDestination(physicalCodexHome, file);
+        if (state === 'absent' || state === 'beginning') return [file];
+        assertCodexImportFileInPlace(file, state);
+        return [];
+      }))).flat();
+      for (const file of waiting) {
         throwIfAborted(params.signal);
-        if (destination.state === 'missing') {
-          await createMissingCodexImportFile(physicalCodexHome, destination.file, params.signal);
-        }
-        throwIfAborted(params.signal);
+        assertCodexImportFileInPlace(file, await placeArrivingFile({
+          path: file.destinationPath,
+          content: file.content ?? file.contentFile,
+          ...(params.signal ? { signal: params.signal } : {}),
+        }));
       }
+      throwIfAborted(params.signal);
       await assertExistingCodexNativeSessionBelongsToBundle(
         physicalCodexHome,
         bundle.remoteSessionId,
@@ -465,12 +342,7 @@ export async function importCodexSessionBundle(params: Readonly<{
       for (let index = 0; index < preparedFiles.length; index += 1) {
         const outcome = verificationOutcomes[index]!;
         if (outcome.status === 'rejected') throw outcome.reason;
-        if (outcome.value !== 'identical') {
-          throw targetIdentityConflict(
-            preparedFiles[index]!.relativePath,
-            'the destination disappeared during final verification',
-          );
-        }
+        assertCodexImportFileInPlace(preparedFiles[index]!, outcome.value);
       }
     }
   );

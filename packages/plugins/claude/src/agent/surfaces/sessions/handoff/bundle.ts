@@ -1,8 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { access, link, lstat, mkdir, open, stat, unlink } from 'node:fs/promises';
+import { access, mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { placeArrivingFile, type ArrivingFileContent, type ArrivingFileState } from '@happier-dev/plugin-sdk/fs';
 import type {
     ClaudeHandoffExportDiagnosticV1,
     ClaudeHandoffTargetImportDiagnosticV1,
@@ -21,81 +21,9 @@ import type { ClaudeExternalSessionSource } from '../external/source.js';
 import { getClaudeProjectPath, readClaudeRuntimeConfigDir, resolveClaudeProjectId } from './path.js';
 import {
     ClaudeSessionBundleSchema,
-    type ClaudeHandoffBundleFile,
     type ClaudeSessionBundle,
     type ImportedClaudeSessionHandoffBundle,
 } from './types.js';
-
-type ClaudeTranscriptContent = Buffer | ClaudeHandoffBundleFile;
-const HANDOFF_COPY_CHUNK_BYTES = 1024 * 1024;
-type ClaudeTranscriptReader = (offsetBytes: number, buffer: Buffer) => Promise<number>;
-
-function transcriptSize(content: ClaudeTranscriptContent): number {
-    return Buffer.isBuffer(content) ? content.length : content.sizeBytes;
-}
-
-async function withTranscriptReader<TResult>(
-    content: ClaudeTranscriptContent,
-    effect: (reader: ClaudeTranscriptReader) => Promise<TResult>,
-): Promise<TResult> {
-    if (Buffer.isBuffer(content)) {
-        return await effect(async (offsetBytes, buffer) => {
-            const bytes = Math.min(buffer.length, Math.max(0, content.length - offsetBytes));
-            content.copy(buffer, 0, offsetBytes, offsetBytes + bytes);
-            return bytes;
-        });
-    }
-    const source = await open(content.filePath, 'r');
-    try {
-        return await effect(async (offsetBytes, buffer) => {
-            const bytes = Math.min(buffer.length, Math.max(0, content.sizeBytes - offsetBytes));
-            if (bytes === 0) return 0;
-            return (await source.read(buffer, 0, bytes, content.offsetBytes + offsetBytes)).bytesRead;
-        });
-    } finally {
-        await source.close();
-    }
-}
-
-async function transcriptEqualsFile(content: ClaudeTranscriptContent, filePath: string): Promise<boolean> {
-    const entry = await lstat(filePath);
-    if (!entry.isFile()) throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
-    if (entry.size !== transcriptSize(content)) return false;
-    const existing = await open(filePath, 'r');
-    try {
-        return await withTranscriptReader(content, async (readTranscriptChunk) => {
-            const sourceBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-            const existingBuffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-            for (let offset = 0; offset < entry.size; offset += HANDOFF_COPY_CHUNK_BYTES) {
-                const requested = Math.min(HANDOFF_COPY_CHUNK_BYTES, entry.size - offset);
-                const [sourceBytes, existingRead] = await Promise.all([
-                    readTranscriptChunk(offset, sourceBuffer),
-                    existing.read(existingBuffer, 0, requested, offset),
-                ]);
-                if (
-                    sourceBytes !== requested
-                    || existingRead.bytesRead !== requested
-                    || !sourceBuffer.subarray(0, requested).equals(existingBuffer.subarray(0, requested))
-                ) return false;
-            }
-            return true;
-        });
-    } finally {
-        await existing.close();
-    }
-}
-
-async function writeTranscript(target: Awaited<ReturnType<typeof open>>, content: ClaudeTranscriptContent): Promise<void> {
-    await withTranscriptReader(content, async (readTranscriptChunk) => {
-        const buffer = Buffer.allocUnsafe(HANDOFF_COPY_CHUNK_BYTES);
-        const size = transcriptSize(content);
-        for (let offset = 0; offset < size; offset += HANDOFF_COPY_CHUNK_BYTES) {
-            const bytesRead = await readTranscriptChunk(offset, buffer);
-            if (bytesRead === 0) throw new Error('Invalid session handoff transfer payload');
-            await target.write(buffer.subarray(0, bytesRead));
-        }
-    });
-}
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
     if (!signal?.aborted) return;
@@ -236,15 +164,6 @@ function resolveClaudeTranscriptPath(projectDir: string, remoteSessionId: string
     return join(projectDir, `${remoteSessionId}.jsonl`);
 }
 
-function readErrorCode(error: unknown): string | null {
-    return typeof error === 'object'
-        && error !== null
-        && 'code' in error
-        && typeof error.code === 'string'
-        ? error.code
-        : null;
-}
-
 export class ClaudeTranscriptImportConflict extends PluginError {
     readonly diagnostic: ClaudeHandoffTargetImportDiagnosticV1;
 
@@ -261,67 +180,11 @@ export class ClaudeTranscriptImportConflict extends PluginError {
     }
 }
 
-function targetLookupConflict(error: unknown, pathKind: ClaudeHandoffTargetImportDiagnosticV1['details']['pathKind']): PluginError {
-    const failure = classifyClaudeTranscriptLookupError(error, pathKind);
-    return new ClaudeTranscriptImportConflict(failure.code, failure.pathKind);
-}
-
-async function preflightClaudeTranscriptTarget(params: Readonly<{
-    configDir: string;
-    projectDir: string;
-    transcriptPath: string;
-    transcript: ClaudeTranscriptContent;
-    signal?: AbortSignal;
-}>): Promise<'absent' | 'identical'> {
-    throwIfAborted(params.signal);
-    await assertExistingClaudeProjectParentsAreSafe(params);
-    throwIfAborted(params.signal);
-
-    let entry;
-    try {
-        entry = await lstat(params.transcriptPath);
-    } catch (error) {
-        if (readErrorCode(error) === 'ENOENT') {
-            return 'absent';
-        }
-        throw targetLookupConflict(error, 'transcript_file');
-    }
-    throwIfAborted(params.signal);
-    if (!entry.isFile()) {
-        throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
-    }
-
-    const identical = await transcriptEqualsFile(params.transcript, params.transcriptPath).catch((error: unknown) => {
-        throwIfAborted(params.signal);
-        throw error instanceof ClaudeTranscriptImportConflict ? error : targetLookupConflict(error, 'transcript_file');
-    });
-    throwIfAborted(params.signal);
-    if (!identical) {
-        throw new ClaudeTranscriptImportConflict('transcript_content_mismatch', 'transcript_file');
-    }
-
-    let entryAfterRead;
-    try {
-        entryAfterRead = await lstat(params.transcriptPath);
-    } catch (error) {
-        throw targetLookupConflict(error, 'transcript_file');
-    }
-    throwIfAborted(params.signal);
-    if (!entryAfterRead.isFile()) {
-        throw new ClaudeTranscriptImportConflict('not_regular_file', 'transcript_file');
-    }
-    if (!isSameFileIdentity(entry, entryAfterRead)) {
-        throw new ClaudeTranscriptImportConflict('transcript_identity_changed', 'transcript_file');
-    }
-    return 'identical';
-}
-
-function isSameFileIdentity(before: Awaited<ReturnType<typeof lstat>>, after: Awaited<ReturnType<typeof lstat>>): boolean {
-    return before.dev === after.dev
-        && before.ino === after.ino
-        && before.size === after.size
-        && before.mtimeMs === after.mtimeMs;
-}
+const refusedTranscriptStates: Partial<Record<ArrivingFileState, ClaudeHandoffTargetImportDiagnosticV1['code']>> = {
+    absent: 'transcript_identity_changed',
+    not_a_file: 'not_regular_file',
+    unreadable: 'lookup_failed',
+};
 
 /** Import writes only where reading Claude's Sessions would look: the same two owners decide both. */
 async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
@@ -338,53 +201,26 @@ async function assertExistingClaudeProjectParentsAreSafe(params: Readonly<{
     }
 }
 
-async function createClaudeTranscriptIfAbsent(params: Readonly<{
+async function placeClaudeTranscript(params: Readonly<{
     configDir: string;
     projectDir: string;
     transcriptPath: string;
-    transcript: ClaudeTranscriptContent;
+    transcript: ArrivingFileContent;
     signal?: AbortSignal;
 }>): Promise<void> {
     throwIfAborted(params.signal);
-    const targetState = await preflightClaudeTranscriptTarget(params);
-    throwIfAborted(params.signal);
-    if (targetState === 'identical') {
-        return;
-    }
-
+    await assertExistingClaudeProjectParentsAreSafe(params);
     throwIfAborted(params.signal);
     await mkdir(params.projectDir, { recursive: true });
     throwIfAborted(params.signal);
     await assertExistingClaudeProjectParentsAreSafe(params);
-    throwIfAborted(params.signal);
-    const temporaryPath = join(params.projectDir, `.happier-import-${randomUUID()}.tmp`);
-    let temporaryCreated = false;
-    try {
-        throwIfAborted(params.signal);
-        const temporaryFile = await open(temporaryPath, 'wx');
-        temporaryCreated = true;
-        try {
-            throwIfAborted(params.signal);
-            await writeTranscript(temporaryFile, params.transcript);
-            throwIfAborted(params.signal);
-        } finally {
-            await temporaryFile.close();
-        }
-        throwIfAborted(params.signal);
-        try {
-            await link(temporaryPath, params.transcriptPath);
-        } catch (error) {
-            const racedTargetState = await preflightClaudeTranscriptTarget(params);
-            if (racedTargetState === 'identical') {
-                return;
-            }
-            throw error;
-        }
-        throwIfAborted(params.signal);
-    } finally {
-        if (temporaryCreated) {
-            await unlink(temporaryPath).catch(() => undefined);
-        }
+    const state = await placeArrivingFile({
+        path: params.transcriptPath,
+        content: params.transcript,
+        ...(params.signal ? { signal: params.signal } : {}),
+    });
+    if (state !== 'same') {
+        throw new ClaudeTranscriptImportConflict(refusedTranscriptStates[state] ?? 'transcript_content_mismatch', 'transcript_file');
     }
 }
 
@@ -440,7 +276,7 @@ export async function importClaudeSessionBundle(params: Readonly<{
     const transcriptPath = resolveClaudeTranscriptPath(projectDir, bundle.remoteSessionId);
 
     const transcript = bundle.transcriptFile ?? Buffer.from(bundle.transcriptBase64 ?? '', 'base64');
-    await createClaudeTranscriptIfAbsent({
+    await placeClaudeTranscript({
         configDir: resolvedClaudeConfigDir,
         projectDir,
         transcriptPath,
