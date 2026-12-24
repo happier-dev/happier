@@ -26,7 +26,7 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import {
     isDeploymentBrokerGrantResourceIdV1, type DeploymentBrokerGrantEffectV1,
 } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
-import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, isHostedDeploymentOwner, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, isAutomatedDeploymentOperation, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -38,7 +38,7 @@ import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx
 import { admitDeploymentPendingInTx } from './deploymentPendingService';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitDeploymentAcceptedControllerInTx, createDeploymentAcceptedExecution,
-    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, isPersonSessionExecutionBinding, readDeploymentAcceptedExecution,
+    deploymentAcceptedExecutionColumns, deploymentInProgressStates, isOwnServerDeploymentTarget, readDeploymentAcceptedExecution,
     type DeploymentReviewedChildAdmission } from './deploymentAcceptedExecution';
 import { readDeploymentTeardownSubjectsInTx } from './deploymentTeardownSubjects';
 import type { ForwardManagedPluginWebhookOperation } from '@/app/api/socket/managedPluginWebhookDispatcher';
@@ -337,16 +337,13 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     }
     if (hosted) {
         const owner = loaded.admission.owner;
-        if (owner.kind !== 'account' || owner.accountId !== actorAccountId) {
-            return deploymentFailure('deployment_access_denied');
-        }
+        if (!isHostedDeploymentOwner(owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
         if (!hostedCredential) return deploymentFailure('unsupported_action');
-        const admittedHostedCaller = executionBinding
-            ? isPersonSessionExecutionBinding(executionBinding)
-                && executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
+        // A signed request must name this exact effect; the owner check above admits every other caller.
+        const admittedHostedCaller = !executionBinding
+            || (executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
                 && executionBinding.environmentId === input.environmentId
-                && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation
-            : canAdmitHostedDeployment(owner, actorAccountId, authentication);
+                && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation);
         if (grantDeploy) {
             if (!admittedHostedCaller) return deploymentFailure('deployment_access_denied');
         } else if (isPrivateBrokerCredentialResourceId(hostedCredential.resourceId)) {

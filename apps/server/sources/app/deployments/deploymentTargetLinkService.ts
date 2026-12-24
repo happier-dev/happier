@@ -14,7 +14,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, canAdmitHostedDeployment, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, isHostedDeploymentOwner, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -393,7 +393,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const authored = 'hostedProvider' in input ? input : null;
     if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
     if (!loaded.row.controllerMachineId) {
-        if (!canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication)) return deploymentFailure('deployment_access_denied');
+        if (!isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
         if (!plugin || !input.targetKind) return deploymentFailure('unsupported_action');
         const placement = await readHostedDeploymentGitTargetInTx(tx, actorAccountId, loaded, {
             ...input, pluginId: plugin.contribution.pluginId, targetKind: input.targetKind,

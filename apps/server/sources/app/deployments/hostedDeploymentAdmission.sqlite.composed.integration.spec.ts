@@ -86,6 +86,11 @@ import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensiti
 import { countAccountManagedServersInTx } from '@/app/plans/accountPlanEntitlement';
 import { createProjectSourceInTx, deleteProjectSourceInTx, updateProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { startDeploymentWorker } from '@/app/workers/deploymentWorker';
+import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
+import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { automationAccountCurrentnessSelect, deriveAutomationAccountCurrentnessWitness } from '@/app/automations/automationAccountCurrentness';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createBrokerTestAccount, createBrokerTestDatabase } from './privateBroker/privateBroker.testFixture';
@@ -2251,6 +2256,85 @@ describe('hosted deployment admission', () => {
         });
     });
 
+    it('deploys a hosted Environment for the owner\'s running Automation and only the Environment it signed for', async () => {
+        await withHostedDeploymentFixture(async ({ account, app, linkTarget, credential }) => {
+            const signed = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+            const other = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' });
+            const keys = nacl.sign.keyPair();
+            const installationId = randomUUID();
+            const machine = await db.machine.create({ data: {
+                id: randomUUID(), accountId: account.id, installationId, installationPublicKey: new Uint8Array(keys.publicKey),
+                metadata: encodePlainMachineStoredContent({ host: 'run-host', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/fixture', happyHomeDir: '/home/fixture/.happier' }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+            } });
+            onTestFinished(async () => {
+                await db.automationRun.deleteMany({ where: { accountId: account.id } });
+                await db.machine.delete({ where: { id: machine.id } });
+            });
+            const runId = randomUUID();
+            const requestId = randomUUID();
+            const snapshot = await materializeWorkflowAcceptedSnapshotFixture({
+                definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
+                    document: { text: 'Review', references: [], attachments: [] }, result: { kind: 'text' } }] },
+                context: { source: { kind: 'inline' }, inputs: {}, machineId: machine.id, executionTarget: { kind: 'session' },
+                    workspaceTarget: { project: { machineId: machine.id, directory: '/repo', checkoutRootPath: '/repo' } },
+                    origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+            });
+            const accountCurrentness = deriveAutomationAccountCurrentnessWitness(await db.account.findUniqueOrThrow({
+                where: { id: account.id }, select: automationAccountCurrentnessSelect }));
+            if (!accountCurrentness) throw new Error('Expected current Account');
+            await admitWorkflowRun({ accountId: account.id, machineId: machine.id, runId, accountCurrentness, origin: { kind: 'direct' },
+                acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                    binding: { v: 1, purpose: 'accepted_snapshot', accountId: account.id, runId }, acceptedSnapshot: snapshot })) });
+            await claimAutomationRun({ accountId: account.id, machineId: machine.id, leaseDurationMs: 30_000, scope: 'workflow' });
+            const target = { kind: 'machine', machineId: machine.id } as const;
+            const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+            const inputFor = ({ env, linked }: typeof signed) => ({ serverId, environmentId: env.environmentId,
+                targetLinkId: linked.json<{ targetLinkId: string }>().targetLinkId, hostedCredential: credential, commitSha: sha, requestKey: requestId });
+            const input = projectNativeJsonValueForTransport(inputFor(signed));
+            const { token } = await auth.mintExternalActionExecutionAuthorization({
+                accountId: account.id, serverIdentityId: serverId, authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
+                actionId, machineId: machine.id, target, requestId, workflowActionOrigin: { runId, requestId },
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1({ v: 1, target, requestId, input }),
+            }, { input });
+            const deploy = async (destination: typeof signed) => {
+                const url = `${destination.path}/deploy`;
+                const body = projectNativeJsonValueForTransport(inputFor(destination));
+                return await app.inject({ method: 'POST', url, payload: inputFor(destination), headers: {
+                    [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: actionId, [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: token,
+                    [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(target),
+                    [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({ authorizationToken: token,
+                        effectActionId: actionId, target, requestId, installationId, method: 'POST', path: url, body, privateKey: keys.secretKey }),
+                } });
+            };
+            const elsewhere = await deploy(other);
+            expect(elsewhere.statusCode, elsewhere.body).toBe(403);
+            expect(await db.deployment.count({ where: { requestedByAccountId: account.id } })).toBe(0);
+            const deployed = await deploy(signed);
+            expect(deployed.statusCode, deployed.body).toBe(200);
+            expect(await db.deployment.count({ where: { environmentId: signed.env.environmentId, requestedByAccountId: account.id } })).toBe(1);
+        });
+    });
+
+    it('deploys a hosted Environment for the owner\'s agent and keeps another Account\'s agent out', async () => {
+        await withHostedDeploymentFixture(async ({ account, agent, foreignAgent, post, postEnvironment, source, prepare }) => {
+            const created = await postEnvironment(source.source.id, true);
+            expect(created.json(), created.body).toMatchObject({ ok: true });
+            const foreignCreate = await post('/v1/deployments/environments', { serverId, projectSourceId: source.source.id,
+                requestKey: randomUUID(), controllerMachineId: null, name: 'Foreign', purpose: 'standard', protection: 'nonProduction',
+                deployerMode: 'managers', definition: { from: 'repository', ref: 'main' } }, foreignAgent, 'account_automation');
+            expect([403, 404]).toContain(foreignCreate.statusCode);
+            const { path, input } = await prepare();
+            const foreign = await post(`${path}/deploy`, input, foreignAgent, 'account_automation');
+            expect([403, 404]).toContain(foreign.statusCode);
+            expect(await db.deployment.count({ where: { environmentId: input.environmentId } })).toBe(0);
+            const deployed = await post(`${path}/deploy`, input, agent, 'account_automation');
+            expect(deployed.statusCode, deployed.body).toBe(200);
+            expect(await db.deployment.count({ where: { environmentId: input.environmentId, requestedByAccountId: account.id } })).toBe(1);
+        });
+    });
+
     it('keeps reviewed CLI and Agent access from opening a legacy Home deployment credential on a Broker Home', async () => {
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://private-broker.invalid');
         await withHostedDeploymentFixture(async ({
@@ -2266,11 +2350,9 @@ describe('hosted deployment admission', () => {
             expect(omittedController.json()).toMatchObject({ ok: false, error: 'deployment_invalid' });
             await expect(postEnvironment(localSource.source.id).then(response => response.json()))
                 .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
-            await expect(postEnvironment(source.source.id, true).then(response => response.json()))
-                .resolves.toMatchObject({ ok: false, error: 'deployment_access_denied' });
-            const refusedLink = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' }, true);
-            expect(refusedLink.linked.json()).toMatchObject({ ok: false, error: 'deployment_access_denied' });
-            expect(await db.deploymentTargetLink.count({ where: { environmentId: refusedLink.env.environmentId } })).toBe(0);
+            await expect(postEnvironment(source.source.id, true).then(response => response.json())).resolves.toMatchObject({ ok: true });
+            const agentLink = await linkTarget({ pluginId, sourceMethod: 'gitIntegration' }, true);
+            expect(agentLink.linked.json()).toMatchObject({ ok: true });
             for (const invalidTarget of [
                 { pluginId, sourceMethod: 'upload' },
                 { pluginId: 'example.third-party', sourceMethod: 'gitIntegration' },

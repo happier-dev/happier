@@ -3,7 +3,8 @@ import type { z } from 'zod/mini';
 import { DeploymentActionFailureV1Schema } from '@happier-dev/protocol';
 import type { DeploymentMachinePlacementDiagnosticV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
-import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+    DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TELEMETRY_NOT_SET_UP_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
@@ -41,12 +42,23 @@ export function isAutomatedDeploymentOperation(
         || executionBinding?.workflowActionOrigin !== undefined;
 }
 
-/** Hosted provider operations are admitted by the present Account that owns the Project Source. */
+/** Hosted Environments belong to the Account that owns the Project Source. Its agents and tokens act within their own grant. */
+export function isHostedDeploymentOwner(owner: ProjectSourceOwnerV1, actorAccountId: string): boolean {
+    return owner.kind === 'account' && owner.accountId === actorAccountId;
+}
+
+/** A hosted Environment has no controller Machine: its owner's requests deploy it from whichever Machine they run on. */
+export function isHostedDeploymentByOwner(environment: Readonly<{ controllerMachineId: string | null }>, owner: ProjectSourceOwnerV1,
+    actorAccountId: string, actionId: string): boolean {
+    return environment.controllerMachineId === null && isHostedDeploymentOwner(owner, actorAccountId)
+        && (actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1);
+}
+
+/** Private broker effects and hosted credential checks need the present Account that owns the Project Source. */
 export function canAdmitHostedDeployment(owner: ProjectSourceOwnerV1, actorAccountId: string,
     authentication: DeploymentAuthentication,
 ): boolean {
-    return owner.kind === 'account' && owner.accountId === actorAccountId
-        && authentication.authenticationAuthority === 'present_user';
+    return isHostedDeploymentOwner(owner, actorAccountId) && authentication.authenticationAuthority === 'present_user';
 }
 /** Private diagnostics use one safe projector and sink without widening the public refusal. */
 export function deploymentFailure<TError extends Extract<DeploymentActionFailure['error'], 'deployment_invalid' | 'deployment_unavailable' | 'deployment_access_denied' | 'deployment_conflict' | 'deployment_cancel_too_late' | 'deployment_content_unavailable' | 'deployment_teardown_required' | 'machine_unavailable' | 'unsupported_action' | 'client_required'>>(

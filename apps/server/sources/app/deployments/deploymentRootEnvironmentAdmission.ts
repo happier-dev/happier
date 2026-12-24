@@ -37,6 +37,7 @@ import {
   canTeardownDeploymentEnvironment,
   admitDeploymentMachineInTx,
   admitDeploymentCopyRestoreRecipientInTx,
+  isHostedDeploymentByOwner,
   projectDeploymentControllerPlacementFailure,
   projectDeploymentRuntimeInstallationReplacedFailure,
 } from './deploymentAdmission';
@@ -67,7 +68,6 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
     machineId: string;
     installationId: string;
     actionId: string;
-    sessionActionOrigin?: ExternalActionExecutionAuthorizationBindingV1['sessionActionOrigin'];
   }>,
   nativeAdmission: DeploymentNativeAdmissionV1,
   authenticationEvidence:
@@ -186,11 +186,9 @@ export async function admitDeploymentNativeRootEnvironmentInTx(
           ))
     )
       return { ok: false, phase: 'environment_capability' };
-    const hostedSession = root.sessionActionOrigin && environment.row.controllerMachineId === null
-      && environment.admission.owner.kind === 'account' && environment.admission.owner.accountId === root.accountId
-      && (root.actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || root.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1);
     if (
-      !nativeMemberRoot && !hostedSession &&
+      !nativeMemberRoot &&
+      !isHostedDeploymentByOwner(environment.row, environment.admission.owner, root.accountId, root.actionId) &&
       environment.row.controllerMachineId !== root.machineId
     ) {
       return {

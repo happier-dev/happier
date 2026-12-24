@@ -40,7 +40,7 @@ import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automatio
 import type { Prisma } from '@prisma/client';
 import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
-    canAdmitHostedDeployment, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
+    isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { createHostedDeploymentStoredContentInTx, deploymentContentReference, plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx, readPlainDeploymentEnvironmentContentInTx, readPlainDeploymentTargetLinkContentInTx, admitDeploymentStoredContentsInTx, updateDeploymentStoredContentInTx, type PlainDeploymentContentReadInput } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, projectDeploymentTelemetryCapabilities, readDeploymentTelemetryMachineAudiencesInTx, readWorkersTelemetryCandidate, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { syncEnvironmentSecretGrantsInTx, readEnvironmentMachineSecretGrantsInTx, readEnvironmentCopySourceRequiredUses,
@@ -604,7 +604,7 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
     const source = await resolveDeploymentEnvironmentAdmissionInTx(tx, actorAccountId, { ...request, includeDeletedSource: false }, authentication);
     if (!source.ok) return source;
     if (!source.admission.canManage) return deploymentFailure('deployment_access_denied');
-    if (request.controllerMachineId === null && (!canAdmitHostedDeployment(source.admission.owner, actorAccountId, authentication)
+    if (request.controllerMachineId === null && (!isHostedDeploymentOwner(source.admission.owner, actorAccountId)
         || !source.admission.source.repository || request.purpose !== 'standard'
         || prepared?.preview || prepared?.firstTargetLink || prepared?.buildMachineId)) {
         return deploymentFailure('deployment_access_denied');
@@ -764,7 +764,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     const hostedFunnel = input.hostedTelemetryFunnel;
     if (hostedFunnel) {
         if (contentWriter !== 'environment' || loaded.row.controllerMachineId !== null
-            || !canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication)) {
+            || !isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) {
             return deploymentFailure('deployment_access_denied');
         }
         if (!isDeepStrictEqual(deploymentContentReference(loaded.row), deploymentContentReference(input))) {

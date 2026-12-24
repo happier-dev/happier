@@ -10,7 +10,7 @@ import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
     isDeploymentBackupActionIdV1, isDeploymentNativeReadActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/projectReadinessActionIdsV1';
 import { isAutomationOriginRunPublisherTx } from '@/app/automations/automationTriggerCauseChain';
-import { canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentMachineInTx } from '@/app/deployments/deploymentAdmission';
+import { canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, admitDeploymentMachineInTx, isHostedDeploymentByOwner } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -143,7 +143,8 @@ export async function hasCurrentDeploymentWorkflowOriginInTx(reader: Tx, input: 
             ? canTeardownDeploymentEnvironment(environment.admission, environment.row)
             : canDeployDeploymentEnvironment(environment.admission, environment.row))
         || scope && (scope.source.id !== environment.admission.source.id || scope.source.revision !== environment.admission.source.revision)
-        || environment.row.controllerMachineId !== input.target.machineId) return false;
+        || environment.row.controllerMachineId !== input.target.machineId
+            && !isHostedDeploymentByOwner(environment.row, environment.admission.owner, input.accountId, input.actionId)) return false;
     if (!teardown) {
         const link = await reader.deploymentTargetLink.findFirst({ where: { id: environment.row.runtimeTargetLinkId ?? '',
             environmentId, role: 'runtime', deletedAt: null, detachedAt: null }, select: { id: true } });
