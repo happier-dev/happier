@@ -71,7 +71,7 @@ function RowStatusLine({ row }: Readonly<{ row: SessionSelectionRow }>) {
                 ? <ActivitySpinner size={12} color={theme.colors.text.secondary} />
                 : row.statusTone === 'attention' ? <View style={styles.attentionDot} /> : null}
             <Text variant="meta" numberOfLines={1} style={styles.statusLine}>
-                {quiet ? [status, row.place].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{` · ${row.place}`}</>}
+                {quiet ? [status, row.place].filter(Boolean).join(' · ') : <><Text variant="meta" style={{ color }}>{status}</Text>{row.place ? ` · ${row.place}` : null}</>}
             </Text>
         </View>
     );
@@ -184,7 +184,7 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 subtitleContent: <RowStatusLine row={row} />,
                 subtitleLines: 1,
             } : {
-                subtitle: row.disabledReason ?? row.subtitle,
+                subtitle: row.disabledReason ?? (row.subtitle || undefined),
                 rightAccessory: <RowMeta row={row} testID={props.testID} />,
             }),
         };

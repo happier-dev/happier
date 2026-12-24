@@ -790,12 +790,17 @@ export function getSessionSubtitleOnItsMachine(session: SessionDisplayNameSource
 }
 
 export function getSessionSubtitle(session: SessionDisplayNameSource, serverId?: string | null): string {
+    return readSessionPlace(session, serverId) ?? t('status.unknown');
+}
+
+/** Where a session runs: its folder, or its Machine when it has none. Null while neither is known yet. */
+export function readSessionPlace(session: SessionDisplayNameSource, serverId?: string | null): string | null {
     const ownerMetadata = readDisplayOwnerMetadata(session);
     if (readSessionDirectoryKind(ownerMetadata) === 'managed') {
         // Where a no-folder session runs is its machine; its private folder is not a place to show.
         const machineId = readPrivateDisplayMachineTarget(session, ownerMetadata, serverId)?.machineId ?? ownerMetadata?.machineId;
         const machine = machineId ? storage.getState().machines[machineId] : undefined;
-        return getSettledMachineDisplayName(machine) ?? ownerMetadata?.host ?? t('status.unknown');
+        return getSettledMachineDisplayName(machine) ?? ownerMetadata?.host ?? null;
     }
     const path = readPrivateDisplayMachineTarget(session, ownerMetadata, serverId)?.basePath
         ?? ownerMetadata?.path
@@ -803,7 +808,7 @@ export function getSessionSubtitle(session: SessionDisplayNameSource, serverId?:
     if (path) {
         return formatSessionPath(path, ownerMetadata?.homeDir ?? undefined);
     }
-    return t('status.unknown');
+    return null;
 }
 
 /**

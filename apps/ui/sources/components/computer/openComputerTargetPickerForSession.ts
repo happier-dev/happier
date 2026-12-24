@@ -10,15 +10,15 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { t } from '@/text';
-import { getSessionName, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName, readSessionPlace } from '@/utils/sessions/sessionUtils';
 
 import type { ComputerTargetEntry } from './ComputerTargetPicker';
 import { showComputerTargetPicker, type ComputerTargetPickerRequest } from './showComputerTargetPicker';
 
 /** The folder a Session works in, as its last path segment ("~/src/happier" → "happier"). */
-function readProjectLabel(subtitle: string): string | null {
-    const segment = subtitle.split(/[\\/]/).filter(Boolean).pop()?.trim() ?? '';
-    return segment && segment !== '~' && segment !== t('status.unknown') ? segment : null;
+function readProjectLabel(place: string | null): string | null {
+    const segment = place?.split(/[\\/]/).filter(Boolean).pop()?.trim() ?? '';
+    return segment && segment !== '~' ? segment : null;
 }
 
 type ComputerTargetPickerForSessionParams = Readonly<{
@@ -71,7 +71,7 @@ export function resolveComputerTargetPickerForSession(params: ComputerTargetPick
     const agentId = displaySource ? readSessionPresentationAgentId(displaySource) : null;
     const core = agentId ? getAgentCore(agentId as AgentId) : null;
     const sessionName = session ? getSessionName(session, serverId) : null;
-    const project = session ? readProjectLabel(getSessionSubtitle(session, serverId)) : null;
+    const project = session ? readProjectLabel(readSessionPlace(session, serverId)) : null;
     const purpose = sessionName
         ? project ? t('computerUse.picker.purposeIn', { session: sessionName, project }) : t('computerUse.picker.purpose', { session: sessionName })
         : null;

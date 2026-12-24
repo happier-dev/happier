@@ -44,6 +44,11 @@ describe('shared Session selection list', () => {
         expect(style?.minHeight).toBe(160);
     });
 
+    it('leaves the place of a Session whose folder is not known yet empty instead of calling it a status', () => {
+        const [row] = projectSessionSelectionRows([{ ...createSessionFixture({ id: 'starting', metadata: null }), serverId: 'home-a' }]);
+        expect(row).toMatchObject({ subtitle: '', place: '' });
+    });
+
     it('keeps the chosen address, skips a disabled image row on ArrowDown, and closes on Escape', async () => {
         const candidates = ['first', 'disabled', 'last'].map(id => ({ ...createSessionFixture({
             id, metadata: { host: 'machine', path: '/project', name: id },

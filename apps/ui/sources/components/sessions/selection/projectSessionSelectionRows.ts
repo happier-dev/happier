@@ -5,7 +5,7 @@ import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presen
 import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { formatShortRelativeTimeAt } from '@/utils/time/formatShortRelativeTime';
-import { getSessionName, getSessionStatus, getSessionSubtitle } from '@/utils/sessions/sessionUtils';
+import { getSessionName, getSessionStatus, readSessionPlace } from '@/utils/sessions/sessionUtils';
 import { readSessionImageInputAvailability } from '@/sync/domains/session/media/sessionImageInputAvailability';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { getSettledMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
@@ -49,7 +49,7 @@ export function projectSessionSelectionRows(
         const machineId = session.metadata?.machineId?.trim() || null;
         const machine = machineId ? storage.getState().machines[machineId] : undefined;
         const machineName = (machine ? getSettledMachineDisplayName(machine) : null) ?? null;
-        const where = getSessionSubtitle(session);
+        const where = readSessionPlace(session) ?? '';
         return {
             id: sessionAddressKey(address), address, label: getSessionName(session),
             subtitle: includeServerName
@@ -59,7 +59,7 @@ export function projectSessionSelectionRows(
             machineId,
             machineName,
             place: machineName && machineName !== where
-                ? `${where.split(/[\\/]/).filter(Boolean).pop() ?? where} · ${machineName}` : where,
+                ? [where.split(/[\\/]/).filter(Boolean).pop() ?? where, machineName].filter(Boolean).join(' · ') : where,
             working: readSessionWorkStateGroupV1(status.bucket) === 'working',
             statusText: status.statusText,
             statusTone: status.tone === 'danger' ? 'danger' : status.tone === 'attention' ? 'attention' : 'neutral',
