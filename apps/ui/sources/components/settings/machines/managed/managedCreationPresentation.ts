@@ -298,7 +298,8 @@ type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailab
 
 export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSnapshotV1, operation?: ActionOperationProjection | null,
     context: InstallationRecoveryContext = {}): ManagedInstallationRecoveryKind | null {
-    if (readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
+    // Nothing of Happier's is ever installed as a machine there.
+    if (machine.workspaceAttachment || readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
     const lifecycle = managedCreationState(machine, { ...context, operation });
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
         || machine.allocation !== 'bound' || !machine.resource || machine.cleanup

@@ -10,6 +10,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { captureMachinePresenceObservation, clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
 import { formatRetentionDuration } from '../managed/managedRetentionPresentation';
+import { isManagedCreationInterrupted } from '../managed/managedCreationPresentation';
 import * as sandboxInventory from '../managed/hostMachineSandboxes';
 
 import type { ActiveSelectionMachineGroup } from '../hooks/useActiveSelectionMachineGroups';
@@ -127,6 +128,15 @@ it.each([
         t('managedMachines.creation.mayBill')].join(' '));
     // Its own page has Delete.
     expect(machineCollectionHref(row, 'settings')).toContain('never-joined');
+});
+
+it("leaves a folder's server to its Project: Happier neither made that computer nor finishes setting it up", () => {
+    const attached = managed('coder-workspace', { workspaceAttachment: { os: 'linux', arch: 'x64', home: '/home/dev' } });
+    const { sections, count } = buildMachineCollection({ groups: [group('a', [machine('own')])], groupedByHome: false,
+        managedByServerId: { a: [attached, managed('forgotten', { ...attached, id: 'forgotten', archivedAt: 1 })] } });
+    expect(count).toBe(1);
+    expect(sections.flatMap(section => section.rows.map(row => row.kind))).toEqual(['machine']);
+    expect(isManagedCreationInterrupted(attached)).toBe(false);
 });
 
 it('keeps an explicit Home when the cloud entry opens outside the Machines collection', () => {

@@ -176,6 +176,8 @@ export function selectMachineCollectionMembership(
     const archivedManaged: ManagedMachineV1[] = [];
     const managedByMachineId = new Map<string, ManagedMachineV1>();
     for (const managed of inventory) {
+        // A folder's server (Coder, SSH) is the person's own computer, opened and forgotten from its Project.
+        if (managed.workspaceAttachment) continue;
         const id = managed.enrolledMachineId;
         if (managed.acquisitionMode === 'resource-bound' || managed.creationScopeRetention) {
             // Sandboxes belong to their host, including kept and archived ones.
