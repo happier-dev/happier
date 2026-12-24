@@ -2384,6 +2384,7 @@ describe('session.spawn_new canonical execution', () => {
       decision: 'approve',
       signal: controller.signal,
       context: expect.objectContaining({ surface: 'ui', authority: 'present_user', signal: controller.signal }),
+      publishResult: expect.any(Function),
     });
     expect(approvalsGet).not.toHaveBeenCalled();
   });
