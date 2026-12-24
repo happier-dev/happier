@@ -12,7 +12,7 @@ import { ManagedMachineControllerError } from '../../../../cli-common/src/machin
 const launch = { kind: 'vm' as const, size: '2-4', region: 'us' as const };
 const resource = { instanceId: 'ab12cd34ef', managedId: 'managed-one', ...launch };
 // Constructed from Agent37's 2026-11-05 instance/exec API reference; HTTP only.
-function vendor(options: { lostCreate?: boolean; startPending?: boolean; truncated?: boolean; status?: number } = {}) {
+function vendor(options: { lostCreate?: boolean; listed?: readonly unknown[]; listStatus?: number; startPending?: boolean; truncated?: boolean; status?: number } = {}) {
   const requests: Request[] = [];
   let status = 'running', present = true;
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -34,7 +34,7 @@ function vendor(options: { lostCreate?: boolean; startPending?: boolean; truncat
       if (options.lostCreate) throw new TypeError('connection lost after allocation');
       return Response.json({ id: resource.instanceId, status, url: `https://${resource.instanceId}.agent37.app` }, { status: 201 });
     }
-    if (url.pathname === '/v1/instances') return Response.json({ data: [] });
+    if (url.pathname === '/v1/instances') return Response.json({ data: options.listed ?? [] }, { status: options.listStatus ?? 200 });
     if (url.pathname.endsWith('/stop')) { status = 'stopped'; return Response.json({ id: resource.instanceId, status }); }
     if (url.pathname.endsWith('/start')) { status = options.startPending ? 'starting' : 'running'; return Response.json({ id: resource.instanceId, status }, { status: options.startPending ? 202 : 200 }); }
     if (request.method === 'DELETE') { present = false; return Response.json({ id: resource.instanceId, deleted: true }); }
@@ -174,7 +174,7 @@ describe('Agent37 native HTTP lifecycle', () => {
     const h = vendor();
     expect(await h.client.acquire({ ...launch, kind }, resource.managedId)).toMatchObject({ kind: 'bound', resource: { value: { ...resource, kind } } });
     expect(await h.requests[0]!.json()).toEqual({ template: kind === 'vm' ? 'agent37-ubuntu' : 'agent37-base', type: kind,
-      region: 'us', resources: { cpu: 2, memory: 4, disk: 12 }, mount_path: '/root', auto_sleep: false });
+      region: 'us', resources: { cpu: 2, memory: 4, disk: 12 }, mount_path: '/root', auto_sleep: false, metadata: { 'happier-managed-id': resource.managedId } });
     expect(h.requests[0]!.headers.has('idempotency-key')).toBe(false);
     expect(await h.client.bootstrap({ ...resource, kind })).toMatchObject({ kind: 'native', daemonStartup: 'native-process' });
   });
@@ -193,13 +193,41 @@ describe('Agent37 native HTTP lifecycle', () => {
   it('does not report an asynchronous cold start as confirmed', async () => {
     expect(await vendor({ startPending: true }).client.power(resource, 'start')).toMatchObject({ kind: 'unknown' });
   });
+  it.each(['running', 'provisioning', 'failed'])('finds the %s computer of a lost create answer by its own id and deletes only that one', async status => {
+    const h = vendor({ lostCreate: true, listed: [
+      { id: 'zz99zz99zz', status: 'running', name: resource.managedId, metadata: null },
+      { id: 'yy88yy88yy', status: 'running', metadata: { 'happier-managed-id': 'managed-two', plan: 1 } },
+      { id: resource.instanceId, status, metadata: { 'happier-managed-id': resource.managedId } },
+    ] });
+    expect(await h.client.acquire(launch, resource.managedId)).toMatchObject({ kind: 'unknown' });
+    const found = await h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId });
+    expect(found).toMatchObject({ kind: 'bound', resource: { value: resource, origin: 'created' } });
+    if (found.kind !== 'bound') throw new Error('Expected the lost computer');
+    expect(await h.client.destroy({ resource: found.resource.value })).toEqual({ kind: 'confirmed' });
+    expect(h.requests.map(request => `${request.method} ${new URL(request.url).pathname}`)).toEqual([
+      'POST /v1/instances', 'GET /v1/instances', `DELETE /v1/instances/${resource.instanceId}`, `GET /v1/instances/${resource.instanceId}`,
+    ]);
+  });
+  it.each([
+    ['two computers carry the id', { listed: ['ab12cd34ef', 'zz99zz99zz'].map(id => ({ id, status: 'running', metadata: { 'happier-managed-id': resource.managedId } })) }],
+    ['the id is only a name', { listed: [{ id: 'zz99zz99zz', status: 'running', name: resource.managedId, metadata: null }] }],
+  ] as const)('keeps a lost create unknown when %s', async (_name, options) => {
+    const h = vendor(options);
+    expect(await h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId }))
+      .toMatchObject({ kind: 'unknown', recovery: { reference: resource.managedId, consoleUrl: 'https://www.agent37.com/dashboard' } });
+    expect(h.requests.every(request => request.method === 'GET')).toBe(true);
+  });
+  it('reports why the list could not be read instead of claiming that no computer exists', async () => {
+    const h = vendor({ listStatus: 503 });
+    await expect(h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId })).rejects.toMatchObject({ code: 'provider_unavailable' });
+  });
   it('lost create remains unknown with console recovery, without replay or guessed binding', async () => {
     const h = vendor({ lostCreate: true });
     const acquired = await h.client.acquire(launch, resource.managedId);
     expect(acquired).toMatchObject({ kind: 'unknown', recovery: { reference: resource.managedId, consoleUrl: 'https://www.agent37.com/dashboard' } });
     expect(await h.client.recover({ kind: 'acquire', launch, managedId: resource.managedId })).toEqual(acquired);
     expect(await h.client.destroy({ nativeOperation: { kind: 'acquire', launch, managedId: resource.managedId } })).toMatchObject({ kind: 'unknown' });
-    expect(h.requests).toHaveLength(1);
+    expect(h.requests.map(request => request.method)).toEqual(['POST', 'GET']);
   });
   it('rejects unavailable credentials before binding an allocation', async () => {
     expect(await vendor({ status: 401 }).client.acquire(launch, resource.managedId)).toEqual({ kind: 'rejected', code: 'credential_unavailable' });

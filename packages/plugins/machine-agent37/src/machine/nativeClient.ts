@@ -10,6 +10,8 @@ const controlOrigin = 'https://api.agent37.com';
 const dataOrigin = 'https://sandbox.agent37.app';
 const open = { policy: 'additive-open/drop' } as const;
 const identity = defineProtocolObject({ id: defineProtocolString({ pattern: '^[a-z0-9]{10}$' }), status: defineProtocolString() }, open);
+// Create metadata is stored and listed unchanged: https://www.agent37.com/docs/agents-api/instances/create
+const tagged = defineProtocolObject({ metadata: defineProtocolObject({ 'happier-managed-id': defineProtocolString() }, open) }, open);
 const execution = defineProtocolObject({ exit_code: defineProtocolNumber({ integer: true }), stdout: defineProtocolString(), stderr: defineProtocolString(), truncated: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]) }, open);
 const deletion = defineProtocolObject({ id: defineProtocolString(), deleted: defineProtocolLiteral(true) }, open);
 const missingInstance = defineProtocolObject({ error: defineProtocolObject({ code: defineProtocolLiteral('not_found') }, open) }, open);
@@ -97,7 +99,26 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       throw error;
     }
   }
-  async function recover(operation: Agent37Operation): Promise<Acquisition> { return unknown(operation); }
+  async function instances(): Promise<readonly unknown[]> {
+    const value = await json(await http('/v1/instances'));
+    if (!value || typeof value !== 'object' || !('data' in value) || !Array.isArray(value.data)) throw invalid();
+    return value.data;
+  }
+  function acquired(native: { id: string; status: string }, { managedId, launch }: Agent37Operation): Acquisition {
+    return { kind: 'bound', resource: { ...reference({ instanceId: native.id, managedId, kind: launch.kind, size: launch.size, region: launch.region }), origin: 'created' as const },
+      ...(native.status === 'running' ? {} : { startPending: true as const }) };
+  }
+  /** Finds the one instance a create made, by the managed id it was made with. */
+  async function recover(operation: Agent37Operation): Promise<Acquisition> {
+    try {
+      const matches = (await instances()).filter(entry => {
+        const own = tagged.safeParse(entry);
+        return own.success && own.data.metadata['happier-managed-id'] === operation.managedId;
+      });
+      const native = identity.safeParse(matches[0]);
+      return matches.length === 1 && native.success ? acquired(native.data, operation) : unknown(operation);
+    } catch (error) { signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => unknown(operation)); }
+  }
   async function inspect(resource: Agent37Resource): Promise<MachineProvisionerObservationV1> {
     try {
       const response = await http(pathOf(resource));
@@ -156,8 +177,7 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
   return {
     async check(): Promise<MachineProvisionerCheckResultV1> {
       try {
-        const value = await json(await http('/v1/instances'));
-        if (!value || typeof value !== 'object' || !('data' in value) || !Array.isArray(value.data)) throw invalid();
+        await instances();
         return { available: true };
       } catch (error) { signal.throwIfAborted(); return projectMachineProvisionerActionFailure(error, () => ({ available: false, code: safeCode(error), status: 'Agent37 unavailable' })); }
     },
@@ -167,13 +187,13 @@ export function createAgent37NativeClient(request: typeof fetch, signal: AbortSi
       const kind = KINDS.find(kind => kind.id === launch.kind)!;
       try {
         const response = await http('/v1/instances', 'POST', { template: launch.template ?? kind.template, type: launch.kind,
-          region: launch.region, resources: { cpu: size.cpu, memory: size.memory, disk: DISK_GB }, mount_path: '/root', auto_sleep: false });
+          region: launch.region, resources: { cpu: size.cpu, memory: size.memory, disk: DISK_GB }, mount_path: '/root', auto_sleep: false,
+          metadata: { 'happier-managed-id': managedId } });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
         if (isMachineProvisionerCreateRefusal(response.status)) return { kind: 'rejected', code: 'provider_unavailable' };
         const native = identity.safeParse(await json(response));
-        return native.success ? { kind: 'bound', resource: { ...reference({ instanceId: native.data.id, managedId, kind: launch.kind, size: launch.size, region: launch.region }), origin: 'created' as const },
-          ...(native.data.status === 'running' ? {} : { startPending: true as const }) } : unknown(operation);
+        return native.success ? acquired(native.data, operation) : unknown(operation);
       } catch (error) { return projectMachineProvisionerActionFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : unknown(operation)); }
     },
     recover, inspect, power, destroy, exec,
