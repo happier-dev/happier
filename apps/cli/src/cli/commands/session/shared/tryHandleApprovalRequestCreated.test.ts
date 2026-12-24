@@ -17,6 +17,8 @@ describe('CLI deferred approval output', () => {
       output.restore();
     }
     expect(output.text()).toContain('approval requested: approval-layout');
+    // The command returns here, so the person has to learn where their yes is awaited.
+    expect(output.text()).toContain('Inbox');
     expect(output.text()).not.toMatch(/standalone CLI/i);
   });
 

@@ -37,7 +37,7 @@ export async function tryHandleApprovalRequestCreated(params: Readonly<{
     return true;
   }
 
-  console.log(chalk.green('✓'), `approval requested: ${params.result.artifactId}`);
+  console.log(chalk.green('✓'), `approval requested: ${params.result.artifactId}. It waits for your approval in the Inbox of the Happier app.`);
   if (params.exitCode !== undefined) {
     process.exitCode = params.exitCode;
   }
