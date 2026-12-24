@@ -52,6 +52,20 @@ function optionalExactStringMatches(actual: unknown, expected: string | null): b
     : actual === expected;
 }
 
+/** The Session that asked. A request about another Session records that one as its origin's `sessionId`. */
+export function readApprovalAskingSessionIdV1(
+  request: Readonly<{ executionOriginV1?: Readonly<{ caller?: Readonly<{ kind?: string; sessionId?: string }> }> }> | null | undefined,
+): string | null {
+  const caller = request?.executionOriginV1?.caller;
+  return caller?.kind === 'session' ? caller.sessionId ?? null : null;
+}
+
+/** Set only when another Session than the header's own asked, so its page finds the request too. */
+function readOtherAskingSessionId(request: Parameters<typeof readApprovalAskingSessionIdV1>[0], sessionId: string | null): string | null {
+  const askingSessionId = readApprovalAskingSessionIdV1(request);
+  return askingSessionId && askingSessionId !== sessionId ? askingSessionId : null;
+}
+
 function sessionBindingMatches(header: ApprovalArtifactHeaderCandidateV1, sessionId: string | null): boolean {
   return optionalExactStringMatches(header.sessionId, sessionId)
     && (sessionId
@@ -238,6 +252,7 @@ export function buildApprovalRequestArtifactHeaderV1(
   const subjectIndexKey = readApprovalRequestArtifactSubjectIndexKeyV1(request, approvalSubjectKey);
   const targetKind = approvalObservationTargetKind(origin?.target, sessionId, origin?.machineId);
   const projectServiceStart = deriveProjectServiceStartApprovalDisplayV1(request, subjectIndexKey);
+  const askingSessionId = readOtherAskingSessionId(origin ? { executionOriginV1: origin } : null, sessionId);
   return {
     v: 1,
     kind: APPROVAL_ARTIFACT_KINDS_V1.builtIn,
@@ -251,6 +266,7 @@ export function buildApprovalRequestArtifactHeaderV1(
     ...(subjectIndexKey ? { subjectIndexKey } : {}),
     ...(projectServiceStart ? { projectServiceStart } : {}),
     ...(sessionId ? { sessions: [sessionId], sessionId } : {}),
+    ...(askingSessionId ? { askingSessionId } : {}),
     ...(origin ? { serverId: origin.serverId } : legacyServerId ? { serverId: legacyServerId } : {}),
     ...(origin?.serverIdentityId ? { serverIdentityId: origin.serverIdentityId } : {}),
     ...(origin?.machineId ? { machineId: origin.machineId } : {}),
@@ -282,6 +298,8 @@ export function approvalRequestArtifactHeaderMatches(
       : request.actionId === 'localServices.launcher.start' && header.approvalSubjectKey === undefined
         || optionalExactStringMatches(header.approvalSubjectKey, approvalSubjectKey))
     && sessionBindingMatches(header, sessionId || null)
+    && (header.askingSessionId === undefined
+      || header.askingSessionId === readOtherAskingSessionId(origin ? { executionOriginV1: origin } : null, sessionId))
     && (options.ignoreListFacts === true || header.approvalListFacts === undefined || listFactsEqual(header.approvalListFacts, deriveApprovalArtifactListFactsV1(request)))
     && (header.workflowRunId === undefined
       || header.workflowRunId === (readWorkflowPublicationApprovalTargetV1({ family: 'built_in', request })?.runId ?? null))
@@ -305,6 +323,7 @@ export function buildTargetActionApprovalArtifactHeaderV1(
   const serverId = origin?.serverId ?? request.replayPlacement?.serverId ?? null;
   const machineId = origin?.machineId ?? request.replayPlacement?.machineId ?? null;
   const targetKind = approvalObservationTargetKind(origin?.target, sessionId, machineId);
+  const askingSessionId = readOtherAskingSessionId(request, sessionId);
   return {
     v: 1,
     kind: APPROVAL_ARTIFACT_KINDS_V1.targetAction,
@@ -320,6 +339,7 @@ export function buildTargetActionApprovalArtifactHeaderV1(
     ...(origin?.runOccurrenceId ? { runOccurrenceId: origin.runOccurrenceId } : {}),
     workflowRunId: readWorkflowPublicationApprovalTargetV1({ family: 'target_action', request })?.runId ?? null,
     ...(sessionId ? { sessionId, sessions: [sessionId] } : {}),
+    ...(askingSessionId ? { askingSessionId } : {}),
   };
 }
 
@@ -417,7 +437,8 @@ export function targetActionApprovalArtifactHeaderMatches(
     && optionalExactStringMatches(header.runOccurrenceId, origin?.runOccurrenceId ?? null)
     && (header.workflowRunId === undefined
       || header.workflowRunId === (readWorkflowPublicationApprovalTargetV1({ family: 'target_action', request })?.runId ?? null))
-    && sessionBindingMatches(header, sessionId);
+    && sessionBindingMatches(header, sessionId)
+    && (header.askingSessionId === undefined || header.askingSessionId === readOtherAskingSessionId(request, sessionId));
 }
 
 /**

@@ -69,6 +69,24 @@ function approvalBody(sessionId: string, actionId = 'session.list') {
     };
 }
 
+describe('a request an Agent makes about another Session', () => {
+    it('is shown in the Session that asked, before and after its body is read', () => {
+        const actionId = 'session.delete';
+        const actionArgs = { sessionId: 'old-session' };
+        const executionOriginV1 = { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'home-1', accountId: 'account-1',
+            caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 }, sessionId: 'old-session',
+            machineId: 'machine-1', actionId, requestId: 'request-1' };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'asking-session' }, requestedSurface: 'agent', actionId, actionArgs,
+            executionOriginV1, summary: 'Delete Session.' });
+        const header = buildApprovalRequestArtifactHeaderV1(request);
+        const asking = { serverId: 'home-1', sessionId: 'asking-session' };
+        expect(listApprovalArtifactIdsNeedingHydrationForSession([artifact('ask', header)], asking, [])).toEqual(['ask']);
+        expect(listOpenApprovalArtifactsForSession([artifact('ask', header, request)], asking)
+            .map(entry => entry.artifact.id)).toEqual(['ask']);
+    });
+});
+
 describe('ordinary plugin approvals for the selected Machine', () => {
     it('projects only open admitted requests for the exact Home, Account and Machine, and withdraws settled requests', () => {
         const stored = (id: string, machineId: string, accountId = 'account-1', status = 'open') => {

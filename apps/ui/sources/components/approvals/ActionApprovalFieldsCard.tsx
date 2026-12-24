@@ -56,7 +56,7 @@ import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { readApprovalAskingSessionId } from './approvalRequesterLabels';
+import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
@@ -159,7 +159,7 @@ function sayMissingRunPermission(presentation: ApprovalFieldsPresentation, reque
 }
 
 function readAskingSessionId(request: ApprovalFieldsRequest | undefined): string | null {
-    return readApprovalAskingSessionId(request) ?? request?.executionOriginV1?.sessionId ?? request?.createdBy?.sessionId ?? null;
+    return readApprovalAskingSessionIdV1(request) ?? request?.executionOriginV1?.sessionId ?? request?.createdBy?.sessionId ?? null;
 }
 
 function readMachineReferenceTechnicalLines(request?: ApprovalFieldsRequest): readonly TechnicalDetailsLine[] {

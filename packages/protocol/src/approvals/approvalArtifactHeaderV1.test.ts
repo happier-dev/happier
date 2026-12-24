@@ -83,6 +83,19 @@ describe('approval Artifact header correspondence', () => {
     decision: { kind: 'approve', decidedAtMs: 2 },
   });
 
+  it('names the Session that asked about another Session, and still admits headers written without it', () => {
+    const request = ApprovalRequestV2Schema.parse({ ...builtIn, executionOriginV1: { ...builtIn.executionOriginV1,
+      caller: { kind: 'session', sessionId: 'session-asking', starterDepth: 0, turnDepth: 0 } } });
+    const body = JSON.stringify(request);
+    const header = buildApprovalRequestArtifactHeaderV1(request);
+    expect(header).toMatchObject({ sessionId: 'session-1', sessions: ['session-1'], askingSessionId: 'session-asking' });
+    const { askingSessionId: _omitted, ...older } = header;
+    expect(approvalArtifactBodyMatchesHeaderV1(header, body)).not.toBeNull();
+    expect(approvalArtifactBodyMatchesHeaderV1(older, body)).not.toBeNull();
+    expect(approvalArtifactBodyMatchesHeaderV1({ ...header, askingSessionId: 'session-other' }, body)).toBeNull();
+    expect(buildApprovalRequestArtifactHeaderV1(builtIn)).not.toHaveProperty('askingSessionId');
+  });
+
   it('projects only the Environment id for a person-selects binding request and rejects invented header facts', () => {
     const request = ApprovalRequestV2Schema.parse({ ...builtIn, status: 'open', decision: undefined,
       actionId: 'deployments.bindings.set', summary: 'Choose a secret',

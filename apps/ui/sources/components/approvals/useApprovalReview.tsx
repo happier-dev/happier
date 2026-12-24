@@ -5,7 +5,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useRouter, type Href } from 'expo-router';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
-import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { approvalArtifactBodyMatchesHeaderV1, readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { actionAutomationTriggerKeyV1, isApprovedTargetActionUnclaimed, type ApprovalAutomaticChecksV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { ApprovalRequesterConfirmationV1Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -39,7 +39,7 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
-import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalAskingSessionId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
+import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, useApprovalSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
@@ -287,7 +287,7 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         ?? ''
       : '';
   // An agent can ask about another Session: `sessionId` is then that Session, and this is who asked.
-  const askingSessionId = (parsed?.kind === 'built_in' || parsed?.kind === 'target' ? readApprovalAskingSessionId(parsed.request) : null) ?? sessionId;
+  const askingSessionId = (parsed?.kind === 'built_in' || parsed?.kind === 'target' ? readApprovalAskingSessionIdV1(parsed.request) : null) ?? sessionId;
   const { replayRoute } = useApprovalHome(
     { id: artifact?.id ?? props.artifactId, header: artifact?.header ?? null },
     parsed?.kind === 'built_in' || parsed?.kind === 'target' ? parsed.request : null,

@@ -1,6 +1,6 @@
 import { approvalArtifactBodyMatchesHeaderV1, readApprovalArtifactHeaderListFactsV1, readApprovalRequestArtifactSubjectKeyV1,
     readOpenWorkflowPublicationApprovalTargetV1, readWorkflowPublicationApprovalHeaderRunIdV1,
-    readApprovalArtifactAdmissionV1, type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+    readApprovalArtifactAdmissionV1, readApprovalAskingSessionIdV1, type ParsedApprovalArtifactBodyV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ApprovalRequestV2Schema, type ApprovalRequest, type ApprovalRequesterConfirmationV1, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -83,13 +83,17 @@ export function collectApprovalLinkedSessionReferences(
         addSessionReference(references, parsed?.family === 'built_in' ? parsed.request.createdBy.sessionId : null,
             readString(snapshot.header.serverIdentityId) ?? readString(snapshot.header.serverId));
     }
+    if (parsed?.family === 'target_action' || (parsed?.family === 'built_in' && parsed.request.v === 2)) {
+        const origin = parsed.request.executionOriginV1;
+        addSessionReference(references, readApprovalAskingSessionIdV1(parsed.request), origin?.serverIdentityId ?? origin?.serverId);
+    }
     return [...references.values()].flatMap(sessions => [...sessions.values()]);
 }
 
 /** Header relationships are discovery facts, never approval or Home authority. */
 export function readApprovalArtifactHeaderSessionIds(artifact: DecryptedArtifact): readonly string[] {
     if (!artifact.header) return [];
-    const values: unknown[] = [artifact.header.sessionId,
+    const values: unknown[] = [artifact.header.sessionId, artifact.header.askingSessionId,
         ...(Array.isArray(artifact.sessions) ? artifact.sessions : []),
         ...(Array.isArray(artifact.header.sessions) ? artifact.header.sessions : [])];
     return [...new Set(values.flatMap(value => typeof value === 'string' && value.trim() ? [value.trim()] : []))];
