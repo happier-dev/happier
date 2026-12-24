@@ -18,7 +18,7 @@ import { DesignExploreAttachmentValueSchema, designExploreDispatchContext, Desig
 import { designPanelVariantRevisionKey } from '../workflows/designPanelResults.js';
 import { DESIGN_EXPLORE_RENDERER } from '../ui/designPage.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { completed, conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
+import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
@@ -251,19 +251,10 @@ const implementFields = [
 export const designMixActions = {
     [ids.mixApply]: {
         ...defineDesignAccountAction(ids.mixApply, { key: 'plugins.design.actions.mix.apply', fallback: 'Apply Design mix' }, applyInput, true, async (input, context): Promise<JsonValue> => {
-            const { ref } = input.destination;
-            const opening = openMix(context, input, 'apply');
-            const readingAudience = Promise.allSettled([ref.serverId === context.accountScope?.serverId
-                ? context.services.actions.execute('artifact.access.grants.list', { artifactId: ref.artifactId }, { signal: context.signal })
-                : Promise.resolve(null)]);
-            const opened = await opening;
+            const opened = await openMix(context, input, 'apply');
             const { destination } = opened;
             const prepared = prepareMix(input, opened);
-            const [grants] = await readingAudience;
-            if (grants.status === 'rejected') throw grants.reason;
-            const audience = completed(grants.value!);
-            if (audience.grants.some(({ principal }) => principal.kind === 'team' || principal.kind === 'group')) {
-                if (!input.proposal) refuse('design_mix_proposal_required', 'Give this shared Mix a proposal identity.');
+            if (input.proposal) {
                 const { ref, revision, frameId, frameRevision } = input.destination;
                 const rationale = authoredInstructions(input);
                 const result = await proposeCanvasEdit(CanvasEditProposeInputV1Schema.parse({
@@ -280,7 +271,7 @@ export const designMixActions = {
             return { kind: 'applied', ...saved, frameRevision: prepared.frame.frameRevision, mappings: prepared.mappings };
         }, { invokingUi: true }),
         confirmVerb: { key: 'plugins.design.text.apply', fallback: 'Apply' },
-        confirmation: { title: { key: 'plugins.design.text.applyThesePartsQuestion', fallback: 'Apply these parts?' }, body: { key: 'plugins.design.text.theDesignGetsANewRevisionIn', fallback: 'The design gets a new revision. In a shared design it becomes a proposal instead.' }, confirmLabel: { key: 'plugins.design.text.apply', fallback: 'Apply' } },
+        confirmation: { title: { key: 'plugins.design.text.applyThesePartsQuestion', fallback: 'Apply these parts?' }, body: { key: 'plugins.design.text.theDesignGetsANewRevisionIn', fallback: 'The design gets a new revision.' }, confirmLabel: { key: 'plugins.design.text.apply', fallback: 'Apply' } },
     },
     [ids.mixHandoff]: {
         ...defineDesignAccountAction(ids.mixHandoff, { key: 'plugins.design.actions.mix.handoff', fallback: 'Send Design mix to agent' }, handoffInput, true, async (input, context) => {

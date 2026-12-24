@@ -100,6 +100,8 @@ export type DesignPanelMix = DesignPanelPreview & Readonly<{
   onBack: () => void;
   outcome?: 'applied' | 'proposed';
   onApply?: () => void;
+  /** In somebody else's design: ask instead of saving. */
+  onPropose?: () => void;
   onImplement: () => void;
 }>;
 
@@ -830,6 +832,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
         <div key="mix" className="dpc-acts mix">
           {button(say('plugins.design.ui.backToParts', 'Back to parts'), 'ghost back', 'back', mix.onBack, mix.busy)}
           <span className="sp" />
+          {mix.onPropose ? button(say('plugins.design.text.propose', 'Propose'), 'ghost', null, mix.onPropose, mix.busy) : null}
           {mix.onApply ? button(say('plugins.design.ui.applyTo', 'Apply to {destination}', { destination: mix.destination }), 'secondary', null, mix.onApply, mix.busy) : null}
           {button(mix.outcome === 'proposed' ? say('plugins.design.ui.review', 'Review') : say('plugins.design.text.implement', 'Implement'), 'primary', mix.outcome === 'proposed' ? null : 'implement', mix.onImplement, mix.busy)}
         </div>

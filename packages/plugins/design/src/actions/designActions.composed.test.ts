@@ -44,8 +44,7 @@ describe('inline Design scene', () => {
             }
             const pressed = await authorize().admit({ ...agent, surface: 'ui', invocationSurface: 'ui', invocationAuthority: 'present_user' });
             expect(pressed).toMatchObject({ status: 'admitted' });
-            // Publishing a preview is the one press that still asks: the copy is for people outside this Home.
-            expect('artifactId' in pressed).toBe(id === DESIGN_ACTION_IDS.previewPublish);
+            expect('artifactId' in pressed).toBe(false);
         },
     );
 

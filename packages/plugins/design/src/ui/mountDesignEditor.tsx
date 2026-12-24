@@ -152,6 +152,8 @@ export type DesignArtifactEditorOpened = Readonly<{
   media?: ReturnType<typeof decodeDesignPackageV1>;
   breakpointProjection?: DesignBreakpointProjection;
   canEdit?: boolean;
+  /** Somebody else owns this Work, so a person may ask before changing it. */
+  shared?: true;
 }>;
 
 export type DesignRefinementNote = Readonly<{

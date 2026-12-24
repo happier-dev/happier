@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "設計備註",
   "plugins.design.text.apply": "套用",
   "plugins.design.text.applyThesePartsQuestion": "套用這些部分？",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "設計會產生一個新修訂版。在共用設計中則會改為提交一個提議。",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "設計會產生一個新修訂版。",
   "plugins.design.text.implement": "實作",
   "plugins.design.text.implementThisDesignQuestion": "實作此設計？",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "此工作階段會取得該設計並開始建置。",

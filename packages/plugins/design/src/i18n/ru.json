@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "Заметки к дизайну",
   "plugins.design.text.apply": "Применить",
   "plugins.design.text.applyThesePartsQuestion": "Применить эти части?",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "Дизайн получает новую версию. В общем дизайне она становится предложением.",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "Дизайн получает новую версию.",
   "plugins.design.text.implement": "Реализовать",
   "plugins.design.text.implementThisDesignQuestion": "Реализовать этот дизайн?",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "Эта сессия получает дизайн и начинает его реализовывать.",

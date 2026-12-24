@@ -22,7 +22,7 @@ import type { DesignPreviewListResult } from './designPreviewContracts.js';
 import {
     completed, createDesignSnapshotArtifact, defineDesignAccountAction, designArtifactRef, designArtifactRevision,
     designRepoSaveBasis, designRepoWorkRef, type DesignWorkRefV1,
-    openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent,
+    openDesignArtifact, openWork, readDesignSettings, readMutation, readWorkBreakpoints, saveDesignPackageContent, saveDesignSnapshotContent, userAndAgentSurfaces,
 } from './designActions.js';
 
 const publishOptions = {
@@ -197,7 +197,7 @@ export const designPreviewActions = {
                 { expectedRevision: 'absent', signal });
             const created = await createDesignSnapshotArtifact(context, header, snapshot, media, artifactId);
             return { ref: { serverId, artifactId: created.artifactId }, revision: created.revision, frozen };
-        }, { invokingUi: true, confirmInUi: true, settings: true }),
+        }, { invokingUi: true, settings: true, surfaces: [...userAndAgentSurfaces] }),
         changesAccount: true,
         confirmVerb: { key: 'plugins.design.text.publish', fallback: 'Publish' },
         confirmation: { title: { key: 'plugins.design.text.publishThisDesignPreviewQuestion', fallback: 'Publish this Design preview?' }, body: { key: 'plugins.design.text.saveAFrozenCopyOfThisVersion', fallback: 'Save a frozen copy of this version so you can create a public link.' },

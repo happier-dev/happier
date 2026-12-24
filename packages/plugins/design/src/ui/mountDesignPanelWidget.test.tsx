@@ -1749,7 +1749,7 @@ describe('Design Panel journeys from the mounted card', () => {
         await act(async () => second?.click());
         await page.pick(['ArrowDown', ' ']);
         await page.click('Mix');
-        await page.click('Apply to Pricing');
+        await page.click('Propose');
         expect(native.sends).toEqual([]);
         expect(native.rows.get('destination')).toEqual(original);
         expect(receipt).toBeDefined();

@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "デザインのメモ",
   "plugins.design.text.apply": "適用",
   "plugins.design.text.applyThesePartsQuestion": "これらの部分を適用しますか？",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "デザインに新しいリビジョンが作成されます。共有デザインの場合は、代わりに提案になります。",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "デザインに新しいリビジョンが作成されます。",
   "plugins.design.text.implement": "実装する",
   "plugins.design.text.implementThisDesignQuestion": "このデザインを実装しますか？",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "このセッションにデザインが渡され、その実装が始まります。",

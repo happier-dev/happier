@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "Notes de design",
   "plugins.design.text.apply": "Appliquer",
   "plugins.design.text.applyThesePartsQuestion": "Appliquer ces parties ?",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "Le design reçoit une nouvelle révision. Dans un design partagé, cela devient plutôt une proposition.",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "Le design reçoit une nouvelle révision.",
   "plugins.design.text.implement": "Réaliser",
   "plugins.design.text.implementThisDesignQuestion": "Réaliser ce design ?",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "Cette session reçoit le design et commence à le réaliser.",

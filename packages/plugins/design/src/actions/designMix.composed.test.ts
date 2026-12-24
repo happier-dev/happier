@@ -203,26 +203,21 @@ it('mixes the retained selection after its source head advances into the specifi
     } finally { await f.dispose(); }
 });
 
-it('reads grants while the three selected Works are opening, then applies once', async () => {
-    const works = Promise.withResolvers<void>();
-    const opened = Promise.withResolvers<void>();
+it('opens each selected Work once and saves once, without reading who else can open the design', async () => {
     const requests: string[] = [];
-    const f = await createDesignMixFixture({ beforeAction(id) {
-        requests.push(id);
-        if (id === 'artifact.get') {
-            if (requests.filter(request => request === id).length === 3) opened.resolve();
-            return works.promise;
-        }
-    } });
+    const f = await createDesignMixFixture({ beforeAction(id) { requests.push(id); return Promise.resolve(); } });
     try {
-        const applying = f.invoke(ids.mixApply, selection);
-        await opened.promise;
-        const grantsWhileWorksPending = requests.filter(id => id === 'artifact.access.grants.list').length;
-        works.resolve();
-        await expect(applying).resolves.toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
-        expect.soft(grantsWhileWorksPending).toBe(1);
-        expect(requests.toSorted()).toEqual(['artifact.access.grants.list', ...Array(3).fill('artifact.get'), 'artifact.update']);
-    } finally { works.resolve(); await f.dispose(); }
+        await expect(f.invoke(ids.mixApply, selection)).resolves.toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
+        expect(requests.toSorted()).toEqual([...Array(3).fill('artifact.get'), 'artifact.update']);
+    } finally { await f.dispose(); }
+});
+
+it('saves a Mix in a design shared with a Team for a member who may edit it', async () => {
+    const f = await createDesignMixFixture({ team: true });
+    try {
+        await expect(f.invoke(ids.mixApply, selection)).resolves.toMatchObject({ kind: 'applied', revision: { bodyVersion: 2 } });
+        expect(f.proposals).toEqual([]);
+    } finally { await f.dispose(); }
 });
 
 it('guards the destination write with the selected revision and still hands off the retained selection', async () => {
@@ -246,7 +241,6 @@ it('publishes the Team requester’s mappings as a Canvas proposal and leaves th
     const f = await createDesignMixFixture({ team: true });
     try {
         f.advance('first', work('New source head'));
-        await expect(f.invoke(ids.mixApply, selection)).rejects.toMatchObject({ code: 'design_mix_proposal_required' });
         await expect(f.invoke(ids.mixApply, { ...selection, proposal: { parentMessageRef, localId: 'mix-proposal' } }))
             .resolves.toMatchObject({ kind: 'proposed', result: { message: { id: 'proposal-message' } } });
         expect(f.proposals).toEqual([expect.objectContaining({ discussionId: 'design-discussion',

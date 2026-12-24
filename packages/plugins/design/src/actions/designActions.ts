@@ -478,12 +478,10 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         returnsContent?: DesignAccountAction['returnsContent'];
         personOnly?: boolean;
         surfaces?: DesignAccountAction['surfaces'];
-        confirmInUi?: boolean;
         confirmation?: DesignAccountAction['confirmation'];
         confirmVerb?: DesignAccountAction['confirmVerb'];
     } = {}): DesignAccountAction {
-    const surfaces: DesignAccountAction['surfaces'] = options.surfaces
-        ?? (options.confirmInUi ? [...userAndAgentSurfaces] : [...designAccountActionSurfaces]);
+    const surfaces: DesignAccountAction['surfaces'] = options.surfaces ?? [...designAccountActionSurfaces];
     return {
         title,
         ...(options.description ? { description: options.description } : {}),
@@ -500,7 +498,7 @@ export function defineDesignAccountAction<Schema extends z.core.$ZodType>(localI
         } } : {}),
         ...(options.confirmVerb ? { confirmVerb: options.confirmVerb } : {}),
         ...(options.personOnly ? { personOnly: true as const } : {}),
-        ...(write && !options.personOnly && !options.confirmInUi
+        ...(write && !options.personOnly
             ? { confirmationWhen: { presentUserUi: false } } : {}),
         ...(options.settings ? { hostAccess: [accountStorageId] } : {}),
         inputSchema: designActionJsonSchema(input),

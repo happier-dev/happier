@@ -331,6 +331,7 @@ export async function mountDesignPage(context: RenderContext) {
             work: basis.work, media: basis.media, breakpointProjection,
             storeCopy: basis.storeCopy,
             canEdit: basis.artifact.access !== 'view',
+            ...(basis.artifact.access !== 'owner' ? { shared: true as const } : {}),
         };
     }
 
@@ -927,7 +928,6 @@ export async function mountDesignPage(context: RenderContext) {
                 const first = sources[0];
                 const mix = designMixApplyInput(readSource(first)!.work, first, parts, '', {
                     workForSource: source => readSource(source)?.work,
-                    proposal: { localId: globalThis.crypto.randomUUID() },
                 });
                 if (!mix) throw new Error(say('plugins.design.ui.pickPartsFromAtLeast', 'Pick parts from at least two variants to mix them.'));
                 const input = mix;
@@ -939,7 +939,6 @@ export async function mountDesignPage(context: RenderContext) {
                 }
                 const destination = selectedFrame(input.destination);
                 const composed = prepareMix(input, { destination, sources: input.variants.map(selectedFrame) });
-                const { proposal: _proposal, ...recipe } = input;
                 const title = destination.opened.title;
                 const destinationPart = parts.find(part => part.source && sourceKey(part.source) === sourceKey(input.destination));
                 const candidate = candidates.find(row => row.index + 1 === destinationPart?.variantIndex
@@ -1000,9 +999,25 @@ export async function mountDesignPage(context: RenderContext) {
                     }
                 }
                 function publishPreview() {
-                    controls.preview({ ...preview, busy, ...(appliedRevision ? { outcome: 'applied', onApply: undefined }
-                        : proposal ? { outcome: 'proposed', onApply: undefined, onImplement: reviewMix } : {}) });
+                    controls.preview({ ...preview, busy, ...(appliedRevision ? { outcome: 'applied', onApply: undefined, onPropose: undefined }
+                        : proposal ? { outcome: 'proposed', onApply: undefined, onPropose: undefined, onImplement: reviewMix } : {}) });
                 }
+                function saveMix(request?: Readonly<{ localId: string }>) {
+                    if (appliedRevision || proposal) return;
+                    run(async () => {
+                        const result = await executeAction(DESIGN_ACTION_IDS.mixApply,
+                            projectNativeJsonValueForTransport({ ...input, ...(request ? { proposal: request } : {}) }), options);
+                        if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
+                        if (isRecord(result) && result.kind === 'proposed') {
+                            proposal = { receipt: result.result };
+                            return;
+                        }
+                        if (!isRecord(result) || result.kind !== 'applied') throw new Error(say('plugins.design.ui.theDesignMixOutcomeIs', 'The Design Mix outcome is unavailable.'));
+                        await adoptRevision(ArtifactRevisionV1Schema.parse(result.revision));
+                    });
+                }
+                // One id for this Mix, so pressing Propose again after a lost answer finds the same proposal.
+                const proposalId = globalThis.crypto.randomUUID();
                 const preview: DesignPanelMix = {
                     destination: title, parts: parts.filter(part => copied.has(designMixPartKey(part))),
                     work: composed.work, frameId: composed.frame.frameId,
@@ -1010,19 +1025,8 @@ export async function mountDesignPage(context: RenderContext) {
                     onBack() {
                         controls.preview(undefined);
                     },
-                    onApply() {
-                        if (appliedRevision || proposal) return;
-                        run(async () => {
-                            const result = await executeAction(DESIGN_ACTION_IDS.mixApply, projectNativeJsonValueForTransport(input), options);
-                            if (signal.aborted || isPluginActionApprovalRequestCreated(result)) return;
-                            if (isRecord(result) && result.kind === 'proposed') {
-                                proposal = { receipt: result.result };
-                                return;
-                            }
-                            if (!isRecord(result) || result.kind !== 'applied') throw new Error(say('plugins.design.ui.theDesignMixOutcomeIs', 'The Design Mix outcome is unavailable.'));
-                            await adoptRevision(ArtifactRevisionV1Schema.parse(result.revision));
-                        });
-                    },
+                    ...(destination.opened.canEdit !== false ? { onApply() { saveMix(); } } : {}),
+                    ...(destination.opened.shared ? { onPropose() { saveMix({ localId: proposalId }); } } : {}),
                     onImplement() {
                         run(async () => {
                             if (appliedRevision) {
@@ -1031,7 +1035,7 @@ export async function mountDesignPage(context: RenderContext) {
                                 return;
                             }
                             const handoff = await deliverToAgent(projectNativeJsonValueForTransport({
-                                ...recipe, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
+                                ...input, sessionId: id, idempotencyKey: globalThis.crypto.randomUUID(),
                             }));
                             controls.notice({ tone: handoff.approvalPending ? 'waiting' : 'done', text: handoff.outcome });
                         });

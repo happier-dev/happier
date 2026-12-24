@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "Notes del disseny",
   "plugins.design.text.apply": "Aplica",
   "plugins.design.text.applyThesePartsQuestion": "Vols aplicar aquestes parts?",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "El disseny rep una revisió nova. En un disseny compartit, passa a ser una proposta.",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "El disseny rep una revisió nova.",
   "plugins.design.text.implement": "Implementa",
   "plugins.design.text.implementThisDesignQuestion": "Vols implementar aquest disseny?",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "Aquesta sessió rep el disseny i comença a construir-lo.",

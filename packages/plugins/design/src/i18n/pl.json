@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "Notatki projektowe",
   "plugins.design.text.apply": "Zastosuj",
   "plugins.design.text.applyThesePartsQuestion": "Zastosować te części?",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "Projekt otrzymuje nową wersję. We współdzielonym projekcie staje się ona propozycją.",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "Projekt otrzymuje nową wersję.",
   "plugins.design.text.implement": "Zaimplementuj",
   "plugins.design.text.implementThisDesignQuestion": "Zaimplementować ten projekt?",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "Ta sesja otrzymuje projekt i zaczyna go budować.",

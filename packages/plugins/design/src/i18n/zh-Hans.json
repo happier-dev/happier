@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "设计备注",
   "plugins.design.text.apply": "应用",
   "plugins.design.text.applyThesePartsQuestion": "应用这些部分？",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "设计会生成一个新修订版。共享设计中则会改为提交一个提议。",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "设计会生成一个新修订版。",
   "plugins.design.text.implement": "实现",
   "plugins.design.text.implementThisDesignQuestion": "实现此设计？",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "此会话会获得该设计并开始构建。",

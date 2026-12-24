@@ -88,7 +88,7 @@
   "plugins.design.text.designNotes": "Design notes",
   "plugins.design.text.apply": "Apply",
   "plugins.design.text.applyThesePartsQuestion": "Apply these parts?",
-  "plugins.design.text.theDesignGetsANewRevisionIn": "The design gets a new revision. In a shared design it becomes a proposal instead.",
+  "plugins.design.text.theDesignGetsANewRevisionIn": "The design gets a new revision.",
   "plugins.design.text.implement": "Implement",
   "plugins.design.text.implementThisDesignQuestion": "Implement this design?",
   "plugins.design.text.thisSessionGetsTheDesignAndStarts": "This session gets the design and starts building it.",
