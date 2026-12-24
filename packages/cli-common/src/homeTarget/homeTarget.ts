@@ -203,8 +203,7 @@ export type HomeCertificateTarget =
 
 /** Resolve the application destination that is allowed to receive a certificate operation. */
 export function resolveHomeCertificateTarget(input: Readonly<{
-  selectedApplicationUrl?: string | null;
-  savedApplicationUrl?: string | null;
+  applicationUrl?: string | null;
   descriptor?: HomeConnectionDescriptorV1 | null;
   credentialDestination?: HomeCredentialDestinationV1 | null;
 }>): HomeCertificateTarget {
@@ -221,12 +220,10 @@ export function resolveHomeCertificateTarget(input: Readonly<{
     return !destination || isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl })
       ? applicationUrl : null;
   };
-  // An explicit choice must itself be approved. A profile's default address may be
-  // an audience only, in which case the already admitted descriptor supplies the gateway.
-  const applicationUrl = input.selectedApplicationUrl != null
-    ? readApprovedOrigin(input.selectedApplicationUrl)
-    : readApprovedOrigin(input.savedApplicationUrl)
-      ?? (descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null);
+  // The address in use may be one the Home doesn't name, or an audience only. The already
+  // admitted descriptor then supplies the gateway. The ordinary connection keeps its address.
+  const applicationUrl = readApprovedOrigin(input.applicationUrl)
+    ?? (descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null);
   return applicationUrl === null ? unavailable : { status: 'ready', applicationUrl };
 }
 

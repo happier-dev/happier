@@ -18,7 +18,7 @@ export async function resolveCliHomeCertificateTarget(input: Readonly<{
   if (descriptor && (descriptor.homeServerIdentityId !== input.serverIdentityId
       || (profile && profile.homeConnectionDescriptorAuthority !== 'exact'))) return null;
   const target = resolveHomeCertificateTarget({
-    savedApplicationUrl: resolved?.applicationUrl ?? profile?.serverUrl,
+    applicationUrl: resolved?.applicationUrl ?? profile?.serverUrl,
     descriptor,
     credentialDestination: resolved?.credentialDestination,
   });

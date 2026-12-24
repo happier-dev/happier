@@ -98,6 +98,28 @@ describe('resolveHomeAuthenticationTarget', () => {
         });
     });
 
+    it.each([
+        ['current_connection_observation', { status: 'ready', applicationUrl: 'https://named.example.test' }],
+        // Nobody checked that this description belongs to the Home, so it may not choose where a certificate goes.
+        ['advisory', { status: 'ready', applicationUrl: 'https://named.example.test:8443' }],
+    ] as const)('sends a certificate check to the address the Home names when the person kept another (%s)', async (descriptorAuthority, certificateTarget) => {
+        const serverIdentityId = `srv_kept_unnamed_${descriptorAuthority}`;
+        const canonicalServerUrl = 'https://named.example.test';
+        const enteredUrl = 'https://named.example.test:8443';
+        const profile = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl,
+                endpoints: [{ kind: 'https', url: canonicalServerUrl }] },
+            source: 'url',
+            descriptorAuthority,
+            addressSelection: { serverIdentityId, enteredUrl, canonicalServerUrl, useCanonical: false },
+        });
+
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: profile.id })).toMatchObject({
+            endpointUrl: enteredUrl,
+            certificateTarget,
+        });
+    });
+
     it('rejects URL-only targets that lack stable Home identity', () => {
         expect(resolveHomeAuthenticationTarget({ kind: 'https_url', url: 'https://unknown.example.test' })).toBeNull();
     });

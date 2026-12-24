@@ -26,13 +26,18 @@ const descriptor = {
 
 describe('Home target input and resolution', () => {
   it('uses a declared HTTPS gateway when the saved default is only the authentication audience', () => {
-    expect(resolveHomeCertificateTarget({ descriptor, savedApplicationUrl: descriptor.canonicalServerUrl })).toEqual({
+    expect(resolveHomeCertificateTarget({ descriptor, applicationUrl: descriptor.canonicalServerUrl })).toEqual({
       status: 'ready',
       applicationUrl: 'https://route.example.test',
     });
+    // An address the Home doesn't name never receives the certificate operation; the named one does.
     expect(resolveHomeCertificateTarget({
       descriptor,
-      selectedApplicationUrl: 'https://route.example.test:8443',
+      applicationUrl: 'https://route.example.test:8443',
+    })).toEqual({ status: 'ready', applicationUrl: 'https://route.example.test' });
+    expect(resolveHomeCertificateTarget({
+      descriptor: { ...descriptor, endpoints: descriptor.endpoints.filter(endpoint => endpoint.kind === 'iroh') },
+      applicationUrl: 'https://route.example.test:8443',
     })).toEqual({ status: 'unavailable', reason: 'no_approved_application_origin' });
   });
 

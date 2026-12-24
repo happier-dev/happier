@@ -42,7 +42,7 @@ export function formatEphemeralRunnerFatalError(_error: unknown): string {
 function readLocalHomeCertificateSelection(env: NodeJS.ProcessEnv) {
   const { HAPPIER_RUNNER_HOME_API_URL: url, HAPPIER_RUNNER_CLIENT_CERTIFICATE: cert, HAPPIER_RUNNER_CLIENT_KEY: key } = env;
   if (url === undefined && cert === undefined && key === undefined) return null;
-  const target = resolveHomeCertificateTarget({ selectedApplicationUrl: url });
+  const target = resolveHomeCertificateTarget({ applicationUrl: url });
   if (target.status !== 'ready') throw new HomeClientCertificateUnavailableError('invalid_configuration');
   const files = prepareHomeClientCertificateFiles(target.applicationUrl, cert, key);
   if (!files) throw new HomeClientCertificateUnavailableError('invalid_configuration');

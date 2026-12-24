@@ -34,7 +34,7 @@ export async function readCliHomeCertificateMethods(input: Readonly<{
 }>): Promise<Readonly<{ methods: readonly CliHomeCertificateMethod[]; automatic: CliHomeCertificateMethod | null }>> {
   const ordinary = { methods: [], automatic: null };
   const gateway = resolveHomeCertificateTarget({
-    savedApplicationUrl: input.target.applicationUrl,
+    applicationUrl: input.target.applicationUrl,
     descriptor: input.target.descriptor,
     credentialDestination: input.target.credentialDestination,
   });

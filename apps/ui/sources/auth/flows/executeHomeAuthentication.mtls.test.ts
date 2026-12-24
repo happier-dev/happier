@@ -378,6 +378,32 @@ describe('executeHomeAuthentication native mTLS', () => {
         )).value).toBeNull();
     });
 
+    it('never sends the certificate chosen for a kept address to the address the Home names', async () => {
+        const serverIdentityId = 'srv_kept_native_certificate';
+        const named = 'https://named-native.example.test';
+        const kept = `${named}:8443`;
+        boundary.approvedCertificateOrigin.current = new URL(kept).origin;
+        const home = await adoptHomeProfile({
+            descriptor: { v: 1, homeServerIdentityId: serverIdentityId, revision: 1, canonicalServerUrl: named,
+                endpoints: [{ kind: 'https', url: named }] },
+            source: 'url',
+            descriptorAuthority: 'current_connection_observation',
+            addressSelection: { serverIdentityId, enteredUrl: kept, canonicalServerUrl: named, useCanonical: false },
+        });
+        const saved = { kind: 'saved_profile' as const, profileRef: home.id };
+        await expect(executeHomeAuthentication({
+            request: { ...request, authority: { purpose: 'home', target: saved }, intendedHome: saved },
+            loginWithCredentials: vi.fn(),
+            onBrowserHandoff: vi.fn(),
+            returnTo: '/setup/wizard',
+        })).resolves.toEqual({ kind: 'handled' });
+        // The phone asks for a certificate for that address again, in its own browser.
+        const start = new URL(boundary.openUrl.mock.calls[0]![0]);
+        expect(start.origin + start.pathname).toBe(`${named}/v1/auth/mtls/start`);
+        expect(boundary.startEndpoint).not.toHaveBeenCalled();
+        expect(boundary.request).not.toHaveBeenCalled();
+    });
+
     it('rejects an explicit browser certificate choice when the approved gateway has a managed lock', async () => {
         await setManagedGrants('https://edge.example.test');
         const options = {

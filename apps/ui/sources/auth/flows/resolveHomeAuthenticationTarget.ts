@@ -54,11 +54,9 @@ export function resolveHomeAuthenticationTarget(target: HomeTargetInput): Resolv
                 ...(advisoryOnly ? {
                     // The address owner independently verified this entered URL.
                     // The advisory descriptor supplies no certificate destination.
-                    selectedApplicationUrl: selectedEnteredAddress ? endpointUrl : null,
+                    applicationUrl: selectedEnteredAddress ? endpointUrl : null,
                 } : {
-                    selectedApplicationUrl: addressSelection || endpointUrl !== addressAnchorUrl
-                        ? endpointUrl : null,
-                    savedApplicationUrl: endpointUrl,
+                    applicationUrl: endpointUrl,
                     descriptor,
                 }),
             }),
