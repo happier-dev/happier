@@ -1062,7 +1062,7 @@ describe('ExecutionRunHostBridge detached task scope', () => {
     const answer = new Promise<void>(resolve => { finishAnswer = resolve; });
     let turns = 0;
     const runtime = createTestExecutionRunHostRuntime({ permissionCapability: 'responds',
-      respondToPermission: async () => ({ delivered: true }), onWaitForTurnCompletion: async () => { if (++turns > 1) await answer; } });
+      onWaitForTurnCompletion: async () => { if (++turns > 1) await answer; } });
     runtimeFactoryMock.createExecutionRunBridgeRuntime.mockImplementation(() => runtime);
     const openStore = (scopeId: string) => {
       let state: AgentState = {};
