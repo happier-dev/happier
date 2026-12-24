@@ -205,8 +205,8 @@ describe('Link a workflow to a resource', () => {
       onRequestClose={() => undefined} onLinked={() => undefined} />);
     try {
       await pickWorkflow(screen, 'builtin:review-and-converge');
-      await screen.pressByTestIdAsync('resource-link-when.trigger');
-      expect(screen.findByTestId('resource-link-when:header:input')).not.toBeNull();
+      const when = screen.findAllByType(ValueFieldSelect).find(field => field.props.testID === 'resource-link-when');
+      expect(when!.props.searchPlaceholder).toBe('workflows.triggers.card.searchTriggers');
     } finally { await screen.unmount(); }
   });
 
