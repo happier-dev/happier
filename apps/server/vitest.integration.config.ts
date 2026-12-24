@@ -1,6 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
 import { resolveVitestFeatureTestExcludeGlobs } from '../../scripts/testing/featureTestGating';
@@ -17,6 +17,10 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Composed specs run CLI modules that load packages through Node's own resolver. Resolve those
+    // from source there too, as the CLI tests do, because test workers have no built packages.
+    execArgv: ['--conditions=happier-source', '--import',
+      pathToFileURL(resolve(__dirname, '../../packages/cli-common/registerSourceRuntime.mjs')).href],
     setupFiles: [resolve(__dirname, '../../scripts/testing/vitestHomeSetup.mjs'), './sources/configureZodLocale.ts'],
     globalSetup: ['./scripts/prepareIntegrationRedis.ts'],
     sequence: { setupFiles: 'list' },
@@ -40,6 +44,7 @@ export default defineConfig({
       ...resolveVitestFeatureTestExcludeGlobs(),
       // The public integration lane runs this with the UI's native/Expo boundary harness.
       'sources/app/api/routes/account/accountEncryptionAbsentSettings.sqlite.composed.integration.spec.ts',
+      'sources/app/api/routes/auth/accountSecurity.clientProof.composed.integration.spec.ts',
       'sources/app/kv/accountKvAppHeldIdentity.sqlite.composed.integration.spec.ts',
       'sources/app/session/organization/sessionOrganizationReseal.sqlite.composed.integration.spec.ts',
       'sources/app/session/sessionOwnerOpenAttestationTuple.sqlite.composed.integration.spec.ts',
@@ -47,7 +52,10 @@ export default defineConfig({
       'sources/app/api/routes/connect/qualifiedConnectedAccounts/usagePageProjection.composed.integration.spec.ts',
       'sources/app/session/sessionSharedActionConfirmation.sqlite.composed.integration.spec.ts',
       'sources/app/api/routes/session/sessionReadBatch.sqlite.composed.integration.spec.ts',
+      'sources/app/api/routes/session/sessionManagerDrop.sqlite.composed.integration.spec.ts',
       'sources/app/automations/automationCrudService.composed.integration.spec.ts',
+      'sources/app/automations/savedHealthMemberView.sqlite.composed.integration.spec.ts',
+      'sources/app/api/routes/machines/machinesRoutes.requesterCustody.sqlite.composed.integration.spec.ts',
       'sources/app/workflows/workflowRunAttention.composed.integration.spec.ts',
       'sources/app/discussions/discussionExternalComposer.sqlite.composed.integration.spec.ts',
       'sources/app/api/routes/discussions/discussionAttachmentTransport.sqlite.composed.integration.spec.ts',
