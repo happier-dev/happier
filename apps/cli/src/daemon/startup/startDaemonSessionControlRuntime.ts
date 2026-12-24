@@ -116,6 +116,7 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, readScopedRequesterSessionCustody, readTrackedRequester, runsWithoutRequesterSignIn, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { readGuestBrowserActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
 import { CALLER_MACHINE_DRIVE_REACH_PATH_V1, MachineReachV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
@@ -10017,7 +10018,7 @@ export async function startDaemonSessionControlRuntime(
       sessionAccounts: { resolveSessionAccountContext, releaseSessionAccountContext },
       readSessionAccountId: sessionId => {
         const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
-        return (tracked?.requesterWorkAttributionV1 ?? tracked?.spawnOptions?.requesterWorkAttributionV1
+        return (readTrackedRequester(tracked, params.serverId)
           ?? tracked?.requesterSessionRuntimeContext?.bootstrap.attribution)?.accountId ?? null;
       },
       shutdownSignal: shutdownCancellationDomains.daemonWorkSignal,
@@ -13886,6 +13887,9 @@ export async function startDaemonSessionControlRuntime(
         }),
       runtimeActionExecute: params.runtimeActionExecute,
       withSessionAccountContext,
+      readGuestBrowserActionAdmission: (tracked, actionId) => readGuestBrowserActionAdmission({ tracked, actionId,
+        custodianAccountId: params.externalActionAccountId,
+        readMachineEncryptionMode: () => params.getApiMachineForSessions()?.getMachineEncryptionMode() }),
       trackedSessionsByKey: params.trackedSessionsByKey,
       getChildren: () => Array.from(params.trackedSessionsByKey.values()),
       get machineId() { return params.machineId; },

@@ -1,11 +1,10 @@
 import { expect, it } from 'vitest';
 
-import { canExecuteSessionRuntimeAction } from './sessionRuntimeActionAdmission';
+import { canExecuteSessionRuntimeAction, readGuestBrowserActionAdmission } from './sessionRuntimeActionAdmission';
+import { legacyPidSessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
 
-// Private lifecycle custody fixture: no unrelated bootstrap state is read by admission.
-const guest = { bootstrap: { savedSecretOperationContext: { machineAdmission: { role: 'use' } } } } as unknown as
-  NonNullable<TrackedSession['requesterSessionRuntimeContext']>;
+const guest = { role: 'use' as const };
 
 it.each(['view-source:file:///owner/private.txt', 'chrome://version/', 'devtools://devtools/', 'file:///owner/private.txt', 'about:config', 'data:text/html,private'])
   ('refuses privileged browser navigation for a Use Session: %s', url => {
@@ -19,8 +18,25 @@ it.each(['https://example.test/', 'http://example.test/', 'about:blank'])('admit
 it.each(['browser.profile.logins.import', 'browser.sandbox.install'] as const)(
   'keeps Machine-wide browser changes Manage-only through Session ingress: %s', actionId => {
     expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => guest)).toBe(false);
-    const manager = { bootstrap: { savedSecretOperationContext: { machineAdmission: { role: 'manage' } } } } as unknown as
-      NonNullable<TrackedSession['requesterSessionRuntimeContext']>;
-    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => manager)).toBe(true);
+    // A person the Home named no role for isn't the Machine owner.
+    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => ({}))).toBe(false);
+    expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => ({ role: 'manage' }))).toBe(true);
     expect(canExecuteSessionRuntimeAction({ actionId, input: {} }, () => undefined)).toBe(true);
   });
+
+it("names a guest whose sign-in isn't here only for their own Session's Browser Actions", () => {
+  const start = (accountId: string): TrackedSession => ({ trackingKey: legacyPidSessionTrackingKey(4243), pid: 4243, startedBy: 'daemon',
+    scopedSessionRequester: { homeServerIdentityId: 'home',
+      attribution: { serverId: 'home', accountId, machineId: 'machine', installationId: 'installation' } } });
+  const read = (tracked: TrackedSession | undefined, overrides: Partial<Parameters<typeof readGuestBrowserActionAdmission>[0]> = {}) =>
+    readGuestBrowserActionAdmission({ tracked, actionId: 'browser.view.open', custodianAccountId: 'owner',
+      readMachineEncryptionMode: () => 'e2ee', ...overrides });
+  expect(read(start('guest'))).toEqual({ actorAccountId: 'guest', custodianAccountId: 'owner', machineId: 'machine',
+    installationId: 'installation', role: 'use', encryptionMode: 'e2ee' });
+  expect(read(start('owner'))).toBeUndefined();
+  expect(read({ trackingKey: legacyPidSessionTrackingKey(4242), pid: 4242, startedBy: 'daemon' })).toBeUndefined();
+  expect(read(start('guest'), { actionId: 'computer.target.get' })).toBeUndefined();
+  // Without a known owner or Machine nobody is named, and the ordinary refusal stands.
+  expect(read(start('guest'), { custodianAccountId: null })).toBeUndefined();
+  expect(read(start('guest'), { readMachineEncryptionMode: () => undefined })).toBeUndefined();
+});

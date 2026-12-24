@@ -23,6 +23,7 @@ import {
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import type { TrackedSession } from '@/daemon/types';
 import { createDaemonControlApp } from './controlServer';
+import { readGuestBrowserActionAdmission } from './sessionRuntimeActionAdmission';
 import { buildDaemonControlHttpHeaders } from './controlHttp';
 import { BROWSER_RUNTIME_ACTION_CONTROL_PATH } from './browser/actions/controlTransport';
 import { createBrowserRoutePublication } from './browser/control/routePublication';
@@ -246,6 +247,8 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
       storageRootDirectory: root,
     }),
   });
+  const ownersProfileId = (await profiles.registerPersistentProfile({ profileId: 'owner-personal', storageMode: 'user',
+    owner: { kind: 'user', id: 'owner' }, cleanupOnSessionClose: false })).profileId;
   const readSessionAccountId = (id: string) =>
     id === GUEST_SESSION ? 'guest' : id === OWNER_SESSION ? 'owner' : null;
   const factory = createProductBrowserSidecarControlAdapterFactory({
@@ -399,6 +402,9 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     requestShutdown: () => {},
     onHappySessionWebhook: () => {},
     withSessionAccountContext: sessionAccounts.withSessionAccountContext,
+    readGuestBrowserActionAdmission: (tracked, actionId) => readGuestBrowserActionAdmission({
+      tracked, actionId, custodianAccountId: 'owner', readMachineEncryptionMode: () => 'plain',
+    }),
     runtimeActionExecute: createDaemonRuntimeActionExecutor({
       env: {},
       resolveRouteOwners: () => ({
@@ -419,13 +425,14 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
         payload: { actionId, input, sessionId, approvalAdmitted: true },
       })
     ).json().result as Record<string, unknown>;
-  const openView = async (sessionId: string) => {
+  const openView = async (sessionId: string, openProfileId?: string) => {
     const opened = await post(sessionId, 'browser.view.open', {
       kind: 'openView',
       commandId: `open-${sessionId}`,
       browserSessionId: sessionId,
       viewId: `view-${sessionId}`,
       platform: 'web',
+      ...(openProfileId ? { profileId: openProfileId } : {}),
       target: {
         kind: 'externalUrl',
         targetId: 'fixture',
@@ -478,6 +485,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access' | 'without_sign_i
     messages,
     recoveries,
     guestTracked,
+    ownersProfileId,
   };
 }
 
@@ -519,18 +527,30 @@ describe('Session-local control ingress: a guest Session without a resolved requ
     });
   });
 
-  it("refuses a guest whose sign-in isn't here, while the owner's own Sessions go on", async () => {
+  it("opens a guest's own browser when their sign-in isn't here, and keeps the owner's things closed", async () => {
     const fixture = await createFixture('without_sign_in');
-    const refused = {
-      ok: false,
-      errorCode: 'requester_account_material_unavailable',
-      error: 'requester_account_material_unavailable',
-    };
-    const { opened } = await fixture.openView(GUEST_SESSION);
-    expect.soft(opened, JSON.stringify(opened)).toEqual(refused);
+    const ownersProfile = await fixture.openView(GUEST_SESSION, fixture.ownersProfileId);
+    expect.soft(ownersProfile.opened, JSON.stringify(ownersProfile.opened)).toMatchObject({
+      status: 'failed', error: { code: 'profile_policy_denied' },
+    });
+    const { opened, profileId } = await fixture.openView(GUEST_SESSION);
+    expect.soft(opened, JSON.stringify(opened)).toMatchObject({ status: 'dispatched' });
+    expect.soft(profileId).toBeTruthy();
+    expect.soft(profileId).not.toBe(fixture.ownersProfileId);
     const manageOnly = await fixture.navigatePrivileged(GUEST_SESSION);
-    expect.soft(manageOnly, JSON.stringify(manageOnly)).toEqual(refused);
-    expect(ownerBearerReadsOf(fixture.reads)).toEqual([]);
+    expect.soft(manageOnly, JSON.stringify(manageOnly)).toEqual({ ok: false, errorCode: 'access_denied', error: 'access_denied' });
+    // Saving a recording needs a sign-in. Neither Session is written to as the owner.
+    for (const [id, target, code] of [['aimed', OWNER_SESSION, 'recording_session_not_owned'],
+      ['own', GUEST_SESSION, 'recording_session_unavailable']] as const) {
+      const recording = await fixture.startRecording(GUEST_SESSION, profileId, id, target);
+      expect.soft(recording, JSON.stringify(recording)).toMatchObject({
+        status: 'unavailable', reason: { code },
+      });
+    }
+    const computer = await fixture.post(GUEST_SESSION, 'computer.target.get', { machineId: 'machine' });
+    expect.soft(computer, JSON.stringify(computer)).toMatchObject({ errorCode: 'requester_account_material_unavailable' });
+    expect(fixture.reads).toEqual([]);
+    expect(fixture.messages).toEqual([]);
     expect((await fixture.openView(OWNER_SESSION)).opened).toMatchObject({
       status: 'dispatched',
     });

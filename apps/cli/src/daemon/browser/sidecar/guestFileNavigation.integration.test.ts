@@ -7,7 +7,6 @@ import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
 
 import { canExecuteSessionRuntimeAction } from '@/daemon/sessionRuntimeActionAdmission';
-import type { TrackedSession } from '@/daemon/types';
 import { connectBrowserSidecarCdpTransport } from './cdpTransport';
 
 // Explicit installed Chromium only: this regression never acquires a browser or reads a real profile.
@@ -50,9 +49,7 @@ it.skipIf(!process.env.HAPPIER_BROWSER_TEST_EXECUTABLE)('blocks guest privileged
             awaitPromise: true,
         } });
         expect(JSON.stringify(await text())).toContain(secret);
-        // Private lifecycle custody fixture: admission reads only this already-decided role.
-        const guest = { bootstrap: { savedSecretOperationContext: { machineAdmission: { role: 'use' } } } } as unknown as
-            NonNullable<TrackedSession['requesterSessionRuntimeContext']>;
+        const guest = { role: 'use' as const };
         const admitted = (url: string) => canExecuteSessionRuntimeAction({ actionId: 'browser.automation.navigate',
             input: { payload: { url } } }, () => guest);
         for (const url of [`view-source:${fileUrl}`, 'chrome://version/', 'devtools://devtools/']) expect(admitted(url)).toBe(false);
