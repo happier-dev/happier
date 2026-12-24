@@ -8,7 +8,6 @@ import {
   type ForgeCiBindingV1,
 } from '@happier-dev/forge-ci/ui';
 import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
-import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../observations/githubProviderContracts.js';
 import {
   GITHUB_CI_ACTION_REFS_V1,
 } from './model.js';
@@ -22,7 +21,7 @@ const GITHUB_FORGE_NAME = 'GitHub';
  * surface constructs a second adapter or read owner. User writes bind their exact Action at the physical control.
  */
 export function useGithubCiBindingV1(
-  /** Exact operands for the host's declared-purpose read-authority admission. */
+  /** Null reads nothing. */
   _repository: ScmHostingRepositoryIdentityV1 | null = null,
   options: Readonly<{
     /** The mounted renderer's existing cancellation lifetime. */
@@ -54,19 +53,16 @@ export function useGithubCiBindingV1(
   const accountKey = options.account
     ? JSON.stringify([options.account.service.pluginId, options.account.service.localId, options.account.accountId])
     : 'default';
-  const readAuthority = useMemo(() => _repository === null ? null : ({ readAuthority: {
-    consumer: GITHUB_CI_ACTION_REFS_V1.listRuns!,
-    purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE,
-    input: { repository: _repository, filters: {} },
-  } }), [_repository?.kind, _repository?.deployment, _repository?.repository]);
   // Session purpose bindings can differ before either changes. The admitted
   // surface target is part of the invocation scope, not a credential selector.
   const targetKey = target.kind === 'session' ? ['session', target.sessionId]
     : target.kind === 'project' ? ['project', target.projectKey] : [target.kind];
+  const repositoryKey = _repository === null ? null : [_repository.kind, _repository.deployment, _repository.repository];
   const reads = useForgeCiReadsV1({
     adapter,
-    scopeKey: `github/${JSON.stringify([accountKey, targetKey, readAuthority])}`,
-    readAuthority,
+    scopeKey: `github/${JSON.stringify([accountKey, targetKey, repositoryKey])}`,
+    // Each read is an Account Action that admits itself. A Machine cannot watch one for a second admission.
+    ...(_repository === null ? { readAuthority: null } : {}),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   });
   return useMemo<ForgeCiBindingV1>(

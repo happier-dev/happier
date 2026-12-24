@@ -15,7 +15,7 @@ import { createForgeCiConformanceVectorsV1 } from '@happier-dev/triage-protocol/
 import { buildForgeCiFailureSummaryV1, forgeCiSelectionKeyV1 } from '@happier-dev/forge-ci/runtime';
 import { ForgeCiActionInputSchemasV1 } from '@happier-dev/triage-protocol/ci/v1';
 import { formatTriageTimestampV1, TriageSessionHandoffInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { GITHUB_PLUGIN_ID, GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../observations/githubProviderContracts.js';
+import { GITHUB_PLUGIN_ID } from '../../../observations/githubProviderContracts.js';
 import { useGithubCiBindingV1 } from '../../actions/useGithubCiBinding.js';
 import { activate, GITHUB_CI_MOUNTED_ACTION_ID_V1 } from '../../../actions/mounted.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from '../../../actions/actionIds.js';
@@ -249,8 +249,6 @@ describe('the mounted Actions page through public Action transport', () => {
 
   it('waits for host execution admission and loads runs on the same mounted page when it becomes ready', async () => {
     const run = { ...native.run, title: 'Admitted workflow run' };
-    let admitted = false;
-    let watches = 0;
     const calls: string[] = [];
     const initial = createSurfaceContextFixture({
       mountId: 'ci-host-readiness',
@@ -266,11 +264,6 @@ describe('the mounted Actions page through public Action transport', () => {
         surfaceContext: initial,
         adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope() }),
         handlers: {
-          watchResource: async () => {
-            watches++;
-            if (!admitted) throw new Error('Host execution is not admitted');
-            return {};
-          },
           executeAction: async ({ action }) => {
             const id = typeof action === 'string' ? action : action.localId;
             calls.push(id);
@@ -280,18 +273,14 @@ describe('the mounted Actions page through public Action transport', () => {
       });
     });
     mounted.push(fixture);
-    expect(watches).toBe(0);
     expect(calls).toEqual([]);
-    admitted = true;
     const ready = { ...initial, machineConnectionPending: false, machineExecutionReady: true };
     await act(async () => { await fixture.updateSurface(ready); });
     await fixture.getByText(run.title);
-    expect(watches).toBe(1);
     expect(calls.filter(id => id === GITHUB_CI_ACTION_IDS_V1.listRuns)).toHaveLength(1);
     await act(async () => {
       for (let n = 0; n < 100; n++) await fixture.updateSurface({ ...ready, textScale: n % 2 === 0 ? 1.1 : 1 });
     });
-    expect(watches).toBe(1);
     expect(calls.filter(id => id === GITHUB_CI_ACTION_IDS_V1.listRuns)).toHaveLength(1);
   });
 
@@ -329,97 +318,31 @@ describe('the mounted Actions page through public Action transport', () => {
     await second.getByText('purpose-b');
   });
 
-  it('settles a refused read-authority watch without provider reads or automatic retries', async () => {
-    let watches = 0;
+  it('reads through the Action alone, without a separate permission check on the computer', async () => {
     let reads = 0;
-    let rerender: (() => void) | undefined;
-    function Probe() {
-      const [, setRevision] = React.useState(0);
-      rerender = () => setRevision(value => value + 1);
-      const ci = useGithubCiBindingV1(repository);
-      const query = useForgeCiQueryV1(ci.reads, 'readRun', { repository, runId: native.run.ref.runId });
-      const value = useForgeCiQueryValueV1(query);
-      return <Text value={value ? 'incorrect disclosure' : 'authority unavailable'} />;
-    }
-    let fixture!: PluginUiTestkit;
-    await act(async () => {
-      fixture = await createPluginUiTestkit({
-        identity: { instanceId: 'ci-authority-refusal', mountNonce: 'ci-authority-refusal' },
-        authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
-        surface: defineUiSurface(() => <Probe />), surfaceContext: createSurfaceContextFixture(),
-        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-        handlers: {
-          watchResource: async () => { watches++; throw new Error('Read authority is unavailable'); },
-          executeAction: async () => { reads++; return { kind: 'value', value: native.run }; },
-        },
-      });
-    });
-    mounted.push(fixture);
-    await fixture.getByText('authority unavailable');
-    vi.useFakeTimers();
-    try {
-      await act(async () => { for (let n = 0; n < 100; n++) rerender?.(); await vi.advanceTimersByTimeAsync(300_000); });
-      expect(watches).toBe(1);
-      expect(reads).toBe(0);
-    } finally { vi.useRealTimers(); }
-  });
-
-  it('admits exact CI read authority before loading and retains the admitted result after withdrawal', async () => {
-    const authority = { readAuthority: {
-      consumer: { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_CI_ACTION_IDS_V1.listRuns },
-      purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, input: { repository, filters: {} },
-    } };
-    const requests: unknown[] = [];
-    const watched: unknown[] = [];
-    let admit: (() => void) | undefined;
-    let generation = 1;
     function Probe() {
       const ci = useGithubCiBindingV1(repository);
       const query = useForgeCiQueryV1(ci.reads, 'readRun', { repository, runId: native.run.ref.runId });
       const value = useForgeCiQueryValueV1(query);
-      return <Text value={value?.title ?? 'authority unavailable'} />;
+      return <Text value={value?.title ?? 'pending'} />;
     }
     let fixture!: PluginUiTestkit;
     await act(async () => {
       fixture = await createPluginUiTestkit({
-        identity: { instanceId: 'ci-authority', mountNonce: 'ci-authority' },
+        identity: { instanceId: 'ci-single-admission', mountNonce: 'ci-single-admission' },
         authorPlugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
         surface: defineUiSurface(() => <Probe />), surfaceContext: createSurfaceContextFixture(),
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: {
-          watchResource: async ({ resource }) => {
-            watched.push(resource);
-            if (watched.length === 1) await new Promise<void>(resolve => { admit = resolve; });
-            return {};
-          },
-          executeAction: async ({ input }) => {
-            requests.push(input);
-            return { kind: 'value', validator: `generation-${generation}`, value: { ...native.run, title: `authority ${generation}` } };
-          },
+          // The computer's registry cannot run the Account's CI Actions, so it refuses to watch one.
+          watchResource: async () => { throw new Error('plugin_action_execution_placement_unavailable'); },
+          executeAction: async () => { reads++; return { kind: 'value', value: { ...native.run, title: 'loaded run' } }; },
         },
       });
     });
     mounted.push(fixture);
-    expect(requests).toEqual([]);
-    expect(watched).toEqual([authority]);
-    await act(async () => { admit?.(); });
-    await fixture.getByText('authority 1');
-    expect(requests).toHaveLength(1);
-    await act(async () => {
-      for (let n = 0; n < 100; n++) fixture.retireReadAuthority({ readAuthority: { ...authority.readAuthority, purpose: 'another-purpose' } });
-    });
-    expect(requests).toHaveLength(1);
-    expect(watched).toHaveLength(1);
-    generation = 2;
-    await act(async () => { fixture.retireReadAuthority(authority); });
-    // TRIAGE-CHALLENGE step 4 / Triage natural-boundary ruling: withdrawal
-    // closes the observation, not admitted work. A later Action admits itself;
-    // withdrawal alone must not force a cold read or a new authority watch.
-    await fixture.getByText('authority 1');
-    expect(await fixture.queryByText('authority 2')).toBeUndefined();
-    expect(watched).toEqual([authority]);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]).not.toHaveProperty('validator');
+    await fixture.getByText('loaded run');
+    expect(reads).toBe(1);
   });
 
   it.each(['pane', 'page'] as const)('opens the local form from the actual %s job panel when its run is outside the loaded list', async (presentation) => {
