@@ -8,12 +8,12 @@
 #
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
-# and sends --script runs to a worker. happier.workerConfig names the JSON file that lists the workers.
+# and sends --script runs to a worker unless --local is given. happier.workerConfig names the JSON file that lists the workers.
 
 say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 
 parse() {
-  where=here script='' cwd='' env_names=''
+  where=here local='' script='' cwd='' env_names=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1
   # Until the exact-tree runner and the Stack builds are converted, their options still go to the old launcher.
@@ -35,7 +35,8 @@ parse() {
       --env=?*=*) one=${1#--env=}; export "${one?}"; env_names="$env_names ${one%%=*}" ;;
       --repo=?*) root=$(cd "${1#--repo=}" && pwd -P) || exit 1; cwd=${cwd:-.} ;;
       --script=?*) script=${1#--script=}; shift; [ "${1-}" != -- ] || shift; break ;;
-      --local|--local-reason=*|--allow-target|--queue-first|--required-tools=*) ;;
+      --local|--local-reason=*) local=1 ;;
+      --allow-target|--queue-first|--required-tools=*) ;;
       -*) say "unknown option $1; the command goes after --"; exit 64 ;;
       *) break ;;
     esac
@@ -50,7 +51,7 @@ parse() {
   if [ -n "${CI-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] || [ "${HSTACK_RUNNING-}" = worker ]; then where=here; fi
   if [ -n "$script" ]; then
     set -- pnpm --silent run "$script" "$@"
-    if [ "$direct" = true ]; then where=worker target=${target-}; fi
+    if [ "$direct$local" = true ]; then where=worker target=${target-}; fi
   fi
   if [ $# = 0 ]; then say 'name a command after --, or --script=NAME'; exit 64; fi
   export HSTACK_RUNNING="${HSTACK_RUNNING:-here}"

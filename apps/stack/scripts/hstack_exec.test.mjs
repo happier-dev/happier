@@ -2,14 +2,15 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir, totalmem } from 'node:os';
+import { freemem, tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const launcher = fileURLToPath(new URL('../bin/hstack-exec', import.meta.url));
-const skip = process.platform !== 'linux' && 'uses flock and /proc';
+const skip = process.platform !== 'linux' ? 'uses flock and /proc'
+  : freemem() < 26 * 2 ** 30 && 'a worker starts a run only with 24 GB of free memory';
 
 function checkout(t) {
   const base = mkdtempSync(join(tmpdir(), 'hx-'));
@@ -41,11 +42,13 @@ function checkout(t) {
   mkdirSync(join(base, 'bin'));
   writeFileSync(join(base, 'bin/ssh'), `#!/bin/bash
 while [ $# -gt 0 ]; do case "$1" in -F|-o|-l) shift 2 ;; -*) shift ;; *) break ;; esac; done
-shift; export HOME=${worker}; cd; bash -c "$*"; status=$?
+shift; export HOME="${worker}" PATH="${join(base, 'worker-bin')}:$PATH"; cd; bash -c "$*"; status=$?
 [ ! -e lost ] || exit 255
 exit $status
 `);
   chmodSync(join(base, 'bin/ssh'), 0o755);
+  mkdirSync(join(base, 'worker-bin'));
+  writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
   const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_HSTACK_EXECUTION, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
@@ -166,4 +169,16 @@ test('all runs on a worker together get at most half of its memory', { skip: ski
   const [one, all] = result.stdout.trim().split('\n').map(Number);
   assert.equal(one, 16 * 2 ** 30, result.stderr);
   assert.ok(all <= totalmem() / 2, `${all} of ${totalmem()}`);
+});
+
+test('a script goes to a worker from a checkout whose runs wait for memory, and stays here with --local', { skip }, t => {
+  const { run, repo } = checkout(t);
+  execFileSync('git', ['config', 'happier.directTests', 'true'], { cwd: repo });
+  execFileSync('git', ['config', 'happier.directTestFreeMemory', '0'], { cwd: repo });
+  const there = run('--cwd=packages/b', '--script=greet', 'x');
+  assert.equal(there.stdout.trim(), 'x', there.stderr);
+  assert.match(there.stderr, /running on w/);
+  const here = run('--cwd=packages/b', '--local', '--local-reason=measures this host', '--script=greet', 'x');
+  assert.equal(here.stdout.trim(), 'x', here.stderr);
+  assert.doesNotMatch(here.stderr, /running on/);
 });
