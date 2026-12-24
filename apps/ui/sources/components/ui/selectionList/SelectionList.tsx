@@ -250,16 +250,13 @@ function buildSelectionListStatusAnnouncement(
             const hint = displayedSection?.hint ?? t('common.loading');
             loadingAnnouncement ??= title.length > 0 ? `${title} · ${hint}` : hint;
         } else if (state.status === 'success') {
-            // An empty section without a name can't be told apart from the whole list: beside a match it says nothing.
-            if (displayedResultCount === 0 && !title && !state.emptyHint && !state.notFoundHint && !state.resultHint
-                && renderPlan.some((plan) => plan.options.length > 0)) continue;
-            const resultStatus = displayedResultCount === 0
-                ? title.length > 0
-                    ? `${title} · ${t('selectionList.emptyMatch')}`
-                    : t('selectionList.emptyMatch')
-                : title.length > 0
-                    ? `${displayedResultCount} · ${title}`
-                    : String(displayedResultCount);
+            // A section without a name can't be told apart from the whole list, so its line counts every match.
+            const matchCount = title.length > 0
+                ? displayedResultCount
+                : renderPlan.reduce((count, plan) => count + plan.options.length, 0);
+            const resultStatus = title.length > 0
+                ? matchCount === 0 ? `${title} · ${t('selectionList.emptyMatch')}` : `${matchCount} · ${title}`
+                : matchCount === 0 ? t('selectionList.emptyMatch') : t('memoryContext.memory.resultCount', { count: matchCount });
             const emptyHint = displayedResultCount === 0
                 ? state.emptyHint ?? state.notFoundHint
                 : undefined;

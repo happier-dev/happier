@@ -240,6 +240,19 @@ describe('SelectionList dynamic-section state rendering (Phase 2.2 mapping)', ()
         expect(statusText(screen)).toContain('No matches');
     });
 
+    it('counts the whole list when the section that answered has no name', async () => {
+        const { act } = await import('react-test-renderer');
+        const more = makeStep({ id: 'more', debounceMs: 0, resolve: async () => ({ options: [{ id: 'gate', label: 'Fence gate' }] }) });
+        const root: SelectionListStep = { ...more, sections: [
+            { kind: 'static', id: 'sessions', title: 'Sessions', options: [{ id: 'fence', label: 'Fence repair' }] },
+            ...more.sections,
+        ] };
+        const { SelectionList } = await import('../SelectionList');
+        const screen = await renderScreen(<SelectionList {...defaultProps(root)} inputValue="fence" />);
+        await act(async () => { vi.advanceTimersByTime(1); await Promise.resolve(); await Promise.resolve(); });
+        expect(statusText(screen)).toBe('2 results');
+    });
+
     it('announces a settled provider with no matches without turning it into an error alert', async () => {
         const { act } = await import('react-test-renderer');
         const root = makeStep({
