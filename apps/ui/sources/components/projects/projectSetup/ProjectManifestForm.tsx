@@ -939,6 +939,11 @@ function AddCommand(
     setName('');
     setCommand('');
   };
+  const saveDisabled = !command.trim() || (props.named && (!trimmedName || taken));
+  const save = () => {
+    if (saveDisabled) return;
+    if (props.onAdd(command.trim(), props.named ? trimmedName : undefined)) close();
+  };
   return (
     <InlineAddExpander
       isOpen={open}
@@ -954,11 +959,8 @@ function AddCommand(
         />
       }
       onCancel={close}
-      onSave={() => {
-        if (props.onAdd(command.trim(), props.named ? trimmedName : undefined))
-          close();
-      }}
-      saveDisabled={!command.trim() || (props.named && (!trimmedName || taken))}
+      onSave={save}
+      saveDisabled={saveDisabled}
       cancelLabel={t('common.cancel')}
       saveLabel={t('projects.scripts.editor.add')}
       cancelTestID={`${props.testID}.cancel`}
@@ -970,6 +972,8 @@ function AddCommand(
             testID={`${props.testID}.name`}
             value={name}
             onChangeText={setName}
+            autoFocus
+            onSubmitEditing={save}
             accessibilityLabel={t('projects.scripts.editor.name')}
             placeholder={t('projects.scripts.editor.name')}
             autoCapitalize="none"
@@ -984,6 +988,8 @@ function AddCommand(
           testID={`${props.testID}.command`}
           value={command}
           onChangeText={setCommand}
+          autoFocus={!props.named}
+          onSubmitEditing={save}
           accessibilityLabel={t('projects.scripts.editor.command')}
           placeholder={t('projects.scripts.editor.commandPlaceholder')}
           autoCapitalize="none"

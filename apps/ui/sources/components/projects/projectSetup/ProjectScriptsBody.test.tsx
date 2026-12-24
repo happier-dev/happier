@@ -820,6 +820,34 @@ describe('ProjectScriptsBody setup affordance', () => {
     expect(shared.calls.filter(call => call.actionId === 'projects.inspect' && call.input.read.kind === 'detail')).toHaveLength(detailReads);
   });
 
+  it('adds a typed setup step and a named script with Enter, from a field that already has the focus', async () => {
+    isolateManifestDrafts();
+    shared.inspection = { definition: presentDefinition(declared), detection, importCandidates: [] };
+    const screen = await render('page', 'scripts.edit');
+    await screen.pressByTestIdAsync('scripts.edit');
+    await vi.waitFor(() => expect(screen.findByTestId('project-manifest-editor')).toBeTruthy());
+    const type = async (testID: string, value: string) => act(async () => { screen.findByTestId(testID)!.props.onChangeText(value); });
+    const enter = async (testID: string) => act(async () => { screen.findByTestId(testID)!.props.onSubmitEditing(); });
+
+    const step = 'project-manifest-editor.addStep';
+    await screen.pressByTestIdAsync(step);
+    expect(screen.findByTestId(`${step}.command`)!.props.autoFocus).toBe(true);
+    await enter(`${step}.command`);
+    expect(screen.findByTestId(`${step}.command`)).toBeTruthy();
+    await type(`${step}.command`, 'make deps');
+    await enter(`${step}.command`);
+    expect(screen.findByTestId(`${step}.command`)).toBeNull();
+    expect(screen.getTextContent()).toContain('make deps');
+
+    const script = 'project-manifest-editor.addScript';
+    await screen.pressByTestIdAsync(script);
+    expect(screen.findByTestId(`${script}.name`)!.props.autoFocus).toBe(true);
+    await type(`${script}.name`, 'seed');
+    await type(`${script}.command`, 'make seed');
+    await enter(`${script}.command`);
+    expect(screen.findByTestId('project-manifest-editor.script:seed')).toBeTruthy();
+  });
+
   it('keeps the first saved repository names while its retained inspection refreshes', async () => {
     isolateManifestDrafts();
     shared.inspection = { definition: { basis: { kind: 'absent' }, document: null }, detection,
