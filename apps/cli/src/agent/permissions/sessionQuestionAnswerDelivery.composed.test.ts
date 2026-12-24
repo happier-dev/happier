@@ -15,7 +15,7 @@ import { createSessionNotificationContextFixture, createSessionRecordFixture } f
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { resolvePendingMessageContentPresentation } from '../../../../ui/sources/components/sessions/pending/pendingMessageVisualState';
 import { pendingMessageAsUserText } from '../../../../ui/sources/components/sessions/pending/pendingMessageUserText';
-import { prepareUserTextMessageBody } from '../../../../ui/sources/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '../../../../ui/sources/components/sessions/transcript/messageDisplayText';
 import { serializeTranscript } from '../../../../ui/sources/sync/api/session/serializeTranscript';
 import { resolveForkFromMessageSemantics } from '../../../../ui/sources/sync/domains/sessionFork/forkFromMessageSemantics';
 import { storage } from '../../../../ui/sources/sync/domains/state/storage';
