@@ -22,7 +22,6 @@ import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRun
 import type { ExecutionRunPermissionRequestStoreProvider } from '../executionRunPermissionResponseTarget';
 import type { ExecutionRunPermissionCapability } from '../executionRunHostRuntime';
 import { createExecutionRunCodedError } from '../errors';
-import { EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
 import { projectExecutionRunInputTurn } from '../runOccurrenceWitness';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
@@ -78,9 +77,6 @@ export function createExecutionRunTranscriptProjection<TRest extends unknown[], 
     },
   });
 }
-
-const EXECUTION_RUN_TASK_OUTPUT_LIMIT_ERROR_CODE = 'execution_run_output_limit_exceeded';
-const EXECUTION_RUN_TASK_OUTPUT_LIMIT_ERROR_MESSAGE = 'Execution-run task output exceeded the configured limit.';
 
 function readNonEmptyString(value: unknown): string | null {
   if (typeof value !== 'string') return null;
@@ -233,23 +229,6 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (args.ctrl.runtimeId) {
       void args.ctrl.backend.cancel(args.ctrl.runtimeId).catch(() => {});
     }
-  }
-
-  function terminalizeExecutionResultOutputLimit(): void {
-    const error = createExecutionRunCodedError(
-      EXECUTION_RUN_TASK_OUTPUT_LIMIT_ERROR_CODE,
-      EXECUTION_RUN_TASK_OUTPUT_LIMIT_ERROR_MESSAGE,
-    );
-    args.ctrl.failureSignal?.fail(error);
-    if (args.ctrl.runtimeId) {
-      void args.ctrl.backend.cancel(args.ctrl.runtimeId).catch(() => {});
-    }
-  }
-
-  function exceedsExecutionResultOutputLimit(nextText: string): boolean {
-    const intent = args.runs.get(args.runId)?.intent;
-    if (intent !== 'task' && intent !== 'agent') return false;
-    return nextText.length > EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS;
   }
 
   function readEffectivePermissionCapability(): ExecutionRunPermissionCapability {
@@ -500,10 +479,6 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       : (startsMessage ? '' : currentAssistantText) + (msg.textDelta ?? '');
     const transcriptText = typeof msg.fullText === 'string' && !msg.messageId
       ? nextFullText : prefix + nextFullText;
-    if (exceedsExecutionResultOutputLimit(transcriptText)) {
-      terminalizeExecutionResultOutputLimit();
-      return;
-    }
     forwarder.forward(msg);
     if (startsMessage) {
       args.ctrl.streamWriter?.flushAll({ reason: 'tool-call-boundary' });

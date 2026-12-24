@@ -14,12 +14,6 @@ import type { PersonalSessionModelRef } from '@happier-dev/protocol/providers/se
 import type { ScmCommitMessageContext, ScmCommitMessageContextInput } from '@/agent/runtime/bridges/executionRun/kinds/scmCommitMessage/loadScmCommitMessageContext';
 import type { CapturedScmComparison, CaptureScmComparisonInput } from '@/scm/comparisons/captureScmComparison';
 
-/**
- * Bounds the complete raw task result retained in memory and returned by the
- * task profile. Individual runtime events use their own aggregate envelope.
- */
-export const EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS = 512 * 1_024;
-
 export type ExecutionRunProfileStartParams = Readonly<{
   /** Host-only original admission, excluded from provider inputs and retained state. */
   executionAuthorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;

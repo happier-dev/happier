@@ -3,7 +3,6 @@ import { decodeExecutionRunProfileResult } from '@happier-dev/protocol/execution
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
-import { EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { ExecutionRunState } from '../executionRunTypes';
@@ -439,86 +438,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     await vi.waitFor(() => expect(published).not.toEqual([]));
   });
 
-  it('accepts a large individual task delta and fails only when cumulative task output exceeds its bound', () => {
-    const transcriptLimit = EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS;
-    const cancelLargeDelta = vi.fn(async () => {});
-    const largeDeltaCtrl = createController({ backend: { cancel: cancelLargeDelta }, withFailureSignal: true });
-    const largeDeltaRuns = new Map([['run_1', { ...createRunningRun(), intent: 'task' as const }]]);
-    const largeDeltaHandler = createExecutionRunControllerMessageHandler({
-      ctrl: largeDeltaCtrl,
-      runId: 'run_1',
-      sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
-      computeSidechainStreamText: () => null,
-      sendAcp: async () => {},
-      parentProvider: 'codex',
-      runs: largeDeltaRuns,
-      backendSupportsResume: true,
-      writeActivityMarker: async () => {},
-      getNowMs: () => 123,
-    });
-
-    const largeDelta = 'x'.repeat((64 * 1_024) + 1);
-    largeDeltaHandler({ type: 'model-output', textDelta: largeDelta });
-
-    expect(largeDeltaCtrl.buffer).toBe(largeDelta);
-    expect(cancelLargeDelta).not.toHaveBeenCalled();
-    expect(largeDeltaCtrl.failureSignal?.readError()).toBeNull();
-
-    const cancelOversizedFullText = vi.fn(async () => {});
-    const oversizedFullTextCtrl = createController({
-      backend: { cancel: cancelOversizedFullText },
-      withFailureSignal: true,
-    });
-    const oversizedFullTextRuns = new Map([['run_1', { ...createRunningRun(), intent: 'task' as const }]]);
-    const oversizedFullTextHandler = createExecutionRunControllerMessageHandler({
-      ctrl: oversizedFullTextCtrl,
-      runId: 'run_1',
-      sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
-      computeSidechainStreamText: () => null,
-      sendAcp: async () => {},
-      parentProvider: 'codex',
-      runs: oversizedFullTextRuns,
-      backendSupportsResume: true,
-      writeActivityMarker: async () => {},
-      getNowMs: () => 123,
-    });
-
-    oversizedFullTextHandler({ type: 'model-output', fullText: 'x'.repeat(transcriptLimit + 1) });
-
-    expect(oversizedFullTextCtrl.buffer).toBe('');
-    expect(cancelOversizedFullText).toHaveBeenCalledWith('child_session_1');
-    expect((oversizedFullTextCtrl.failureSignal?.readError() as Error & { executionRunErrorCode?: unknown })?.executionRunErrorCode)
-      .toBe('execution_run_output_limit_exceeded');
-
-    const cancelCumulative = vi.fn(async () => {});
-    const cumulativeCtrl = createController({ backend: { cancel: cancelCumulative }, withFailureSignal: true });
-    const cumulativeRuns = new Map([['run_1', { ...createRunningRun(), intent: 'task' as const }]]);
-    const cumulativeHandler = createExecutionRunControllerMessageHandler({
-      ctrl: cumulativeCtrl,
-      runId: 'run_1',
-      sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
-      computeSidechainStreamText: () => null,
-      sendAcp: async () => {},
-      parentProvider: 'codex',
-      runs: cumulativeRuns,
-      backendSupportsResume: true,
-      writeActivityMarker: async () => {},
-      getNowMs: () => 123,
-    });
-
-    cumulativeHandler({ type: 'model-output', fullText: 'x'.repeat(transcriptLimit) });
-    cumulativeHandler({ type: 'model-output', textDelta: 'y' });
-
-    expect(cumulativeCtrl.buffer).toHaveLength(transcriptLimit);
-    expect(cancelCumulative).toHaveBeenCalledWith('child_session_1');
-    expect((cumulativeCtrl.failureSignal?.readError() as Error & { executionRunErrorCode?: unknown })?.executionRunErrorCode)
-      .toBe('execution_run_output_limit_exceeded');
-  });
-
-  it('applies the existing execution-result output bound to general Agent runs', () => {
+  it.each(['task', 'agent'] as const)('keeps a very long %s answer and lets the Agent go on', (intent) => {
     const cancel = vi.fn(async () => {});
     const ctrl = createController({ backend: { cancel }, withFailureSignal: true });
     const handler = createExecutionRunControllerMessageHandler({
@@ -529,25 +449,19 @@ describe('createExecutionRunControllerMessageHandler', () => {
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
-      runs: new Map([['run_1', {
-        ...createRunningRun(),
-        intent: 'agent' as const,
-        runClass: 'long_lived' as const,
-      }]]),
+      runs: new Map([['run_1', { ...createRunningRun(), intent }]]),
       backendSupportsResume: true,
       writeActivityMarker: async () => {},
       getNowMs: () => 123,
     });
+    const answer = 'x'.repeat(600 * 1_024);
 
-    handler({
-      type: 'model-output',
-      fullText: 'x'.repeat(EXECUTION_RUN_TASK_RESULT_MAX_CODE_UNITS + 1),
-    });
+    handler({ type: 'model-output', fullText: answer });
+    handler({ type: 'model-output', textDelta: 'end' });
 
-    expect(ctrl.buffer).toBe('');
-    expect(cancel).toHaveBeenCalledWith('child_session_1');
-    expect((ctrl.failureSignal?.readError() as Error & { executionRunErrorCode?: unknown })?.executionRunErrorCode)
-      .toBe('execution_run_output_limit_exceeded');
+    expect(ctrl.buffer === `${answer}end`).toBe(true);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(ctrl.failureSignal?.readError()).toBeNull();
   });
 
   it('writes activity markers for meaningful runtime activity but not vendor session bookkeeping', async () => {
