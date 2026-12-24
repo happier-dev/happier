@@ -59,8 +59,6 @@ describe('annotation subscription cost', () => {
     }
     const toolTitles = (['select', 'arrow', 'rectangle', 'ellipse', 'freehand', 'highlighter', 'text', 'step', 'blur'] as const)
       .map(tool => t(`files.annotate.tools.${tool}`));
-    // The document opens with marks, so the palette offers to take them off again throughout.
-    toolTitles.push(t('files.annotate.revert'));
     const styleTitles = [
       ...(['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'ink'] as const).map(color => t(`files.annotate.colours.${color}`)),
       ...(['s', 'm', 'l'] as const).map(size => t(`files.annotate.stroke.${size}`)),
@@ -93,7 +91,8 @@ describe('annotation subscription cost', () => {
       expect(annotator.store.getState().style.size).toBe('s');
       await invoke(t('files.annotate.colourAndStroke'));
       await screen.update(<Host phone />);
-      expect((await inventory()).map(row => row.title).sort()).toEqual([...toolTitles, ...styleTitles].sort());
+      // A phone keeps the way back to the original in the row while the document holds marks.
+      expect((await inventory()).map(row => row.title).sort()).toEqual([...toolTitles, t('files.annotate.revert'), ...styleTitles].sort());
       await invoke(t('files.annotate.colours.green'));
       expect(annotator.store.getState().style.color).toBe('green');
       await screen.pressByTestIdAsync('annotator-swatch-red');

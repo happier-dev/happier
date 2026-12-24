@@ -7,6 +7,10 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveSettingWriteHomeForTests } from '@/dev/testkit/harness/settingWriteHome';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import {
+  readCollectionRailWidths,
+  writeCollectionRailWidth,
+} from '@/sync/domains/state/paneGeometryUiState';
 import { getStorage } from '@/sync/domains/state/storageStore';
 
 import { CommandMenu } from '../CommandMenu';
@@ -95,7 +99,7 @@ describe('a command menu with a preview', () => {
   it('opens the list narrower than the preview, resizes through the shared divider and remembers the width on this device', async () => {
     // The width is a device setting, written through the person's own Action.
     await serveSettingWriteHomeForTests();
-    getStorage().getState().applyLocalSettings({ collectionRailWidthsV1: {} });
+    writeCollectionRailWidth('promptPicker', null);
     const screen = await renderScreen(menu());
     await layoutAt(screen, 880);
     const handle = () => screen.findHostByTestId('picker:split-resize-handle');
@@ -110,9 +114,7 @@ describe('a command menu with a preview', () => {
       expect(handle()!.props['aria-valuenow']).toBeGreaterThan(352),
     );
     const adjusted = handle()!.props['aria-valuenow'];
-    expect(
-      getStorage().getState().localSettings.collectionRailWidthsV1.promptPicker,
-    ).toBe(adjusted);
+    expect(readCollectionRailWidths().promptPicker).toBe(adjusted);
     await screen.unmount();
     const restored = await renderScreen(menu());
     await layoutAt(restored, 880);
