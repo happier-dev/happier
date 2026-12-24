@@ -10790,7 +10790,7 @@ function ConnectionReconnectControl(props: Readonly<{
         }}
       />
       {reconnect.execution.status === 'error' ? (
-        <Status tone="danger" label={reconnect.execution.message} />
+        <Action.Failure execution={reconnect.execution} />
       ) : null}
     </Stack>
   );
@@ -12031,17 +12031,12 @@ function ConnectionPollRetryControls(props: Readonly<{
         onPress={retry}
       />
       {retryAction.execution.status === 'error' ? (
-        <Banner
+        <Action.Failure
           testID="channels-poll-retry-error"
-          tone="warning"
           title={props.t('plugins.channels.surface.pollRetryFailedTitle', 'Could not retry this connection')}
-          description={retryAction.execution.message}
-          action={(
-            <Action.Refresh
-              title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-              onRefresh={props.onRefresh}
-            />
-          )}
+          execution={retryAction.execution}
+          onRetry={props.onRefresh}
+          retryLabel={props.t('plugins.channels.surface.refresh', 'Refresh')}
         />
       ) : null}
       {outcomeUnknown ? (
@@ -12171,17 +12166,12 @@ function useConnectionRetest(props: ConnectionRetestProps): Readonly<{
           />
         ) : null}
         {retestAction.execution.status === 'error' ? (
-          <Banner
+          <Action.Failure
             testID="channels-connection-retest-error"
-            tone="warning"
             title={props.t('plugins.channels.surface.connectionRetestFailedTitle', 'Could not test the connection')}
-            description={retestAction.execution.message}
-            action={(
-              <Action.Refresh
-                title={props.t('plugins.channels.surface.refresh', 'Refresh')}
-                onRefresh={props.onRefresh}
-              />
-            )}
+            execution={retestAction.execution}
+            onRetry={props.onRefresh}
+            retryLabel={props.t('plugins.channels.surface.refresh', 'Refresh')}
           />
         ) : null}
         {outcomeUnknown ? (

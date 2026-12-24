@@ -3,7 +3,7 @@ import { parseQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import { readInputTypePickerLaunchInput } from '@happier-dev/plugin-sdk/actions';
 import type { RenderContext, SelectActionInputRequest } from '@happier-dev/plugin-sdk/ui';
 import {
-  Button, ErrorState, Heading, LoadingState, Stack, Text,
+  Action, Button, ErrorState, Heading, LoadingState, Stack, Text,
   useExecutePluginAction, useLivePluginResource, usePluginHostApi, usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -45,8 +45,8 @@ function ConnectionDestinations(props: Readonly<{
       description={hostRefusalDescription(refusal.error, t('plugins.channels.surface.destinationRetry', 'Choose the connection again to retry.'))}
       details={hostRefusalDetails(refusal.error)} onRetry={resolve} />}
     {action.execution.status === 'error' || action.execution.status === 'outcomeUnknown'
-      ? <ErrorState kind="unavailable" title={t('plugins.channels.surface.destinationUnavailable', 'Destinations could not be loaded')}
-        description={action.execution.message} /> : null}
+      ? <Action.Failure kind="unavailable" title={t('plugins.channels.surface.destinationUnavailable', 'Destinations could not be loaded')}
+        execution={action.execution} /> : null}
     {result !== null && !result.success ? <ErrorState kind="error"
       title={t('plugins.channels.surface.destinationInvalid', 'The provider returned an unusable destination')} /> : null}
     {result?.success && result.data.kind === 'unavailable'

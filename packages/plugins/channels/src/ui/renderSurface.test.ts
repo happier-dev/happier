@@ -8390,6 +8390,9 @@ describe('Channels connection lifecycle actions', () => {
       adapter: createChannelsSemanticAdapter(),
       handlers: {
         selectActionInput: async () => ({ kind: 'cancelled' as const }),
+        presentActionFailure: async ({ failure }) => ({
+          reason: `In the person’s language: ${failure.errorCode}`, nextStep: null, technicalDetails: [],
+        }),
         executeAction: async () => {
           throw new PluginError({
             code: 'plugin_action_caller_unavailable',
@@ -8408,12 +8411,12 @@ describe('Channels connection lifecycle actions', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Test connection' }));
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-connection-retest-error"]')?.textContent)
-          .toContain('Reload the integration on the selected machine, then try again.');
+          .toContain('In the person’s language: plugin_action_caller_unavailable');
       });
       await fixture.press(await fixture.getByRole('button', { name: 'Retry connection' }));
       await vi.waitFor(() => {
         expect(document.querySelector('[data-testid="channels-poll-retry-error"]')?.textContent)
-          .toContain('Reload the integration on the selected machine, then try again.');
+          .toContain('In the person’s language: plugin_action_caller_unavailable');
       });
     } finally {
       await fixture.dispose();
