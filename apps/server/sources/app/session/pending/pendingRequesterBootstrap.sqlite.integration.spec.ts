@@ -108,7 +108,9 @@ describe('admitted Pending requester bootstrap custody', () => {
             }));
             expect(response.statusCode).toBe(200);
             expect(response.json()).toEqual({ v: 1, result: { status: 'accepted', localId } });
-            expect(reads).toBe(0);
+            // One read tells whether the owner's key copy is protected, which decides the start
+            // proof this Session accepts. A plain Session has no key copy to read.
+            expect(reads).toBe(encryptionMode === 'e2ee' ? 1 : 0);
             const ordinary = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/pending`,
                 headers: { authorization: `Bearer ${token}` } });
             expect(ordinary.statusCode).toBe(200);
