@@ -1,3 +1,35 @@
+import { acquireWorkflowRequesterCredentials } from '../../../../cli/src/daemon/workflows/requesterCustody';
+import { createRequesterBoundDeploymentActionDeps } from '../../../../cli/src/daemon/externalActions/deploymentActionDeps';
+import { startAutomationWorker } from '../../../../cli/src/daemon/automation/automationWorker';
+import { createDaemonExternalActionTargetResolver } from '../../../../cli/src/daemon/externalActions/daemonExternalActionTargetResolver';
+import { registerExternalActionRpcHandler } from '../../../../cli/src/rpc/handlers/externalAction';
+import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../cli/src/api/externalActionExecutionAuthorization';
+import { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readCurrentMachineInstallation } from '../../../../cli/src/daemon/identity/currentMachineInstallation';
+import { updateMachineRegistration } from '../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
+import { registerSessionSpawnNewRpcHandlers } from '../../../../cli/src/rpc/handlers/sessionLifecycle';
+import { getAutomationDefinition } from '../../../../cli/src/api/automations';
+import { createCliAutomationEncryptionResolver } from '../../../../cli/src/session/actions/workflowTriggers';
+import { fetchServerFeaturesSnapshot } from '../../../../cli/src/features/serverFeaturesClient';
+import { registerAutomationEventRoutes } from '@/app/api/routes/automations/registerAutomationEventRoutes';
+import { registerPluginAccountStorageRoutes } from '@/app/api/routes/account/registerPluginAccountStorageRoutes';
+import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
+import { registerPluginAvailabilityRoutes } from '@/app/plugins/availability/routes';
+import { createDaemonPluginAvailabilityReporter } from '../../../../cli/src/plugins/availability/daemonReporter';
+import { createPluginMachineAvailabilityPublication } from '../../../../cli/src/plugins/availability/machineAvailabilityPublication';
+import { createPluginRegistryStateStore } from '../../../../cli/src/plugins/store/registry/currentState';
+import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { readAccountStoredPluginEventTriggerV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1 } from '@happier-dev/protocol/plugins/events/hostV1';
+import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1,
+    AutomationEventAdmitHttpRequestV1Schema, AutomationEventStoredDefinitionsReadHttpRequestV1Schema, AutomationEventStoredDefinitionsReadResultV1Schema } from '@happier-dev/protocol/automations/event';
+import { AutomationEventAdmitHttpResultV1Schema, type AutomationEventAdmitItemResultV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
@@ -45,6 +77,9 @@ import { createCliApprovalsArtifactStore } from '../../../../cli/src/session/act
 import { createHostActionOperationRuntime } from '../../../../cli/src/daemon/actionOperations/createHostActionOperationRuntime';
 import { createUnavailableActionTransportDeps } from '../../../../cli/src/testkit/actionTransportDeps';
 import { createActionSettingsProvider } from '../../../../cli/src/settings/actionsSettingsProvider';
+import { clearActiveAccountSettingsSnapshot } from '../../../../cli/src/settings/accountSettings/activeAccountSettingsSnapshot';
+import { warmActiveAccountSettingsSnapshotBestEffort } from '../../../../cli/src/settings/accountSettings/warmActiveAccountSettingsSnapshot';
+import { writeStoredCredentialsForServerId } from '../../../../cli/src/persistence';
 import { withConfiguredDaemonTestHome } from '../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '../../../../cli/src/server/serverProfiles';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
@@ -6653,6 +6688,350 @@ describe('deployment children retain their controller Action authority', () => {
                     expect((await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } })).revision)
                         .toBe(f.environmentRevision);
                 } finally { await requester?.dispose(); await channel.close(); }
+            });
+        }, { authentication: 'real' });
+    });
+
+    it.each([['installed Account', 'plain'], ['distinct requester', 'plain'],
+        ['installed Account', 'e2ee'], ['distinct requester', 'e2ee']] as const)(
+        'admits a scheduled Domain check in the installed observer after the %s save closes (%s)', async (actor, contentMode) => {
+        const distinctRequester = actor === 'distinct requester';
+        const f = await fixture('team', 'account', { readableEnvironment: true, contentMode,
+            separateControllerCustodian: distinctRequester });
+        expect(f.controller.accountId === f.account.id).toBe(!distinctRequester);
+        expect(f.controller.id).not.toBe(f.member.id);
+        await db.machineGrant.updateMany({ where: { machineId: f.controller.id, teamId: f.team!.id },
+            data: { accessLevel: 'admin' } });
+        const tokenFor = (accountId: string) => auth.createToken(accountId, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const token = await tokenFor(f.account.id);
+        const credentials = { token, encryption: f.accountEncryption, credentialProvenance: 'stored_session' as const };
+        const installedCredentials = { token: await createMachineTerminalTokenForTests({
+            accountId: f.controller.accountId, machineId: f.controller.id,
+        }), encryption: distinctRequester ? null : f.accountEncryption };
+        // A reserved name that never resolves: the scheduled check settles as a failed probe without reaching anyone.
+        const probeHost = 'app.example.test';
+        const domainContent = await f.content('deployment-domain.v1', { hostname: probeHost,
+            target: { service: 'web', containerPort: 8080 }, healthCheck: { path: '/health', expectStatus: 200 } });
+        const domain = await db.deploymentDomain.create({ data: { environmentId: f.environment.id, targetLinkId: f.link.id,
+            createdByAccountId: f.account.id, state: 'active', ...domainContent } });
+        const ingress = { kind: 'edgeCaddy', edgeMachineId: f.member.id } as const;
+        await db.deploymentEnvironment.update({ where: { id: f.environment.id }, data: {
+            ...await f.content('deployment-environment.v1', { ...createDeploymentEnvironmentDetailV1().content, ingress }),
+            edgeMachineId: f.member.id, runtimeTargetLinkId: f.link.id,
+        } });
+        // Whose operation Home listed the saved check for.
+        const catalogReaders = new Map<string, Set<'installed Account' | 'distinct requester'>>();
+        const daemonSockets: Array<{ id: string; rooms: readonly string[] }> = [];
+        await db.machine.update({ where: { id: f.controller.id }, data: { operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
+        const scheduledAdmissions = new Map<string, AutomationEventAdmitItemResultV1>();
+        const eventKey = (selector: { automationId: string; triggerId: string; triggerRevision: number; sourceSelectorId: string | null }) =>
+            JSON.stringify([selector.automationId, selector.triggerId, selector.triggerRevision, selector.sourceSelectorId]);
+        await withAuthenticatedTestApp(app => {
+            app.addHook('onSend', async (request, reply, payload) => {
+                if (reply.statusCode !== 200 || typeof payload !== 'string') return payload;
+                if (request.url === AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1) {
+                    const catalog = AutomationEventStoredDefinitionsReadResultV1Schema.parse(JSON.parse(payload));
+                    if (catalog.kind === 'page') {
+                        const reader = AutomationEventStoredDefinitionsReadHttpRequestV1Schema.parse(request.body).caller.requesterOperation
+                            ? 'distinct requester' : 'installed Account';
+                        for (const { triggerId } of catalog.definitions) {
+                            catalogReaders.set(triggerId, (catalogReaders.get(triggerId) ?? new Set()).add(reader));
+                        }
+                    }
+                }
+                if (request.url === AutomationEventActionHttpPathsV1['automation.event.admit']) {
+                    const body = AutomationEventAdmitHttpRequestV1Schema.parse(request.body);
+                    const result = AutomationEventAdmitHttpResultV1Schema.parse(JSON.parse(payload));
+                    const { eventRef, definitions } = 'input' in body ? body.input : body.hostEvidence;
+                    if (eventRef.pluginId === HEALTH_CHECK_EVENT_REFS_V1.status.pluginId
+                        && eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId) {
+                        for (const [index, selector] of definitions.entries()) {
+                            const admission = result.results[index];
+                            if (admission) scheduledAdmissions.set(eventKey(selector), admission);
+                        }
+                    }
+                }
+                return payload;
+            });
+            registerAccountProfileRoute(app);
+            registerAccountSettingsRoutes(app);
+            registerPluginAvailabilityRoutes(app);
+            registerPluginAccountStorageRoutes(app);
+            changesRoutes(app);
+            registerAutomationV3Routes(app);
+            registerAutomationEventRoutes(app);
+            registerAutomationActionIndexRoutes(app);
+            featuresRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            artifactsRoutes(app);
+            projectSourceRoutes(app);
+            registerDeploymentRoutes(app);
+            machinesRoutes(app);
+            registerExternalActionRoutes(app, { dispatch: createExternalActionDaemonDispatcher({ io: createSocketRoomDiscoveryHarness(
+                async room => daemonSockets.filter(socket => socket.id === room || socket.rooms.includes(room))) }) });
+        }, async app => {
+            const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+            async function withObserverHome<T>(machine: typeof f.controller, run: () => Promise<T>): Promise<T> {
+                return withConfiguredDaemonTestHome({ prefix: 'hp03-adoption-home-',
+                    env: { HAPPIER_SERVER_URL: origin, HAPPIER_ACTIVE_SERVER_ID: undefined } }, async () => {
+                    const profile = await addServerProfile({ name: 'health-sdk', serverUrl: origin, webappUrl: origin, use: true });
+                    await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', use: true,
+                        descriptor: { v: 1, homeServerIdentityId: serverId, canonicalServerUrl: origin,
+                            revision: 1, endpoints: [{ kind: 'https', url: origin }] } });
+                    reloadConfiguration();
+                    expect(configuration.activeServerId).toBe(profile.id);
+                    await writeFile(configuration.installationIdentityFile, JSON.stringify({
+                        version: 1, createdAt: Date.now(), installationId: machine.installationId,
+                        publicKey: encodeBase64(machine.keys.publicKey, 'base64url'),
+                        privateKey: encodeBase64(machine.keys.secretKey, 'base64url'),
+                    }), { mode: 0o600 });
+                    await updateMachineRegistration(() => ({
+                        accountId: machine.accountId, machineId: machine.id, confirmedByServer: true,
+                        machineIdByAccountId: { [machine.accountId]: machine.id },
+                    }));
+                    expect(await readCurrentMachineInstallation()).toMatchObject({ machineId: machine.id,
+                        identity: { installationId: machine.installationId } });
+                    return run();
+                });
+            }
+            const openObserver = async (machine: typeof f.controller, credentials: typeof installedCredentials) => {
+                await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
+                expect(await warmActiveAccountSettingsSnapshotBestEffort({ credentials, notificationChannels: 'skip' })).toBe(true);
+                const features = await fetchServerFeaturesSnapshot({ serverUrl: origin, token: credentials.token });
+                // The daemon opens the durable installation census before resolving its serving registry.
+                await createPluginRegistryStateStore({ happyHomeDir: configuration.happyHomeDir }).initialize();
+                return createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir, runtimeOptions: {
+                    pluginIds: ['happier.machine.services'], resolveCurrentMachineId: () => machine.id,
+                    resolveServerFeaturesSnapshot: () => features,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId: machine.id }),
+                    externalActionHomeBinding: { serverId: configuration.activeServerId, serverIdentityId: serverId,
+                        externalActionMachineInstallationId: machine.installationId,
+                        externalActionMachineRequestPrivateKey: machine.keys.secretKey },
+                } });
+            };
+            async function publishInstalledObserver(runtime: Awaited<ReturnType<typeof openObserver>>, machine: typeof f.controller) {
+                const reporter = createDaemonPluginAvailabilityReporter({ credentials: installedCredentials,
+                    getHomeServerIdentityId: () => serverId, getMachineId: () => machine.id });
+                const stateStore = createPluginRegistryStateStore({ happyHomeDir: configuration.happyHomeDir });
+                const publication = createPluginMachineAvailabilityPublication(reporter.report);
+                const published = await publication.settle(runtime.lease, () => stateStore.readAvailabilityInventory());
+                const materialization = published.materializations.find(value => value.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
+                expect(materialization, 'The daemon must report its admitted observer to Home').toMatchObject({
+                    sourceClass: 'bundledFirstParty', enabled: true, trustState: 'trusted',
+                });
+                await runtime.registry.claimReleaseLessDeclarations();
+                // The normal Setup Action demands its builtin watcher before handing its identity to Save.
+                await runtime.registry.activateContributionsOnDemand([{ ...HEALTH_CHECK_SETUP_ACTION_REF_V1, family: 'actions' }]);
+                const watcher = runtime.registry.resolveCurrentPluginMaterializationRef?.(HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1);
+                expect(watcher, 'The configured Source must name the same reported observer').toMatchObject({
+                    pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, machineId: machine.id,
+                    materializationId: materialization?.materializationId,
+                });
+                if (!watcher) throw new Error('Expected the builtin health observer after Setup demand');
+                return watcher;
+            }
+            const sourceInstanceId = createHealthCheckSourceInstanceIdV1({ kind: 'environment', environmentId: f.environment.id });
+            function invalidateObserver(runtime: Awaited<ReturnType<typeof openObserver>>) {
+                if (!runtime.registry.stableEventsBroker) throw new Error('Expected a running event broker');
+                runtime.registry.stableEventsBroker.publishHostEventEnvelope({
+                    eventId: HAPPIER_AUTOMATION_EVENT_SOURCES_INVALIDATED_HOST_EVENT_ID_V1,
+                    scope: { kind: 'account' }, payload: { pluginIds: [HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1] },
+                });
+            }
+            await withObserverHome(f.controller, async () => {
+                const channel = await createRequesterCurrentnessSocketHarness();
+                let runtime: Awaited<ReturnType<typeof openObserver>> | undefined;
+                let worker: ReturnType<typeof startAutomationWorker> | undefined;
+                try {
+                    const installed = runtime = await openObserver(f.controller, installedCredentials);
+                    const watcher = await publishInstalledObserver(runtime, f.controller);
+                    const subject = { kind: 'environment', environmentId: f.environment.id } as const;
+                    const check = { checkId: domain.id, kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+                        binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: f.link.id },
+                        config: {}, periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+                    // Port 9 on this host refuses at once; a check of its own is the one that writes a notice.
+                    const endpoint = { checkId: 'port', kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'tcp' },
+                        binding: { kind: 'healthCheck' }, config: { host: '127.0.0.1', port: 9 },
+                        periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1 };
+                    const input = {
+                        name: 'Domain health',
+                        observationOnly: { kind: 'observationOnly', deploymentEnvironment: {
+                            serverId, projectSourceId: f.environment.projectSourceId, environmentId: f.environment.id,
+                        } },
+                        trigger: { kind: 'pluginEvent', enabled: true, eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
+                            sourceInstanceId, sourceContractVersion: 1, sourceConfig: { v: 1, subject, checks: [check, endpoint] },
+                            displayLabel: 'Domain health', filter: null, maximumObservationAgeMs: null,
+                            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: watcher } },
+                    };
+                    const receiver = createRpcHandlerManager({ scopePrefix: f.controller.id, localMachineId: f.controller.id,
+                        encryptionMode: 'plain', logger: () => {},
+                        authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, {
+                            machineId: f.controller.id, resolveCustodianAccountId: async () => f.controller.accountId,
+                            resolveInstallationId: () => f.controller.installationId,
+                            verifyMachineAdmission: admission => verifyMachineRpcAdmissionCurrent({ ...admission,
+                                privateKey: f.controller.keys.secretKey, daemonToken: installedCredentials.token, serverHttpBaseUrl: origin }),
+                        }, source) });
+                    const receiverServerId = configuration.activeServerId;
+                    registerSessionSpawnNewRpcHandlers({ rpcHandlerManager: receiver, requesterBootstrapBoundary: {
+                        serverId: receiverServerId, serverHttpBaseUrl: origin, happyHomeDir: configuration.happyHomeDir,
+                        getObservedServerIdentityId: () => serverId,
+                        readInstallation: readCurrentMachineInstallation,
+                        spawnLifecycleHandler: async () => { throw new Error('Saved Health watcher custody cannot start a Session'); },
+                    } });
+                    const custodyMethod = `${f.controller.id}:${RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY}`;
+                    const custodyRoom = buildRpcMethodRoom({ userId: f.controller.accountId, method: custodyMethod });
+                    // The daemon's one Action receiver: the installed Account's calls and each requester's own signed calls.
+                    const createExecutor = (actor: Parameters<typeof createCliActionExecutorFromCredentials>[0]['credentials']) =>
+                        createCliActionExecutorFromCredentials({ credentials: actor, machineId: f.controller.id,
+                            serverId: receiverServerId, serverIdentityId: serverId, serverApiUrl: origin,
+                            externalActionMachineInstallationId: f.controller.installationId,
+                            externalActionMachineRequestPrivateKey: f.controller.keys.secretKey,
+                            pluginActionExecutionOwner: 'current_process',
+                            // As the daemon composes it: its own deployment port ends the plugin child's delegation.
+                            deploymentAction: createRequesterBoundDeploymentActionDeps({ credentials: actor, serverId,
+                                serverHttpBaseUrl: origin, machineId: f.controller.id,
+                                runtime: { async acquire() { throw new Error('A saved check must not acquire native deployment'); } } }).deploymentAction,
+                            resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: origin, token: actor.token }),
+                            invokeContributedAction: createDaemonExternalActionContributedInvoker({
+                                acquireRuntimeRegistryLease: () => installed.controller.acquireRuntimeRegistry(),
+                            }) });
+                    registerExternalActionRpcHandler(receiver, { machineId: f.controller.id, currentServerId: receiverServerId,
+                        currentServerHttpBaseUrl: origin, resolveAccountId: async () => f.controller.accountId,
+                        resolveInstallationId: () => f.controller.installationId,
+                        externalActionMachineRequestPrivateKey: f.controller.keys.secretKey,
+                        verifyExecutionAuthorization: request => verifyExternalActionExecutionAuthorizationCurrent({ ...request,
+                            privateKey: f.controller.keys.secretKey, installationId: f.controller.installationId, serverHttpBaseUrl: origin }),
+                        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: installedCredentials, serverApiUrl: origin }),
+                        executor: createExecutor(installedCredentials),
+                        prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ ...request,
+                            purpose: request.purpose ?? { kind: 'external_action' }, machineId: f.controller.id,
+                            serverId: receiverServerId, serverHttpBaseUrl: origin, ownCredentials: installedCredentials,
+                            resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId: f.controller.id }),
+                            createExecutor: context => createExecutor(context.credentials) }),
+                    });
+                    const externalActionMethod = `${f.controller.id}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`;
+                    const custodySocket = { id: 'installed-health-watcher',
+                        rooms: [buildRpcMethodRoom({ userId: f.controller.accountId, method: externalActionMethod })],
+                        data: { clientType: 'machine-scoped', userId: f.controller.accountId, machineId: f.controller.id,
+                        rpcRegisteredMethods: [custodyMethod, externalActionMethod],
+                        verifiedMachineInstallationId: f.controller.installationId },
+                        timeout: () => ({ emitWithAck: (_event: string, payload: Parameters<typeof receiver.handleRequest>[0]) =>
+                            receiver.handleRequest(payload, undefined, 'authenticated_home_socket') }) };
+                    qualifyCurrentAccountStoredContentSocket(custodySocket);
+                    daemonSockets.push(custodySocket);
+                    const sender = Object.assign(createAuthenticatedFakeSocket({ id: 'save-health-watcher', data: {
+                        userId: f.account.id, clientType: 'user-scoped', clientPurpose: 'scoped-rpc', authTokenKind: 'account',
+                    } }), { handshake: { auth: { token } } });
+                    qualifyCurrentAccountStoredContentSocket(sender);
+                    registerSocketRpcHandlers({ userId: f.account.id, socket: sender as unknown as Socket,
+                        io: createSocketRoomDiscoveryHarness(async room =>
+                            room === custodyRoom || room === custodySocket.id ? [custodySocket] : []),
+                    });
+                    channel.server.on('connection', socket => {
+                        if (socket.handshake.auth.token !== token) return;
+                        socket.on(SOCKET_RPC_EVENTS.CALL, (request: unknown, acknowledge: (result: unknown) => void) =>
+                            triggerSocketHandler(sender, SOCKET_RPC_EVENTS.CALL, request, acknowledge));
+                    });
+                    // The Account Action uses the real Home admission and daemon custody receiver.
+                    // The registered receiver disposes the finite custody admission before acknowledging delivery.
+                    const deps = createCliActionDeps({ credentials, token, serverId: receiverServerId, serverIdentityId: serverId,
+                        serverHttpBaseUrl: origin, sessionId: '',
+                        resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: origin, token }) });
+                    // This disposable present user's policy accepts direct CLI saves for this Action.
+                    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
+                        approvalWaivedSurfaces: { [WORKFLOW_TRIGGER_ADD_ACTION_ID]: ['cli'] } });
+                    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+                        readActionsSettings: () => actionsSettings });
+                    const outcome = await executor.execute(WORKFLOW_TRIGGER_ADD_ACTION_ID, input, {
+                        surface: 'cli', authority: 'present_user', serverId: receiverServerId, serverIdentityId: serverId,
+                        runtimeAccountId: f.account.id, actionCaller: { kind: 'host' },
+                    });
+                    if (distinctRequester && contentMode === 'e2ee') {
+                        // An encrypted Account never leaves its sign-in on another person's Machine, so no such check can exist.
+                        expect(outcome).toMatchObject({ ok: false, errorCode: 'pq_account_foreign_machine' });
+                        expect(await db.automationTrigger.count({ where: { watcherMachineId: f.controller.id } })).toBe(0);
+                        return;
+                    }
+                    if (!outcome.ok) throw new Error(outcome.errorCode);
+                    const saved = WorkflowTriggerWriteResultV1Schema.parse(outcome.result);
+                    const stored = await db.automationTrigger.findFirstOrThrow({
+                        where: { id: saved.triggerId, automationId: saved.set.automationId },
+                        select: { automationId: true, id: true, revision: true, sourceSelectorId: true,
+                            watcherMachineId: true, watcherMachineInstallationId: true },
+                    });
+                    expect(stored).toMatchObject({ watcherMachineId: f.controller.id,
+                        watcherMachineInstallationId: f.controller.installationId });
+                    if (distinctRequester) {
+                        const scope = { happyHomeDir: configuration.happyHomeDir, serverId: receiverServerId,
+                            homeServerIdentityId: serverId, machineId: f.controller.id, installationId: f.controller.installationId,
+                            scopeId: stored.id, serverHttpBaseUrl: origin };
+                        expect(await acquireWorkflowRequesterCredentials({ ...scope, accountId: f.controller.accountId }, stored.automationId))
+                            .toBeNull();
+                        const retained = await acquireWorkflowRequesterCredentials({ ...scope, accountId: f.account.id }, stored.automationId);
+                        try {
+                            expect(retained?.attribution).toMatchObject({ accountId: f.account.id,
+                                installationId: f.controller.installationId });
+                            if (!retained) throw new Error('Expected credentials from the saved watcher custody');
+                            const authored = await runWithServerHttpBaseUrl(origin, () => getAutomationDefinition({
+                                token: retained.credentials.token, automationId: stored.automationId,
+                            }));
+                            if (!authored) throw new Error('Expected the requester to reopen the exact authored definition');
+                            const encryption = await createCliAutomationEncryptionResolver({ credentials: retained.credentials,
+                                serverHttpBaseUrl: origin })();
+                            expect(readAccountStoredPluginEventTriggerV1(authored, stored.id, encryption)).toMatchObject({
+                                definition: { sourceInstanceId, sourceConfig: {
+                                    subject, checks: expect.arrayContaining([expect.objectContaining({ checkId: domain.id })]),
+                                } },
+                            });
+                            const custodian = await tokenFor(f.controller.accountId);
+                            await expect(runWithServerHttpBaseUrl(origin, () => getAutomationDefinition({
+                                token: custodian, automationId: stored.automationId,
+                            }))).resolves.toBeNull();
+                        } finally { await retained?.release(); }
+                    }
+                    // The daemon's own worker observes the kept sign-in and asks for that person's due checks.
+                    worker = startAutomationWorker({ token: installedCredentials.token, credentials: installedCredentials,
+                        machineId: f.controller.id, requesterHomeServerIdentityId: serverId,
+                        requesterWorkAttributionV1: { serverId: receiverServerId, accountId: f.controller.accountId,
+                            machineId: f.controller.id, installationId: f.controller.installationId } });
+                    invalidateObserver(runtime);
+                    const selector = eventKey({ automationId: stored.automationId, triggerId: stored.id,
+                        triggerRevision: stored.revision, sourceSelectorId: stored.sourceSelectorId });
+                    await expect.poll(() => ({
+                        admission: scheduledAdmissions.get(selector),
+                        listedFor: [...catalogReaders.get(stored.id) ?? []],
+                    }), { timeout: 15_000, message: 'The installed observer must list the saved Domain check for its owner and admit its scheduled transition' })
+                        .toMatchObject({ listedFor: [actor], admission: { kind: 'observed', checkpointSafe: true } });
+                    await expect.poll(() => db.automationEventSourceStatus.findMany({ where: { triggerId: stored.id },
+                        select: { state: true } }), { timeout: 15_000 }).toEqual([{ state: 'observing' }]);
+                    if (distinctRequester) {
+                        const notices = (accountId: string) => db.artifact.count({
+                            where: { accountId, kind: { contains: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } } });
+                        await expect.poll(() => notices(f.account.id), { timeout: 15_000 }).toBe(1);
+                        expect(await notices(f.controller.accountId)).toBe(0);
+                        // Someone without access to this Machine gets no pass on it.
+                        const stranger = await fixture();
+                        const refused = await dispatchOriginalAccountAction({ actionId: 'action.invoke',
+                            input: { action: SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, input: {} },
+                            target: { kind: 'machine', machineId: f.controller.id },
+                            credentials: { token: await tokenFor(stranger.account.id), encryption: null },
+                            requestId: crypto.randomUUID(), serverIdentityId: serverId, serverHttpBaseUrl: origin,
+                            authority: 'account_automation', invocation: { caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation' } })
+                            .catch((error: unknown) => ({ ok: false as const, error }));
+                        expect(refused).toMatchObject({ ok: false, errorCode: 'access_denied' });
+                        expect(catalogReaders.get(stored.id)).toEqual(new Set([actor]));
+                    }
+                } finally {
+                    try {
+                        await worker?.stop();
+                        await runtime?.dispose();
+                    } finally {
+                        clearActiveAccountSettingsSnapshot();
+                        await channel.close();
+                    }
+                }
             });
         }, { authentication: 'real' });
     });

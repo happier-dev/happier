@@ -38,6 +38,8 @@ import type { createProductionWorkflowRunCoordinator } from '@/daemon/workflows/
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import type { LiveWorkItemV1, LiveWorkListenerV1, LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { createRequesterHealthCheckSchedule } from './requesterHealthChecks';
+import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { configuration } from '@/configuration';
 import { acquireWorkflowAutomationRequesterCredentials, acquireWorkflowRequesterCredentials, createWorkflowRequesterCustody,
@@ -138,11 +140,22 @@ export function startAutomationWorker(params: {
   const observeRequesterCustody = () => {
     const host = params.requesterWorkAttributionV1;
     if (!host || !params.requesterHomeServerIdentityId) return;
-    requesterCustodyObservation = observeWorkflowRequesterCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
+    const healthChecks = createRequesterHealthCheckSchedule({ machineId: params.machineId,
+      serverIdentityId: params.requesterHomeServerIdentityId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+      acquire: async (scopeId, accountId) => await acquireRequester({ kind: 'exact', id: scopeId }, accountId),
+      withdraw: accountId => {
+        const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+        if (!lease) return;
+        try { lease.registry.withdrawRequesterHealthResults?.(accountId); }
+        finally { void lease.release().catch(error => logAutomationWarn('Plugin registry release failed', error, { machineId: params.machineId })); }
+      },
+      onError: error => logAutomationWarn('A pass over the saved checks of another person reported an error', error, { machineId: params.machineId }) });
+    const custody = observeWorkflowRequesterCredentialCustody({ happyHomeDir: configuration.happyHomeDir,
       serverId: host.serverId, machineId: params.machineId, installationId: host.installationId,
       homeServerIdentityId: params.requesterHomeServerIdentityId, hostAccountId: host.accountId,
-      serverHttpBaseUrl: resolveServerHttpBaseUrl(), onError: error =>
+      serverHttpBaseUrl: resolveServerHttpBaseUrl(), onHealthChecks: healthChecks.update, onError: error =>
         logAutomationWarn('Workflow requester custody observation failed', error, { machineId: params.machineId }) });
+    requesterCustodyObservation = { dispose: () => { healthChecks.dispose(); custody.dispose(); } };
   };
   const workerCancellation = new AbortController();
   const reportMissingRequesterCustody = async (runId: string) => {

@@ -749,20 +749,25 @@ export function createCliActionDeps(params: CliActionDepsParams,
       onCommittedObservation: async (observation: CommittedAutomationEventObservationV1) => {
         const noticeHomeIdentity = await resolveProjectHomeIdentity();
         const { createConfiguredHealthCheckNotices } = await import('@/deployments/deploymentServiceHealthNotices');
-        const health = await createConfiguredHealthCheckNotices({ credentials: params.credentials!, serverId: noticeHomeIdentity,
+        const { requesterContext } = observation;
+        const requester = readRequesterAccountActionContext(requesterContext?.externalActionExecutionAuthorization);
+        // An API key's own work has no Account sign-in to write a notice with.
+        if (requesterContext && !requester) return;
+        const health = await createConfiguredHealthCheckNotices({ credentials: requester?.credentials ?? params.credentials!, serverId: noticeHomeIdentity,
           serverHttpBaseUrl: todoHomeBaseUrl, machineId: observation.caller.machineId,
-          readEnvironment: (environmentId, signal) => readOpenedDeploymentEnvironment(environmentId, { signal }),
+          readEnvironment: (environmentId, signal) => readOpenedDeploymentEnvironment(environmentId, { ...requesterContext, signal },
+            undefined, projectHomeId, undefined, requesterContext ? openRequesterDeploymentArtifact : openDeploymentArtifact),
           readService: async (subject, signal) => {
             const { MachineServicesDetailResultV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
             const raw = await machineResourceDeps.machineServiceAction!({
-              actionId: 'machines.services.detail', input: { serverId: noticeHomeIdentity, machineId: subject.machineId, serviceId: subject.serviceId }, context: { signal }, signal,
+              actionId: 'machines.services.detail', input: { serverId: noticeHomeIdentity, machineId: subject.machineId, serviceId: subject.serviceId }, context: { ...requesterContext, signal }, signal,
             });
             if (isActionExecuteFailure(raw)) throw createActionExecuteFailureError(raw);
             const result = MachineServicesDetailResultV1Schema.parse(raw);
             return result.kind === 'service' ? result.service : null;
           },
         })(observation);
-        if (health.kind === 'consumed') return;
+        if (health.kind === 'consumed' || requesterContext) return;
         if (!params.acquireAutomationEventObservationRegistry) return;
         const { createPlatformFailureNotices } = await import('@/deployments/platformFailureNotices');
         const consume = createPlatformFailureNotices({ credentials: params.credentials!, serverId: noticeHomeIdentity,
@@ -1003,9 +1008,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
     await assertDeploymentReadCurrent(context);
     return readAdmittedDeploymentArtifact(artifactId, context);
   };
+  /** The host's own follow-up of a requester's Action reads with that person's captured store, never the installed one. */
+  const openRequesterDeploymentArtifact = async (artifactId: string, context: ActionExecutorContext) => {
+    await assertDeploymentReadCurrent(context);
+    const store = readRequesterDeploymentArtifactStore(context.externalActionExecutionAuthorization);
+    return store ? withProjectHome(() => store.read(artifactId, { signal: context.signal,
+      prepareRecipients: false, includeSharedAudience: false })) : null;
+  };
   const readOpenedDeploymentEnvironment = async (environmentId: string, context: ActionExecutorContext,
     backupPolicy?: import('@happier-dev/protocol/deployments/deploymentBackupActionsV1').DeploymentBackupPolicyV1,
-    serverId = projectHomeId, linkCoordinatesForPlugin?: string) => {
+    serverId = projectHomeId, linkCoordinatesForPlugin?: string, open = openDeploymentArtifact) => {
     const { readDeploymentEnvironmentForHost } = await import('@/deployments/readEnvironmentForHost');
     await assertDeploymentReadCurrent(context);
     return readDeploymentEnvironmentForHost({ environmentId, context, ...(backupPolicy ? { backupPolicy } : {}) }, {
@@ -1021,7 +1033,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         }
         return parsed.data;
       },
-      open: openDeploymentArtifact,
+      open,
       assertCurrent: assertDeploymentReadCurrent,
     });
   };

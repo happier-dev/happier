@@ -4212,6 +4212,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             && readAccountIdFromToken(current.token) === readAccountIdFromToken(sessionCredentials.token)
             ? current : null;
     };
+    /** A saved check of another person reads with that person's own admitted sign-in, or not at all. */
+    const readHealthCheckCredentialsFor = async (requester?: Parameters<typeof readRequesterAccountActionContext>[0]) =>
+        requester ? readRequesterAccountActionContext(requester)?.credentials ?? null : readHealthCheckCredentials();
     const heartbeatClient = createPluginWebhookHeartbeatClient({
         readCredentials: readHealthCheckCredentials,
         serverHttpBaseUrl: notificationServerHttpBaseUrl,
@@ -4266,7 +4269,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 return readSavedEnvironmentHealthResults(storage.kv, { environmentId: request.environmentId, definitions }, signal);
             },
             readCollectorTelemetry: async request => {
-                const credentials = await readHealthCheckCredentials();
+                const credentials = await readHealthCheckCredentialsFor(request.requester);
                 if (!credentials || readAccountIdFromToken(credentials.token) !== request.accountId) {
                     return { ok: false as const, errorCode: 'admission_unavailable', error: 'The saved check Account is unavailable.' };
                 }
@@ -4296,9 +4299,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
             manageHeartbeat: heartbeatClient.manage,
             onDomainResult: value => currentDomainEdgeObservation.publish(value),
             onServiceResult: value => publishSavedServiceHealthResult(projectManagedServicesOwner, value),
-            openDomainArtifacts: async (artifactIds, signal) => {
+            openDomainArtifacts: async (artifactIds, signal, requester) => {
                 if (artifactIds.length === 0) return [];
-                const current = await readHealthCheckCredentials();
+                const current = await readHealthCheckCredentialsFor(requester);
                 if (!current) return artifactIds.map(() => ({ status: 'fulfilled' as const, value: null }));
                 const settled = await runWithServerHttpBaseUrl(notificationServerHttpBaseUrl,
                     () => createCredentialedAccountArtifactStore(current).readArtifactContents(artifactIds, { signal }));
@@ -4774,8 +4777,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         isCurrent: () => consumerAssembly.isOccurrenceCurrent(),
     });
     consumerAssembly.allRetirementSignal.addEventListener('abort', () => { void automationCatalogSubscription.dispose(); }, { once: true });
+    // The installed Account's list names only its own checks; another person's results end through their own withdrawal.
     const reconcileHealthChecks = params?.accountExecution ? undefined : () => {
         currentDomainEdgeObservation.reconcile(entry => {
+            if (entry.requesterAccountId !== undefined) return true;
             const batch = readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: resolveAutomationEventAdoptedDefinitionSet,
                 caller: entry.caller, occurrenceId: entry.occurrenceId,
                 sourceInstanceId: entry.sourceInstanceId, signal: consumerAssembly.allRetirementSignal });
@@ -4784,6 +4789,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 && isDeepStrictEqual(batch.source.checks.find(check => check.checkId === entry.checkId), entry.check);
         });
         projectManagedServicesOwner.machineServiceRows.reconcileHealthResults(entry => {
+            if (entry.requesterAccountId !== undefined) return true;
             const batch = readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: resolveAutomationEventAdoptedDefinitionSet,
                 caller: entry.caller, occurrenceId: entry.occurrenceId,
                 sourceInstanceId: entry.sourceInstanceId, signal: consumerAssembly.allRetirementSignal });
@@ -7755,6 +7761,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return projectManagedServicesOwner;
         },
         currentDomainEdgeObservation,
+        withdrawRequesterHealthResults(accountId) {
+            currentDomainEdgeObservation.reconcile(entry => entry.requesterAccountId !== accountId);
+            projectManagedServicesOwner.machineServiceRows.reconcileHealthResults(entry => entry.requesterAccountId !== accountId);
+        },
         readTelemetryCollectorEndpoint: () => deploymentTelemetry?.readEndpoint() ?? null,
         ...(deploymentTelemetry ? {
             readTelemetryCollectorStartupFailure: deploymentTelemetry.readStartupFailure,

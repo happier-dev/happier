@@ -94,6 +94,8 @@ export type ResolvedExecutablePluginRuntimeRegistry = Readonly<{
     acquireTelemetryCollectorDomainEndpoint?: ReturnType<typeof import('@/deployments/telemetry/collectorHost').createDeploymentTelemetryHost>['acquireDomainEndpoint'];
     /** Same installed observer's runtime-only current Domain edge facts. */
     currentDomainEdgeObservation?: CurrentDomainEdgeObservation;
+    /** Ends the retained results of another person's own saved checks. */
+    withdrawRequesterHealthResults?: (accountId: string) => void;
     /** Finite current-source projection from the same local saved observer, without another adoption owner. */
     readHealthCheckSource?: (sourceInstanceId: string, signal: AbortSignal) => ReturnType<typeof readAdoptedHealthCheckBatch>;
     /** Native notification admissions borrow the pushed, current Account source view. */

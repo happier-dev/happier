@@ -33,6 +33,8 @@ import { HEALTH_CHECK_KINDS_V1, HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HealthCheckRe
     HealthCheckHeartbeatConfigV1Schema, SavedHealthCheckSelectorV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { ResolveAutomationEventAdoptedDefinitionSetV1 } from '@/plugins/runtime/automations/automationEventActionExecutor';
 import type { PluginInvocationServicesSeed } from '@/plugins/runtime/invocation/services/types';
+import { readRequesterPluginEventDefinitionSet } from '@/plugins/runtime/automations/requesterAutomationEventPublication';
+import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readAdoptedHealthCheckBatch } from './readAdoptedHealthCheckBatch';
 import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1, type HealthCheckFiniteLeafContextV1 } from './finiteHttpHealthCheck';
 import { admitSavedEndpointCheck, readSavedEndpointCheck } from './savedEndpointCheck';
@@ -83,6 +85,8 @@ export type SavedMachineServiceHealthResult = Readonly<{
     serverId: string; sourceInstanceId: string; caller: PluginMachineMaterializationRefV1; occurrenceId: string;
     subject: Readonly<{ kind: 'machineService'; machineId: string; serviceId: string }>;
     generation: string | null; check: HealthCheckDefinitionV1; result: HealthCheckResultV1;
+    /** The other person whose own saved check this is. Absent for the installed Account's checks. */
+    requesterAccountId?: string;
     retirementSignal?: AbortSignal;
 }>;
 
@@ -113,13 +117,16 @@ export function createSavedHealthChecksHost(input: Readonly<{
     resolveSourceOwner?(): Readonly<{ caller: PluginMachineMaterializationRefV1; occurrenceId: string }> | null;
     readCollectorTelemetry?(request: Readonly<{ accountId: string; serverId: string; machineId: string;
         invocation: Readonly<{ action: typeof metricsReadAction; input: JsonValue }>;
-        requestId: string; signal: AbortSignal }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
+        requestId: string; signal: AbortSignal;
+        requester?: ExternalActionExecutionAuthorizationV1 }>): Promise<import('@happier-dev/protocol').ActionExecuteResult>;
     readObserver(): Readonly<{ machineId: string; installationId: string }> | null;
     openDomainArtifact?(artifactId: string, signal: AbortSignal): Promise<DeploymentArtifactDocumentV1 | null>;
-    openDomainArtifacts?(artifactIds: readonly string[], signal: AbortSignal): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
+    openDomainArtifacts?(artifactIds: readonly string[], signal: AbortSignal,
+        /** The other person whose own saved check reads. Absent for the installed Account's checks. */
+        requester?: ExternalActionExecutionAuthorizationV1): Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
     onServiceResult?(input: SavedMachineServiceHealthResult): Promise<void> | void;
     readPrivateOrigin?: HealthCheckFiniteLeafContextV1['readPrivateOrigin'];
-    onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string;
+    onDomainResult?(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; requesterAccountId?: string;
         caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
         checkId: string; kind: 'http' | 'certificate';
         subject: Readonly<{ kind: 'environment'; environmentId: string }>;
@@ -140,6 +147,14 @@ export function createSavedHealthChecksHost(input: Readonly<{
     return Object.freeze({
         bind(seed: PluginInvocationServicesSeed, services: SavedHealthCheckServices): HealthChecksService | null {
             if (!seed.resolveCurrentPluginMaterializationRef) return null;
+            const outsideRequester = seed.admittedRequesterAccountId !== undefined && seed.admittedRequesterAccountId !== input.sourceAccountId;
+            const requesterAuthorization = !outsideRequester ? undefined : seed.approvalContext?.externalActionExecutionAuthorization
+                ?? seed.externalActionContext?.externalActionExecutionAuthorization;
+            /** Another person's Action that listed their own saved checks reads those; any other read is of the installed Account's. */
+            const readRequesterChecks = () => {
+                const definitions = readRequesterPluginEventDefinitionSet(requesterAuthorization);
+                return definitions && requesterAuthorization ? { definitions, authorization: requesterAuthorization } : null;
+            };
             const readEnvironment = async (environmentId: string, signal: AbortSignal) => {
                 if (!input.homeServerIdentityId) return unavailable('server_scope_mismatch');
                 const loaded = await services.actions.execute('deployments.environments.get',
@@ -155,7 +170,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 return detail;
             };
             const readDomains = async (environment: Awaited<ReturnType<typeof readEnvironment>>,
-                bindings: readonly Readonly<{ domainId: string; targetLinkId: string }>[], signal: AbortSignal) => {
+                bindings: readonly Readonly<{ domainId: string; targetLinkId: string }>[], signal: AbortSignal,
+                requester?: ExternalActionExecutionAuthorizationV1) => {
                 const requested = new Map<string, Readonly<{
                     domainId: string; targetLinkId: string; targetLink: DeploymentTargetLinkHeaderV1;
                 }>>();
@@ -217,7 +233,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     for (let offset = 0; offset < artifactIds.length; offset += ARTIFACT_LIST_PAGE_MAX_ITEMS_V1) {
                         signal.throwIfAborted();
                         const pageIds = artifactIds.slice(offset, offset + ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
-                        const opened = await input.openDomainArtifacts(pageIds, signal);
+                        const opened = await input.openDomainArtifacts(pageIds, signal, requester);
                         signal.throwIfAborted();
                         for (const [index, id] of pageIds.entries()) {
                             const result = opened[index];
@@ -251,9 +267,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                 return 'mode' in request.sourceConfig;
             }
             async function readSetupSource(sourceInstanceId: string, environment: DeploymentEnvironmentHeaderV1 | undefined, signal: AbortSignal) {
-                const requesterIsOutsideInstalledAccount = seed.admittedRequesterAccountId !== undefined
-                    && seed.admittedRequesterAccountId !== input.sourceAccountId;
-                const saved = environment && requesterIsOutsideInstalledAccount
+                const saved = environment && outsideRequester
                     ? await readSavedHealthCheckSourceForHost({ sourceInstanceId, environmentId: environment.id, signal }, {
                         list: request => (services.actions.execute as (actionId: string, input: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown>)('workflow.trigger.list', request, { signal }),
                     })
@@ -448,6 +462,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                         const result = await input.readCollectorTelemetry!({
                             accountId: actor, serverId: environment.serverId, machineId, invocation,
                             requestId: seed.requestId ?? seed.correlationId, signal,
+                            ...(requesterAuthorization ? { requester: requesterAuthorization } : {}),
                         });
                         if (!result.ok) {
                             const details = StrictJsonValueSchema.safeParse(result.details);
@@ -482,7 +497,10 @@ export function createSavedHealthChecksHost(input: Readonly<{
                     }));
                     if (!selectors.length) return [];
                     if (new Set(selectors.map(value => value.checkId)).size !== selectors.length) return unavailable('source_config_invalid');
-                    const batch = readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: input.resolveAdoptedDefinitionSet,
+                    const requesterChecks = readRequesterChecks();
+                    const requesterAccountId = requesterChecks?.authorization.binding.accountId;
+                    const batch = readAdoptedHealthCheckBatch({ resolveAdoptedDefinitionSet: requesterChecks
+                        ? () => requesterChecks.definitions : input.resolveAdoptedDefinitionSet,
                         caller, occurrenceId: seed.occurrenceId, sourceInstanceId: request.sourceInstanceId, signal });
                     if (batch.kind !== 'available') return unavailable(batch.reason);
                     const subject = batch.source.subject;
@@ -533,7 +551,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             lastAcceptedAt: receipt.lastAcceptedAt }, observedAt) };
                     };
                     if (subject.kind === 'environment') {
-                        const observationKey = (checkId: string) => JSON.stringify([seed.occurrenceId, request.sourceInstanceId, checkId]);
+                        const observationKey = (checkId: string) => JSON.stringify([seed.occurrenceId,
+                            requesterAccountId ?? null, request.sourceInstanceId, checkId]);
                         for (const check of checks) unfinishedObservations.get(observationKey(check.checkId))?.();
                         const environment = await readEnvironment(subject.environmentId, signal);
                         // Built-in endpoint/Domain probes run from the Environment controller.
@@ -551,7 +570,8 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             }
                             domainBindings.push({ domainId: check.binding.domainId, targetLinkId: check.binding.targetLinkId });
                         }
-                        const domains = await readDomains(environment, domainBindings, signal);
+                        const domains = await readDomains(environment, domainBindings, signal,
+                            requesterChecks?.authorization);
                         const admitted = checks.map(check => {
                             if (check.binding.kind === 'healthCheck') {
                                 if (contributions.has(check.checkId)) return { kind: 'contributed' as const, check };
@@ -636,7 +656,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                                     return { kind: 'unknown' };
                                 }
                             };
-                            const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision,
+                            const observation = { sourceInstanceId: request.sourceInstanceId, sourceRevision: batch.revision, requesterAccountId,
                                 caller, occurrenceId: seed.occurrenceId, check: item.check, checkId: item.check.checkId,
                                 kind, subject, environment: environment.environment, targetLink: item.current.targetLink,
                                 domain: item.current.domain, observer, tlsKind: item.current.content.tls?.kind };
@@ -796,7 +816,7 @@ export function createSavedHealthChecksHost(input: Readonly<{
                             return onServiceResult({ serverId: input.serverId, sourceInstanceId: request.sourceInstanceId,
                                 caller, occurrenceId: seed.occurrenceId, subject, generation: detail.service.generation,
                                 check: checksById.get(observation.checkId)!, result: observation.result,
-                                retirementSignal: seed.retirementSignal });
+                                requesterAccountId, retirementSignal: seed.retirementSignal });
                         }));
                     }
                     signal.throwIfAborted();

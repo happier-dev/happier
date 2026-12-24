@@ -52,6 +52,11 @@ type PluginEventPublisher = ReturnType<typeof createRequesterAutomationEventPubl
 // child invocations share that Action's adopted set and release it with the proof.
 const invocationPublishers = new WeakMap<Authorization, PluginEventPublisher>();
 
+/** Host reads inside that Action borrow the set its own source list adopted. */
+export function readRequesterPluginEventDefinitionSet(authorization: Authorization | undefined) {
+    return authorization ? invocationPublishers.get(authorization)?.definitionSet ?? null : null;
+}
+
 export async function resolveRequesterPluginEventPublication(input: Readonly<{
     context: RpcActionExecutorContext;
     caller: AutomationEventActionHttpCallerV1;

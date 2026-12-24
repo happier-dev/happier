@@ -192,7 +192,8 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 || handle.retirementSignal.aborted || !handle.isCurrent() || result.retirementSignal?.aborted) return;
             const results = healthResults.get(handle) ?? new Map<string, RetainedHealthResult>();
             healthResults.set(handle, results);
-            const key = JSON.stringify([result.caller, result.occurrenceId, result.sourceInstanceId, result.check.checkId]);
+            const key = JSON.stringify([result.caller, result.occurrenceId, result.requesterAccountId ?? null,
+                result.sourceInstanceId, result.check.checkId]);
             const previous = results.get(key);
             if (previous && previous.result.retirementSignal === result.retirementSignal) {
                 previous.result = result;

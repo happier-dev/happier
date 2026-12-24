@@ -10,7 +10,7 @@ import type { DeploymentCurrentDomainObservationV1 } from '@happier-dev/protocol
 type MemberEntry = Readonly<{
     origin: SavedDomainMemberResult['origin']; consecutiveFailures: number; observation: DeploymentHealthObservationV1;
 }>;
-type Entry = Readonly<{ environmentId: string; targetLinkId: string; sourceInstanceId: string; checkId: string;
+type Entry = Readonly<{ environmentId: string; targetLinkId: string; sourceInstanceId: string; checkId: string; requesterAccountId?: string;
     caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
     domainId: string; domainRevision: number; targetLinkRevision: number; observerMachineId: string; observation: DeploymentHealthObservationV1 | null;
     members: readonly MemberEntry[]; sourceRevision: string; protection: DeploymentEnvironmentHeaderV1['protection'];
@@ -95,7 +95,7 @@ export function createCurrentDomainEdgeObservation() {
     };
     return Object.freeze({
         publish(input: Readonly<{ sourceInstanceId: string; sourceRevision: string; checkId: string; kind: 'http' | 'certificate';
-            caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
+            requesterAccountId?: string; caller: PluginMachineMaterializationRefV1; occurrenceId: string; check: HealthCheckDefinitionV1;
             environment: DeploymentEnvironmentHeaderV1; targetLink: DeploymentTargetLinkHeaderV1;
             domain: DeploymentDomainHeaderV1; observer: Readonly<{ machineId: string }>;
             tlsKind?: 'custom' | 'managed' }> & SavedDomainObservationResult) {
@@ -103,7 +103,8 @@ export function createCurrentDomainEdgeObservation() {
             const targetLinkId = input.targetLink.id;
             const selectedScope = scopeKey(environment.id, targetLinkId);
             const scope = scopes.get(selectedScope);
-            const identity = JSON.stringify([input.sourceInstanceId, input.checkId]);
+            // Two people can watch one Domain; each keeps their own count and proof.
+            const identity = JSON.stringify([input.requesterAccountId ?? null, input.sourceInstanceId, input.checkId]);
             const previous = scope?.entries.get(identity);
             // A private read may settle after the public reply and its Environment projection are gone.
             if (input.expectedPublicResult && previous?.domainObservation?.result !== input.expectedPublicResult) return;
@@ -150,7 +151,7 @@ export function createCurrentDomainEdgeObservation() {
                 } });
             }
             const next: Entry = { environmentId: environment.id, targetLinkId: input.targetLink.id,
-                sourceInstanceId: input.sourceInstanceId, checkId: input.checkId,
+                sourceInstanceId: input.sourceInstanceId, checkId: input.checkId, requesterAccountId: input.requesterAccountId,
                 caller: input.caller, occurrenceId: input.occurrenceId, check: input.check,
                 domainId: input.domain.id,
                 domainRevision: input.domain.revision, targetLinkRevision: input.targetLink.revision,

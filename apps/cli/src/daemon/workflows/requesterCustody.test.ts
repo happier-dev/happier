@@ -135,13 +135,14 @@ it('reconciles an assigned Domain watcher without an execution assignment and re
   try {
     await retainWorkflowRequesterCredentials({ ...binding, automationId, attribution,
       credentials: { token: 'guest-domain-token', encryption: null } });
-    await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
+    // The published revision tells the daemon which of this person's checks it runs.
+    await expect(requesterCustody.reconcileWorkflowRequesterCredentialScope(binding)).resolves.toBe(0);
     const current = await acquireWorkflowRequesterCredentials(binding, automationId);
     expect(current?.attribution).toEqual(attribution);
     await current?.release();
 
     watcherInstallationId = 'new-installation';
-    await requesterCustody.reconcileWorkflowRequesterCredentialScope(binding);
+    await expect(requesterCustody.reconcileWorkflowRequesterCredentialScope(binding)).resolves.toBeUndefined();
     await expect(acquireWorkflowRequesterCredentials(binding, automationId)).resolves.toBeNull();
     await expect(requesterCustody.listWorkflowRequesterCredentialScopes(binding)).resolves.toMatchObject({
       status: 'ready', bindings: [],

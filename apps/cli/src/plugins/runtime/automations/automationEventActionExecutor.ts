@@ -69,6 +69,8 @@ export type CommittedAutomationEventObservationV1 = Readonly<{
   definition: AutomationEventSourceDefinitionV1;
   observation: AutomationEventAdmitInputV1;
   signal: AbortSignal;
+  /** Another person's admitted Action: its projections belong to that person, not to the installed Account. */
+  requesterContext?: RpcActionExecutorContext;
 }>;
 
 type StatusPublication = {
@@ -582,7 +584,7 @@ export function createAutomationEventActionExecutor(params: Readonly<{
         }
         // Preparation owns first-use adoption. Read its public projection only
         // after that owner has acquired the source snapshot.
-        const onCommittedObservation = delegatedPublisher ? undefined : params.onCommittedObservation;
+        const { onCommittedObservation } = params;
         const projection = onCommittedObservation
           ? adoptedDefinitionSet.readPublicProjection({ definitions: preparedInput.definitions }) : null;
         if (projection && projection.kind !== 'available') {
@@ -690,7 +692,8 @@ export function createAutomationEventActionExecutor(params: Readonly<{
             committedSources.add(sourceKey);
             await onCommittedObservation({ admitted: outcome.kind === 'admitted' || outcome.kind === 'rejoined',
               caller: materialization.data, actionCaller: args.caller, definition,
-              observation: admissionInput.data, signal });
+              observation: admissionInput.data, signal,
+              ...(delegatedPublisher && context ? { requesterContext: context } : {}) });
           }
         }
         recordCurrentPluginWebhookAutomationAdmissionResultV1({ input: admissionInput.data, result });

@@ -24,6 +24,10 @@ export const HEALTH_CHECK_SETUP_ACTION_REF_V1 = {
 export const ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1 = {
     pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'health/environment/read',
 } as const;
+/** One pass over the due saved checks of the signed requester, asked for by the daemon that keeps their sign-in. */
+export const SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1 = {
+    pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'saved-checks/observe',
+} as const;
 export const EnvironmentSavedHealthReadActionMetadataV1 = {
     title: 'Read Environment health results',
     description: 'Read saved checks and retained observations from their Environment watcher.',

@@ -46,12 +46,12 @@ describe('adopted source health withdrawal through the executable registry', () 
             targetLinkId: targetLink.id, revision: 1, state: 'active', contentArtifactId: 'domain-content',
             contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-owner', createdAtMs: 1000, updatedAtMs: 1000 });
         const domainCheck = HealthCheckDefinitionV1Schema.parse({ ...check,
-            binding: { kind: 'domain', domainId: domain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' } });
+            binding: { kind: 'environmentHealth', domainId: domain.id, targetLinkId: targetLink.id } });
         const retainedEnvironment = { ...environment, id: 'retained-environment', runtimeTargetLinkId: 'retained-target-link' };
         const retainedTargetLink = { ...targetLink, id: retainedEnvironment.runtimeTargetLinkId, environmentId: retainedEnvironment.id };
         const retainedDomain = { ...domain, id: 'retained-domain', environmentId: retainedEnvironment.id, targetLinkId: retainedTargetLink.id };
         const retainedDomainCheck = HealthCheckDefinitionV1Schema.parse({ ...domainCheck,
-            binding: { kind: 'domain', domainId: retainedDomain.id, targetLinkId: retainedTargetLink.id, condition: 'domain_probe_failed' } });
+            binding: { kind: 'environmentHealth', domainId: retainedDomain.id, targetLinkId: retainedTargetLink.id } });
         const configs: readonly HealthCheckSourceConfigV1[] = [
             { v: 1, subject: { kind: 'machineService', machineId, serviceId: 'withdrawn' }, checks: [check] },
             { v: 1, subject: { kind: 'machineService', machineId, serviceId: 'retained' }, checks: [check] },
@@ -169,6 +169,16 @@ describe('adopted source health withdrawal through the executable registry', () 
                 environment: retainedEnvironment, targetLink: retainedTargetLink, domain: retainedDomain, observer,
                 result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'up', {}) });
             expect(domainOwner.read(retainedEnvironment.id, retainedTargetLink.id)?.status).toBe('up');
+            // A guest's own checks of the same service and Domain, which the installed Account's list never names.
+            const guestRow = { serverId: 'server-health-withdrawal', sourceInstanceId: 'source-1', requesterAccountId: 'guest',
+                caller: identity.materialization, occurrenceId: identity.occurrenceId,
+                subject: { kind: 'machineService' as const, machineId, serviceId: 'retained' }, generation: handles[1]!.instanceId, check,
+                result: finiteHealthCheckResult({ observer, vantage: 'sameMachine' }, 'http', 1000, 995, 'down', {}) };
+            owner.machineServiceRows.publishHealthResult(handles[1]!, guestRow);
+            domainOwner.publish({ sourceInstanceId: 'source-3', sourceRevision: '1', checkId: 'guest-check', kind: 'http', requesterAccountId: 'guest',
+                caller: identity.materialization, occurrenceId: identity.occurrenceId, check: retainedDomainCheck,
+                environment: retainedEnvironment, targetLink: retainedTargetLink, domain: retainedDomain, observer,
+                result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', 1000, 995, 'down', {}) });
             withdrawn = true;
             broker.publishHostEventEnvelope({ eventId: '@happier/automation/event-sources-invalidated', scope: { kind: 'account' }, payload: {} });
             // Broker listeners run independently. The observer reads/adopts only after delivery.
@@ -176,8 +186,12 @@ describe('adopted source health withdrawal through the executable registry', () 
             expect(await refresh('1')).toMatchObject({ kind: 'page', revision: '2' });
             expect(fixture.registry.isPluginOccurrenceCurrent(pluginId, identity.occurrenceId)).toBe(true);
             expect(owner.machineServiceRows.read(handles[0]!).health?.status).toBe('unknown');
-            expect(owner.machineServiceRows.read(handles[1]!).health?.status).toBe('up');
             expect(domainOwner.read(environment.id, targetLink.id)).toBeNull();
+            // Reading the installed list again leaves the guest's results; their own withdrawal ends only those.
+            expect(owner.machineServiceRows.read(handles[1]!).health?.status).toBe('down');
+            expect(domainOwner.read(retainedEnvironment.id, retainedTargetLink.id)?.status).toBe('down');
+            fixture.registry.withdrawRequesterHealthResults?.('guest');
+            expect(owner.machineServiceRows.read(handles[1]!).health?.status).toBe('up');
             expect(domainOwner.read(retainedEnvironment.id, retainedTargetLink.id)?.status).toBe('up');
         } finally {
             try {

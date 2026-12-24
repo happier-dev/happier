@@ -1,6 +1,7 @@
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ApprovalExecutionOriginV1 } from '@happier-dev/protocol';
 import { projectWorkflowRequesterScopeTargets } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineAccessGrantsListResultV1Schema, type MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -253,11 +254,17 @@ export async function retireWorkflowRequesterCredentials(input: ScopeBinding): P
 
 const RunPageSchema = z.object({ runs: z.array(WorkflowRunSummaryV1Schema), nextCursor: z.optional(z.string()) });
 
-/** Reconnect consumes the exact saved schedule; an unknown pending admission is retained. */
-export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBinding): Promise<void> {
+/**
+ * Reconnect consumes the exact saved schedule; an unknown pending admission is retained.
+ * Returns the revision of a published saved check that this Machine watches for the scope's Account.
+ */
+export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBinding): Promise<number | undefined> {
   const stored = await readBinding(input);
   if (!stored) return;
-  if (stored.stored.retireWhenIdle) return await settleWorkflowRequesterCredentialRetirement(input);
+  if (stored.stored.retireWhenIdle) {
+    await settleWorkflowRequesterCredentialRetirement(input);
+    return;
+  }
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const credentials = await resolveRequesterSessionCredentials({ ...stored.value, serverHttpBaseUrl,
     verifyMachineAdmissionCurrent: async () => true, signal: input.signal });
@@ -273,10 +280,13 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
         triggers: [{ id: trigger.id, enabled: trigger.enabled, definition: trigger }],
       }).some(scope => scope.machineId === input.machineId
         && (scope.machineInstallationId === undefined || scope.machineInstallationId === input.installationId));
+    const watched = published && trigger.kind === 'pluginEvent' && isMachineHealthCheckEventSourceV1(trigger)
+      && trigger.observation.kind === 'checkpointedPull' && trigger.observation.watcher?.machineId === input.machineId
+      ? trigger.revision : undefined;
     // Until Home has published this exact binding, absence could mean either
     // an in-flight Save or an unresolved write. The author rolls back refusals.
     const pending = stored.stored.automationScopePending === true;
-    if (pending ? !published : published) return;
+    if (pending ? !published : published) return watched;
     const retired = await custodyMutation.inLock(async () => {
       input.signal?.throwIfAborted();
       const current = await readBinding(input);
@@ -291,7 +301,7 @@ export async function reconcileWorkflowRequesterCredentialScope(input: ScopeBind
       return true;
     });
     if (retired) await settleWorkflowRequesterCredentialRetirement(input);
-    return;
+    return watched;
   }
   const storage = createWorkflowRunStorageClient({ token: credentials.token, serverHttpBaseUrl });
   let cursor: string | undefined;
@@ -427,6 +437,8 @@ export async function settleWorkflowAutomationRequesterRetirement(input: Automat
 /** The incumbent guest Account socket lives only while this installation holds its custody. */
 export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBinding, 'scopeId'> & Readonly<{
   hostAccountId: string; onError(error: unknown): void;
+  /** Every read of one Account's scopes reports its published saved checks (scope id and revision). */
+  onHealthChecks?(accountId: string, watched: ReadonlyMap<string, number>): void;
 }>): Readonly<{ dispose(): void }> {
   type Scope = Extract<Awaited<ReturnType<typeof listWorkflowRequesterCredentialScopes>>, { status: 'ready' }>['bindings'][number];
   type Observation = { token: string; dispose(): Promise<void>; updateScopes(scopes: readonly Scope[]): void };
@@ -491,6 +503,7 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
           const cancellation = new AbortController();
           let accountScopes = new Map(scopes.map(scope => [scope.sessionId, scope]));
           const pending = new Set<string>();
+          const watched = new Map<string, number>();
           const enqueue = (targets: Iterable<Scope>) => {
             for (const scope of targets) pending.add(scope.sessionId);
             if (!pending.size || running || cancellation.signal.aborted) return;
@@ -499,9 +512,12 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
               while (pending.size && !cancellation.signal.aborted) {
                 const scopeId = pending.values().next().value!;
                 pending.delete(scopeId);
-                if (accountScopes.has(scopeId))
-                  await reconcileWorkflowRequesterCredentialScope({ ...input, accountId, scopeId, signal: cancellation.signal });
+                if (!accountScopes.has(scopeId)) continue;
+                const revision = await reconcileWorkflowRequesterCredentialScope({ ...input, accountId, scopeId, signal: cancellation.signal });
+                if (revision === undefined) watched.delete(scopeId);
+                else watched.set(scopeId, revision);
               }
+              if (!cancellation.signal.aborted) input.onHealthChecks?.(accountId, watched);
             })().catch(error => { if (!cancellation.signal.aborted) input.onError(error); }).finally(() => {
               running = false;
               if (pending.size && !cancellation.signal.aborted) enqueue([]);
@@ -527,11 +543,15 @@ export function observeWorkflowRequesterCredentialCustody(input: Omit<ScopeBindi
           if (disposed) { await observation.dispose(); break; }
           observations.set(accountId, { token: credentials.token, dispose: async () => {
             cancellation.abort();
+            input.onHealthChecks?.(accountId, new Map());
             await observation.dispose();
           }, updateScopes: next => {
             const added = next.filter(scope => !accountScopes.has(scope.sessionId)
               || accountScopes.get(scope.sessionId)?.automationId !== scope.automationId);
             accountScopes = new Map(next.map(scope => [scope.sessionId, scope]));
+            const ended = [...watched.keys()].filter(scopeId => !accountScopes.has(scopeId));
+            for (const scopeId of ended) watched.delete(scopeId);
+            if (ended.length) input.onHealthChecks?.(accountId, watched);
             enqueue(added);
           } });
         }

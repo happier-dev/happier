@@ -920,6 +920,20 @@ The request uses the existing saved selector and result schemas. Matching 0.3
 development clients and daemon supply this Action; existing checkpoints retain
 their format.
 
+Home lists a saved check only for the Account that saved it, so the installed
+Account's background observer never sees one that another person saved on this
+Machine. In 0.3 development source the daemon already keeps that person's
+sign-in for the check. While it does, the daemon asks the internal Action
+`saved-checks/observe` for one finite pass with a request signed for that person,
+and arms one timer for the next time the pass returns. Definitions, Environment,
+Domain and Artifact reads, admission, source status and the check's notice all use
+that person's access; the checkpoint format and the source adapter are the ones
+the background observer uses. Two people can watch the same Domain; failure counts
+and running probes are kept per person. The timer asks only while that person has
+full Machine access. That is the timer's rule: the Action itself follows the
+ordinary access rules for Machine Actions. An encrypted Account can't keep its sign-in on another person's Machine, so saving
+such a check there is refused.
+
 The SDK's authored `definePlugin` adapter projects these descriptors without a
 registration API, scheduler or additional registry. CLI normalization and daemon
 projection carry the descriptor with its existing supplying occurrence and

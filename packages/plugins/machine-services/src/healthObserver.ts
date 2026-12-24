@@ -1,10 +1,11 @@
 import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema,
     HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema, HEALTH_CHECK_KINDS_V1,
-    computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
+    SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
     type HealthCheckSourceConfigV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
-import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
+import { defineProtocolNumber, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
+import { runCheckpointedPluginEventObserverV1, processCheckpointedPluginEventAttemptV1, readCheckpointedPluginEventSourcesV1, type BackgroundServiceContext,
     type PluginCheckpointedEventSourceAdapterV1 } from '@happier-dev/plugin-sdk/background-services';
 
 import { HEALTH_CHECK_NOW_ACTION_ID, savedBuiltinHealthCheckActionId } from './actionIds.js';
@@ -513,6 +514,86 @@ export async function runHealthCheckObserver(context: BackgroundServiceContext):
         if (machineId && activeObservers.get(machineId)?.checkNow === source.checkNow) activeObservers.delete(machineId);
     }
 }
+
+// Due times and incomplete failure streaks of other people's saved checks. Each pass is its own signed Action.
+const requesterSources = new Map<string, ReturnType<typeof createHealthCheckSourceAdapter>>();
+
+/**
+ * The background observer lists only the installed Account's saved checks. This pass reads, admits and
+ * reports the due checks of the Action's requester, through the same adapter and finite event attempt.
+ */
+async function observeRequesterHealthChecks(context: PluginInvocationContext): Promise<{ nextEligibleAt: number | null }> {
+    const { chosenMachine, requesterAccount } = context;
+    if (!chosenMachine || !requesterAccount) throw checkUnavailable();
+    const catalog = await readCheckpointedPluginEventSourcesV1(context);
+    if (!catalog) throw new PluginError({ code: 'source_unavailable', message: 'The saved checks could not be read', retryable: true });
+    const key = JSON.stringify([chosenMachine.machineId, requesterAccount.accountId]);
+    const groups = new Map<string, (typeof catalog.definitions)[number][]>();
+    for (const definition of catalog.definitions) {
+        if (definition.eventRef.pluginId !== MACHINE_SERVICES_PLUGIN_ID || definition.observationTransport.kind !== 'checkpointedPull'
+            || definition.observationTransport.watcherMaterializationRef.machineId !== chosenMachine.machineId) continue;
+        const group = groups.get(definition.sourceInstanceId);
+        if (group) group.push(definition);
+        else groups.set(definition.sourceInstanceId, [definition]);
+    }
+    const adapter = requesterSources.get(key) ?? createHealthCheckSourceAdapter();
+    if (groups.size) requesterSources.set(key, adapter);
+    else requesterSources.delete(key);
+    let nextEligibleAt: number | null = null;
+    for (const definitions of groups.values()) {
+        const definition = definitions[0]!;
+        const source = adapter.decode(definition);
+        const transport = definition.observationTransport;
+        if (!source || !('checks' in source) || transport.kind !== 'checkpointedPull') continue;
+        const attempt = { definition, definitions, source, isCurrent: async () => !context.signal.aborted,
+            context: { ...context, surface: 'background' as const, session: undefined, materialization: transport.watcherMaterializationRef } };
+        let next: number | null;
+        let status: { state: 'observing' | 'backingOff' | 'attention'; code: string };
+        try {
+            const startedAt = Date.now();
+            const result = await adapter.observe(attempt);
+            const { kind, failure } = await processCheckpointedPluginEventAttemptV1({ ...attempt, observations: result.observations, complete: result.complete,
+                save: async disposition => {
+                    if (result.checkpoint) await adapter.save({ ...attempt, checkpoint: result.checkpoint, disposition });
+                } });
+            const retryAt = failure ? adapter.retryAt({ error: Object.assign(new Error(failure.code), failure), now: Date.now(), definition }) : null;
+            // An unsettled pass can't ask for another one at once: it would repeat without progress.
+            next = !failure ? kind !== 'checkpointSafe' && result.nextEligibleAt !== null && result.nextEligibleAt <= startedAt
+                ? adapter.retryAt({ error: new Error('The saved check was not settled'), now: Date.now(), definition }) : result.nextEligibleAt : failure.retryable === false || retryAt === null ? null
+                : Math.max(retryAt, result.nextEligibleAt ?? 0);
+            status = !failure ? { state: 'observing', code: 'none' } : { state: next === null ? 'attention' : 'backingOff', code: failure.code };
+        } catch (error) {
+            context.signal.throwIfAborted();
+            next = adapter.retryAt({ error, now: Date.now(), definition });
+            status = { state: next === null ? 'attention' : 'backingOff', code: isPluginError(error) ? error.code : 'health_check_failed' };
+        }
+        if (next !== null && (nextEligibleAt === null || next < nextEligibleAt)) nextEligibleAt = next;
+        for (const member of definitions) {
+            try {
+                await context.services.actions.execute('automation.event.source.status.report', { kind: 'source',
+                    automationId: member.automationId, triggerId: member.triggerId, triggerRevision: member.triggerRevision,
+                    eventRef: member.eventRef, sourceSelectorId: member.sourceSelectorId, ...status,
+                    nextRetryAt: status.state === 'observing' ? null : next, observedDelta: 0, admittedDelta: 0, skippedDelta: 0,
+                }, { signal: context.signal });
+            } catch {
+                // The observation is already saved; the next pass reports the current status again.
+                context.signal.throwIfAborted();
+            }
+        }
+    }
+    return { nextEligibleAt };
+}
+
+export const observeRequesterHealthActions = {
+    [SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1.localId]: {
+        title: 'Run due saved health checks',
+        scopes: ['machine', 'global'] as const, surfaces: ['cli'] as const,
+        dangerLevel: 'safe' as const, readOnly: false, execution: { target: 'daemon' as const },
+        inputSchema: defineProtocolObject({}, { policy: 'closed' }),
+        resultSchema: defineProtocolObject({ nextEligibleAt: defineProtocolNumber({ integer: true, minimum: 0, maximum: Number.MAX_SAFE_INTEGER }).nullable() }, { policy: 'closed' }),
+        run: (_input: unknown, context: PluginInvocationContext) => observeRequesterHealthChecks(context),
+    },
+};
 
 export const checkNowHealthActions = {
     [HEALTH_CHECK_NOW_ACTION_ID]: {
