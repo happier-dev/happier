@@ -29,6 +29,7 @@ import { useAllActionOperations } from '@/sync/domains/actionOperations/useActio
 import { actionOperationStore, isActionOperationReviewHeld, canDismissActionOperation } from '@/sync/domains/actionOperations/actionOperationStore';
 import {
     classifyActionOperationSection,
+    readActionOperationEnvironmentId,
     readActionOperationIntervention,
     type ActionOperationProjection,
     type ActionOperationSection,
@@ -56,6 +57,7 @@ import { projectActionOperationSourceContext } from './actionOperationSourceCont
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { presentFailure, readActionOperationOutputAttachment } from './actionOperationDetailPresentation';
 import { useManagedMachineName } from '@/components/approvals/approvalReferenceReading';
+import { useDeploymentEnvironmentPlace } from '@/components/projects/deployments/useDeploymentEnvironmentPlace';
 
 const SECTION_ORDER: readonly ActionOperationSection[] = ['inProgress', 'needsAttention', 'recent'];
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
@@ -121,6 +123,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
             ?? (scopeServerId ? state.concurrentSessionListCacheByServerId[scopeServerId]?.listObservation : null)
             ?? null, homeObservationScope);
     const managedMachineName = useManagedMachineName(serverId, snapshot.domainRef?.kind === 'managedMachine' ? snapshot.domainRef.id : null);
+    const deploymentPlace = useDeploymentEnvironmentPlace(serverId, readActionOperationEnvironmentId(snapshot));
     const status = resolveActionOperationStatus(snapshot, observation);
     const statusLabel = describeActionOperationStatusLabel(status.label);
     const sourceContext = projectActionOperationSourceContext({
@@ -151,7 +154,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         : snapshot.title);
     const subtitleText = canReview && !heldSetup
         ? joinHappierFacts(statusLabel, sourceTitle)
-        : runCard?.line ?? sourceTitle;
+        : runCard?.line ?? joinHappierFacts(deploymentPlace, sourceTitle);
     const openOperation = () => props.onOpenOperation(props.operation);
     const failureReason = snapshot.state === 'failed' ? presentFailure(snapshot)?.reason : undefined;
     const detailText = runCard ? '' : joinHappierFacts(...(inboxPresentation
@@ -164,7 +167,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
         ]));
     // A failure can be a heading and a sentence on separate lines; a one-line row shows them as two facts.
     const failureFacts = failureReason?.split(/\n+/) ?? [];
-    const accessibleDetail = failureReason ? joinHappierFacts(...failureFacts, detailText) : detailText;
+    const accessibleDetail = joinHappierFacts(deploymentPlace, ...failureFacts, detailText);
     const attemptCount = props.attempts?.length ?? 1;
     const stateWord = attemptCount > 1 ? t('inbox.actionOperations.status.failedTimes', { count: attemptCount }) : statusLabel;
     const accessibilityLabel = `${snapshot.title}, ${props.operation.followUpAttention ?? stateWord}, ${accessibleDetail}${sourceContext.accessibilityContext ? `, ${sourceContext.accessibilityContext}` : ''}`;
@@ -207,7 +210,7 @@ const ActionOperationRow = React.memo(function ActionOperationRow(props: Readonl
     if (inboxPresentation) return <InboxWorkRow
         testID={`inbox.action-operation.${snapshot.operationId}`} title={snapshot.title} narrow={props.narrow}
         // A narrow row has no state column, so a folded row's count leads its line ("Failed 3× · Exit code 1 · 1m").
-        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
+        facts={[props.narrow === true && attemptCount > 1 ? stateWord : null, deploymentPlace, ...failureFacts, sourceTitle, determinateProgress, sourceContext.contextLine]}
         phase={workStatus.bucket === 'working' ? 'live' : workStatus.bucket === 'needs_you' ? 'attention' : 'finished'}
         // Repeated failures of one work item read as one row: "Failed 3×" at the latest failure's time.
         status={attemptCount > 1 ? { ...workStatus, word: stateWord } : workStatus}

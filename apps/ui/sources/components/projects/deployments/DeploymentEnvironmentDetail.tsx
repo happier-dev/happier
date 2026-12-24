@@ -1760,6 +1760,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                   <EnvironmentServiceRows
                     services={services}
                     neverStarted={failedFirstContent !== null && neverStarted}
+                    stoppedService={failedFirstContent?.failure?.nativeActivation?.service ?? null}
                     serverId={props.serverId}
                     environmentId={props.environmentId}
                     // Row operations act on one Machine's live rows; several servers keep the rows as facts.
@@ -2976,6 +2977,8 @@ function EnvironmentServiceRows(
     services: readonly DeploymentService[];
     /** The services are a failed first deploy's: one without a live row on its Machine did not start. */
     neverStarted: boolean;
+    /** The service that failed deploy names. The others ran and were removed with it. */
+    stoppedService: string | null;
     serverId: string;
     environmentId: string;
     machineId: string | null;
@@ -3056,7 +3059,9 @@ function EnvironmentServiceRows(
     // What it is, then (on a phone, where the columns drop) where it is reached; volumes always stay on this line.
     byline: (item, layout) => <EnvironmentServiceByline item={item} columns={layout?.fieldColumns === true} />,
     // A phone drops the State column, so the state leads the second line instead (R14-D10), from the same owner.
-    bylineLead: (item, layout) => item.row && layout?.fieldColumns !== true ? <MachineServiceStateWord row={item.row} /> : null,
+    bylineLead: (item, layout) => layout?.fieldColumns === true ? null
+      : item.row ? <MachineServiceStateWord row={item.row} />
+      : props.neverStarted ? neverStartedState(item, props.stoppedService) : null,
     fields: [
       ...(anyReached ? [{ key: 'reachedAt', title: t('projects.deployments.overviewStatus.columnReachedAt'), minWidth: 160, priority: 3,
         listColumn: true, render: (item: EnvironmentServiceItem) => item.serves.length > 0
@@ -3064,12 +3069,12 @@ function EnvironmentServiceRows(
           : <Text variant="meta" style={styles.cellQuiet}>—</Text> }] : []),
       // Memory and State come from the service owner, so a stop the person asked for reads as that stop (FIDELITY G10).
       ...machineServiceColumnFields<EnvironmentServiceItem>(serviceRowOf).filter((field) => field.key === 'memory'),
-      neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf), props.neverStarted),
+      neverStartedStateField(machineServiceStateField<EnvironmentServiceItem>(serviceRowOf), props.neverStarted, props.stoppedService),
     ],
     accessibilityLabel: (item) => item.row ? `${item.service.name}, ${machineServiceStateLabel(item.row)}` : item.service.name,
     testID: (item) => `project-deployments.environment.services.${item.service.name}`,
     columnTitles: { title: t('machineServices.columns.service') },
-  }), [anyReached, props.neverStarted, theme.colors.text.secondary]);
+  }), [anyReached, props.neverStarted, props.stoppedService, theme.colors.text.secondary]);
   // Each row's one ⋯ (DESIGN-ACCEPT-OWNED-1202 §1 e): its operations join the list's own row menu, beside Select,
   // instead of a second menu of the row's own.
   const menuFor = React.useCallback((item: EnvironmentServiceItem): CollectionRowActions => {
@@ -3172,10 +3177,17 @@ function useEnvironmentServiceRowActions(item: EnvironmentServiceItem): Collecti
  * The service owner's State. A service its Machine has not reported keeps the column and says so ("Not checked", never
  * an empty cell that drops the column); a failed first deploy's service with no row on its Machine says it did not start.
  */
-function neverStartedStateField(field: CollectionField<EnvironmentServiceItem>, neverStarted: boolean): CollectionField<EnvironmentServiceItem> {
-  return { ...field, render: (item) => item.row ? field.render(item) : neverStarted
-    ? <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text>
+function neverStartedStateField(field: CollectionField<EnvironmentServiceItem>, neverStarted: boolean,
+  stoppedService: string | null): CollectionField<EnvironmentServiceItem> {
+  return { ...field, render: (item) => item.row ? field.render(item) : neverStarted ? neverStartedState(item, stoppedService)
     : <Text variant="meta" style={styles.cellQuiet} numberOfLines={1}>{t('projects.deployments.monitoring.notChecked')}</Text> };
+}
+
+/** Red only for the service at fault: its neighbours started, and stopped when the deploy was undone. */
+function neverStartedState(item: EnvironmentServiceItem, stoppedService: string | null) {
+  return stoppedService !== null && stoppedService !== item.service.name
+    ? <Text variant="meta" style={styles.cellQuiet} numberOfLines={1}>{t('machineServices.state.stopped')}</Text>
+    : <Text variant="meta" style={styles.cellDanger} numberOfLines={1}>{t('projects.deployments.overviewStatus.serviceDidntStart')}</Text>;
 }
 
 /** A service's declared Domains and volume mounts; Environment-level edges stay on their own cards. */

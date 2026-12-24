@@ -3578,6 +3578,37 @@ describe('Project deployments page', () => {
     });
   });
 
+  it('marks only the service a failed first deploy names, and says the others stopped', async () => {
+    const base = environmentDetailForHome();
+    const detail = environmentDetailForHome({ targetLinks: base.targetLinks.map(link => ({
+      ...link, targetLink: { ...link.targetLink, activeDeploymentId: undefined } })) });
+    const runtimeId = detail.environment.runtimeTargetLinkId!;
+    const fixture = createDeploymentReceiptDetailV1();
+    const failed = createDeploymentReceiptDetailV1({
+      deployment: createOpenedReceiptHeaderV1({ id: 'first-failed', targetLinkId: runtimeId, state: 'failed' }),
+      content: { ...fixture.content, ownServer: { approvedInputBasis: {
+        v: 1, environmentId: detail.environment.id, environmentRevision: 1, targetLinkId: runtimeId, targetLinkRevision: 1,
+        sourceIntent: fixture.content.sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project',
+        toolVersion: '2.40.1', services: ['db', 'web'], profiles: [], bindings: [],
+        members: [{ machineId: 'machine-a', installationId: 'installation-a' }], images: [] } },
+        failure: { code: 'native_failed', phase: 'activate', nativeActivation: { service: 'db', exitStatus: 1 } } } });
+    const { controller } = controllerFor({ detail, receipt: failed, history: [failed] });
+    const { t } = await import('@/text');
+    try {
+      for (const phone of [false, true]) {
+        const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+          demand={shown} accountId="account-owner" serverId={scope.serverId} phone={phone} deploy={null} review={noReview}
+          onOpenReceipt={() => {}} />);
+        try {
+          await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.environment.services')).not.toBeNull());
+          const text = screen.getTextContent();
+          expect(text.split(t('projects.deployments.overviewStatus.serviceDidntStart'))).toHaveLength(2);
+          expect(text).toContain(t('machineServices.state.stopped'));
+        } finally { await screen.unmount(); }
+      }
+    } finally { controller.retire(); }
+  });
+
   // Its next try keeps the facts and What runs in place while it runs (DESIGN-ACCEPT-OWNED-1202 §1 b, d: no drop and return).
   it('keeps what a never-served Environment runs under the card while its next deploy runs', async () => {
     const base = environmentDetailForHome();
