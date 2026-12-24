@@ -24,6 +24,7 @@ export function resolveHappierRoleRunsAsPresentation(kind: HappierRoleRunsAsKind
 const ROLE_GLYPHS = {
   orchestrator: 'tree-structure', planner: 'list-checks', builder: 'hammer', reviewer: 'eye',
   judge: 'scales', second_opinion: 'chats-circle', scout: 'binoculars', approval_reviewer: 'shield-check',
+  assistant: 'file-text',
 } as const;
 
 export function resolveHappierRoleGlyph(roleId: string | undefined, runsAs: HappierRoleRunsAsKind) {
