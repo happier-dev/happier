@@ -30,6 +30,8 @@ import { tryParseEncryptedDataKeyV0 } from '@/app/api/routes/share/encryptedData
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Tx } from '@/storage/inTx';
 
+import { ownedArtifactReviewShareWhere } from './ownedArtifactReviewShare';
+
 export const OWNED_ARTIFACT_REVIEW_SHARE_SELECT = {
     id: true,
     artifactId: true,
@@ -43,16 +45,13 @@ export type OwnedArtifactReviewShare = Prisma.PublicSessionShareGetPayload<{
     select: typeof OWNED_ARTIFACT_REVIEW_SHARE_SELECT;
 }>;
 
-function ownedArtifactReviewShareWhere(input: Readonly<{
+function exactOwnedArtifactReviewShareWhere(input: Readonly<{
     shareId: string; artifactId: string; accountId: string;
 }>): Prisma.PublicSessionShareWhereInput {
     return {
+        ...ownedArtifactReviewShareWhere(input.accountId),
         id: input.shareId,
         artifactId: input.artifactId,
-        sessionId: null,
-        createdByUserId: input.accountId,
-        cloudDesignSourceHasContentKey: null,
-        artifact: { accountId: input.accountId, ...artifactVisibleWhere },
     };
 }
 
@@ -60,7 +59,7 @@ export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
     shareId: string; artifactId: string; accountId: string;
 }>): Promise<OwnedArtifactReviewShare | null> {
     return await tx.publicSessionShare.findFirst({
-        where: ownedArtifactReviewShareWhere(input),
+        where: exactOwnedArtifactReviewShareWhere(input),
         select: OWNED_ARTIFACT_REVIEW_SHARE_SELECT,
     });
 }
@@ -69,7 +68,7 @@ export async function readOwnedArtifactReviewShareInTx(tx: Tx, input: Readonly<{
 export async function readOwnedArtifactReviewShareForUpdateInTx(tx: Tx, input: Readonly<{
     shareId: string; artifactId: string; accountId: string;
 }>) {
-    return await tx.publicSessionShare.findFirst({ where: ownedArtifactReviewShareWhere(input) });
+    return await tx.publicSessionShare.findFirst({ where: exactOwnedArtifactReviewShareWhere(input) });
 }
 
 async function createLinkDiscussionInTx(tx: Tx, input: Readonly<{

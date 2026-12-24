@@ -28,7 +28,7 @@ import type { DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussio
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
-import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1 } from '@happier-dev/protocol/discussions/models';
+import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, type DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 
@@ -41,7 +41,7 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
+    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
     rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -388,6 +388,7 @@ function isDefinitiveMutationRefusal(errorCode: string): boolean {
         || errorCode === 'discussion_invalid_reply_target'
         || errorCode === 'doc_passage_mismatch'
         || errorCode === 'discussion_archived'
+        || errorCode === 'public_share_unavailable'
         || errorCode === 'discussion_encryption_mode_mismatch'
         || errorCode === 'discussion_idempotency_conflict'
         || errorCode === 'discussions_unavailable';
@@ -1484,7 +1485,8 @@ export function createDiscussionRepository(options: Readonly<{
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
         const context = readMutationKeyContext(intent.discussionId);
-        const pending = client.post(intent, signal, context);
+        // The link is read when sending, so a retry follows what the link allows now.
+        const pending = client.post({ ...intent, publicReviewLink: snapshot.threads[intent.discussionId]?.summary?.publicReviewLinkV1 }, signal, context);
         const posts = pendingPosts.get(intent.discussionId) ?? new Set();
         posts.add(pending);
         pendingPosts.set(intent.discussionId, posts);

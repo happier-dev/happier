@@ -7,6 +7,7 @@ export const DISCUSSION_SELECT = {
     roundOutcomeV1: true,
     openCommentCount: true,
     anchorSessionId: true,
+    publicReviewArtifactId: true,
     creationLocalId: true,
     createdByAccountId: true,
     titleContent: true,
@@ -24,6 +25,7 @@ export type DiscussionRow = Readonly<{
     roundOutcomeV1: unknown;
     openCommentCount: number;
     anchorSessionId: string | null;
+    publicReviewArtifactId: string | null;
     creationLocalId: string;
     createdByAccountId: string | null;
     titleContent: unknown;

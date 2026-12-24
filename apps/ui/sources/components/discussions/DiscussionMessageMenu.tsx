@@ -22,6 +22,8 @@ export function DiscussionMessageMenu(
     /** Who said the message, so each row's ⋯ has its own spoken name. */
     speakerLabel: string;
     saveDecision: boolean;
+    /** Whether the message can be chosen for the transcript's selection. */
+    select: boolean;
     /** A phone row keeps no Reply button beside the message, so Reply leads its ⋯. */
     reply?: boolean;
     /** A phone row keeps no ☺+ beside the message, so Add reaction follows Reply in its ⋯. */
@@ -83,16 +85,18 @@ export function DiscussionMessageMenu(
             },
           ]
         : []),
-      {
-        id: 'select',
-        testID: `session-discussion-message-menu-${props.messageId}:select`,
-        title: t('transcript.selection.select'),
-        icon: (
-          <Icon name="check-square" size={ICON_SIZE.xs} color={iconColor} />
-        ),
-      },
+      ...(props.select
+        ? [
+            {
+              id: 'select',
+              testID: `session-discussion-message-menu-${props.messageId}:select`,
+              title: t('transcript.selection.select'),
+              icon: <Icon name="check-square" size={ICON_SIZE.xs} color={iconColor} />,
+            },
+          ]
+        : []),
     ],
-    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision],
+    [iconColor, props.messageId, props.react, props.reactions, props.reply, props.saveDecision, props.select],
   );
   const { onOpenChange, onSelect } = props;
   const select = React.useCallback(

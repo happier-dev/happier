@@ -2,6 +2,9 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import type { z } from 'zod/mini';
+import type { DiscussionMessageContentV1 } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
+import { ArtifactActionOutputSchemasV1, type ArtifactActionInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import type { DiscussionCreateResultV1, DiscussionReadResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DocCollaborationActionOutputSchemasV1, deriveDocCommentDiscussionCreationLocalIdV1,
     type DocCommentReplyInputV1, type DocEditProposeInputV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -24,7 +27,7 @@ import { buildDiscussionMessageReactionsPathV1, MessageReactionMutationResponseV
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1, type DiscussionActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { SessionSpawnNewResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
+import type { DiscussionMessageV1, DiscussionPublicReviewLinkV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { openSessionStoredContent, sealSessionStoredContent } from '@happier-dev/sync-client';
@@ -89,11 +92,14 @@ import { createActionApprovalContinuation, type ActionApprovalContinuation } fro
 type DiscussionAction = NonNullable<ActionExecutorDeps['discussionAction']>;
 type DiscussionActionResult<T extends DiscussionActionIdV1> = z.infer<(typeof DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1)[T]>;
 type ClientActionOutputSchemas = typeof DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1
-    & Pick<typeof DocCollaborationActionOutputSchemasV1, 'doc.comment.reply' | 'doc.edit.propose'>;
+    & Pick<typeof DocCollaborationActionOutputSchemasV1, 'doc.comment.reply' | 'doc.edit.propose'>
+    & Pick<typeof ArtifactActionOutputSchemasV1, 'artifact.public_link.comments.reply'>;
 const CLIENT_ACTION_OUTPUT_SCHEMAS: ClientActionOutputSchemas = { ...DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1,
     'doc.comment.reply': DocCollaborationActionOutputSchemasV1['doc.comment.reply'],
-    'doc.edit.propose': DocCollaborationActionOutputSchemasV1['doc.edit.propose'] };
-type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': DocCommentReplyInputV1; 'doc.edit.propose': DocEditProposeInputV1 };
+    'doc.edit.propose': DocCollaborationActionOutputSchemasV1['doc.edit.propose'],
+    'artifact.public_link.comments.reply': ArtifactActionOutputSchemasV1['artifact.public_link.comments.reply'] };
+type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': DocCommentReplyInputV1; 'doc.edit.propose': DocEditProposeInputV1;
+    'artifact.public_link.comments.reply': ArtifactActionInputV1<'artifact.public_link.comments.reply'> };
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
 type DiscussionAccountEncryption = Pick<Encryption, 'encryptEncryptionKey' | 'decryptEncryptionKey'>
     & Partial<Pick<Encryption, 'readOwnAccountXWingPublicKey'>>;
@@ -1002,9 +1008,28 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         }
         return outcome;
     };
+    /** Answers a public link's guest where the guest reads it; the stored message then joins this Discussion. */
+    const replyThroughPublicLink = async (input: Readonly<{ discussionId: string; localId?: string; content: DiscussionMessageContentV1;
+        replyTarget?: DiscussionReplyTargetV1; publicReviewLink?: DiscussionPublicReviewLinkV1 | null }>, signal?: AbortSignal): Promise<DiscussionPostOutcome> => {
+        if (!input.publicReviewLink) return { kind: 'failed', errorCode: 'public_share_unavailable' };
+        if (!input.localId || input.replyTarget?.kind !== 'message') return { kind: 'failed', errorCode: 'discussion_invalid_content' };
+        const { artifactId, shareId } = input.publicReviewLink;
+        const sent = await run('artifact.public_link.comments.reply', { artifactId, shareId,
+            comment: { localId: input.localId, replyTo: input.replyTarget.messageId, content: { t: 'plain', v: input.content } } }, signal);
+        // The Home answers a closed link or a deleted document as not found; the Discussion itself is still the owner's.
+        if (sent.kind === 'failed' && (sent.errorCode === 'discussion_not_found' || sent.errorCode === 'artifact_not_found')) return { ...sent, errorCode: 'public_share_unavailable' };
+        if (sent.kind !== 'succeeded') return sent;
+        const stored = await run('discussion.read', { discussionId: input.discussionId, localId: input.localId }, signal);
+        const message = stored.kind === 'succeeded' ? stored.value.messages.find(row => row.id === sent.value.comment.id) : undefined;
+        return stored.kind === 'succeeded' && message
+            ? { kind: 'succeeded', value: { v: 1, serverId: options.scope.serverId, message, messageSeq: stored.value.messageSeq } }
+            : { kind: 'failed', errorCode: 'outcome_unknown' };
+    };
     const post = async (input: Omit<z.infer<typeof DiscussionPostInputV1Schema>, 'discussionId' | 'mentionedAccountIds' | 'mentionedSessionIds' | 'attachmentSources'> &
         ({ discussionId: string } | { anchorTask: import('@happier-dev/protocol/tasks/entryRefV1').TriageEntryRefV1 }) & {
         mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; attachmentSources?: readonly PreparedAttachmentSource[];
+        /** The live public link whose guests read this Discussion's comments; null once they no longer can. */
+        publicReviewLink?: DiscussionPublicReviewLinkV1 | null;
     }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome> => {
         if ('anchorTask' in input) {
             const { attachmentSources, mentionedAccountIds, mentionedSessionIds, ...args } = input;
@@ -1012,6 +1037,10 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
                 ...args, mentionedAccountIds: mentionedAccountIds === undefined ? undefined : [...mentionedAccountIds],
                 mentionedSessionIds: mentionedSessionIds === undefined ? undefined : [...mentionedSessionIds],
             }, signal, undefined, attachmentSources);
+        }
+        if ('publicReview' in input.content && input.content.publicReview) {
+            return replyThroughPublicLink({ discussionId: input.discussionId, localId: input.localId, content: input.content,
+                replyTarget: input.replyTarget, publicReviewLink: input.publicReviewLink }, signal);
         }
         const addressed = readDiscussionMentionedParticipantIdsV1(input.content).mentionedSessionIds;
         if (addressed.length > 0) {

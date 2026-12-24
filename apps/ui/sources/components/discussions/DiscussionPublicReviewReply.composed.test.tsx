@@ -1,0 +1,202 @@
+import 'fake-indexeddb/auto';
+// Enter the shared Action graph through its policy owner, as DiscussionDetailsView.source does.
+import '@happier-dev/protocol/actions/actionApprovalPolicy';
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionPublicReviewLinkV1 } from '@happier-dev/protocol/discussions/models';
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: vi.fn() } }).module);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+// The host renderer has no measured viewport, so the canonical list boundary shows the rows.
+vi.mock('@legendapp/list/react-native', async importOriginal => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({ original: await importOriginal<Record<string, unknown>>(), renderItemLimit: 8, memoizeItems: true }).module;
+});
+// The vendor's browser Markdown adapter is outside this native platform harness.
+vi.mock('react-native-enriched-markdown/lib/module/web/streamingReveal.js', () => ({
+    splitStreamingRevealTextParts: (text: string) => [{ text, reveal: false }],
+}));
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+const { DiscussionDetailsView } = await import('./DiscussionDetailsView');
+const { useDiscussionPost } = await import('./useDiscussionPost');
+const { useDiscussionDraft } = await import('./useDiscussionDraft');
+const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+const { createDiscussionClient } = await import('@/sync/api/discussions/discussionActions');
+const { createDiscussionRepository } = await import('@/sync/ops/discussions/discussionRepository');
+const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+const { discussionFailureLabel } = await import('./discussionFailureLabel');
+const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { AgentInput } = await import('@/components/sessions/agentInput');
+const { t } = await import('@/text');
+
+let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
+afterEach(async () => {
+    await standardCleanup();
+    await connection?.dispose();
+    connection = undefined;
+    await homes.reset();
+});
+
+const discussionId = 'committed-thread';
+const link: DiscussionPublicReviewLinkV1 = { artifactId: 'shared-page', shareId: 'share-1', everyoneSeesComments: false };
+const linkPath = '/v1/public-shares/share-1/review-comments';
+
+/** The owner's link review with one comment by a guest; `answers` holds what reached the guest's side. */
+async function openReview(name: string, publicReviewLinkV1: DiscussionPublicReviewLinkV1 | null | undefined) {
+    const serverUrl = `https://public-review-${name}.test`;
+    const serverIdentityId = `srv_public_review_${name}`;
+    const serverId = await homes.addHome({ name: 'Review Home', serverUrl, serverIdentityId, accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    homes.answer(serverId, `/v1/discussions/${discussionId}/participants`, { body: DiscussionParticipantsListResponseV1Schema.parse({
+        discussionId, ownerAccountId: 'alice', access: 'owner', grants: [], participants: [],
+    }) });
+    connection = await restoreServerAccountForTest({ serverUrl, serverIdentityId, accountId: 'alice', request: homes.request });
+    await prepareSessionDraftPersistenceStorage();
+    const scope = { serverId, accountId: 'alice' };
+    const client = createDiscussionClient({ scope, availability: 'available' });
+    const created = await client.create({ creationLocalId: `review-${name}`, messageLocalId: 'review-root', title: 'Link review',
+        content: { v: 1, parts: [{ t: 'text', text: 'Our own note.' }] } });
+    if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
+    const stored = thread.stored()!;
+    if (publicReviewLinkV1 !== undefined) Object.assign(stored.discussion, { publicReviewLinkV1 });
+    stored.discussion.messageSeq = 2;
+    thread.messages.push({ ...stored.firstMessage, id: 'guest-comment', seq: 2, localId: null, authorAccountId: null, accountActor: null,
+        producerV1: { v: 1, kind: 'public_share_guest', shareId: link.shareId },
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The date is wrong.' }], publicReview: { name: 'Sena' } } } });
+    const answers: Array<{ artifactId: string; comment: { localId: string; replyTo: string; content: { v: unknown } } }> = [];
+    let refused: Readonly<{ status: number; body: unknown }> | undefined;
+    const page = createPlainArtifactHttpFixture({ id: link.artifactId, header: { kind: 'doc.v1', v: 1, title: 'Shared page' }, title: 'Shared page',
+        body: '# Shared page', isDecrypted: true, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'alice');
+    homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({ body: await createArtifactReadBatchHttpResponse(body,
+        artifactId => ({ artifactId, ok: true, recipientCensus: null, artifact: page })).json() }) });
+    homes.answer(serverId, `GET ${linkPath}`, { body: { discussionId, nextBeforeSeq: null, comments: [] } });
+    homes.answer(serverId, `POST ${linkPath}`, { select: input => {
+        if (refused) return refused;
+        const answer = input as (typeof answers)[number];
+        answers.push(answer);
+        thread.messages.push({ ...stored.firstMessage, id: 'owner-answer', seq: 3, localId: answer.comment.localId,
+            content: answer.comment.content as typeof stored.firstMessage.content, replyTarget: { kind: 'message', messageId: answer.comment.replyTo } });
+        return { body: { comment: { id: 'owner-answer', content: answer.comment.content, replyTo: answer.comment.replyTo, mine: true, createdAt: 3 } } };
+    } });
+    return { serverId, scope, client, thread, answers, refuse: (answer: typeof refused) => { refused = answer; } };
+}
+
+async function openPost(review: Awaited<ReturnType<typeof openReview>>) {
+    const repository = createDiscussionRepository({ scope: review.scope, address: { serverId: review.serverId }, client: review.client });
+    await repository.refreshDiscussion(discussionId);
+    const draftAddress = { kind: 'discussion' as const, discussionId };
+    const hook = await renderHook(() => {
+        const snapshot = React.useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+        const draft = useDiscussionDraft({ scope: review.scope, address: draftAddress });
+        return { draft, snapshot, post: useDiscussionPost({ scope: review.scope, discussionId, repository, mutations: snapshot.mutations,
+            messages: snapshot.threads[discussionId]?.messages ?? [], draft, draftAddress, canPost: true, publicReviewName: 'Alice',
+            // "Send to" addresses an Agent; an answer to a guest never carries it outside.
+            recipientSelection: { prepareContent: content => 'kind' in content ? content : { ...content, parts: [
+                { t: 'mention', participant: { kind: 'session', sessionId: 'agent-session' } }, ...content.parts] } } }) };
+    });
+    const send = async (text: string) => {
+        await act(async () => { hook.getCurrent().draft.setText(text); });
+        await act(async () => { await hook.getCurrent().post.send({ v: 1, parts: [{ t: 'text', text }] }); });
+    };
+    return { repository, hook, send };
+}
+
+it('answers a guest through the link, so the guest reads it, and keeps an ordinary message inside', async () => {
+    const review = await openReview('answer', link);
+    const { hook, send } = await openPost(review);
+    await act(async () => { hook.getCurrent().draft.setReplyTarget({ kind: 'message', messageId: 'guest-comment' }); });
+    await send('Fixed, thank you.');
+    expect(review.answers).toEqual([{ artifactId: 'shared-page', comment: { localId: expect.any(String), replyTo: 'guest-comment',
+        content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Fixed, thank you.' }], publicReview: { name: 'Alice' } } } } }]);
+    expect(homes.requestsFor(`/v1/discussions/${discussionId}/messages`).filter(request => request.method === 'POST')).toEqual([]);
+    await vi.waitFor(() => expect(hook.getCurrent().draft.text).toBe(''));
+    await vi.waitFor(() => expect(hook.getCurrent().post.composerBlocked).toBe(false));
+    expect(hook.getCurrent().snapshot.threads[discussionId]?.messages.at(-1)).toMatchObject({ id: 'owner-answer' });
+    await hook.unmount();
+});
+
+it('keeps the text and the Discussion, and says the link is closed, when the Home no longer has it', async () => {
+    const review = await openReview('closed', link);
+    const { hook, send } = await openPost(review);
+    await act(async () => { hook.getCurrent().draft.setReplyTarget({ kind: 'message', messageId: 'guest-comment' }); });
+    review.refuse({ status: 404, body: { error: 'discussion_not_found' } });
+    await send('Fixed, thank you.');
+    const { post, draft, snapshot } = hook.getCurrent();
+    expect(post.mutation).toMatchObject({ status: 'failed', errorCode: 'public_share_unavailable', recovery: 'dismiss' });
+    expect(discussionFailureLabel(post.mutation?.errorCode)).toBe(t('session.collaboration.discussion.guestReplyClosed'));
+    expect(post.composerBlocked).toBe(false);
+    expect(draft.text).toBe('Fixed, thank you.');
+    expect(snapshot.threads[discussionId]?.messages.map(message => message.id)).toContain('guest-comment');
+    await hook.unmount();
+});
+
+it.each([
+    ['only the guest', link, 'session-discussion-reply-guest-comment'],
+    ['everyone', { ...link, everyoneSeesComments: true }, 'session-discussion-reply-guest-comment'],
+    ['a closed link', null, null],
+    ['somebody who does not own the link', undefined, null],
+] as const)('offers Reply on a guest comment by what the link allows (%s)', async (name, publicReviewLink, reply) => {
+    const review = await openReview(name.replaceAll(' ', '-'), publicReviewLink);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('The date is wrong.'));
+    // The ordinary message keeps the same Reply.
+    expect(screen.findHostByTestId('session-discussion-reply-committed-root')).not.toBeNull();
+    expect(screen.findHostByTestId('session-discussion-select-guest-comment')).toBeNull();
+    if (reply === null) {
+        expect(screen.findHostByTestId('session-discussion-reply-guest-comment')).toBeNull();
+        return;
+    }
+    await screen.pressByTestIdAsync(reply);
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-discussion-reply-outward')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(publicReviewLink?.everyoneSeesComments
+        ? t('session.collaboration.discussion.guestReplyEveryone') : t('session.collaboration.discussion.guestReply', { name: 'Sena' }));
+});
+
+it('sends a guest plain text from the composer, and never an answer without its file', async () => {
+    const review = await openReview('composer', link);
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane"><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId: review.serverId }, discussionId }} active standaloneSurface={false} /></SurfaceStateSizeProvider></AppPaneProvider>);
+    const composer = () => screen.root.findByType(AgentInput).props as React.ComponentProps<typeof AgentInput>;
+    const chips = () => (composer().extraActionChips ?? []).map(chip => chip.key);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('The date is wrong.'));
+    const inside = chips();
+    await vi.waitFor(() => expect(composer().onAttachmentsAdded).toBeDefined());
+    await act(async () => { composer().onAttachmentsAdded?.([], { sources: [{ kind: 'memory', name: 'notes.txt', bytes: new Uint8Array([1, 2, 3]) }] }); });
+    await vi.waitFor(() => expect(composer().attachmentRowItems).toHaveLength(1));
+    await screen.pressByTestIdAsync('session-discussion-reply-guest-comment');
+    await vi.waitFor(() => expect(composer().onAttachmentsAdded).toBeUndefined());
+    expect(screen.getTextContent()).toContain('The date is wrong.');
+    // "Send to" leaves: an answer to a guest addresses nobody inside.
+    expect(inside.length - chips().length).toBe(1);
+    await act(async () => { composer().onChangeText('Fixed, thank you.'); });
+    expect(composer().isSendDisabled).toBe(true);
+    await act(async () => { composer().onSend(); });
+    expect(review.answers).toEqual([]);
+    expect(composer().value).toBe('Fixed, thank you.');
+    const file = composer().attachmentRowItems?.find(item => item.key !== undefined && item.label === 'notes.txt');
+    expect(file).toBeDefined();
+    await act(async () => { file?.onRemove?.(); });
+    await vi.waitFor(() => expect(composer().isSendDisabled).toBe(false));
+    await act(async () => { composer().onSend(); });
+    await vi.waitFor(() => expect(review.answers).toHaveLength(1));
+    expect(review.answers[0]).toMatchObject({ comment: { replyTo: 'guest-comment', content: { v: { parts: [{ t: 'text', text: 'Fixed, thank you.' }] } } } });
+    await vi.waitFor(() => expect(composer().value).toBe(''));
+});

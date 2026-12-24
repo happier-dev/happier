@@ -1,4 +1,4 @@
-import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
+import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1, DiscussionRoundOutcomeV1StoredSchema, DocEditProposalDispositionV1Schema, type DiscussionCapabilitiesV1, type DiscussionMessageV1, type DiscussionPublicReviewLinkV1, type DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionMessageContentV1Schema, DiscussionProducerV1StoredSchema, DiscussionTitleV1Schema } from '@happier-dev/protocol/discussions/content';
 import { StoredDiscussionMessageAddressingSchema } from './discussionMessageAddressingStorage';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
@@ -498,6 +498,8 @@ export function projectDiscussionSummaryV1(params: Readonly<{
     participantAccounts: readonly SessionMessageAccountActorV1[];
     capabilities: DiscussionCapabilitiesV1;
     recipientKeyPreparationRequired?: boolean;
+    /** Undefined unless the viewer owns this link review; null once the link is closed. */
+    publicReviewLink?: DiscussionPublicReviewLinkV1 | null;
 }>): DiscussionSummaryV1 {
     const { discussion, facts, viewerAccountId } = params;
     const latest = facts.latestMessage;
@@ -537,6 +539,7 @@ export function projectDiscussionSummaryV1(params: Readonly<{
         participantAccounts: [...params.participantAccounts],
         participantSessionIds: [...facts.participantSessionIds],
         archivedAt: discussion.archivedAt ? discussion.archivedAt.getTime() : null,
+        ...(params.publicReviewLink === undefined ? {} : { publicReviewLinkV1: params.publicReviewLink }),
         capabilities: params.capabilities,
     };
 }

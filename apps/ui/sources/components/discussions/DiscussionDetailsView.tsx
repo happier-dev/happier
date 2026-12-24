@@ -157,7 +157,7 @@ import { formatWorkflowRunDisplayName, resolveWorkflowRunDisplayName } from '@/c
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { useDiscussionParticipantProfiles } from './useDiscussionParticipantProfiles';
 import { joinList } from '@/utils/text/joinList';
-import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { formatAccountDisplayName, resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { useDiscussionParticipantManagement } from './useDiscussionParticipantManagement';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
@@ -430,7 +430,8 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
         if (next > 0) setWidth((current) => (current === next ? current : next));
     }, []);
     const composerBottomGap = useSessionViewContentBottomSpacing(width ?? windowWidth);
-    const externalComment = props.composer?.externalComment;
+    // An item's comment to its source replaces the internal thread; an answer to a link's guest is written under it.
+    const externalComment = props.composer?.audienceChoice?.mode === 'external';
     // The composer sits in the screen's composer slot, as a Session's does: a phone's collapsed selection bar (and an
     // open Find) folds it away there without unmounting it (owner 12-02).
     return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
@@ -1066,6 +1067,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const replyMessageId = draft.replyTarget?.kind === 'message' ? draft.replyTarget.messageId : null;
     // A reply under an inbound channel message is sent out to that conversation too; the composer says so first.
     const outwardReply = React.useMemo(() => resolveDiscussionOutwardReply(replyMessageId, messageById), [replyMessageId, messageById]);
+    // A reply to a public link's guest goes out through the link; the link's own setting decides who reads it.
+    const repliedMessage = replyMessageId ? messageById.get(replyMessageId) : undefined;
+    const guestReply = repliedMessage ? readDiscussionPublicGuest(repliedMessage) : null;
+    const publicReviewLink = discussion?.publicReviewLinkV1;
     const contextItems = React.useMemo(() => {
         if (!postable) return NO_CONTEXT_ITEMS;
         const items: ReturnType<typeof createDiscussionPassageBadge>[] = [];
@@ -1090,7 +1095,15 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const { mutation, composerBlocked, dismissRefusal, send } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
         canPost: discussion?.capabilities.postMessages === true, recipientSelection,
+        publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner'),
         ...(props.onMessagePosted === undefined ? {} : { onObservedSuccess: props.onMessagePosted }) });
+    // The composer's outside mode: a guest gets plain text and nobody inside is addressed.
+    const guestName = guestReply ? guestReply.name ?? t('teams.role.guest') : null;
+    const guestComment = React.useMemo(() => guestName === null ? undefined : { placeholder: t('agentStart.pane.replyTo', { agent: guestName }),
+        sendLabel: t('common.send'), pending: false, disabled: composerBlocked || mutationsDisabled,
+        // The post itself clears the draft once the Home has the answer.
+        onSend: async (text: string) => { await send(buildDiscussionContent(text, [])); return false; } },
+    [composerBlocked, guestName, mutationsDisabled, send]);
     const discussionAddress = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     const managedRuns = useDiscussionManagedWorkflowRuns({ discussion: discussionAddress, accountLifetime: props.accountLifetime,
         enabled: !drafting && props.active && !accessRevoked,
@@ -1625,7 +1638,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onOpenTaskSource={openTaskSource}
             resolveTaskSource={item.message.content && readDiscussionMessagePartsV1(item.message.content, 'preview').some(part => part.t === 'triage_entry')
                 ? taskSources.resolve : undefined}
-            onReply={discussion.archivedAt === null && discussion.capabilities.postMessages ? replyToMessage : undefined}
+            onReply={discussion.archivedAt === null && discussion.capabilities.postMessages
+                && (publicReviewLink || !readDiscussionPublicGuest(item.message)) ? replyToMessage : undefined}
             speakerLabel={resolveDiscussionMessageSpeakerLabel(item.message, {
                 account: labels.account,
                 session: resolveSessionLabel,
@@ -1878,14 +1892,17 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ testID: 'session-discussion-recipients-removed-ok', label: t('common.ok'),
                         onPress: () => setRecipients(recipientSelection.selectedRecipients) }}
                 /></View> : null}
-            {outwardReply && discussion.archivedAt === null && discussion.capabilities.postMessages
+            {(outwardReply || guestReply) && discussion.archivedAt === null && discussion.capabilities.postMessages
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
                     testID="session-discussion-reply-outward"
                     size="line"
                     kind="empty"
                     iconName="arrow-square-out"
                     accessibilitySemantics="status"
-                    title={t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })}
+                    title={outwardReply ? t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })
+                        : !publicReviewLink ? t('session.collaboration.discussion.guestReplyClosed')
+                        : publicReviewLink.everyoneSeesComments ? t('session.collaboration.discussion.guestReplyEveryone')
+                        : t('session.collaboration.discussion.guestReply', { name: guestName ?? '' })}
                 /></View> : null}
             {discussion.archivedAt !== null
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-archived" size="line" kind="unavailable" iconName="archive" title={t('session.collaboration.discussion.archivedNotice')} /></View>
@@ -1900,7 +1917,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
             onSend: (content, attachments) => void send(content, attachments), draftAddress,
-            prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems, ...props.composerPresentation } : null}
+            prepareParticipantMentions, extraActionChips: runChips, recipients: guestComment ? undefined : recipientChoices, externalComment: guestComment, placeholder: guestComment?.placeholder, contextItems, ...props.composerPresentation } : null}
     />;
 }
 
@@ -2045,10 +2062,12 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     const external = readDiscussionExternalSource(message);
     const speaker = props.speakerLabel;
     const actions = props.selectable && notice === null;
+    // A link guest's comment has no Account behind it: it can be answered, not selected or reacted to.
+    const answerable = actions || (props.onReply !== undefined && readDiscussionPublicGuest(message) !== null);
     const toggleSelection = selection.toggle;
     // A phone reserves no action column (UI refinements 21:36Z): the body takes the row's width, the ⋯ ends the
     // speaker line and holds Reply, and a long press opens it. Wider layouts keep Reply + ⋯ revealed on hover.
-    const phoneActions = useDeviceType() === 'phone' && actions && !selection.isSelectionMode;
+    const phoneActions = useDeviceType() === 'phone' && answerable && !selection.isSelectionMode;
     // Reactions (Lab 4): ☺+ beside Reply (a phone's ⋯ holds it), pills under the body, who reacted on press only.
     const reactable = actions && isCommittedDisplayMessage(message) && props.onMutateReaction !== undefined;
     const reactionAnchorRef = React.useRef<View>(null);
@@ -2074,7 +2093,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         else toggleSelection();
     }, [message.id, onReply, toggleSelection]);
     const messageMenu = <View ref={decisionAnchorRef} collapsable={false}>
-        <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker}
+        <DiscussionMessageMenu messageId={message.id} speakerLabel={speaker} select={actions}
             saveDecision={decisionSource !== null && !decisionSaved} reply={phoneActions && onReply !== undefined}
             react={phoneActions && reactable} reactions={reactionPills.length > 0}
             open={menuOpen} onOpenChange={setMenuOpen} onSelect={chooseMenuItem} />
@@ -2086,7 +2105,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
         space={theme.space}
         selectionColors={theme.colors.state.active}
         style={contentWidth}
-        {...(actions ? hover.hoverProps : null)}
+        {...(answerable ? hover.hoverProps : null)}
         {...(phoneActions ? { onLongPress: () => setMenuOpen(true) } : {})}
         face={props.startsGroup
                 ? <DiscussionSpeakerFace message={message} serverId={props.serverId} viewerAccountId={props.viewerAccountId}
@@ -2108,7 +2127,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     : message.createdAt > 0 ? <DiscussionMessageTimestamp messageId={message.id} createdAt={message.createdAt} enabled={props.clockEnabled} /> : null}
                 {phoneActions ? <View style={styles.attributionMenu}>{messageMenu}</View> : null}
         </> : null}
-        trailing={actions && !phoneActions ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
+        trailing={answerable && !phoneActions && (actions || !selection.isSelectionMode) ? <RowActionRevealSlot revealed={selectRevealed || decisionOpen || menuOpen || quickReactOpen || reactPickerOpen || reactorsTab !== null} style={styles.selectAffordance} testID={`session-discussion-select-slot-${message.id}`}>
             {/* CR5: Reply plus one ⋯; while selecting, each row carries only its select mark. */}
             {selection.isSelectionMode
                 ? <View style={styles.rowActions}>
@@ -2131,7 +2150,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                         <Icon name="check" size={ICON_SIZE.xs} color={theme.colors.state.success.foreground} />
                     </View> : null}
                     {/* The decision sheet anchors to the ⋯ it was chosen from. */}
-                    {messageMenu}
+                    {actions ? messageMenu : null}
                 </View>}
         </RowActionRevealSlot> : null}
     >

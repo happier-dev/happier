@@ -8,6 +8,7 @@ import { discussionMutationBlocksComposer, type DiscussionRepository, type Discu
 import { useDiscussionAttachmentSettlement, type DiscussionAttachmentSendSubmission } from './useDiscussionAttachmentDrafts';
 import type { DiscussionDraft, DiscussionDraftAddress } from './useDiscussionDraft';
 import type { DiscussionRecipientSelection } from './useDiscussionRecipientSelection';
+import { readDiscussionPublicGuest } from './discussionTimelineProjection';
 
 /** The existing-thread post lifecycle, shared by the Discussion and the selected Doc margin card. */
 export function useDiscussionPost(input: Readonly<{
@@ -22,8 +23,10 @@ export function useDiscussionPost(input: Readonly<{
     /** The person's post was committed and observed in the thread (its draft has been cleared). */
     onObservedSuccess?: () => void;
     recipientSelection: Pick<DiscussionRecipientSelection, 'prepareContent'>;
+    /** The name a public link's guest reads beside the person's answer. */
+    publicReviewName?: string;
 }>) {
-    const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection } = input;
+    const { scope, discussionId, repository, mutations, messages, draft, draftAddress, canPost, recipientSelection, publicReviewName } = input;
     const [localId, setLocalId] = React.useState<string | null>(null);
     const clearingLocalId = React.useRef<string | null>(null);
     const recoveredPostMutation = Object.values(mutations).find(item => item.kind === 'post' && item.discussionId === discussionId) ?? null;
@@ -71,7 +74,10 @@ export function useDiscussionPost(input: Readonly<{
     const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
         if (discussionId === null || !canPost || composerBlocked) { attachments?.settle('failed', 'canceled'); return; }
         const replyTarget = draft.replyTarget ?? undefined;
-        const preparedContent = recipientSelection.prepareContent(textContent, { replyTarget });
+        const answered = replyTarget?.kind === 'message' ? messages.find(item => item.id === replyTarget.messageId) : undefined;
+        // An answer to a link's guest goes out through the link under this name; it addresses nobody inside.
+        const preparedContent = publicReviewName !== undefined && answered && readDiscussionPublicGuest(answered) && !('kind' in textContent)
+            ? { ...textContent, publicReview: { name: publicReviewName } } : recipientSelection.prepareContent(textContent, { replyTarget });
         const deferredCurrentness = preparedContent instanceof Promise ? draft.captureSubmittedCurrentness().currentness : undefined;
         const content = preparedContent instanceof Promise ? await preparedContent : preparedContent;
         if (!content) { attachments?.settle('failed', 'canceled'); return; }
@@ -84,6 +90,6 @@ export function useDiscussionPost(input: Readonly<{
             ...(replyTarget ? { replyTarget } : {}), draftSubmission,
             ...(attachments ? { attachmentSources: attachments.sources } : {}) });
         await (attachments ? trackAttachments(id, attachments, posted) : posted);
-    }, [canPost, composerBlocked, discussionId, dismissRefusal, draft, mutation, recipientSelection, repository, trackAttachments]);
+    }, [canPost, composerBlocked, discussionId, dismissRefusal, draft, messages, mutation, publicReviewName, recipientSelection, repository, trackAttachments]);
     return { mutation, composerBlocked, dismissRefusal, send };
 }

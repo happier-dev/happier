@@ -23,6 +23,7 @@ import { resolveTaskAnchorInTx, type TaskAnchorAdmission } from '@/app/todos/tas
 import type { ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { isManagedTaskDiscussionId, matchesExternalTaskAnchor, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
 import type { DiscussionFailureCode } from './serviceTypes';
+import { readOwnedReviewDiscussionLinksInTx } from '@/app/share/ownedArtifactReviewShare';
 import { projectMessageReactions, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 
 /** Only the authenticated runtime/original supplies an executable destination. */
@@ -147,6 +148,10 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
         byAccountId.set(actor.accountId, actor);
         participantActorsByDiscussion.set(subject.discussionId, byAccountId);
     });
+    const ownsReview = (discussion: DiscussionRow) => discussion.publicReviewArtifactId !== null
+        && discussion.ownerAccountId === input.viewerAccountId;
+    const reviewLinks = await readOwnedReviewDiscussionLinksInTx(tx, { accountId: input.viewerAccountId,
+        discussionIds: input.discussions.filter(ownsReview).map(row => row.id) });
     return discussionSuccess(input.discussions.map((discussion, i) => {
         const context = input.contexts.get(discussion.id)!;
         const current = facts.get(discussion.id)!;
@@ -157,6 +162,7 @@ export async function projectDiscussionsForViewerInTx(tx: Tx, input: Readonly<{
             latestMessageRequesterAccountActor: actors.messages[i]?.requesterAccountActor ?? null,
             participantAccounts: [...(participantActorsByDiscussion.get(discussion.id)?.values() ?? [])],
             recipientKeyPreparationRequired: input.recipientKeyPreparationRequiredByDiscussionId?.get(discussion.id),
+            ...(ownsReview(discussion) ? { publicReviewLink: reviewLinks.get(discussion.id) ?? null } : {}),
             capabilities: projectDiscussionCapabilitiesV1({ access: context.access, keyReadiness: context.keyReadiness,
                 discussionArchived: discussion.archivedAt !== null, inheritedAudience: isManagedTaskDiscussionId(discussion.id) }) });
         return input.artifactAnchor === undefined ? summary : { ...summary, firstMessage: firstMessages.get(discussion.id)! };

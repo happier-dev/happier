@@ -1044,6 +1044,13 @@ describe("stored-content public share owner (real SQLite)", () => {
             const commentId = posted.value.id;
             expect(posted.value).toMatchObject({ mine: true, opened: { name: draft.name, text: draft.text, pin: draft.pin } });
             expect(await loadPublicShareViewerContent({ location, fetch, guestSecret: () => 'C'.repeat(43) })).toEqual({ status: 'unavailable' });
+            // The owner's own review Discussion names its live link, so an answer can go to the guest; a closed one says so.
+            const reviewLink = async () => {
+                const listed = await listDiscussions({ actorAccountId: ownerId, state: 'active', publicReviewArtifactId: preview,
+                    authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }) });
+                return listed.ok ? listed.value.discussions.map(row => row.publicReviewLinkV1) : listed;
+            };
+            expect(await reviewLink()).toEqual([{ artifactId: preview, shareId: publicShare.id, everyoneSeesComments: false }]);
             const reply = await app.inject({ method: 'POST', url: `${settings}/review-comments`, headers: ownerHeaders, payload: {
                 artifactId: preview, comment: { localId: crypto.randomUUID(), replyTo: commentId, content: await reviewContent({
                     v: 1, parts: [{ t: 'text', text: 'Updated the headline' }], publicReview: { name: 'Owner' },
@@ -1069,6 +1076,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             expect((await app.inject({ method: 'PATCH', url: settings, headers: ownerHeaders,
                 payload: { artifactId: preview, commentMode: 'off' } })).statusCode).toBe(200);
             expect(await updated.post(draft)).toMatchObject({ ok: false, failure: 'comments_disabled' });
+            expect(await reviewLink()).toEqual([null]);
             expect((await app.inject({ method: 'DELETE', url: settings, headers: ownerHeaders })).statusCode).toBe(200);
             expect(await updated.list()).toEqual({ ok: false, failure: 'unavailable' });
         });

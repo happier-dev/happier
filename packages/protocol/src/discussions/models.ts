@@ -92,6 +92,15 @@ export const DiscussionTaskKeyContextV1Schema = lazyZodSchema(() => z.strictObje
 }));
 export type DiscussionTaskKeyContextV1 = z.infer<typeof DiscussionTaskKeyContextV1Schema>;
 
+/** The live public link a review Discussion belongs to: what its owner needs to answer the link's guests. */
+export const DiscussionPublicReviewLinkV1Schema = lazyZodSchema(() => z.strictObject({
+  artifactId: z.string().check(z.minLength(1)),
+  shareId: z.string().check(z.minLength(1)),
+  /** The link lets every visitor read every comment; otherwise only the guest who is answered sees the answer. */
+  everyoneSeesComments: z.boolean(),
+}));
+export type DiscussionPublicReviewLinkV1 = z.infer<typeof DiscussionPublicReviewLinkV1Schema>;
+
 export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   id: DiscussionIdSchema,
@@ -126,6 +135,8 @@ export const DiscussionSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   /** Active executable bindings; display uses the existing admitted Session/Agent presentation owner. */
   participantSessionIds: z.optional(z.array(DiscussionSessionParticipantRefV1Schema.shape.sessionId)),
   archivedAt: z.nullable(z.number().check(z.int())),
+  /** Only on the link owner's own review Discussion; null once guests can no longer read its comments. */
+  publicReviewLinkV1: z.optional(z.nullable(DiscussionPublicReviewLinkV1Schema)),
   capabilities: DiscussionCapabilitiesV1Schema,
 }));
 export type DiscussionSummaryV1 = z.infer<typeof DiscussionSummaryV1Schema>;
