@@ -63,7 +63,8 @@ export type BoatAcquireResult =
   | Readonly<{ kind: 'refused'; code: string; nativeCause?: MachineProvisionerNativeCauseV1 }>;
 export type BoatNativeClientOptions = Readonly<{ fetch?: typeof globalThis.fetch; signal?: AbortSignal }>;
 
-// Boat snapshots/stop.md: archived user disks are deleted 14 days after native Stop.
+// Boat snapshots/stop.md: archived user disks are deleted 14 days after native Stop. The Home starts the computer
+// for a moment before that instead of saving a snapshot: it stays the same computer, with its files and sign-in.
 export const BOAT_STOPPED_STORAGE_NOTICE = { kind: 'stopped-storage',
   rule: { kind: 'after-stop', afterMs: 14 * 24 * 60 * 60 * 1000 }, consequence: 'disk-deleted' } as const;
 
@@ -81,7 +82,8 @@ const AUTO_STOP_TTL_SECONDS = 2 * 60 * 60;
 const COMMAND_TIMEOUT_MAX_SECONDS = 600;
 function endpoint(launch: BoatLaunchV1, managedId: string): { path: string; body: Readonly<Record<string, unknown>> } {
   // CreateSandboxRequest.labels and fork labels: https://docs.boat.dev/openapi/boat-v1.yaml
-  const common = { type: launch.size, snapshots: true, noEnv: true, ttlSeconds: AUTO_STOP_TTL_SECONDS,
+  // failFast: without it Boat keeps a create waiting until it has built a machine, and the person with it.
+  const common = { type: launch.size, snapshots: true, noEnv: true, failFast: true, ttlSeconds: AUTO_STOP_TTL_SECONDS,
     labels: { 'happier-managed-id': managedId } } as const;
   if (launch.source.kind === 'blank') return { path: '/sandboxes', body: common };
   if (launch.source.kind === 'named-snapshot') return { path: '/sandboxes', body: { ...common, from: launch.source.name } };
@@ -116,6 +118,8 @@ export function createBoatNativeRequest(options: BoatNativeClientOptions = {}) {
       const parsed = errorResponse.safeParse(value);
       if (!parsed.success) throw httpFailure('native_response_invalid');
       const error = parsed.data;
+      // The one 5xx that says nothing was made: NoReadyMachine in https://docs.boat.dev/openapi/boat-v1.yaml
+      if (response.status === 503 && error.code === 'no_ready_machine') throw httpFailure('provider_unavailable');
       // Only a completed client refusal disproves allocation. A timeout or
       // server failure can follow a committed create, regardless of its code.
       if (response.status === 408) throw httpFailure('native_transport_unavailable');

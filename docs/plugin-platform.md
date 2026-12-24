@@ -5471,7 +5471,10 @@ share `ProviderDeletionNoticeV1`: a native `stopped-storage` rule with
 the disk is deleted as soon as the Machine stops; a positive value is the native
 retention delay after Stop. An omitted `at` retains that rule without inventing a
 Stop time or deletion deadline. The existing reminder resolver schedules only
-an explicit native `at`; it does not start a timer from `afterMs`.
+an explicit native `at`; it does not start a timer from `afterMs`. When a provider
+would delete the disk before the Home does, the Home starts the stopped computer
+for a moment and stops it again. It does not restore a snapshot: the computer keeps
+its identity, files and sign-in, and no larger provider plan is needed.
 
 The private managed-operation binding retains any admitted credential-configuration
 revision for its exact qualified Account. The purpose owner forwards that basis

@@ -115,7 +115,7 @@ describe('Boat native HTTP boundary', () => {
     const [, request] = fetch.mock.calls[1];
     expect(new Headers(request?.headers).get('idempotency-key')).toBe('managed-1');
     const body = JSON.parse(String(request?.body));
-    expect(body).toEqual({ type: 'large', from: 'base-one', snapshots: true, noEnv: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-1' } });
+    expect(body).toEqual({ type: 'large', from: 'base-one', snapshots: true, noEnv: true, failFast: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-1' } });
   });
 
   it.each([
@@ -200,7 +200,7 @@ describe('Boat native HTTP boundary', () => {
     });
     expect(result).toMatchObject({ kind: 'pending', operation: { idempotencyKey: 'managed-malformed' } });
     expect(new URL(String(fetch.mock.calls[0][0])).pathname).toBe('/api/v1/sandboxes/bx_23456789/fork');
-    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ type: 'large', snapshots: true, noEnv: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-malformed' } });
+    expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ type: 'large', snapshots: true, noEnv: true, failFast: true, ttlSeconds: 7200, labels: { 'happier-managed-id': 'managed-malformed' } });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

@@ -18,4 +18,22 @@ describe('boat native HTTP failure boundary', () => {
       .resolves.toEqual({ kind: 'refused', code: 'credential_unavailable' });
     await expect(client.power({ sandboxId: 'bx_abcdefgh' }, 'stop', async () => {})).rejects.toMatchObject({ code: 'credential_unavailable' });
   });
+
+  it.each([
+    // NoReadyMachine, https://docs.boat.dev/openapi/boat-v1.yaml
+    { status: 503, code: 'no_ready_machine', kind: 'refused' },
+    { status: 503, code: 'service_unavailable', kind: 'pending' },
+    { status: 502, code: 'no_ready_machine', kind: 'pending' },
+  ])('asks only for a machine that is ready now, and $status $code leaves the create $kind', async ({ status, code, kind }) => {
+    const bodies: unknown[] = [];
+    const request: typeof fetch = async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return Response.json({ ok: false, code }, { status });
+    };
+    for (const source of [{ kind: 'blank' }, { kind: 'fork', sandboxId: 'bx_abcdefgh' }] as const) {
+      await expect(createBoatNativeClient({ fetch: request }).acquire({ launch: { size: 'small', source }, idempotencyKey: 'managed-1' }))
+        .resolves.toMatchObject({ kind, ...(kind === 'refused' ? { code: 'provider_unavailable' } : {}) });
+    }
+    expect(bodies).toEqual([expect.objectContaining({ failFast: true }), expect.objectContaining({ failFast: true })]);
+  });
 });
