@@ -183,7 +183,8 @@ export async function readPromptLibraryCatalogInCapturedAccount(account: PromptL
         account.assertCurrent();
         const projection = getPromptLibraryCatalogSnapshot(scope);
         if (!projection) throw new Error('Artifact folder catalog is unavailable');
-        return projection;
+        const { sourceSettingsVersion } = getPromptLibraryCatalogValue(scope, key);
+        return sourceSettingsVersion === null ? projection : { ...projection, sourceSettingsVersion };
     });
 }
 /**

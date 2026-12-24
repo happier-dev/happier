@@ -73,6 +73,36 @@ describe('Prompt catalog captured Account mutation publication', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('adds the first registry when only the registry row was read', async () => {
+    const accountId = 'first-registry-source';
+    const rowPath = `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`;
+    const saved: unknown[] = [];
+    const fixture = await createPlainArtifactHomeFixture('https://first-registry-source.test', {
+      accountId, accountSettingsVersion: 7, handleRequest: async (path, init) => {
+        if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 7 });
+        if (path !== rowPath) return null;
+        if (init?.method !== 'POST') return Response.json({ status: 'absent' });
+        const mutation = PromptLibraryRowMutationV1Schema.parse(JSON.parse(String(init.body)));
+        if (mutation.sourceSettingsVersion !== 7) return Response.json({ status: 'settings-conflict', revision: 7 });
+        saved.push(mutation.content);
+        return Response.json({ status: 'updated', revision: 1, cursor: 1 });
+      },
+      handleExternalRequest: async url => url === 'https://raw.githubusercontent.com/example/skills/HEAD/.claude-plugin/marketplace.json'
+        ? Response.json({ name: 'example-skills', owner: { name: 'Example' }, plugins: [] })
+        : new Response('', { status: 404 }),
+    });
+    try {
+      await fixture.hydrateAccountSettings();
+      const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+      const executor = createDefaultActionExecutor();
+      const context = { surface: 'ui', serverId: fixture.home.id } as const;
+      await expect(executor.execute('registries.sources.list', {}, context)).resolves.toMatchObject({ ok: true });
+      await expect(executor.execute('registries.sources.create', { url: 'https://github.com/example/skills' }, context))
+        .resolves.toMatchObject({ ok: true, result: { existing: false } });
+      expect(saved).toMatchObject([{ v: { value: { sources: [{ url: 'https://github.com/example/skills' }] } } }]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('reads two demanded Prompt Library rows with one exact list request', async () => {
     const accountId = 'exact-prompt-library';
     const catalog = createPromptLibraryCatalogBoundary();

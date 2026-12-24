@@ -174,7 +174,8 @@ export function applyPromptLibraryCatalogAcknowledgedRecord(scope: ServerAccount
 }
 /** Account admission and read freshness are separate: stale data can display, but grants no row write authority. */
 export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, projection: PromptLibraryCatalogProjection, current: boolean,
-    changedKeys?: readonly PromptLibraryCatalogKeyV1[], stale = false): void {
+    changedKeys?: readonly PromptLibraryCatalogKeyV1[], stale = false,
+    rowSettingsVersion = projection.sourceSettingsVersion): void {
     if (!current) return;
     const scopeKey = serverAccountScopeKeySuffix(scope);
     const previous = snapshots.get(scopeKey);
@@ -228,7 +229,7 @@ export function applyPromptLibraryCatalogSnapshot(scope: ServerAccountScope, pro
             }
             const value = old?.value && sameStrictJsonValue(old.value, read.record.value) ? old.value : read.record.value;
             next = { status: stale ? 'loading' : 'ready', value, revision: read.revision,
-                sourceSettingsVersion: read.authority === 'inactive' ? projection.sourceSettingsVersion : null, stale,
+                sourceSettingsVersion: read.authority === 'inactive' ? rowSettingsVersion : null, stale,
                 ...(stale ? { reason: 'loading' } : {}) };
         } else {
             const withdraw = admissionLossReasons.includes(read.reason);
@@ -294,9 +295,9 @@ export function applyPromptLibraryCatalogRowsSnapshot(scope: ServerAccountScope,
         ...incoming.tombstones.filter(row => keys.includes(row.key))];
     const diagnostics = [...(base?.diagnostics ?? []).filter(row => !keys.includes(row.key)),
         ...incoming.diagnostics.filter(row => keys.includes(row.key))];
-    // A demanded row cannot establish the exhaustive base or its retained Settings authority.
+    // A demanded row cannot establish the exhaustive base or its retained Settings authority; its own first write needs the version it was read at.
     applyPromptLibraryCatalogSnapshot(scope, { rawSettings: previous?.rawSettings ?? {}, sourceSettingsVersion: previous?.sourceSettingsVersion ?? 0, catalog: { ...base,
-        status: !base || diagnostics.length ? 'partial' : base.status, rows, tombstones, diagnostics } }, current, keys, stale);
+        status: !base || diagnostics.length ? 'partial' : base.status, rows, tombstones, diagnostics } }, current, keys, stale, projection.sourceSettingsVersion);
 }
 export function beginPromptLibraryCatalogLoad(scope: ServerAccountScope): void {
     const previous = getPromptLibraryCatalogSnapshot(scope);
