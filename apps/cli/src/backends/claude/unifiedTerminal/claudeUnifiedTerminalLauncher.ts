@@ -22,6 +22,7 @@ import {
   surfaceClaudeRuntimeAuthFailure,
   surfaceClaudeRateLimitRuntimeIssue,
 } from '../connectedServices/surfaceClaudeRuntimeIssues';
+import { isClaudeSidechainRuntimeEvidence } from '../utils/sessionHookAttribution';
 import {
   createClaudeInFlightSteerCapabilityPublisher,
   type ClaudeInFlightSteerAvailabilitySnapshot,
@@ -1243,14 +1244,12 @@ export async function claudeUnifiedTerminalLauncher(
       onUsageLimitDetails: surfaceRateLimit,
       onQuotaEvidence: (windows) => recordClaudeRateLimitQuotaEvidence(session, windows, '[unified-terminal]'),
       onRuntimeAuthFailureEvent: async (error) => {
-        try {
-          const surfaced = await surfaceClaudeRuntimeAuthFailure(session, error, '[unified]');
-          if (surfaced) {
-            lastSurfacedRuntimeAuthFailureAtMs = Date.now();
-            lastSurfacedRuntimeAuthRecoveryWillContinue = isClaudeRuntimeAuthRecoveryContinuing(error);
-          }
-        } finally {
-          binding.notePromptTurnTerminal();
+        const surfacing = surfaceClaudeRuntimeAuthFailure(session, error, '[unified]');
+        // The refused turn has ended; the report below can settle during a later turn.
+        if (!isClaudeSidechainRuntimeEvidence(error)) binding.notePromptTurnTerminal();
+        if (await surfacing) {
+          lastSurfacedRuntimeAuthFailureAtMs = Date.now();
+          lastSurfacedRuntimeAuthRecoveryWillContinue = isClaudeRuntimeAuthRecoveryContinuing(error);
         }
       },
       onPromptTurnTerminal: surfacePromptTurnTerminal,

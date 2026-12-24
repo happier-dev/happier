@@ -938,6 +938,160 @@ describe('surfaceClaudeRuntimeIssues runtime-auth projection', () => {
     }
   });
 
+  describe('refusals reach only the request they belong to', () => {
+    const refusal = (uuid: string, extra: Record<string, unknown> = {}) => ({
+      type: 'assistant' as const, uuid, isApiErrorMessage: true, apiErrorStatus: 401, error: 'authentication_failed',
+      timestamp: '2026-12-24T15:10:58.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: 401 OAuth access token has been revoked.' }] },
+      ...extra,
+    });
+
+    async function openTurnWithBridge(sessionId: string,
+      connectedServiceAuthGroupRequestFence?: Parameters<typeof surfaceClaudeRuntimeAuthFailure>[0]['connectedServiceAuthGroupRequestFence']) {
+      const lifecycle = createSessionTurnLifecycle({ sessionId, enqueueSessionTurn: async () => {} });
+      const session = { connectedServiceAuthGroupRequestFence, client: { sessionId, sessionTurnLifecycle: lifecycle } };
+      const observeLifecycle = vi.fn();
+      let hook: ((data: SessionHookData) => void) | undefined;
+      const bridge = createClaudeUnifiedHookLifecycleBridge({
+        subscribeClaudeSessionHooks: callback => { hook = callback; return () => { hook = undefined; }; },
+        arbiter: { observeLifecycle, confirmPromptAcceptedByProvider: vi.fn().mockResolvedValue(false),
+          drainWhenSafe: vi.fn().mockResolvedValue(undefined) },
+        completionQuiescenceMs: 0,
+        onRuntimeAuthFailureEvent: async error => { await surfaceClaudeRuntimeAuthFailure(session, error, '[test]'); },
+      });
+      const startTurn = async () => {
+        await lifecycle.beginTurn({ provider: 'claude' });
+        hook?.({ hook_event_name: 'UserPromptSubmit', session_id: 'provider-session' });
+      };
+      bridge.start({ abortSignal: new AbortController().signal });
+      if (!hook) throw new Error('Expected hook transport subscription');
+      await startTurn();
+      return { session, lifecycle, bridge, observeLifecycle, startTurn, hook: (data: SessionHookData) => hook?.(data) };
+    }
+
+    it('settles every refusal in its own turn while the daemon has not answered yet', async () => {
+      const previousSelectionEnv = installClaudeSelectionEnv();
+      let answerDaemon!: () => void;
+      const answered = new Promise<void>(resolve => { answerDaemon = resolve; });
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockClear();
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockImplementation(async () => {
+        await answered;
+        return createScheduledRuntimeAuthRecoveryReport();
+      });
+      const run = await openTurnWithBridge('refusals-behind-held-report');
+      try {
+        run.bridge.observeTranscript(refusal('main-refusal-1'));
+        run.bridge.observeTranscript(refusal('main-refusal-2'));
+        await vi.waitFor(() => expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure).toHaveBeenCalled());
+        expect(run.lifecycle.hasActiveTurn()).toBe(false);
+
+        await run.startTurn();
+        run.observeLifecycle.mockClear();
+        answerDaemon();
+        await new Promise(resolve => setTimeout(resolve, 100));
+
+        expect(run.lifecycle.hasActiveTurn()).toBe(true);
+        expect(run.observeLifecycle).not.toHaveBeenCalledWith({ type: 'turn_state', state: 'idle' });
+      } finally {
+        answerDaemon();
+        run.bridge.dispose();
+        mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockImplementation(async () => ({}));
+        restoreClaudeSelectionEnv(previousSelectionEnv);
+      }
+    });
+
+    it('reports the sign-in a refused request used, not the one of a later prompt', async () => {
+      const previousSelectionEnv = installClaudeSelectionEnv();
+      let answerDaemon!: () => void;
+      const answered = new Promise<void>(resolve => { answerDaemon = resolve; });
+      const revisions = ['csr_7123456789ABCDEFGHJKMNPQRS', 'csr_8123456789ABCDEFGHJKMNPQRS', 'csr_9123456789ABCDEFGHJKMNPQRS'] as const;
+      let current = 0;
+      const fence = { readCurrentTruth: () => ({ kind: 'current_auth_group_available' as const, groupId: 'team-pool',
+        generation: 4 + current, credentialRevision: revisions[current]! }) };
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockClear();
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockImplementation(async () => {
+        await answered;
+        return createScheduledRuntimeAuthRecoveryReport();
+      });
+      const run = await openTurnWithBridge('refusals-across-sign-ins', fence);
+      const promptWithSignIn = async (index: number) => {
+        current = index;
+        await run.startTurn();
+        await captureClaudeRuntimeAuthRequestIdentity(run.session);
+      };
+      try {
+        await promptWithSignIn(0);
+        run.bridge.observeTranscript(refusal('refused-first'));
+        await vi.waitFor(() => expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure).toHaveBeenCalledTimes(1));
+        await promptWithSignIn(1);
+        run.bridge.observeTranscript(refusal('refused-second'));
+        await promptWithSignIn(2);
+        answerDaemon();
+        await vi.waitFor(() => expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure).toHaveBeenCalledTimes(2));
+        expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mock.calls.map(([report]) =>
+          (report as { classification: { credentialRevision?: string } }).classification.credentialRevision))
+          .toEqual([revisions[0], revisions[1]]);
+      } finally {
+        answerDaemon();
+        run.bridge.dispose();
+        mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockImplementation(async () => ({}));
+        restoreClaudeSelectionEnv(previousSelectionEnv);
+      }
+    });
+
+    it('does not report an old refusal when a helper transcript is imported and grows', async () => {
+      const previousSelectionEnv = installClaudeSelectionEnv();
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockClear();
+      const run = await openTurnWithBridge('helper-old-refusal');
+      const projectDir = await mkdtemp(join(tmpdir(), 'happier-helper-refusal-'));
+      const transcriptPath = join(projectDir, 'helper-parent.jsonl');
+      const helperPath = join(projectDir, 'agent-helper1.jsonl');
+      const helperRow = (uuid: string, extra: Record<string, unknown> = {}) => ({ type: 'assistant', uuid,
+        parentUuid: 'helper-root', isSidechain: true, agentId: 'helper1', sessionId: 'helper-parent',
+        timestamp: '2026-12-24T16:09:20.000Z', message: { role: 'assistant', content: [{ type: 'text', text: 'working' }] }, ...extra });
+      await writeFile(helperPath, [
+        { type: 'user', uuid: 'helper-root', parentUuid: null, isSidechain: true, agentId: 'helper1', message: { role: 'user', content: 'root' } },
+        helperRow('helper-old-refusal', refusal('helper-old-refusal')),
+      ].map(row => JSON.stringify(row)).join('\n') + '\n');
+      await writeFile(transcriptPath, [
+        { type: 'assistant', uuid: 'launch', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_helper', name: 'Task', input: {} }] } },
+        { type: 'user', uuid: 'launched', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_helper',
+          content: [{ type: 'text', text: `agentId: helper1\noutput_file: ${helperPath}\n` }] }] } },
+      ].map(row => JSON.stringify(row)).join('\n') + '\n');
+      const seen: string[] = [];
+      const scanner = await createSessionScanner({ sessionId: 'helper-parent', transcriptPath, workingDirectory: projectDir,
+        onMessage: message => { seen.push(String((message as { uuid?: string }).uuid)); run.bridge.observeTranscript(message); } });
+      try {
+        await vi.waitFor(() => expect(seen).toContain('helper-old-refusal'), { timeout: 5_000 });
+        await appendFile(helperPath, JSON.stringify(helperRow('helper-progress')) + '\n');
+        await vi.waitFor(() => expect(seen).toContain('helper-progress'), { timeout: 10_000 });
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure).not.toHaveBeenCalled();
+        expect(run.lifecycle.hasActiveTurn()).toBe(true);
+      } finally {
+        await scanner.cleanup();
+        run.bridge.dispose();
+        await rm(projectDir, { recursive: true, force: true });
+        restoreClaudeSelectionEnv(previousSelectionEnv);
+      }
+    }, 20_000);
+
+    it('reports a live helper refusal without failing the main turn', async () => {
+      const previousSelectionEnv = installClaudeSelectionEnv();
+      mockNotifyDaemonConnectedServiceRuntimeAuthFailure.mockClear();
+      const run = await openTurnWithBridge('helper-live-refusal');
+      try {
+        run.hook({ hook_event_name: 'StopFailure', session_id: 'provider-session', agent_id: 'helper1',
+          error: 'authentication_failed', last_assistant_message: 'API Error: 401 OAuth access token has been revoked.' });
+        await vi.waitFor(() => expect(mockNotifyDaemonConnectedServiceRuntimeAuthFailure).toHaveBeenCalledOnce());
+        expect(run.lifecycle.hasActiveTurn()).toBe(true);
+      } finally {
+        run.bridge.dispose();
+        restoreClaudeSelectionEnv(previousSelectionEnv);
+      }
+    });
+  });
+
   it('admits durable usage-limit recovery without waiting for best-effort quota delivery', async () => {
     const previousSelectionEnv = installClaudeSelectionEnv();
     let releaseQuota!: () => void;
