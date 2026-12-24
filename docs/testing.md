@@ -105,8 +105,8 @@ this command.
   suites/core-e2e/databaseWorkbench.managed.F4.composed.slow.e2e.test.ts
 ```
 
-The heartbeat wrapper retains its composed validation class and keeps the
-worker's writer through global setup. A suite that needs an additional host
+The heartbeat wrapper retains its composed validation class and reports
+the end of global setup at the first test module. A suite that needs an additional host
 executable declares it on its first line, for example
 `// @happier-test-required-tools docker`. Put the tool declaration after the
 preparation declaration when the suite uses both.
@@ -280,19 +280,11 @@ placement.
 For live previews use the next shared cut or an approved test bed with your
 declared lane overlay.
 
-On Linux rotational workers, a directly routed finite Vitest run using the
-prepared installation yields its writer turn after workspace preparation and
-before starting the test. This includes pnpm scripts in the prepared package
-whose entire command is `vitest` or `vitest run` with no pre or post hooks.
-A plain `npx vitest run` from `apps/ui` can use the
-prepared workspace executable and yield at the same point. If that executable
-is missing or the command selects an npm package explicitly, the npm launcher
-keeps the write turn. The directly routed `packages/tests` Vitest heartbeat
-wrapper yields at the first test module, after global setup has built its
-dependencies. The routed UI unit script yields before the first shard, after
-browser bundle preparation and test discovery. The broker still reserves disk space, memory and CPU
-through test exit. Watchers, explicit snapshot updates, and download launchers
-keep the write turn.
+Any number of routed runs can write to a worker's disk at the same time. New
+disk writes wait only while the host's full I/O pressure (`avg10`) is 50% or
+more, or while the disk lacks free space for them. The broker reserves disk
+space, memory and CPU through test exit. A plain `npx vitest run` from `apps/ui`
+uses the prepared workspace executable when it exists.
 
 Submit the tested GREEN patch with `node scripts/git/commitFromPrivateIndex.mjs
 --message-file <file> --patch-file <green.patch>` in its own systemd user unit
@@ -934,11 +926,11 @@ link reports broker unavailability instead of starting the requesting replica's
 version. Repair the link or mirror to resume. Older clients without this lookup
 must drain before relying on the binding across all replicas.
 
-On a rotational worker an exact run holds the writer turn while it checks out
-and prepares its tree. It gives the turn back before a test suite runs, in
-every resource class. The App's `test:unit` script gives it back once it has
-prepared its browser bundles, also when it runs through a nested `hstack-exec`.
-Installs, builds, typechecks and suites that write by design keep it.
+An exact run that needs a cold install reserves space for it. It gives that
+space back before a test suite or package build runs. The App's `test:unit` script
+gives it back once it has prepared its browser bundles, also when it runs
+through a nested `hstack-exec`. Installs, typechecks and suites that write by
+design keep it.
 
 An hourly clean-up on the controller starts `worker_disk_reclaim.mjs` on a Linux
 worker with less than 100 GB free, at idle I/O priority. It removes run folders
@@ -953,11 +945,8 @@ account's checkouts. A finite producer with a measured disk footprint can
 pass its additional write budget to `runHostAdmittedTask` and hold the grant
 until its callback settles.
 
-On rotational Linux workers, a Home or paired App Seat stays queued with its
-original arrival while the shared source producer is busy at the time of the
-offer. An App-only seat can still start. The detached Home service acquires
-the publication lock itself. Once granted, the seat keeps its writer turn
-and disk reservation through startup, including any later lock contention.
+A Home or paired App Seat keeps its disk reservation through startup, including
+while its detached Home service waits for the source publication lock.
 
 In current 0.3 development, the Linux host admission broker owns capacity and
 arrival order within each priority tier, with head-floor reservation and backfill. CPU reservations share
@@ -2345,7 +2334,7 @@ Uncapped scopes keep Node's default heap. A scope OOM or Node heap abort
 produces no typecheck verdict. Run the partitioned CLI script from `apps/cli`
 through `hstack-exec` to avoid combining CLI source and tests in one process.
 
-Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. When even an idle device lacks space for the oldest request, the broker can start smaller jobs that fit. It retries the oldest request first as space returns. Active reservations and rotational writer limits still apply. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
+Set `hostDiskFloorBytes` on a worker's target descriptor in `dev-targets.json` to apply its operational disk floor to routed commands. Use `25000000000` for a 25 GB floor. Placement checks the command's write filesystems, including when AUTO reuses a cached load sample. If AUTO selects the configured local target for a lightweight command after excluding every worker, stderr reports `HSTACK_LOCAL_FALLBACK` with the exclusions. The Linux broker checks disk again before granting a turn. A waiting request keeps its original place while its write filesystems lack room for the floor plus its expected writes. An overdue disk waiter leaves unrelated write filesystems available. When even an idle device lacks space for the oldest request, the broker can start smaller jobs that fit. It retries the oldest request first as space returns. Active reservations and the I/O pressure limit still apply. Requests that exceed a known filesystem’s total capacity receive `HSTACK_DISK_UNAVAILABLE`. A no-wait request can also receive this refusal, and AUTO can consider another worker.
 
 For a temporary Linux worker hold, atomically write the minimum free bytes as a decimal integer to `/tmp/happier-heavyweight-admission-v3-<uid>/host-disk-floor-bytes` on that worker. The broker uses the higher of this value and the submitted floor at each offer and READY, including for requests already queued. Set the hold to zero when the incident clears. This leaves each request's original floor intact.
 
@@ -2934,10 +2923,10 @@ the next offer refreshes worker endpoints and resource floors before acceptance.
 Automatic submissions can regain eligible Linux workers. Explicit pins stay
 within their submitted pool. The request keeps its original arrival time.
 A ready protected turn that is next on its nominated worker takes precedence
-over writer and memory hints even when a peer wakes first. While the nominee
+over memory hints even when a peer wakes first. While the nominee
 waits for capacity, another compatible worker can still grant the phase.
-For other offers, the controller prefers a free disk writer, then more
-available memory. The existing capacity watch supplies these hints. Ties and workers without
+For other offers, the controller prefers more available memory. The
+existing capacity watch supplies this hint. Ties and workers without
 comparable hints use lower full I/O pressure when both Linux PSI avg10
 readings are within ten seconds. Otherwise the existing order stands.
 Only the broker prices the individual job and grants work.
@@ -2978,18 +2967,10 @@ materialization so Git reapplies those conversions. Paired checks isolate the
 source for each phase and can use the same compatible dependency installation
 across phases. Disk admission covers a full checkout.
 
-On a rotational worker, an exact phase holds the write turn through checkout
-and dependency preparation. It yields the turn before running the test or
-compiler, while its checkout space, memory and CPU reservations remain active
-until the phase exits. Another checkout still has to fit the physical disk
-budget and pass the broker's I/O pressure check.
-
-An ordinary focused CLI run proven to need only source files can share a
-rotational worker with an active writer. At the final admission check the
-broker must find a compatible installation and take exclusive custody of a
-warm checkout. If another command takes that checkout first, the request
-waits for capacity. A failed warm restore ends the attempt without a cold
-checkout. Older launchers keep the ordinary write turn.
+Exact phases can check out and prepare dependencies at the same time. Each one
+keeps its checkout space, memory and CPU reservations until it exits. Another
+checkout still has to fit the physical disk budget and pass the broker's I/O
+pressure check.
 
 To add one checkout to a worker's shared UI and CLI pool, run a source-only
 CLI test from a clean checkout of the current committed runner. First
@@ -3002,13 +2983,13 @@ HAPPIER_COMMIT_TYPECHECK_WORKERS=nl2 node scripts/testing/runExactTree.mjs \
   pnpm exec vitest run src/utils/proxy/parseProxyUrl.test.ts
 ```
 
-This run books the ordinary writer and materializes a fresh checkout. Check
+This run materializes a fresh checkout. Check
 for `reused=false`, a passing test and a distinct retained checkout after
 scope cleanup. Measure its allocated space before adding another. Normal
 disk reclamation can retire idle checkouts under pressure.
 
 Use `--seed-focused-checkouts=<count>` in place of `--seed-focused-checkout`
-when one worker needs several source checkouts. The worker takes one writer
+when one worker needs several source checkouts. The worker takes one disk
 grant for the measured validation checkout allowance multiplied by the count,
 subject to its current disk floor and reservations. The selected CLI test runs
 once using a compatible published install. Completed scope cleanup reports how
@@ -3049,11 +3030,7 @@ reuse the latest observed build requirement for an identical tree and command
 selection. A change to either input restores the ordinary primary offer.
 
 New scoped exact requests use the v18 controller on the coordinating checkout.
-It uses the worker broker's offer order when the worker publishes one. For an
-ordinary CLI request eligible for source-only preparation with a published
-installation, the controller can offer work to a worker with more room while
-its rotational writer is active. The worker confirms the installation and
-checkout at admission. Older controllers keep their attached requests and
+It uses the worker broker's offer order when the worker publishes one. Older controllers keep their attached requests and
 older workers keep their existing ordering until they load the new broker.
 If routing withdraws the last eligible worker from a queued phase, the controller
 keeps its arrival and waits for a compatible worker to return. Explicit pins

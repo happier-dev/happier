@@ -11,7 +11,7 @@ const entry = fileURLToPath(import.meta.url);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const send = (socket, event, written) => socket.write(JSON.stringify(event) + '\n', written);
 const canBuild = worker => !worker.connection.focusedPrimaryRepo;
-// A build needs the worker's writer even if it has another warm checkout.
+// A build prepares its own checkout even if the worker has another warm one.
 const buildAdmission = admission => ({ ...admission, focusedSourceRepo: undefined });
 // New requests can reuse an observed pre-test build requirement.
 // Older residents drain their existing requests on their own sockets.
@@ -66,7 +66,7 @@ function writeOutput(output, data, { resolve, reject }) {
 }
 
 async function createExactPendingQueue(onIdle) {
-  const { isAdmissionOverdue, requiresAdmissionDiskWrite } = await import('./command_resources.mjs');
+  const { isAdmissionOverdue } = await import('./command_resources.mjs');
   const { recordFocusedExactEvent } = await import('../../../../../scripts/testing/lib/exactTreeTelemetry.mjs');
   const calls = new Map();
   const workers = new Map();
@@ -466,12 +466,6 @@ async function createExactPendingQueue(onIdle) {
       return worker;
     }
     // Rank offers only. The broker owns identity-specific pricing and the grant.
-    // Older offers omitted the class and preferred the free checkout writer.
-    const { className, focusedSourceRepo, revisionInstall } = call.admission;
-    // Let a source-only CLI offer try a roomier worker behind an active writer.
-    // Only the worker can confirm its published install and claim it at READY.
-    const mayReuseSource = className === 'focused-validation-cli' && focusedSourceRepo && revisionInstall;
-    const needsWriter = className === undefined || (!mayReuseSource && requiresAdmissionDiskWrite(className, 0, className));
     let pressure = first?.pressure;
     for (const candidate of call.workers.keys()) {
       if (candidate === worker || !selectable(candidate)) continue;
@@ -484,14 +478,9 @@ async function createExactPendingQueue(onIdle) {
       // A peer can wake first while a different offer is retiring. Give the
       // ready nominee the same precedence regardless of which worker woke.
       if (candidate === call.capacityHead?.worker) reason = 'protected-head';
-      else if (current && other) {
-        if (needsWriter && current.writerBusy !== other.writerBusy) {
-          if (other.writerBusy) continue;
-          reason = 'free-writer';
-        } else if (current.unreservedMemoryKiB !== other.unreservedMemoryKiB) {
-          if (other.unreservedMemoryKiB < current.unreservedMemoryKiB) continue;
-          reason = 'more-memory';
-        }
+      else if (current && other && current.unreservedMemoryKiB !== other.unreservedMemoryKiB) {
+        if (other.unreservedMemoryKiB < current.unreservedMemoryKiB) continue;
+        reason = 'more-memory';
       }
       if (!reason && (pressure === undefined || observed === undefined || observed >= pressure)) continue;
       // Both workers must be able to select this request without passing

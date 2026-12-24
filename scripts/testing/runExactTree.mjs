@@ -427,12 +427,12 @@ async function executeAdmittedPhase([name, tree, revision, expected, requestedAt
       if (canRetainSource) retainedUiAssets = retainFocusedUiAssets(scratch, focusedUiAssets);
       try {
         const pairedRed = flags.includes('--paired-red');
-        // A paired grant still needs its writer and setup allowance for GREEN.
+        // A paired grant still needs its install space and setup allowance for GREEN.
         if (pairedRed) {
           delete env.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
         } else if (seedCount === undefined && env.HAPPIER_ADMISSION_DISK_SLOT) {
           const { argv } = readExactTreeCommand(command);
-          // The UI script prepares browser bundles, then its shard runner yields the writer.
+          // The UI script prepares browser bundles, then its shard runner gives back the install space.
           if (isDirectVitestCommand(argv, cwd) || uiVitestShardArgs(argv, component)) {
             await handOffPreparedVitestWriter(env, argv, { repoDir: source, componentRelativeDir: component });
           } else if (!exactPayloadWrites(argv, { repoRoot: source, cwd, resourceClass: request.resourceClass, validationKind })) {

@@ -614,7 +614,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
     const requireDiskFloor = resourceClass === 'gate-entry-loads' && env.HAPPIER_GIT_WORKER_REQUIRE_DISK_FLOOR === '1';
     // Keep the legacy validation shape on the wire until the retained broker
     // has succeeded. The new broker uses resourceClass for the gate footprint.
-    // Exact builds write a checkout before the payload. Reserve its writer
+    // Exact builds write a checkout before the payload. Reserve its space
     // through cold dependency preparation while retaining the build's compute class.
     const diskClass = resourceClass === 'gate-entry-loads' || legacyExactBuildCheckout
       ? 'validation' : resolveAdmissionDiskClass(className);
@@ -894,7 +894,7 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
             if (reportProgress && FOCUSED_TEST_ADMISSION_CLASSES.includes(resourceClass)) {
               acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS = slotServer.address();
             } else delete acquiredEnv.HAPPIER_ADMISSION_PROGRESS_ADDRESS;
-            // A nested UI shard runner yields the writer its producer handed over.
+            // A nested UI shard runner reports the disk phase its producer handed over.
             const handedWriter = payloadEnv.HAPPIER_VITEST_YIELD_AFTER_SETUP ? payloadEnv.HAPPIER_ADMISSION_DISK_SLOT : undefined;
             delete acquiredEnv.HAPPIER_ADMISSION_DISK_SLOT;
             delete acquiredEnv.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED;
@@ -1473,8 +1473,9 @@ export async function runAdmissionCommand({ command, args = [], authoredArgs, va
       let payloadCommand = command;
       let payloadArgs = args;
       // Routed validation has finished checkout, dependency and native setup.
-      // Yield just this invocation's write turn, keeping its byte and compute
-      // reservations. Exact-tree and inherited phases retain their own owner.
+      // Brokers started before 2026-12-24 let one writer run at a time, so tell
+      // them this one is done. Newer brokers give no disk slot here: remove
+      // this handoff once those are gone. Exact runs keep their own handoff.
       const ownsPreparedValidation = !exactAdmission && !options.requireInherited && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT
         && !runEnv.HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN && validationPreparation?.validationKind === 'source-test'
         && (FOCUSED_TEST_ADMISSION_CLASSES.includes(options.className) || options.className === 'validation')

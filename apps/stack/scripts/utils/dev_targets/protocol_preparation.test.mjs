@@ -16,7 +16,7 @@ import { basisTreesRoot } from '../../build/source_revision_install_disk.mjs';
 import { inspectDependencyRefresh, isDependencyRefreshLockActive, publishDependencyRefreshMarker, readSharedValidationView, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
 import { inspectWorkerDiskBudget } from './worker_disk_budget.mjs';
 import { createAdmissionBroker } from '../proc/admission_broker.mjs';
-import { runAdmittedTask, runHostAdmittedTask } from '../proc/admission_client.mjs';
+import { runHostAdmittedTask } from '../proc/admission_client.mjs';
 import { readSlotAddress } from '../proc/admission_socket.mjs';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } from '../../testkit/core/native_admission_fixture.mjs';
@@ -43,7 +43,6 @@ test('a queued replica uses a matching revision install published before its gra
     sampleResources,
     readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
     readCpuCapacity: () => 16,
-    readRotationalDisk: () => true,
     readIoFullPressure: () => 0,
     admitDisk: disk,
     checkDisk: disk,
@@ -133,7 +132,7 @@ writeFileSync('node_modules/witness.cjs', 'module.exports = "published installat
   }
 });
 
-test('a cold validation basis gives up the disk turn while waiting for a replica writer',
+test('a cold validation basis gives up its install grant while waiting for a replica writer',
   { skip: process.platform !== 'linux', timeout: 15_000 }, async t => {
     const root = await mkdtemp('/var/tmp/hstack-');
     t.after(() => rm(root, { recursive: true, force: true }));
@@ -155,7 +154,6 @@ test('a cold validation basis gives up the disk turn while waiting for a replica
       sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB }),
       readHostMemory: () => ({ hostAvailableMemoryKiB: availableMemoryKiB, hostTotalMemoryKiB: totalMemoryKiB }),
       readCpuCapacity: () => 16,
-      readRotationalDisk: () => true,
       readIoFullPressure: () => 0,
       admitDisk: request => {
         requestedClasses.push(request.resourceClass);
@@ -300,12 +298,7 @@ writeFileSync('node_modules/installed.txt', 'basis dependency');
         cold.then(() => assert.fail('the cold run must wait for the replica writer')),
       ]);
       await assert.rejects(access(installLog), { code: 'ENOENT' });
-      const unrelatedResult = await runAdmittedTask({
-        root: native.admissionRoot, machine: 'fixture', className: 'source-replica', floorKiB: 1024,
-        repoDir: workerRepoDir, env: baseInstallEnv, signal: t.signal, noWait: true,
-        cacheBaseDir: baseInstallEnv.HAPPIER_STACK_PM_CACHE_BASE_DIR, requiredAdditionalBytes: 4096,
-      }, async () => 'independent writer admitted');
-      assert.equal(unrelatedResult, 'independent writer admitted');
+      while (broker.status().activeCount > 0) await delay(10, undefined, { signal: t.signal });
       releaseReplica.resolve();
       await precedingValidation;
       const { value, error } = await cold;

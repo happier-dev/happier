@@ -2757,14 +2757,14 @@ async function observedCpuRequests(root, workerCounts, history = {}) {
   return requests;
 }
 
-async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotOomKillCount = () => 0, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
+async function fixture(t, { readMemory = () => ({ availableMemoryKiB: 100, totalMemoryKiB: 100 }), readHostMemory = readMemory, readProcesses = () => new Map(), admitDisk, checkDisk, cpuCores = 128, readCpuPressure, readIoFullPressure, readHostLoad = () => 0, readSlotWorkingSetKiB = () => null, readSlotMemoryPeakBytes = () => null, readSlotOomKillCount = () => 0, readSlotCpuUsageUsec, scratchParent = process.env.HAPPIER_ADMISSION_BROKER_TEST_TMP ?? '/tmp' } = {}) {
   // Unix socket metadata needs a short pathname, independent of the command's
   // potentially deep workspace/custody TMPDIR. This remains a private root.
   const root = await mkdtemp(join(scratchParent, 'happier-broker-test-'));
   const sampleResources = ({ slots }) => readAdmissionMemorySample({ slots,
     readMemory, readProcesses });
   const broker = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources,
-    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readRotationalDisk, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotOomKillCount, readSlotCpuUsageUsec,
+    readCpuCapacity: () => cpuCores, readCpuPressure, readIoFullPressure, readHostLoad, readHostMemory, readSlotWorkingSetKiB, readSlotMemoryPeakBytes, readSlotOomKillCount, readSlotCpuUsageUsec,
     ...(admitDisk ? { admitDisk } : {}), ...(checkDisk ? { checkDisk } : {}) });
   await broker.start();
   t.after(async () => { await broker.close(); await rm(root, { recursive: true, force: true }); });
@@ -6581,7 +6581,7 @@ test('exact admission reserves a cold revision install before checkout, only onc
   const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
     observeFilesystem: () => ({ device: String(fs.statSync(request.repoDir).dev), availableBytes }),
   });
-  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readRotationalDisk: () => false });
+  const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk });
   const scratch = join(root, 'scratch');
   await mkdir(scratch, { mode: 0o700 });
   const env = { HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root, TMPDIR: scratch,
@@ -6630,7 +6630,7 @@ test('exact admission reserves a cold revision install before checkout, only onc
 });
 
 test('a focused primary refuses an unpublished install before checkout and again if it disappears at READY', linux, async t => {
-  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk, readRotationalDisk: () => true,
+  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readCpuPressure: () => 0, readIoFullPressure: () => 0, cpuCores: 32, readHostLoad: () => 0,
     readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
   const scratch = join(root, 'scratch');
@@ -6687,8 +6687,6 @@ test('a focused primary refuses an unpublished install before checkout and again
   await runAdmittedTask(waiting, async grant => {
     assert.equal(grant.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
     assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
-    const next = await (await acquire(root, 10, t, { noWait: true })).next();
-    assert.match(next.cause, /rotational disk already has an active writer/u);
   });
 });
 
@@ -6990,80 +6988,25 @@ const inspectIoTestDisk = request => inspectWorkerDiskBudget({ ...request, comma
   observeFilesystem: () => ({ device: 'worker-scratch', totalBytes: 120_000_000_000, availableBytes: 90_000_000_000 }),
 });
 
-test('a live QA browser leaves the rotational writer for a checkout while explicit writes still wait', linux, async t => {
+test('a live QA browser starts under I/O pressure while a checkout and explicit writes wait', linux, async t => {
   const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
     readMemory: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }),
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
+    readCpuPressure: () => 0, readIoFullPressure: () => 60 });
   const browser = { resourceClass: 'qa-browser', cpuCost: 3, floorKiB: HEAVYWEIGHT_COMMAND_RESOURCES['qa-browser'].memoryKiB, noWait: true };
   const session = await (await acquire(root, 10, t, browser)).admit();
-  const checkout = await (await acquire(root, 10, t, { noWait: true })).admit();
-  const second = await (await acquire(root, 10, t, browser)).admit();
-  const legacy = await acquire(root, 10, t, { ...browser, className: 'qa-browser', resourceClass: undefined });
-  assert.equal((await legacy.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
-  const writing = await acquire(root, 10, t, { ...browser, requiredAdditionalBytes: 1024 });
-  assert.equal((await writing.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
-  await second.release();
-  await checkout.release();
+  for (const writer of [{ noWait: true }, { ...browser, className: 'qa-browser', resourceClass: undefined },
+    { ...browser, requiredAdditionalBytes: 1024 }]) {
+    const refusal = await (await acquire(root, 10, t, writer)).next();
+    assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
+    assert.match(refusal.cause, /full I\/O pressure/u);
+  }
   await session.release();
-});
-
-test('a nominated worktree keeps the next rotational writer through reacquire before an aged install', linux, async t => {
-  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
-  const writer = await (await acquire(root, 10, t)).admit();
-  const now = Date.now();
-  const install = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1, arrivedAt: now - headReservationDelayMs - 1 });
-  const watch = await request(root, { kind: 'watch', capacity: true });
-  t.after(() => watch.socket.destroy());
-  const { capacityWatchId } = await watch.next();
-  const focused = () => acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1,
-    arrivedAt: now, focusedWorktree: true, noWait: true, capacityWatchId, capacityHeadId: 'focus', capacityOfferId: 'offer' });
-  const refusal = await (await focused()).next();
-  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
-  const older = install.admit();
-  const first = Promise.race([watch.next(), older]);
-  await writer.release();
-  assert.deepEqual((await first).capacityOfferIds, ['offer']);
-  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
-  assert.equal(sample.activeCount, 0);
-  assert.equal(sample.queue.waiting.find(row => row.waitCheck === 'awaiting-reacquire')?.arrivedAt, now);
-  const slot = await (await focused()).admit();
-  const later = await acquire(root, 10, t, { ...priorityIdentity(root, 'focused'), cpuCost: 1, focusedWorktree: true });
-  const younger = later.admit();
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 2);
-  await slot.release();
-  assert.equal(await Promise.race([older.then(() => 'install'), younger.then(() => 'focus')]), 'install');
-  await (await older).release();
-  await (await younger).release();
-});
-
-test('a protected install holds only its writer and reports the disk wait to focused checkouts', linux, async t => {
-  const { root } = await fixture(t, { cpuCores: 64, admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
-  const writer = await (await acquire(root, 10, t)).admit();
-  const head = await acquire(root, 10, t, { className: 'dependency-install', arrivedAt: Date.now() - headReservationDelayMs - 1 });
-  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
-  const compute = await (await acquire(root, 10, t, { className: 'compilation', cpuCost: 1, noWait: true })).admit();
-  const watch = await request(root, { kind: 'watch', capacity: true });
-  t.after(() => watch.socket.destroy());
-  const { capacityWatchId } = await watch.next();
-  const checkout = await acquire(root, 10, t, { resourceClass: 'focused-validation', cpuCost: 1, noWait: true,
-    capacityWatchId, capacityHeadId: 'legacy' });
-  const refusal = await checkout.next();
-  assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
-  assert.match(refusal.cause, /rotational disk/);
-  assert.equal(refusal.capacityWatchArmed, true);
-  assert.equal(refusal.capacityHeadHeld, undefined);
-  assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
-  await writer.release();
-  await (await head.admit()).release();
-  await compute.release();
 });
 
 test('full I/O pressure gates checkout, materialization and install while compute can start', linux, async t => {
   let pressure = 52.11;
   const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => false });
+    readCpuPressure: () => 0, readIoFullPressure: () => pressure });
   for (const className of ['validation', 'source-replica', 'dependency-install']) {
     const write = await acquire(root, 10, t, { className, noWait: true });
     const refusal = await write.next();
@@ -7104,8 +7047,7 @@ for (const size of [12, 256]) test(`host emergency scales with MemTotal on a ${s
   await (await (await acquire(root, room, t, { noWait: true })).admit()).release();
 });
 
-for (const rotational of [false, true]) test(
-  `a protected exact head leaves room for a warm checkout when its cold install no longer fits (rotational=${rotational})`,
+test('a protected exact head leaves room for a warm checkout when its cold install no longer fits',
   { ...linux, timeout: 5000 }, async t => {
     const clock = captureRecoveryClock(t);
     const minimumFreeBytes = 8_600_000_000;
@@ -7114,7 +7056,7 @@ for (const rotational of [false, true]) test(
     const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
       observeFilesystem: () => ({ device: 'worker', availableBytes }) });
     const { root } = await fixture(t, { admitDisk: disk, checkDisk: disk, readCpuPressure: () => 0,
-      readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
+      readIoFullPressure: () => 0 });
     const revisionInstall = revisionInstallDiskDemand(root, { HAPPIER_STACK_PM_CACHE_BASE_DIR: root });
     availableBytes += revisionInstall.requiredAdditionalBytes;
     const holder = await (await acquire(root, 70, t, { className: 'compilation' })).admit();
@@ -7142,7 +7084,7 @@ for (const rotational of [false, true]) test(
     await clock.tick();
     const [contended] = await waiting();
     assert.equal(contended.waitCheck, 'disk');
-    assert.equal(contended.diskGate, rotational ? 'rotational-writer' : undefined);
+    assert.equal(contended.diskGate, undefined);
     await checkout.release();
     assert.deepEqual((await watch.next()).capacityOfferIds, ['cold']);
     assert.deepEqual((await waiting()).map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'awaiting-reacquire']]);
@@ -7183,57 +7125,14 @@ test('a protected capacity head stays on its watch when memory gives way to disk
     await grant.release();
   });
 
-for (const rotational of [true, false]) {
-  test(`disk writer admission on a ${rotational ? 'rotational' : 'nonrotational'} host`, linux, async t => {
-    const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-      readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => rotational });
-    const checkout = await (await acquire(root, 10, t)).admit();
-    const install = () => acquire(root, 10, t, { className: 'dependency-install', commandClass: 'native-source-test',
-      noWait: true });
-    if (rotational) {
-      const refusal = await (await install()).next();
-      assert.equal(refusal.reason, 'HSTACK_DISK_UNAVAILABLE');
-      assert.match(refusal.cause, /rotational disk/u);
-    } else await (await install()).admit();
-    await checkout.release();
-    await (await install()).admit();
-    if (rotational) {
-      const secondCheckout = await acquire(root, 10, t, { noWait: true });
-      assert.match((await secondCheckout.next()).cause, /rotational disk/u);
-    }
-  });
-}
-
-test('a Home blocked on source publication leaves the rotational writer for an App and keeps its arrival', linux, async t => {
+test('independent disk writers run together', linux, async t => {
   const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
-  const locks = [{ path: join(root, 'stack-state', 'source-bundles', 'build-producer.lock'), kind: 'workspace' }];
-  const producer = await tryWorkspaceBuildResources({ locks, env: {} });
-  assert.equal(producer.acquired, true);
-  t.after(() => producer.release());
-  const seat = { className: 'runtime-build', repoDir: join(root, 'app-seats'), requiredAdditionalBytes: 7_757_864_960 };
-  await mkdir(seat.repoDir);
-  const server = { ...seat, appSeatUnit: 'app-seat-home-server.service' };
-  const probe = await (await acquire(root, 10, t, { ...server, noWait: true })).next();
-  assert.deepEqual([probe.kind, probe.reason], ['refused', 'HSTACK_WORKSPACE_RESOURCE_BUSY']);
-  const arrivedAt = Date.now() - headReservationDelayMs - 1000;
-  const home = await acquire(root, 10, t, { ...server, arrivedAt });
-  const sample = await requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
-  assert.deepEqual(sample.queue.waiting.map(row => [row.arrivedAt, row.waitCheck]), [[arrivedAt, 'publication-blocked']]);
-  const wait = await home.next('queued');
-  assert.deepEqual([wait.kind, wait.queuePosition, wait.countAhead, wait.waitCheck],
-    ['queued', 1, 0, 'publication-blocked']);
-  assert.deepEqual(wait.publicationHolders.map(holder => holder.pid), [process.pid]);
-  const metro = await (await acquire(root, 10, t, { ...seat, appSeatUnit: 'app-seat-app-metro.service', noWait: true })).admit();
-  await producer.release();
-  await metro.release();
-  const granted = await home.admit();
-  assert.equal(granted.reserved.diskReservations[0].bytes, seat.requiredAdditionalBytes);
-  assert.match((await (await acquire(root, 10, t, { noWait: true })).next()).cause, /rotational disk/u);
-  const source = await tryWorkspaceBuildResources({ locks, env: {} });
-  assert.equal(source.acquired, true, 'the detached source producer must be free to take its own lock');
-  await source.release();
-  await granted.release();
+    readCpuPressure: () => 0, readIoFullPressure: () => 0 });
+  const checkout = await (await acquire(root, 10, t)).admit();
+  const install = await (await acquire(root, 10, t, { className: 'dependency-install', noWait: true })).admit();
+  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
+  await install.release();
+  await checkout.release();
 });
 
 async function seedFocusedCheckout(root, scratch, repo, admissionRoot) {
@@ -7250,142 +7149,23 @@ async function seedFocusedCheckout(root, scratch, repo, admissionRoot) {
   return focusedIdleDirectories(root)[0];
 }
 
-test('only a warm source CLI READY claims the checkout beside a rotational writer and keeps its bytes', linux, async t => {
-  let pressure = 0;
+test('a disk phase from an older client is acknowledged and leaves its checkout space reserved', linux, async t => {
   const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => pressure, readRotationalDisk: () => true };
-  const { root, broker, memoryReaders } = await fixture(t, { ...diskReaders, cpuCores: 3 });
-  const scratch = join(root, 'scratch');
-  const repo = join(root, 'repo.git');
-  const idle = await seedFocusedCheckout(root, scratch, repo);
-  const identity = 'b'.repeat(64);
-  const install = revisionInstallDir(root, identity);
-  await mkdir(join(install, 'node_modules'), { recursive: true });
-  const marker = join(install, '.happier-revision-tree.json');
-  const publish = () => writeFile(marker, JSON.stringify({ installIdentity: identity, binPaths: [] }));
-  const inode = (await lstat(idle)).ino;
-  const writer = await (await acquire(root, 10, t)).admit();
-  const fields = { resourceClass: 'focused-validation-cli', component: 'apps/cli', focusedWorktree: true,
-    focusedSourceRepo: repo, revisionInstall: { ...revisionInstallDiskDemand(root, {}), identity },
-    diskScratch: scratch, noWait: true };
-  const offer = (extra, floor = 10) => acquire(root, floor, t, { ...fields, ...extra });
-  const blocked = async (extra, reason = 'HSTACK_DISK_UNAVAILABLE', floor) => {
-    const response = await (await offer(extra, floor)).next();
-    assert.equal(response.reason, reason, JSON.stringify(response));
-  };
-  await blocked();
-  await publish();
-  await blocked({ focusedSourceRepo: undefined });
-  await blocked({ revisionInstall: undefined });
-  await blocked({ component: 'apps/ui', resourceClass: 'focused-validation-ui' });
-  pressure = 60;
-  await blocked();
-  pressure = 0;
-  await blocked({}, 'HSTACK_MEMORY_BUSY', 95);
-  const compute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
-  const secondCompute = await (await acquire(root, 10, t, { cacheBaseDir: undefined })).admit();
-  await blocked({}, 'HSTACK_CPU_BUSY');
-  await compute.release();
-  await secondCompute.release();
-  await blocked({ minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') });
-  const missed = await (await offer()).admit(() => rm(marker), 'refused');
-  assert.equal(missed.admitted.reason, 'HSTACK_DISK_UNAVAILABLE');
-  await missed.release();
-  await publish();
-  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
-    arrivedAt: Date.now() - headReservationDelayMs - 1 });
-  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
-  let nextWriter;
-  const holder = await (await offer()).admit(async () => {
-    await writer.release();
-    assert.equal((await requestAdmissionSample(root)).activeCount, 2, 'the provisional reader leaves the writer turn free');
-    nextWriter = await aged.admit();
-    assert.equal((await lstat(idle)).ino, inode);
-  });
-  assert.equal(holder.admitted.focusedSourceClaimed, true);
-  assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
-  const other = join(root, 'other');
-  await mkdir(other, { mode: 0o700 });
-  // The writer can finish while this provisional client binds its socket.
-  // That cannot turn a warm offer into a cold grant ahead of a queued writer.
-  const lost = await (await offer({ diskScratch: other })).admit(async () => {
-    await nextWriter.release();
-    assert.equal((await requestAdmissionSample(root)).activeCount, 2);
-  }, 'refused');
-  assert.equal(lost.admitted.waitingFor, 'disk');
-  await lost.release();
-  assert.equal(fs.existsSync(focusedSourceDirectory(other)), false);
-  await broker.close();
-  const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
-    ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
-  t.after(() => successor.close());
-  await successor.start();
-  await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
-    request: { repoDir: root, cacheBaseDir: root, className: 'validation', ...fields } });
-  const tight = await (await acquire(root, 10, t, { noWait: true,
-    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
-  assert.equal(tight.reason, 'HSTACK_DISK_UNAVAILABLE');
-  assert.doesNotMatch(tight.cause, /rotational disk/u);
-  await (await acquire(root, 10, t, { noWait: true })).admit();
-});
-
-test('a source CLI client uses its own warm checkout without taking an aged writer’s next turn', linux, async t => {
-  const { root } = await fixture(t, { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true });
-  const scratch = join(root, 'claim');
-  const repo = join(root, 'store');
-  const idle = await seedFocusedCheckout(root, scratch, repo);
-  const identity = 'c'.repeat(64);
-  const install = revisionInstallDir(join(root, 'source-revision-trees'), identity);
-  await mkdir(join(install, 'node_modules'), { recursive: true });
-  await writeFile(join(install, '.happier-revision-tree.json'), JSON.stringify({ installIdentity: identity, binPaths: [] }));
-  const inode = (await lstat(idle)).ino;
-  const writer = await (await acquire(root, 10, t, { focusedWorktree: true, resourceClass: 'focused-validation-ui' })).admit();
-  const aged = await acquire(root, 10, t, { className: 'dependency-install', cpuCost: 1,
-    arrivedAt: Date.now() - headReservationDelayMs - 1 });
-  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
-  const env = { HOME: root, HAPPIER_STACK_STORAGE_DIR: root, HAPPIER_STACK_PM_CACHE_BASE_DIR: root,
-    HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
-  const options = { root, className: 'focused-validation-cli', component: 'apps/cli', entry: 'vitest', floorKiB: 10,
-    machine: 'fixture', repoDir: root, env, cacheBaseDir: root, noWait: true, focusedWorktree: true };
-  const revisionInstall = { nodeAbi: process.versions.modules, [process.arch]: identity };
-  const run = facts => runAdmittedTask({ ...options, exactAdmission: { revisionInstall, ...facts } }, async granted => {
-    assert.equal(granted.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED, identity);
-    assert.equal((await lstat(focusedSourceDirectory(scratch))).ino, inode);
-    await assert.rejects(setCommitAdmissionDiskIdle(granted, false), { code: 'HSTACK_DISK_UNAVAILABLE' });
-  });
-  await assert.rejects(run({}), { code: 'HSTACK_DISK_UNAVAILABLE' });
-  await assert.rejects(run({ focusedSourceRepo: 'store', revisionInstall: { ...revisionInstall, nodeAbi: 'old' } }),
-    { code: 'HSTACK_DISK_UNAVAILABLE' });
-  await run({ focusedSourceRepo: 'store', requiredFocusedSourceRepo: 'store' });
-  assert.equal((await requestAdmissionSample(root)).headWait.diskGate, 'rotational-writer');
-  await writer.release();
-  await (await aged.admit()).release();
-});
-
-test('an exact validation yields its rotational write turn while retaining checkout space and compute', linux, async t => {
-  const diskReaders = { admitDisk: inspectIoTestDisk, checkDisk: inspectIoTestDisk,
-    readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true };
+    readCpuPressure: () => 0, readIoFullPressure: () => 0 };
   const { root, broker, memoryReaders } = await fixture(t, diskReaders);
   const scratch = join(root, 'exact-scratch');
   await mkdir(scratch, { mode: 0o700 });
   const resourceClass = 'focused-validation';
   const holder = await (await acquire(root, 10, t, { resourceClass, diskScratch: scratch })).admit();
-  const before = await (await acquire(root, 10, t, { noWait: true })).next();
-  assert.match(before.cause, /rotational disk/u);
+  assert.equal(holder.reserved.diskPhase, undefined, 'a new grant asks for no phase report');
+  const phase = async idle => (await (await request(root,
+    { kind: 'slot-disk-phase', address: holder.slotAddress, idle })).next()).kind;
+  const reservesCheckout = async () => assert.equal((await (await acquire(root, 10, t, { noWait: true,
+    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next()).reason, 'HSTACK_DISK_UNAVAILABLE');
+  assert.deepEqual([await phase(true), await phase(false)], ['admitted', 'admitted']);
+  await reservesCheckout();
 
-  assert.equal(holder.reserved.diskPhase, true);
-  const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
-  assert.equal((await phase.next()).kind, 'admitted');
-
-  const spaceLimited = await (await acquire(root, 10, t, { noWait: true,
-    minimumFreeBytes: 90_000_000_000 - workerDiskAdditionalBytes('validation') })).next();
-  assert.equal(spaceLimited.reason, 'HSTACK_DISK_UNAVAILABLE');
-  assert.doesNotMatch(spaceLimited.cause, /rotational disk/u);
-  const next = await (await acquire(root, 10, t, { noWait: true })).admit();
-  assert.equal((await requestAdmissionSample(root)).activeCount, 2);
-  await next.release();
-
+  // An older broker granted this slot and its client reports after the handover.
   await broker.close();
   const successor = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'),
     ...memoryReaders, ...diskReaders, readCpuCapacity: () => 128 });
@@ -7393,8 +7173,9 @@ test('an exact validation yields its rotational write turn while retaining check
   await successor.start();
   await holder.report({ kind: 'slot-disk-reservations', reservations: holder.reserved.diskReservations,
     request: { repoDir: root, cacheBaseDir: root, className: 'validation', resourceClass, diskScratch: scratch } });
-  const afterRestart = await (await acquire(root, 10, t, { noWait: true })).admit();
-  await afterRestart.release();
+  assert.equal(await phase(true), 'admitted');
+  await reservesCheckout();
+  await (await (await acquire(root, 10, t, { noWait: true })).admit()).release();
   await holder.release();
 });
 
@@ -7403,22 +7184,17 @@ test('an idle disk below build demand can run fitting validation and gives the r
     const minimumFreeBytes = 20_000_000_000;
     const validationBytes = workerDiskAdditionalBytes('validation');
     const buildBytes = 8_000_000_000;
-    let availableBytes = minimumFreeBytes + 2 * validationBytes;
+    let availableBytes = minimumFreeBytes + validationBytes;
     const inspectDisk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
       observeFilesystem: () => ({ device: 'shared-device', totalBytes: 40_000_000_000, availableBytes }),
     });
     const { root } = await fixture(t, { admitDisk: inspectDisk, checkDisk: inspectDisk,
-      readRotationalDisk: () => true, readCpuPressure: () => 0 });
-    const scratch = join(root, 'retained-checkout');
-    await mkdir(scratch, { mode: 0o700 });
+      readCpuPressure: () => 0 });
     const arrivedAt = Date.now() - headReservationDelayMs - 1000;
     const build = await acquire(root, 10, t, { className: 'runtime-build', minimumFreeBytes,
       requiredAdditionalBytes: buildBytes, arrivedAt });
     const sample = () => requestAdmissionSample(root, { kind: 'sample', includeQueue: true });
     assert.equal((await sample()).headWait.check, 'disk');
-    const holder = await (await acquire(root, 10, t, { resourceClass: 'focused-validation', diskScratch: scratch, noWait: true })).admit();
-    const phase = await request(root, { kind: 'slot-disk-phase', address: holder.slotAddress, idle: true });
-    assert.equal((await phase.next()).kind, 'admitted');
     const tooLarge = await acquire(root, 10, t, { minimumFreeBytes, requiredAdditionalBytes: validationBytes + 1,
       noWait: true });
     assert.equal((await tooLarge.next()).reason, 'HSTACK_DISK_UNAVAILABLE');
@@ -7428,10 +7204,6 @@ test('an idle disk below build demand can run fitting validation and gives the r
     const later = await acquire(root, 10, t, { minimumFreeBytes });
     availableBytes = minimumFreeBytes + buildBytes;
     await validation.release();
-    // The build now fits alone. Only the retained checkout prevents its
-    // admission, so it gets the first turn when the checkout is released.
-    assert.equal((await sample()).waitingCount, 2);
-    await holder.release();
     const first = await build.admit();
     assert.equal((await sample()).waitingCount, 1);
     await first.release();

@@ -388,11 +388,10 @@ test('two completed focused checkouts survive for overlapping reuse after separa
     diskDemands.push(result.requiredAdditionalBytes);
     return result;
   };
-  const brokerFor = rotational => createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'legacy.lock'),
+  const broker = createAdmissionBroker({ root: admissionRoot, oldLockPath: join(root, 'legacy.lock'),
     sampleResources: async () => ({ availableMemoryKiB, totalMemoryKiB: availableMemoryKiB }),
-    readCpuCapacity: () => 8, readCpuPressure: () => 0, readHostLoad: () => 0, readRotationalDisk: () => rotational,
+    readCpuCapacity: () => 8, readCpuPressure: () => 0, readHostLoad: () => 0,
     readAdmittedCpuCores: () => 0, readIoFullPressure: () => 0, checkDisk: disk, admitDisk: disk });
-  const broker = brokerFor(false);
   await broker.start();
   t.after(() => broker.close());
 
@@ -428,7 +427,7 @@ test('two completed focused checkouts survive for overlapping reuse after separa
     await runAdmittedTask({ root: ${JSON.stringify(admissionRoot)}, className: 'focused-validation-cli', floorKiB: 2 * 1024 ** 2,
       machine: 'isolated-capacity-fixture', repoDir: ${JSON.stringify(repo)}, cacheBaseDir: ${JSON.stringify(cacheBaseDir)},
       ...(label === 'D' && { noWait: true, focusedWorktree: true, component: 'apps/cli', entry: 'vitest',
-        exactAdmission: { focusedSourceRepo: 'repo/.git',
+        exactAdmission: { requiredFocusedSourceRepo: 'repo/.git',
           revisionInstall: { nodeAbi: process.versions.modules, [process.arch]: ${JSON.stringify(installIdentity)} } } }),
       env: { ...process.env, HOME: ${JSON.stringify(root)}, HAPPIER_STACK_STORAGE_DIR: ${JSON.stringify(root)} } }, async (env, signal) => {
       const focusedSourceClaimed = env.HAPPIER_EXACT_FOCUSED_SOURCE_CLAIMED === ${JSON.stringify(installIdentity)};
@@ -490,12 +489,8 @@ fi
   const published = await Promise.all(focusedIdleDirectories(root).map(path => lstat(path)));
   assert.deepEqual(new Set(published.map(info => info.ino)), new Set([first.ino, second.ino]));
 
-  // Repeat on a rotational worker. C holds its ordinary writer. Only D can
-  // consume the other retained checkout with a compatible installation.
-  await broker.close();
-  const rotational = brokerFor(true);
-  await rotational.start();
-  t.after(() => rotational.close());
+  // C reuses a retained checkout after its grant. D claims the other one
+  // at admission, together with a compatible installation.
   const c = start('C', revisions[1]);
   const next = await c.facts;
   assert.equal(focusedIdleDirectories(root).length, 1);
@@ -548,8 +543,7 @@ fi
   assert.equal(parallel.reused, true);
   assert.deepEqual(new Set([next.ino, parallel.ino]), new Set([first.ino, second.ino]));
 
-  // A sequential seed must leave the existing idle checkout untouched even
-  // on a rotational worker, where cold writers cannot overlap.
+  // A seed must leave the existing idle checkout untouched.
   const e = start('E', revisions[1]);
   const seed = await e.facts;
   await e.finish();

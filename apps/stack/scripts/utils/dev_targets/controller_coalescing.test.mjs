@@ -914,20 +914,12 @@ const sourceOffer = { focusedWorktree: true, component: 'apps/cli', focusedSourc
   revisionInstall: { nodeAbi: '147', x64: 'a'.repeat(64) } };
 for (const [scenario, title, className, expectedWorker, admission] of [
   ['handback', 'a pre-test build handback keeps one pending arrival and releases staging before peer execution', 'focused-validation-cli'],
-  ['primary', 'ordinary UI waits for its focused primary before looking at a free writer', 'focused-validation-ui', 'primary', { focusedWorktree: true }],
+  ['primary', 'ordinary UI waits for its focused primary before looking at a peer', 'focused-validation-ui', 'primary', { focusedWorktree: true }],
   ['fallback', 'ordinary CLI opens the compatible pool at one minute of original age after a missing publication', 'focused-validation-cli', 'peer', { focusedWorktree: true }],
   ['inactive', 'a worker can still grant while the nominee is waiting for its capacity edge', 'focused-validation'],
   ['reacquire', 'a ready nominee reacquires before a competing disk wake can repeat the offer', 'focused-validation'],
-  ['placement', 'a compiler without a checkout write prefers available memory even when the writer is busy', 'compilation-cli', 'primary'],
-  ['placement', 'a dependency install needs a free writer even before its byte demand is measured', 'dependency-install', 'peer'],
-  ['placement', 'an installed QA browser does not need the free checkout writer', 'qa-browser', 'primary'],
-  ['placement', 'an older offer without a resource class still prefers a free writer', undefined, 'peer'],
-  ['placement', 'a held writer cannot win an exact checkout on a class-default memory estimate', 'focused-validation-ui', 'peer'],
-  ['placement', 'an ordinary CLI checkout still needs a free writer', 'focused-validation-cli', 'peer',
-    { focusedWorktree: true, component: 'apps/cli' }],
-  ['placement', 'a source-only CLI checkout can try a roomier worker with a busy writer', 'focused-validation-cli', 'primary', sourceOffer],
-  ['placement', 'a declared validation class keeps writer precedence for CLI source tests', 'validation', 'peer', sourceOffer],
-  ['cold', 'a source-only CLI checkout falls through to the free writer when reuse is unavailable', 'focused-validation-cli', 'peer', sourceOffer],
+  ['placement', 'an exact checkout prefers available memory when an older broker reports a busy writer', 'focused-validation-ui', 'primary'],
+  ['cold', 'a source-only CLI checkout falls through to a smaller worker when the roomier one refuses', 'focused-validation-cli', 'peer', sourceOffer],
   ['offer-audit', 'focused offers audit each worker and cause once without delaying settlement or the next grant', 'focused-validation-cli'],
   ['terminal', 'a terminal watch settles its interrupted offer while a granted sibling keeps the carrier open'],
   ['successor', 'cancelling an exact phase after broker succession drops its adopted turn and leaves a granted sibling running'],
@@ -1238,8 +1230,7 @@ syncBuiltinESMExports();
     return;
   }
   if (['placement', 'cold', 'primary', 'fallback'].includes(scenario)) {
-    // Only the peer can write a checkout. It can fit the measured UI case
-    // below the cold default, but the other payloads need primary's memory.
+    // Primary has more memory. Its older broker still reports a busy writer.
     for (const [scope, writerBusy] of [[first, true], [alternate, false]]) {
       scope.send({ kind: 'baseline', offerVersion: 2, capacityWatchId: scope.name, capacityWatchSequence: 0,
         placement: { writerBusy, unreservedMemoryKiB: (writerBusy ? 24 : 2) * 1024 * 1024 } });
@@ -1411,7 +1402,7 @@ test('a live worker trace exposes only complete records and rejects malformed li
 });
 
 async function exerciseExactWorkerPool(t, {
-  outputOnly = false, ioPlacement = false, writerPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
+  outputOnly = false, ioPlacement = false, mixedOffersOnly = false, lostGrantOnly = false, retiredScopeOnly = false,
 } = {}) {
   const { buildNativeAdmissionFixtureEnv, installNativeAdmissionFixture } =
     await import('../../testkit/core/native_admission_fixture.mjs');
@@ -1636,8 +1627,7 @@ export const createAdmissionBroker = options => {
     }
     return write.call(this, data, ...args);
   };
-  return create({ ...options, admitDisk: inspect, checkDisk: inspect,
-    ...(${writerPlacement} ? { readRotationalDisk: () => options.root.endsWith('/nl3-broker') } : {}) });
+  return create({ ...options, admitDisk: inspect, checkDisk: inspect });
 };
 `);
   const { installIdentity } = await inspectDependencyInputs({ installDir: fixture.root });
@@ -1645,11 +1635,9 @@ export const createAdmissionBroker = options => {
   const firstNomination = mixedOffersOnly ? Promise.withResolvers() : undefined;
   const workers = await Promise.all(['nl1', 'nl3'].map(async name => {
     const home = fixture.path('host', name);
-    if (writerPlacement) await mkdir(gates.path(name + '-broker'), { mode: 0o700 });
     // The scenario varies memory and disk on a simulated 16-core worker.
     // Real controller load would park UI requests on an unrelated CPU wake.
     const native = await installNativeAdmissionFixture({ root: home, totalCpuCores: 16, hostLoad: 0,
-      ...(writerPlacement ? { admissionRoot: gates.path(name + '-broker') } : {}),
       admissionBrokerSourcePath: diskBroker });
     const cliHomeDir = join(home, 'cli');
     const worker = { name, native, home, storage: resolveRemoteStackStorageDir(cliHomeDir) };
@@ -1925,7 +1913,7 @@ async function main() {
         ineligible, capacityReason, capacityWatchArmed, capacityWatchSequence, blockingOfferSlotId, retiredOfferSlotId,
         capacityHeadHeld, capacityOfferIds });
       else if (${outputOnly} && stream === 'stdout') record('scope-stdout', { attemptId, bytes: Buffer.byteLength(data, 'base64') });
-      if (!${writerPlacement} && kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
+      if (kind === 'settled' && (capacityReason === 'disk' || blockingOfferSlotId) && !retiring) {
         retiring = { attemptId, line, capacityReason, blockingOfferSlotId };
         continue;
       }
@@ -2337,21 +2325,6 @@ ${diagnostics.join('\n')}`);
     // Holding real granted phases keeps both carriers selectable before each
     // new submitter arrives. With no lower comparable sample, nl3 comes first.
     const [busy, idle] = await Promise.all([start(-21, 'nl3'), start(-20, 'nl1')]);
-    if (writerPlacement) {
-      // The pinned payload has finished its checkout and released the writer.
-      const diskScratch = join(workers[1].home, 'holder-scratch');
-      await mkdir(diskScratch, { mode: 0o700 });
-      const holder = await startHolders(t, workers[1], { className: 'gate-entry-loads', floorKiB: 10,
-        noWait: true, diskScratch });
-      const placed = await finish(await start(-19, 'nl3 nl1'), 'nl3');
-      assert.match(placed, /ioDecision=free-writer/);
-      await assertPlacement(-19, 'nl1');
-      await holder.close();
-      await finish(busy);
-      await finish(idle);
-      await waitForScopesToClose();
-      return;
-    }
     const missing = await finish(await start(-19, 'nl3 nl1'));
     assert.match(missing, /ioDecision=no-comparison ioSamples=nl3:53\.48:0:front,nl1:missing:unchecked/);
     await assertPlacement(-19, 'nl3');
@@ -3288,9 +3261,6 @@ test('a stopped exact stdout bounds worker output while a sibling on its carrier
 
 test('interchangeable exact work prefers the less-stalled eligible worker before the grant',
   exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true }));
-
-test('a focused checkout goes directly to the peer with a free writer despite missing pressure data',
-  exactWorkerPoolOptions, t => exerciseExactWorkerPool(t, { ioPlacement: true, writerPlacement: true }));
 
 const incumbentController = process.env.HAPPIER_TEST_V3_CONTROLLER_PATH;
 for (const historical of [false, true]) test(historical

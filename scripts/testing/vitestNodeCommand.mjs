@@ -4,8 +4,8 @@ import { dirname, resolve } from 'node:path';
 
 const require = createRequire(import.meta.url);
 
-// Only the directly admitted wrapper owns this handoff. Keep its byte and
-// compute reservations until exit, even if the broker cannot release the writer.
+// Only the directly admitted wrapper owns this handoff. It gives back install
+// space. The checkout, memory and CPU stay reserved until exit.
 export async function yieldVitestWriterAfterSetup() {
   if (!process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP) return;
   delete process.env.HAPPIER_VITEST_YIELD_AFTER_SETUP;
@@ -13,7 +13,7 @@ export async function yieldVitestWriterAfterSetup() {
     const { setCommitAdmissionDiskIdle } = await import('../../apps/stack/scripts/utils/proc/admission_client.mjs');
     await setCommitAdmissionDiskIdle(process.env, true);
   } catch (error) {
-    console.warn('Vitest could not yield its disk writer after setup:', error.message);
+    console.warn('Vitest could not give back its install space after setup:', error.message);
   }
 }
 

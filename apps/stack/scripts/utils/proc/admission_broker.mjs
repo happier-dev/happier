@@ -9,13 +9,13 @@ import { COLD_ADMISSION_CPU_CORES, COMMIT_TYPE_COHERENCE_ADMISSION_CLASS, COMMIT
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, diagnosticRequester, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
-import { admitWorkerDiskBudget, createWorkerFilesystemSweep, hasWorkerRotationalDisk, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
+import { admitWorkerDiskBudget, createWorkerFilesystemSweep, inspectWorkerDiskBudget } from '../dev_targets/worker_disk_budget.mjs';
 import { readLinuxWorkerProcesses } from './service_memory.mjs';
 import { claimFocusedWorktree } from '../dev_targets/focused_worktree_pool.mjs';
 import { createWorkspaceBuildResourceObservation, isWorkspaceBuildResourceRequest, workspaceBuildResourcePaths } from './workspace_build_admission.mjs';
 import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../../../packages/cli-common/fileChangeObserver.mjs';
 import { brokerAddress, HOST_ADMISSION_ROOT, readSlotAddress, slotAddress } from './admission_socket.mjs';
-import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, appSeatProducerLock, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
+import { APP_SEAT_BINDING_SUFFIX, appSeatAdmissionBinding, isAppSeatAdmissionUnit, readAppSeatAdmissionUnit, readRetainedAppSeatAdmissionUnit } from './admission_app_seat.mjs';
 import { createHostCpuObserver, createJobScopeCpuObserver, hostMemoryEmergencyKiB, readLinuxAdmissionMemory, readLinuxFullPressureAvg10, readLinuxHostMemory, readLinuxRamDiskUsage, readProcessJobScopeCpuUsageUsec, readProcessJobScopeMemoryPeakBytes, readProcessJobScopeOomKillCount, readProcessJobScopeWorkingSetKiB, readProcessWorkloadUnit } from './admission_memory.mjs';
 import { STALL_CPU_SAMPLE_MS, STALL_CPU_USEC_PER_MS, STALL_CPU_WINDOW_MS } from './admission_stall_policy.mjs';
 export { brokerAddress } from './admission_socket.mjs';
@@ -332,11 +332,7 @@ const diskClassFor = request => request.resourceClass === 'gate-entry-loads' ? r
 const measuredExit = code => Number.isSafeInteger(code) && code >= 0 && code < 128;
 const requestsDiskWrite = request => Boolean(request.cacheBaseDir)
   && requiresAdmissionDiskWrite(diskClassFor(request), request.requiredAdditionalBytes, request.resourceClass);
-const canClaimFocusedSource = item => item.noWait && !item.capacityHeadWatch && item.focusedWorktree
-  && item.component === 'apps/cli' && item.resourceClass === 'focused-validation-cli'
-  && item.focusedSourceRepo && item.revisionInstall?.identity && item.diskScratch;
-// A conditional reader reserves bytes before READY but never the writer turn.
-const holdsDiskWrite = slot => slot && !slot.diskIdle && (slot.admitted || !slot.writerWait)
+const holdsDiskWrite = slot => slot && !slot.diskIdle
   && (slot.recoveringDisk || slot.diskReservations?.length > 0);
 const releasesDiskSpaceWhenIdle = slot => slot.diskRequest?.resourceClass === 'gate-entry-loads';
 const heldDiskBytes = (slot, entry) => entry.bytes - (slot.diskIdle ? entry.installBytes ?? 0 : 0);
@@ -379,15 +375,10 @@ function diskIdlePath(slot) {
   return join(slot.diskRequest.diskScratch, `.admission-disk-idle-${slot.pid}`);
 }
 
-function yieldDiskWriter(slot) {
-  if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
-  slot.diskIdle = true;
-}
-
 export function createAdmissionBroker({ root,
   legacyRoot = root === HOST_ADMISSION_ROOT ? HOST_LEGACY_ROOT : undefined,
   oldLockPath, oldLockFd, startupLockFd, sampleResources = readAdmissionMemorySample, readCpuCapacity = availableParallelism,
-  readCpuPressure, readIoFullPressure, readRotationalDisk, readHostMemory = readLinuxHostMemory,
+  readCpuPressure, readIoFullPressure, readHostMemory = readLinuxHostMemory,
   readAdmittedCpuCores = createJobScopeCpuObserver({ windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS }),
   readHostLoad = () => loadavg()[0],
   readSlotWorkingSetKiB = readProcessJobScopeWorkingSetKiB, readSlotCpuUsageUsec = readProcessJobScopeCpuUsageUsec,
@@ -420,7 +411,6 @@ export function createAdmissionBroker({ root,
     residentMemoryKiB: 0, unreservedMemoryKiB: 0, achievableMemoryKiB: 0 };
   let ramDisk = null;
   let totalCpuCores;
-  let rotationalDisk;
   let cpu = { pressure: 0, slotCharges: new Map() };
   let sampleCount = 0;
   let arrivalOrder = 0;
@@ -983,9 +973,8 @@ export function createAdmissionBroker({ root,
           clearsShortfall = (observation.slotCharges.get(slot) ?? slot.cpuCores) >= reason.requiredCores - reason.availableCores;
           break;
         case 'disk':
-          clearsShortfall = reason.diskGate === 'rotational-writer' ? holdsDiskWrite(slot)
-            : device !== undefined && !(slot.diskIdle && releasesDiskSpaceWhenIdle(slot))
-              && slot.diskReservations?.some(entry => entry.device === device
+          clearsShortfall = device !== undefined && !(slot.diskIdle && releasesDiskSpaceWhenIdle(slot))
+            && slot.diskReservations?.some(entry => entry.device === device
               && heldDiskBytes(slot, entry) >= reason.requiredBytes - reason.availableBytes);
           break;
       }
@@ -1050,7 +1039,7 @@ export function createAdmissionBroker({ root,
     const expectedStartMs = includeForecast || projectedWaiters
       ? projectedArrivalStartMs(now, undefined, budget, false, projectedWaiters) : null;
     return { ...sample, ...reportedBudget, ramDisk, overruns, nextOverrunAt, durationHistoryUnavailableCount, backfillCount, headWait,
-      ioAdmission: { rotationalDisk, fullPressureLimitAvg10: IO_FULL_PRESSURE_LIMIT_AVG10 },
+      ioAdmission: { fullPressureLimitAvg10: IO_FULL_PRESSURE_LIMIT_AVG10 },
       head: head ? { className: symbolicClass(head), minimumFloorKiB: minimumFloor(head),
         ageMs: Math.max(0, Date.now() - head.arrivedAt), reservationKiB: reservation.memoryKiB,
         reservationActive: reservation.active, reservationDelayMs: HEAD_RESERVATION_DELAY_MS, headPriority: head.headPriority,
@@ -1189,7 +1178,7 @@ export function createAdmissionBroker({ root,
       judgments.push({ ...item.judgment, arrivedAt: item.arrivedAt, waitCheck,
         resourceClass: Object.hasOwn(HEAVYWEIGHT_COMMAND_RESOURCES, resourceClass) ? resourceClass : 'unknown',
         queuePosition: judgments.length + 1, expectedStartMs: projectedWaiters.get(item) ?? null,
-        ...(diskGate === 'io-pressure' || diskGate === 'rotational-writer' ? { diskGate } : {}),
+        ...(diskGate === 'io-pressure' ? { diskGate } : {}),
         ...(item.queueFirst ? { queueFirst: true } : {}) });
       // Priority can put a younger job first. Report eligibility for the head, not an immediate grant.
       const ageMs = Math.max(0, sampledAt - item.arrivedAt);
@@ -1269,13 +1258,10 @@ export function createAdmissionBroker({ root,
     if (!watch || watch.socket.destroyed) return undefined;
     const bound = capacityWatchBound(item, blockingOfferSlotId);
     if (!bound) return undefined;
-    // A queued writer can take the released turn before disk observations
-    // are published. Retain the nominated worktree in the same service order.
-    const waitsForWriter = worktreeFocus(item) && item.waitReason?.diskGate === 'rotational-writer';
-    const holdsHead = item.capacityHeadId !== undefined && (bound.offer || waitsForWriter) && eligibleForHead(item);
+    const holdsHead = item.capacityHeadId !== undefined && bound.offer && eligibleForHead(item);
     if (holdsHead) {
       const head = { ...item, socket: watch.socket, slot: undefined, noWait: false, capacityHeadWatch: watch,
-        waitingForDisk: waitsForWriter, capacityHeadReady: false, capacityHeadReason: bound.capacityReason };
+        waitingForDisk: false, capacityHeadReady: false, capacityHeadReason: bound.capacityReason };
       watch.heads.set(item.capacityHeadId, head);
       if (worktreeFocus(item) || protectedTurn(item, Date.now())) waiting.push(head);
       else {
@@ -1393,8 +1379,10 @@ export function createAdmissionBroker({ root,
   let watchDiskCapacityChanged = false;
   // Placement hints never grant a slot or wake a parked offer. Publish only
   // transitions on the existing exact watch, independently of pressure samples.
-  function writerPlacement() {
-    return { writerBusy: rotationalDisk && [...slots.values()].some(holdsDiskWrite),
+  function placementHints() {
+    // Older controllers still rank workers by writerBusy. A missing value
+    // would look different from an older broker's false.
+    return { writerBusy: false,
       unreservedMemoryKiB: slotResourceBudget().unreservedMemoryKiB, nextServiceClass: nextServiceClass() };
   }
   function publishAdmissionStatus() {
@@ -1411,10 +1399,9 @@ export function createAdmissionBroker({ root,
     let placement;
     for (const [socket, subscriber] of subscribers) {
       if (subscriber.placement) {
-        placement ??= writerPlacement();
+        placement ??= placementHints();
         const turnChanged = subscriber.placement.nextServiceClass !== placement.nextServiceClass;
-        if (turnChanged || subscriber.placement.writerBusy !== placement.writerBusy
-          || subscriber.placement.unreservedMemoryKiB !== placement.unreservedMemoryKiB) {
+        if (turnChanged || subscriber.placement.unreservedMemoryKiB !== placement.unreservedMemoryKiB) {
           subscriber.placement = placement;
           const watch = capacityWatches.get(subscriber.id);
           if (turnChanged) watch.sequence++;
@@ -1825,17 +1812,12 @@ export function createAdmissionBroker({ root,
       await drain();
     });
   }
-  function diskIoWait(item, projectedDiskWriter = false) {
+  function diskIoWait(item) {
     // Inherited writes continue under the producer's existing window.
     if (!requestsDiskWrite(item) || holdsDiskWrite(item.diskParent)) return;
     const pressure = readIoFullPressure();
     if (pressure >= IO_FULL_PRESSURE_LIMIT_AVG10) {
       return { diskGate: 'io-pressure', ioFullPressureAvg10: pressure };
-    }
-    // nl1's checkout and install paths share a single rotational queue.
-    // Serialize independent producers using the slots that already hold disk.
-    if (rotationalDisk && (projectedDiskWriter || [...slots.values()].some(slot => slot !== item.slot && holdsDiskWrite(slot)))) {
-      return { diskGate: 'rotational-writer' };
     }
   }
   // The controller's target descriptor is not mounted on remote workers.
@@ -1852,16 +1834,10 @@ export function createAdmissionBroker({ root,
     }
     return checkDisk({ ...item, minimumFreeBytes, reservations });
   }
-  async function observeDiskAtOffer(item, ioWait = diskIoWait(item), allowClaim = false) {
-    let writerWait;
+  async function observeDiskAtOffer(item, ioWait = diskIoWait(item)) {
     if (ioWait) {
-      const reason = ioWait.diskGate === 'io-pressure'
-        ? `full I/O pressure ${ioWait.ioFullPressureAvg10}% avg10 reached ${IO_FULL_PRESSURE_LIMIT_AVG10}%`
-        : 'rotational disk already has an active writer';
-      writerWait = { admitted: false, waitingForReservations: true, reason, ioWait };
-      // Only a live, single-phase source offer can claim a checkout at READY.
-      // Capacity watches and protected turns never take it speculatively.
-      if (!allowClaim || ioWait.diskGate !== 'rotational-writer' || !canClaimFocusedSource(item)) return writerWait;
+      return { admitted: false, waitingForReservations: true, ioWait,
+        reason: `full I/O pressure ${ioWait.ioFullPressureAvg10}% avg10 reached ${IO_FULL_PRESSURE_LIMIT_AVG10}%` };
     }
     const reservations = new Map();
     const running = new Map();
@@ -1892,13 +1868,8 @@ export function createAdmissionBroker({ root,
       if (credited) disk = await diskOffer(item, reservations);
     }
     if (disk.refusal) return disk;
-    if (writerWait) {
-      if (!disk.publishedRevisionInstall) return writerWait;
-      disk.writerWait = writerWait;
-    }
-    // Retained checkout space still counts against every smaller offer.
     if (!recoveringDisk && disk.filesystems?.some(fs => fs.fitsWithoutReservations === false
-      && (rotationalDisk || !reservations.get(fs.device)))) {
+      && !reservations.get(fs.device))) {
       return { ...disk, idleShortfall: true };
     }
     if (recoveringDisk && disk.admitted && disk.requiredAdditionalBytes > 0) {
@@ -2200,10 +2171,7 @@ export function createAdmissionBroker({ root,
     };
     const behindDiskTurn = item => {
       if (!firstDiskWaiter || !requestsDiskWrite(item)) return false;
-      // Protect the next write, not a read-only offer. The ordinary disk check
-      // still requires a published install and READY must claim the checkout.
-      const follows = waiter => waiter && serviceComparison(item, waiter) > 0
-        && (placement || waiter.waitReason?.diskGate !== 'rotational-writer' || !canClaimFocusedSource(item));
+      const follows = waiter => waiter && serviceComparison(item, waiter) > 0;
       return follows(unknownDiskWaiter) || (item.writeDevices?.length
         ? item.writeDevices.some(device => follows(diskWaiters?.get(device)))
         : follows(firstDiskWaiter));
@@ -2290,12 +2258,11 @@ export function createAdmissionBroker({ root,
     };
     let observeFilesystem;
     let publicationWaitersByScope;
-    let projectedDiskWriter = false;
     const diskForTurn = async (item, ioWait) => {
       let disk;
       try {
         if (item.cacheBaseDir) observeFilesystem ??= createWorkerFilesystemSweep();
-        disk = await observeDiskAtOffer({ ...item, observeFilesystem }, ioWait, !ioWait);
+        disk = await observeDiskAtOffer({ ...item, observeFilesystem }, ioWait);
       } catch (error) {
         recordFailure(error);
         refuse(item, 'HSTACK_ADMISSION_UNAVAILABLE', error.code ?? error.name);
@@ -2363,7 +2330,7 @@ export function createAdmissionBroker({ root,
       // A known disk shortage holds only the affected write devices.
       // Recheck it before a concurrent CPU or memory wait can block all jobs.
       let disk;
-      if (item.waitingForDisk || diskIoWait(item, projectedDiskWriter)) {
+      if (item.waitingForDisk || diskIoWait(item)) {
         if (placement) {
           if (protectedTurn(item, now) && canHoldHead(item, budget)) protectDiskTurn(item);
           continue;
@@ -2429,10 +2396,7 @@ export function createAdmissionBroker({ root,
       if (placement) {
         if (item === placement) return true;
         if (item.capacityHeadWatch) holdReadyWatch(item);
-        else {
-          chargeOffer(item, { floorKiB, cpuCores }, surplus);
-          projectedDiskWriter ||= requestsDiskWrite(item);
-        }
+        else chargeOffer(item, { floorKiB, cpuCores }, surplus);
         continue;
       }
       item.waitingForMemory = item.waitingForCpu = false;
@@ -2447,12 +2411,9 @@ export function createAdmissionBroker({ root,
         await observe();
         return drain({ memoryObserved: true });
       }
-      if (resources.publicationBlocked && (item.capacityHeadWatch || item.appSeatUnit)) {
-        if (item.noWait && !item.capacityHeadWatch) refuse(item, 'HSTACK_WORKSPACE_RESOURCE_BUSY');
-        else {
-          item.blocked = item.publicationBlocked = true;
-          item.resourceSnapshot = resources.snapshot;
-        }
+      if (resources.publicationBlocked && item.capacityHeadWatch) {
+        item.blocked = item.publicationBlocked = true;
+        item.resourceSnapshot = resources.snapshot;
         continue;
       }
       disk ??= await diskForTurn(item);
@@ -2487,9 +2448,7 @@ export function createAdmissionBroker({ root,
       if (backfill) backfillCount += 1;
       const slotId = randomUUID();
       const pressureExempt = cpuCores > availableCpuCores;
-      // An install can still write when the byte estimate is unavailable.
-      // Its existing disk slot carries the writer turn with a zero byte charge.
-      const holdsDisk = disk.requiredAdditionalBytes > 0 || (rotationalDisk && requestsDiskWrite(item));
+      const holdsDisk = disk.requiredAdditionalBytes > 0;
       const address = slotAddress(root, item.pid, floorKiB, slotId, cpuCores, pressureExempt, holdsDisk);
       const key = item.identityKey;
       const slot = { address, pid: item.pid, className: item.className, resourceClass: item.resourceClass, projects: item.projects, floorKiB, cpuCores, workers: cpuCores, control: item.socket,
@@ -2502,9 +2461,6 @@ export function createAdmissionBroker({ root,
           device, bytes: additionalBytes ?? disk.requiredAdditionalBytes ?? 0, ...(installBytes ? { installBytes } : {}),
         }));
         slot.diskRequest = diskSlotRequest(item);
-        // The current writer may finish before READY. A conditional offer
-        // must never turn into a cold grant that takes the next writer's turn.
-        if (disk.writerWait) slot.writerWait = disk.writerWait.ioWait;
       }
       slots.set(address, slot);
       chargeOffer(item, slot, surplus);
@@ -2563,8 +2519,7 @@ export function createAdmissionBroker({ root,
     refreshWatchers();
   }
   function diskPhaseSupported(slot) {
-    return releasesDiskSpaceWhenIdle(slot) || Boolean(slot.diskRequest?.revisionInstall)
-      || (rotationalDisk && slot.diskRequest?.className === 'validation');
+    return releasesDiskSpaceWhenIdle(slot) || Boolean(slot.diskRequest?.revisionInstall);
   }
   async function connectSlot(slot) {
     const peer = createConnection(slot.address);
@@ -2759,11 +2714,16 @@ export function createAdmissionBroker({ root,
       if (request.kind === 'slot-disk-phase') {
         const slot = slots.get(request.address);
         try {
-          if (!(slot?.admitted || slot?.recovered) || !diskPhaseSupported(slot)
-            || typeof request.idle !== 'boolean' || !privateDiskScratch(slot.diskRequest.diskScratch)) {
+          if (!(slot?.admitted || slot?.recovered) || slot.recoveringDisk || typeof request.idle !== 'boolean'
+            || (diskPhaseSupported(slot) && !privateDiskScratch(slot.diskRequest.diskScratch))) {
             send(socket, { kind: 'refused', reason: 'HSTACK_DISK_UNAVAILABLE', cause: 'disk phase slot unavailable' });
+          } else if (!diskPhaseSupported(slot)) {
+            // A slot granted by an older broker can still report its phase.
+            // It has no install space to give back, so just acknowledge it.
+            send(socket, { kind: 'admitted' });
           } else if (request.idle) {
-            yieldDiskWriter(slot);
+            if (!slot.diskIdle) writeFileSync(diskIdlePath(slot), '', { flag: 'wx', mode: 0o600 });
+            slot.diskIdle = true;
             watchDiskCapacityChanged = true;
             if (releasesDiskSpaceWhenIdle(slot)) {
               diskScratchCredits.delete(slot);
@@ -2814,7 +2774,7 @@ export function createAdmissionBroker({ root,
           subscriber.id = randomUUID();
           capacityWatches.set(subscriber.id, { id: subscriber.id, socket, sequence: 0, bounds: new Map(), heads: new Map() });
           if (request.placement === true) {
-            subscriber.placement = writerPlacement();
+            subscriber.placement = placementHints();
           }
           send(socket, { kind: 'sample', capacityWatchId: subscriber.id, capacityWatchSequence: 0,
             capacityChanged: false, capacityHeadSupported: true, placement: subscriber.placement,
@@ -2921,7 +2881,7 @@ export function createAdmissionBroker({ root,
         let disk;
         let hostMemoryFits = true;
         try {
-          disk = await observeDiskAtOffer(item, diskIoWait(item) ?? item.slot.writerWait, true);
+          disk = await observeDiskAtOffer(item);
           if (item.diskParent && !slots.has(item.diskParent.address)) {
             refuse(item, 'HSTACK_ADMISSION_INHERITANCE_REQUIRED');
             await releaseDecision();
@@ -2976,18 +2936,12 @@ export function createAdmissionBroker({ root,
         }
         try {
           await connectSlot(item.slot);
-          const claimRepo = item.requiredFocusedSourceRepo ?? (disk.writerWait && item.focusedSourceRepo);
+          const claimRepo = item.requiredFocusedSourceRepo;
           if (claimRepo && !claimFocusedWorktree(item.diskScratch, claimRepo)) {
-            if (item.requiredFocusedSourceRepo) {
-              item.waitReason = { check: 'checkout' };
-              refuse(item, 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE');
-            } else waitOrRefuseDisk(item, disk.writerWait);
+            item.waitReason = { check: 'checkout' };
+            refuse(item, 'HSTACK_FOCUSED_CHECKOUT_UNAVAILABLE');
             await releaseDecision();
             return;
-          }
-          if (disk.writerWait) {
-            yieldDiskWriter(item.slot);
-            watchDiskCapacityChanged = true;
           }
           if (item.slot.appSeatUnit) {
             writeFileSync(appSeatAdmissionBinding(item.slot.address), item.slot.appSeatUnit, { flag: 'wx', mode: 0o600 });
@@ -3157,10 +3111,7 @@ export function createAdmissionBroker({ root,
         item.headPledge = { item, memoryKiB: Math.min(item.heldKiB ?? 0, item.floorOptions?.at(-1).floorKiB ?? item.floorKiB),
           cpuCores: Math.min(item.heldCpuCores ?? 0, minimumCpuCores(item)) };
       }
-      // Observe a busy Home producer before reserving the only writer. Taking
-      // its lock here would deadlock the detached server that needs to own it.
-      const producer = rotationalDisk && item.appSeatUnit && appSeatProducerLock(item);
-      item.observation = createWorkspaceBuildResourceObservation({ locks: producer ? [...item.locks, producer] : item.locks });
+      item.observation = createWorkspaceBuildResourceObservation({ locks: item.locks });
       // The existing client carries its first arrival through reconnects.
       // Connection order breaks ties, but cannot replace that original age.
       const next = waiting.findIndex(other => compareService(Date.now())(item, other) < 0);
@@ -3219,8 +3170,6 @@ export function createAdmissionBroker({ root,
       readCpuPressure ??= liveResources
         ? createHostCpuObserver({ cores: totalCpuCores, windowMs: DEFAULT_FILE_CHANGE_CATCH_UP_MS }) : () => 0;
       readIoFullPressure ??= liveResources ? () => readLinuxFullPressureAvg10('io') : () => undefined;
-      readRotationalDisk ??= liveResources ? hasWorkerRotationalDisk : () => false;
-      rotationalDisk = readRotationalDisk();
       if (!Number.isSafeInteger(totalCpuCores) || totalCpuCores <= 0) throw new Error('Invalid CPU capacity');
       mkdirSync(root, { recursive: true, mode: 0o700 });
       const directory = lstatSync(root);

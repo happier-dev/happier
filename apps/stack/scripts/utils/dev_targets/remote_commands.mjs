@@ -888,7 +888,7 @@ function exactCommandPolicy(args, options) {
 // A prepared checkout can still launch a typecheck or install during the
 // payload. A build writes its outputs a little at a time once the checkout is
 // prepared (nl3 2026-12-23: an exact CLI build wrote 5-20 MiB/min for 50 min),
-// so like a test it yields the rotational writer after setup.
+// so like a test it gives back its install space after setup.
 export function exactPayloadWrites(args, { repoRoot, cwd, resourceClass, validationKind }) {
   if (validationKind === 'typecheck' || resourceClass === 'runtime-build') return true;
   const options = { repoRoot, cwd };

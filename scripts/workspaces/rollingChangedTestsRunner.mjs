@@ -171,7 +171,8 @@ export async function runChangedTests({ worktree, installDir, tree, files }) {
   await mountCapturedWorkspaceDependencies({
     sourceDir: installDir, captureDir: worktree, workspaceDirs: dirs, capturedOnly: true, ownRootScopes: true,
   });
-  // The checkout is ready; the tests write little (nl1 2026-12-23: 0 MiB/min for 84 min).
+  // The checkout is ready. Only brokers started before 2026-12-24 give this
+  // run a disk slot to report; remove the call once those are gone.
   await setCommitAdmissionDiskIdle(process.env, true);
   process.chdir(worktree);
   const rustEnv = resolveTestRustEnvironment();

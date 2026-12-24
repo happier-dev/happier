@@ -1837,7 +1837,7 @@ workerTest('a scoped pair runs isolated trees in order and preserves failed phas
   }
 });
 
-workerTest('exact writer turns cover typechecks, installs and snapshot updates but yield for prepared tests and builds', async t => {
+workerTest('an exact run gives back its install space before prepared tests and builds, not typechecks, installs or snapshot updates', async t => {
   const { once } = await import('node:events');
   const { createServer } = await import('node:net');
   const dockerRunner = 'packages/tests/scripts/run-extended-db-docker.mjs';
@@ -1882,7 +1882,7 @@ workerTest('exact writer turns cover typechecks, installs and snapshot updates b
     },
   });
   const root = mkdtempSync('/tmp/ha-exact-');
-  const broker = createAdmissionBroker({ root, readRotationalDisk: () => true,
+  const broker = createAdmissionBroker({ root,
     readCpuCapacity: () => 4, readCpuPressure: () => 0, readIoFullPressure: () => 0,
     sampleResources: () => ({ availableMemoryKiB: 64 * 1024 ** 2, totalMemoryKiB: 64 * 1024 ** 2 }) });
   t.after(async () => { await broker.close(); rmSync(root, { recursive: true, force: true }); });
@@ -1893,11 +1893,10 @@ workerTest('exact writer turns cover typechecks, installs and snapshot updates b
   const port = String(server.address().port);
   const vitest = [process.execPath, 'vitest.mjs', 'run'];
   const docker = [process.execPath, `../${dockerRunner}`, '--db', 'postgres', '--mode', 'contract'];
-  for (const [command, yieldWriter, checkConcurrent] of [
+  for (const [command, returnsSpace, holdsStage] of [
     [[process.execPath, '--test', 'case.test.mjs'], true],
     [[process.execPath, 'run-playwright-with-heartbeat.mjs'], true],
     [['bash', '-c', 'node ../scripts/workspaces/runTypeScriptCli.mjs -p tsconfig.json'], false],
-    // nl3 2026-12-23: a build wrote 5-20 MiB/min after setup while holding the only writer turn.
     [[process.execPath, '../scripts/workspaces/buildTypeScriptPackageDist.mjs', '--noCheck'], true],
     [['./pnpm', 'install'], false],
     [[process.execPath, '../packages/plugin-ui/scripts/validateExternalAuthoringFixture.mjs'], false],
@@ -1913,29 +1912,25 @@ workerTest('exact writer turns cover typechecks, installs and snapshot updates b
     const placement = prepareExactTreeInput(repo, ['--base', request.green, '--component', request.component, '--', ...command]);
     writeFileSync(input, JSON.stringify(placement));
     const options = { root, repoDir: repo, cacheBaseDir: repo, machine: 'fixture', floorKiB: 10,
-      className: request.resourceClass, noWait: true, env: { ...env, TMPDIR: scratch,
+      className: request.resourceClass, noWait: true,
+      exactAdmission: { revisionInstall: { nodeAbi: process.versions.modules, [process.arch]: 'b'.repeat(64) } },
+      env: { ...env, TMPDIR: scratch,
         EXACT_WRITER_TEST_PORT: port,
         HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, HAPPIER_GIT_WORKER_REPOSITORY: remote,
         HAPPIER_GIT_WORKER_REQUEST: input, HAPPIER_DEV_TARGET_EXECUTION: '1' } };
     await runAdmittedTask(options, async granted => {
       assert.ok(granted.HAPPIER_ADMISSION_DISK_SLOT);
-      const connected = checkConcurrent && once(server, 'connection', { signal: t.signal });
+      const returned = () => existsSync(join(scratch, `.admission-disk-idle-${process.pid}`));
+      const connected = holdsStage && once(server, 'connection', { signal: t.signal });
       const child = promisify(execFile)(process.execPath, [fileURLToPath(new URL('./runExactTree.mjs', import.meta.url)),
         '--admitted', 'GREEN', request.green, green, '0'], { env: granted });
       if (connected) {
         const [held] = await Promise.race([connected, child.then(() => assert.fail('payload exited before stage'))]);
-        try {
-          const other = runAdmittedTask({ ...options, className: 'validation' }, () => requestAdmissionSample(root));
-          if (yieldWriter) assert.equal((await other).activeCount, 2);
-          else await assert.rejects(other, { code: 'HSTACK_DISK_UNAVAILABLE', cause: 'rotational disk already has an active writer' });
-        } finally {
-          held.end();
-          await child;
-        }
-      } else {
-        await child;
+        try { assert.equal(returned(), returnsSpace, command.join(' ')); }
+        finally { held.end(); }
       }
-      assert.equal(existsSync(join(scratch, `.admission-disk-idle-${process.pid}`)), yieldWriter, command.join(' '));
+      await child;
+      assert.equal(returned(), returnsSpace, command.join(' '));
     });
   }
 });

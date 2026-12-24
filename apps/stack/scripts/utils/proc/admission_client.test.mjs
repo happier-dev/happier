@@ -1,15 +1,16 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once, setMaxListeners } from 'node:events';
-import fs from 'node:fs';
+import fs, { existsSync } from 'node:fs';
 import { copyFile, mkdir, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer, Socket } from 'node:net';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import test from 'node:test';
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { basisTreesRoot, INSTALL_MARKER, revisionInstallDir, revisionInstallDiskDemand } from '../../build/source_revision_install_disk.mjs';
@@ -334,206 +335,132 @@ test('a finite checkout and an exact phase contend for the same worker filesyste
     assert.match(client.stderr(), /^HSTACK_ADMISSION_DISK:restart-client$/mu);
   });
 
-test('a routed finite Vitest yields only its own rotational writer through payload exit',
+test('an exact run gives back its install space before a finite Vitest, or after that command finishes setup',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
     const { native } = fixture;
     const root = native.admissionRoot;
-    const availableBytes = 40_000_000_000;
-    const diskOptions = request => ({ ...request, commandClass: request.className,
-      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes, totalBytes: 50_000_000_000 }) });
+    const disk = request => inspectWorkerDiskBudget({ ...request, commandClass: request.className,
+      observeFilesystem: () => ({ device: 'root-filesystem', availableBytes: 200_000_000_000, totalBytes: 400_000_000_000 }) });
     const memoryKiB = 128 * 1024 * 1024;
     const memory = () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB });
     const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
       sampleResources: ({ slots }) => readAdmissionMemorySample({ slots, readMemory: memory, readProcesses: () => new Map() }),
       readHostMemory: memory, readCpuCapacity: () => 128, readCpuPressure: () => 0, readHostLoad: () => 0,
-      readIoFullPressure: () => 0, readRotationalDisk: () => true,
-      admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
-      checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
+      readIoFullPressure: () => 0, admitDisk: disk, checkDisk: disk });
     await broker.start();
     t.after(() => broker.close());
-
     const cacheBaseDir = join(fixture.root, 'cache');
-    const scratch = join(fixture.root, 'scratch');
-    await mkdir(scratch, { mode: 0o700 });
-    // The pinned package-manager binary is the subprocess boundary. Keep
-    // the real client CLI, routed shell and broker protocol below this stub.
-    const { binPath: pnpm } = writeFakeBin({ root: fixture.root, name: 'pnpm', content: [
-      '#!/bin/sh', 'printf "vitest entered\\n"', 'cat >/dev/null',
-    ].join('\n') + '\n' });
-    const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
-      HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '20000000000',
-      HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
-    const options = { root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env, noWait: true };
-    const probe = (minimumFreeBytes = env.HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES) => admissionClient.runAdmittedTask({
-      ...options, className: 'validation', env: { ...env, HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: minimumFreeBytes },
-    }, () => requestAdmissionSample(root));
-    const refusesWriter = () => assert.rejects(probe(), {
-      code: 'HSTACK_DISK_UNAVAILABLE', cause: 'rotational disk already has an active writer',
-    });
-    const vitestArgs = (...args) => [pnpm, ...args, 'useDaemonVoiceModelCatalogState.test.tsx'];
-    const withPayload = async (authoredArgs, check, {
-      payloadEnv = env, className = 'focused-validation-ui', component = 'apps/ui', payload = authoredArgs,
-      caller = 'routed-validation', entered = 'vitest entered',
-    } = {}) => {
-      const { child, closed } = fixture.own(spawn(process.execPath, [native.admissionClientPath, '--run',
-        `--root=${root}`, `--class=${className}`, '--floor-kib=1', '--machine=fixture',
-        `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`, `--component-relative-dir=${component}`, '--validation-kind=source-test',
-        ...authoredArgs.map(arg => `--identity-arg=${arg}`), '--',
-        'bash', '-c', 'exec "$@"', caller, ...payload],
-      { env: payloadEnv, stdio: ['pipe', 'pipe', 'pipe'] }));
-      let stderr = '';
-      child.stderr.on('data', chunk => { stderr += chunk; });
-      const lines = createInterface({ input: child.stdout });
-      try {
-        const first = await Promise.race([once(lines, 'line').then(([line]) => line), closed.then(() => stderr)]);
-        assert.equal(first, entered);
-        await check(child, lines);
-      } finally {
-        lines.close();
+    let phases = 0;
+    const phase = async (component, argv, check) => {
+      const scratch = join(fixture.root, `scratch-${phases++}`);
+      await mkdir(scratch, { mode: 0o700 });
+      const env = { ...buildNativeAdmissionFixtureEnv(), HAPPIER_STACK_PM_CACHE_BASE_DIR: cacheBaseDir,
+        HAPPIER_STACK_STORAGE_DIR: fixture.root, HAPPIER_REMOTE_EXEC_COMMAND_TEMP: scratch, TMPDIR: scratch };
+      await admissionClient.runAdmittedTask({ root, machine: 'fixture', floorKiB: 1, repoDir: fixture.root, cacheBaseDir, env,
+        noWait: true, className: 'validation',
+        exactAdmission: { revisionInstall: { nodeAbi: process.versions.modules, [process.arch]: 'b'.repeat(64) } },
+      }, async granted => {
+        assert.ok(granted.HAPPIER_ADMISSION_DISK_SLOT, 'the cold install reserves space to give back');
+        const phaseEnv = { ...granted };
+        await admissionClient.handOffPreparedVitestWriter(phaseEnv, argv, { repoDir: fixture.root, componentRelativeDir: component });
+        const returned = () => existsSync(join(scratch, `.admission-disk-idle-${process.pid}`));
+        await check({ returned, env: phaseEnv });
+      });
+    };
+    const at = expected => ({ returned, env }) => assert.equal(
+      returned() ? 'before' : env.HAPPIER_VITEST_YIELD_AFTER_SETUP ? 'after setup' : 'never', expected);
+    const vitest = (...args) => ['pnpm', ...args, 'example.test.tsx'];
+    const component = 'packages/plugins/example';
+    await mkdir(join(fixture.root, component), { recursive: true });
+    await writeFile(join(fixture.root, component, 'package.json'), JSON.stringify({ scripts: {
+      'test:local': 'vitest run', 'vitest:local': 'vitest',
+      composite: 'vitest run && node build.mjs', hooked: 'vitest run', posthooked: 'node build.mjs',
+    } }));
+    for (const [expected, dir, argv] of [
+      ['before', 'apps/ui', vitest('exec', 'vitest', 'run')],
+      ['never', 'apps/ui', vitest('exec', 'vitest', 'run', '-w')],
+      ['never', 'apps/ui', vitest('exec', 'vitest', 'run', '--update')],
+      ['never', 'apps/ui', vitest('dlx', 'vitest', 'run')],
+      ['before', component, vitest('run', '--silent', 'test:local')],
+      ['before', component, vitest('--dir', component, 'run', 'vitest:local', 'run')],
+      ['never', component, ['pnpm', 'run', 'test:local', '--update']],
+      ['never', component, ['pnpm', 'run', 'vitest:local', 'watch']],
+      ['never', component, ['pnpm', 'run', 'composite']],
+      ['never', component, ['pnpm', 'run', 'hooked']],
+      ['never', component, ['pnpm', '--dir', 'apps/cli', 'run', 'test:local']],
+    ]) await t.test(`${argv.join(' ')}: ${expected}`, () => phase(dir, argv, at(expected)));
+
+    const runner = new URL('../../../../ui/scripts/runVitestShards.mjs', import.meta.url).href;
+    const shards = `
+      import { runVitestShardRunPlan } from '${runner}';
+      import { once } from 'node:events';
+      console.log('setup');
+      await once(process.stdin, 'data');
+      await runVitestShardRunPlan({ plan: [{ shardSpec: '1/1' }], concurrency: 1, startShard() {
+        console.log('tests');
+        return { promise: once(process.stdin, 'end').then(() => ({ ok: true, code: 0, signal: null })) };
+      } });
+    `;
+    const reporter = new URL('../../../../../packages/tests/scripts/vitestHeartbeatReporter.mjs', import.meta.url).href;
+    const heartbeat = `
+      import Reporter from '${reporter}';
+      import { once } from 'node:events';
+      console.log('setup');
+      await once(process.stdin, 'data');
+      await new Reporter().onTestModuleStart({ moduleId: 'suite' });
+      console.log('tests');
+      process.stdin.resume();
+    `;
+    const core = ['env', 'CI=true', 'node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts'];
+    // `test:unit` re-enters admission as `test:unit:local`, so its shard
+    // runner gives back the space of the exact run that contains it.
+    for (const [dir, argv, source, nested] of [
+      ['apps/ui', vitest('run', 'test:unit'), shards, true],
+      ['apps/ui', vitest('run', '--silent', 'test:unit:local'), shards],
+      ['packages/tests', core, heartbeat],
+    ]) for (const update of [false, true]) {
+      const args = update ? [...argv, '--update'] : argv;
+      await t.test(`${args.join(' ')}: ${update ? 'never' : 'when the tests start'}`, () => phase(dir, args, async ({ returned, env }) => {
+        const payload = ['--input-type=module', '-e', source];
+        const { child, closed } = fixture.own(spawn(process.execPath, nested ? [native.admissionClientPath, '--run',
+          `--root=${root}`, '--class=compilation', '--floor-kib=1', '--machine=fixture', `--repo=${fixture.root}`,
+          '--', process.execPath, ...payload] : payload, { env, stdio: ['pipe', 'pipe', 'pipe'] }));
+        let stderr = '';
+        child.stderr.on('data', chunk => { stderr += chunk; });
+        const lines = createInterface({ input: child.stdout });
+        const line = () => Promise.race([once(lines, 'line').then(([value]) => value), closed.then(() => stderr)]);
+        assert.equal(await line(), 'setup');
+        assert.equal(returned(), false);
+        const started = line();
+        child.stdin.write('start');
+        assert.equal(await started, 'tests');
+        assert.equal(returned(), !update);
         child.stdin.end();
         assert.deepEqual(await closed, [0, null], stderr);
-      }
-    };
-
-    for (const [mode, args] of [
-      ['watch', vitestArgs('exec', 'vitest', 'run', '-w')],
-      ['snapshot update', vitestArgs('exec', 'vitest', 'run', '--update')],
-      ['package download', vitestArgs('dlx', 'vitest', 'run')],
-      ['an authored shell command', ['bash', '-c', 'exec "$@"', 'authored-shell', ...vitestArgs('exec', 'vitest', 'run')]],
-    ]) {
-      await t.test(mode + ' keeps the writer', () => withPayload(args, refusesWriter));
+      }));
     }
-    await t.test('direct package scripts yield only for a finite Vitest without lifecycle work', async () => {
-      const component = 'packages/plugins/example';
-      await mkdir(join(fixture.root, component), { recursive: true });
-      const scripts = {
-        'test:local': 'vitest run', 'vitest:local': 'vitest',
-        composite: 'vitest run && node build.mjs', hooked: 'vitest run', posthooked: 'node build.mjs',
-      };
-      await writeFile(join(fixture.root, component, 'package.json'), JSON.stringify({ scripts }));
-      const yields = async () => assert.equal((await probe()).activeCount, 2);
-      const run = (args, check) => withPayload([pnpm, ...args], check, { component, className: 'focused-validation' });
-      await run(['run', '--silent', 'test:local', 'example.test.ts'], yields);
-      await run(['--dir', component, 'run', 'vitest:local', 'run', 'example.test.ts'], yields);
-      await run(['run', 'test:local', '--update'], refusesWriter);
-      await run(['run', 'vitest:local', 'watch'], refusesWriter);
-      await run(['run', 'composite'], refusesWriter);
-      await run(['run', 'hooked'], refusesWriter);
-      await run(['--dir', 'apps/cli', 'run', 'test:local'], refusesWriter);
-    });
-    await t.test('a nested Vitest cannot yield its parent writer', () => admissionClient.runAdmittedTask({
-      ...options, className: 'focused-validation-ui',
-    }, payloadEnv => withPayload(vitestArgs('exec', 'vitest', 'run'), refusesWriter, { payloadEnv })));
 
-    await t.test('plain npx uses a prepared local Vitest and yields the writer only on that path', async () => {
-      const { binDir } = writeFakeBin({ root: fixture.root, name: 'npx',
-        content: '#!/bin/sh\nprintf "npx entered\\n"\ncat >/dev/null\n' });
+    await t.test('a routed npx command uses the prepared local Vitest', async () => {
+      const { binDir } = writeFakeBin({ root: fixture.root, name: 'npx', content: '#!/bin/sh\nprintf "npx entered\\n"\n' });
       writeFakeBin({ root: fixture.root, binDirName: 'node_modules/.bin', name: 'vitest',
-        content: '#!/bin/sh\nprintf "local Vitest %s:%s:%s\\n" "$#" "$1" "$2"\ncat >/dev/null\n' });
-      const payloadEnv = { ...env, PATH: `${binDir}:${env.PATH}` };
-      const launch = (args, entered, check) => withPayload(args, check, {
-        payloadEnv, entered, caller: 'hstack-routed-vitest',
-      });
+        content: '#!/bin/sh\nprintf "local Vitest %s:%s:%s\\n" "$#" "$1" "$2"\n' });
+      const fixtureEnv = buildNativeAdmissionFixtureEnv();
+      const launch = async args => (await promisify(execFile)(process.execPath, [native.admissionClientPath, '--run', `--root=${root}`,
+        '--class=focused-validation-ui', '--floor-kib=1', '--machine=fixture', `--repo=${fixture.root}`, `--repo-dir=${fixture.root}`,
+        '--component-relative-dir=apps/ui', '--validation-kind=source-test', ...args.map(arg => `--identity-arg=${arg}`),
+        '--', 'bash', '-c', 'exec "$@"', 'hstack-routed-vitest', ...args],
+      { env: { ...fixtureEnv, PATH: `${binDir}:${fixtureEnv.PATH}` } })).stdout.trim();
       const command = ['npx', 'vitest', 'run', "file with apostrophe'.test.ts"];
-      await launch(command, "local Vitest 2:run:file with apostrophe'.test.ts", async () => {
-        assert.equal((await probe()).activeCount, 2);
-      });
-      await launch([...command, '--update'], 'npx entered', refusesWriter);
-      await launch(['npx', 'vitest@4', ...command.slice(2)], 'npx entered', refusesWriter);
+      assert.equal(await launch(command), "local Vitest 2:run:file with apostrophe'.test.ts");
+      assert.equal(await launch([...command, '--update']), 'npx entered');
+      assert.equal(await launch(['npx', 'vitest@4', ...command.slice(2)]), 'npx entered');
       await unlink(join(fixture.root, 'node_modules/.bin/vitest'));
-      await launch(command, 'npx entered', refusesWriter);
+      assert.equal(await launch(command), 'npx entered');
     });
-
-    await t.test('UI unit scripts hold the writer for browser preparation and yield before running shards', async () => {
-      const runner = new URL('../../../../ui/scripts/runVitestShards.mjs', import.meta.url);
-      const payload = [process.execPath, '--input-type=module', '-e', `
-        import { runVitestShardRunPlan } from '${runner.href}';
-        import { once } from 'node:events';
-        console.log('vitest entered');
-        await once(process.stdin, 'data');
-        await runVitestShardRunPlan({ plan: [{ shardSpec: '1/1' }], concurrency: 1, startShard() {
-          console.log('shard entered');
-          return { promise: once(process.stdin, 'end').then(() => ({ ok: true, code: 0, signal: null })) };
-        } });
-      `];
-      // `test:unit` is the public alias that re-enters through `test:unit:local`.
-      for (const script of [['--silent', 'test:unit:local'], ['test:unit']]) {
-        const args = [pnpm, 'run', ...script, 'example.test.tsx'];
-        for (const flags of [[], ['--update']]) {
-          await withPayload([...args, ...flags], async (child, lines) => {
-            await refusesWriter();
-            const started = once(lines, 'line');
-            child.stdin.write('start');
-            assert.deepEqual(await started, ['shard entered']);
-            if (flags.length) await refusesWriter();
-            else assert.equal((await probe()).activeCount, 2);
-          }, { payload });
-        }
-      }
-
-      // An exact tree owns the writer and runs the UI script through a nested
-      // admission. The shard runner still yields the exact tree's turn after setup.
-      await admissionClient.runAdmittedTask({ ...options, className: 'validation' }, async granted => {
-        const exactEnv = { ...granted };
-        assert.ok(exactEnv.HAPPIER_ADMISSION_DISK_SLOT);
-        await admissionClient.handOffPreparedVitestWriter(exactEnv, [pnpm, 'run', 'test:unit', 'example.test.tsx'],
-          { repoDir: fixture.root, componentRelativeDir: 'apps/ui' });
-        await withPayload([pnpm, 'run', '--silent', 'test:unit:local', 'example.test.tsx'], async (child, lines) => {
-          await refusesWriter();
-          const started = once(lines, 'line');
-          child.stdin.write('start');
-          assert.deepEqual(await started, ['shard entered']);
-          assert.ok((await probe()).activeCount >= 2);
-        }, { payload, payloadEnv: exactEnv, className: 'compilation' });
-      });
-    });
-
-    await t.test('the core heartbeat keeps the writer through global setup and yields at the first module', async () => {
-      const reporter = new URL('../../../../../packages/tests/scripts/vitestHeartbeatReporter.mjs', import.meta.url);
-      const payload = [process.execPath, '--input-type=module', '-e', `
-        import Reporter from '${reporter.href}';
-        import { once } from 'node:events';
-        console.log('vitest entered');
-        await once(process.stdin, 'data');
-        await new Reporter().onTestModuleStart({ moduleId: 'suite' });
-        console.log('module entered');
-        process.stdin.resume();
-      `];
-      const wrapper = ['node', 'scripts/run-vitest-with-heartbeat.mjs', '--config', 'vitest.core.slow.config.ts'];
-      const prefixed = ['env', 'CI=true', 'HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT=1', ...wrapper];
-      for (const args of [wrapper, prefixed, [...prefixed, '--update']]) {
-        await withPayload(args, async (child, lines) => {
-          await refusesWriter();
-          const started = once(lines, 'line');
-          child.stdin.write('start');
-          assert.deepEqual(await started, ['module entered']);
-          if (args.includes('--update')) await refusesWriter();
-          else assert.equal((await probe()).activeCount, 2);
-        }, { component: 'packages/tests', className: 'focused-validation', payload });
-      }
-    });
-
-    for (const className of ['validation', 'focused-validation-ui']) {
-      await t.test(`${className} permits an independent writer while retaining byte and compute reservations`, async () => {
-        await withPayload(vitestArgs('exec', 'vitest', 'run'), async () => {
-          const before = await requestAdmissionSample(root);
-          assert.equal(before.activeCount, 1);
-          assert.ok(before.reservedMemoryKiB > 0);
-          assert.ok(before.reservedCpuCores > 0);
-          const overlap = await probe();
-          assert.equal(overlap.activeCount, 2);
-          await assert.rejects(probe(String(availableBytes - workerDiskAdditionalBytes('validation'))), error => {
-            assert.equal(error.code, 'HSTACK_DISK_UNAVAILABLE');
-            assert.doesNotMatch(error.cause, /rotational disk/u, 'the idle test still charges bytes');
-            return true;
-          });
-        }, { className });
-      });
-    }
   });
 
-test('exact compiler and runtime builds reserve checkout and cold installation in one rotational write turn',
+test('exact compiler and runtime builds reserve checkout and cold installation together',
   { skip: process.platform !== 'linux' }, async t => {
     const fixture = await restartFixture(t);
     const { native } = fixture;
@@ -547,7 +474,7 @@ test('exact compiler and runtime builds reserve checkout and cold installation i
     const broker = createAdmissionBroker({ root, oldLockPath: join(fixture.root, 'old-admission.lock'),
       sampleResources: async () => ({ availableMemoryKiB: memoryKiB, totalMemoryKiB: memoryKiB }),
       readHostMemory: () => ({ hostAvailableMemoryKiB: memoryKiB, hostTotalMemoryKiB: memoryKiB }),
-      readCpuCapacity: () => 128, readCpuPressure: () => 0, readIoFullPressure: () => 0, readRotationalDisk: () => true,
+      readCpuCapacity: () => 128, readCpuPressure: () => 0, readIoFullPressure: () => 0,
       admitDisk: disk, checkDisk: disk });
     await broker.start();
     t.after(() => broker.close());
@@ -2375,7 +2302,7 @@ test('an exact capacity carrier keeps legacy disk waits and reconnects to a repl
     const original = await initial;
     baseline(original, 'original');
     assert.equal((await next()).capacityWatchId, 'original');
-    write(original, { kind: 'capacity-wait', resource: 'disk', diskGate: 'rotational-writer' });
+    write(original, { kind: 'capacity-wait', resource: 'disk', diskGate: 'io-pressure' });
     write(original, { kind: 'sample', capacityChanged: true, capacityReason: 'disk',
       capacityWatchId: 'original', capacityWatchSequence: 1 });
     const edge = await next();
@@ -2634,7 +2561,7 @@ test('Git gate client forwards its scratch floor and restores its disk charge on
     const diskOptions = request => ({ ...request, commandClass: request.resourceClass, observeFilesystem });
     const startBroker = async () => {
       const broker = createAdmissionBroker({ root, readCpuCapacity: () => 128,
-        readRotationalDisk: () => false, readIoFullPressure: () => 0,
+        readIoFullPressure: () => 0,
         sampleResources: async () => ({ availableMemoryKiB: 32 * 1024 ** 2, totalMemoryKiB: 32 * 1024 ** 2 }),
         admitDisk: request => admitWorkerDiskBudget(diskOptions(request)),
         checkDisk: request => inspectWorkerDiskBudget(diskOptions(request)) });
