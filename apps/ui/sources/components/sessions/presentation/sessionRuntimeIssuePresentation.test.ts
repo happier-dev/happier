@@ -31,6 +31,22 @@ it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the pr
     expect(presented.summary).toBe(t('session.runtimeFailure.providerCreditRequired'));
 });
 
+it.each([
+    ['too many requests', { failureReason: 'rate_limit', httpStatus: 429 }, 'session.providerEndpointFailure.rateLimited'],
+    ['a flagged message', { failureReason: 'unclassified_provider_error', providerErrorCode: 'CyberPolicy' }, 'session.runtimeFailure.contentFlagged'],
+    ['a request the plan or region does not allow', { failureReason: 'unclassified_provider_error', httpStatus: 403 }, 'session.runtimeFailure.providerRefused'],
+    ['an ended plan', { failureReason: 'plan', httpStatus: 403 }, 'session.runtimeFailure.providerPlanEnded'],
+] as const)('says in every language that the provider refused %s', async (_, cause, key) => {
+    const refused = issue({ code: 'test_agent_turn_failed', source: 'agent_session_error', sanitizedPreview: 'Provider session failed',
+        failureCause: { phase: 'turn', ...cause } });
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        expect(presentSessionRuntimeIssue(refused)).toMatchObject({ summary: t(key), unexplained: false });
+        // The same status from elsewhere says nothing about the provider's plan.
+        expect(presentSessionRuntimeIssue({ ...refused, source: 'unknown' }).summary).not.toBe(t(key));
+    }
+});
+
 it('localizes a definite input refusal in the Session transcript and detached Run send', async () => {
     const runtimeIssue = issue({ code: 'test_agent_refused_request', source: 'agent_session_error', inputRejected: true,
         sanitizedPreview: 'This message was not accepted. Change it, then send again.' });

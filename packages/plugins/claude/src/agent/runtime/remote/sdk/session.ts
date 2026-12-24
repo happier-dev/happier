@@ -498,11 +498,13 @@ function readStructuredProviderRefusal(
             usageLimit,
         };
     }
+    // The vendor types an empty balance as an invalid request; Claude itself says that it is billing.
+    const billing = record.error === 'billing_error';
     return {
-        code: normalizeProviderErrorCode(providerErrorCode),
+        code: normalizeProviderErrorCode(billing ? 'billing_error' : providerErrorCode),
         occurredAtMs,
         source: 'agent_session_error',
-        preview: null,
+        preview: billing ? 'The provider refused this for billing. Add credit there, or choose another model.' : null,
         failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
         usageLimit,
     };

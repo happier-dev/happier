@@ -547,6 +547,16 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
     provider_endpoint_unauthorized: 'session.providerEndpointFailure.unauthorized',
 } satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
 
+/** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
+function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+    if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
+    const cause = issue.failureCause;
+    if (cause?.failureReason === 'plan') return t('session.runtimeFailure.providerPlanEnded');
+    if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit') return t('session.providerEndpointFailure.rateLimited');
+    if (cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
+    return cause?.httpStatus === 403 ? t('session.runtimeFailure.providerRefused') : null;
+}
+
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
 /** The failure of the last turn beside work that goes on: "Last turn failed: Claude isn’t signed in". */
 export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | null | undefined): string {
@@ -613,7 +623,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
     const localized = cursorBillingCause ?? withoutRestart ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
-        : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined));
+        : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
+            ?? presentProviderRefusal(issue));
     const inputRefusal = issue?.code === INPUT_STOPPED_BEFORE_READ ? t('session.runtimeFailure.inputStopped')
         : issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;

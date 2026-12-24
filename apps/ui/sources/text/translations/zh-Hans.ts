@@ -9723,6 +9723,9 @@ export const zhHans: TranslationStructure = {
     runtimeFailure: {
       cursorPaymentMethodRequired: "Cursor 需要付款方式。",
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",
+      providerPlanEnded: "请检查你在提供商处的套餐是否已结束，或是否有逾期付款。",
+      providerRefused: "提供商拒绝了此请求。请查看你的套餐和地区在该处允许的内容，或选择其他模型。",
+      contentFlagged: "提供商将此消息标记为可能存在网络安全风险。",
       inputRejected: "这条消息未被接受。请修改后重新发送。",
       inputStopped: "未发送：当前轮次已停止",
     },

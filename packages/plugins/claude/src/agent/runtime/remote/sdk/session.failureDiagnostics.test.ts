@@ -197,6 +197,31 @@ describe('Claude SDK turn failure diagnostics', () => {
         }
     });
 
+    it('keeps Claude\'s own billing verdict on a refusal the vendor types as an invalid request', async () => {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-diagnostics', launchEnv: {}, happierSessionId: 'claude-billing-session', permissionMode: 'default',
+        });
+        const issues: unknown[] = [];
+        operations.subscribeProviderEvents(event => { if (event.kind === 'turn-failed') issues.push(event.issue); });
+        try {
+            operations.beginProviderTurn('billing-turn');
+            await operations.sendProviderTurnPrompt('prompt');
+            const completion = expect(operations.waitForProviderTurnCompletion()).rejects.toThrow();
+            // Recorded from Claude Code for an API account without credit.
+            const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
+            await exec.emit({ ...refusal, type: 'assistant', error: 'billing_error', is_api_error_message: true, parent_tool_use_id: null,
+                message: { role: 'assistant', content: [{ type: 'text', text: 'Credit balance is too low' }] } });
+            await exec.emit({ ...refusal, type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low' });
+            await completion;
+            expect(issues).toEqual([expect.objectContaining({ code: 'claude_billing_error',
+                failureCause: expect.objectContaining({ httpStatus: 400, providerErrorCode: 'invalid_request_error' }) })]);
+        } finally {
+            await operations.disposeProviderSession();
+        }
+    });
+
     it.each(['assistant', 'result'] as const)('carries the recorded Claude SDK allowance into a terminal %s failure', async terminal => {
         const exec = createSdkExecFixture();
         const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
