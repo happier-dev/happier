@@ -29,6 +29,8 @@ function daemonAction<Input extends z.core.$ZodType>(title: PluginActionDeclarat
     return {
         title, execution: { target: 'daemon' }, scopes: ['global', 'session', 'machine'], surfaces: ['plugin'],
         dangerLevel: access === 'read' ? 'safe' : 'writesLocal', readOnly: access === 'read',
+        // Their own edit in the Studio saves by itself, as a Home design does; a question would interrupt every stroke.
+        ...(access === 'write' ? { confirmationWhen: { presentUserUi: false } } : {}),
         hostAccess: [designCheckoutAccess.id], ...(operation ? { operation } : {}), inputSchema: designActionJsonSchema(input), resultSchema: designActionJsonSchema(output),
         run(value: JsonValue, context: PluginInvocationContext) {
             const parsed = z.safeParse(input, value);

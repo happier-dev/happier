@@ -732,6 +732,12 @@ it('FC4: opens an available checkout and a Home Work while the selected checkout
     } finally { await account.dispose(); await daemon.dispose(); }
 });
 
+it('saves a person\'s own edit in a checkout without asking about each one', () => {
+    for (const id of [DESIGN_ACTION_IDS.repoSave, DESIGN_ACTION_IDS.repoCreate] as const) {
+        expect(design.manifest.contributes?.actions?.find(action => action.id === id)).toMatchObject({ dangerLevel: 'writesLocal', confirmationWhen: { presentUserUi: false } });
+    }
+});
+
 it('returns a checkout acknowledgement for the file that published a Work, with no receipt for a no-op', async () => {
     const io = await checkout();
     const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: {
