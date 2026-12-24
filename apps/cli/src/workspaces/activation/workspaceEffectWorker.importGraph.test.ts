@@ -10,7 +10,9 @@ it('keeps effect handlers out of the compiled worker startup graph', async () =>
   const entry = 'src/workspaces/activation/workspaceEffectWorker.ts';
   const { metafile } = await build({
     absWorkingDir: cliRoot, entryPoints: [entry], outdir: 'unused-workspace-effect-graph',
-    bundle: true, splitting: true, platform: 'node', format: 'esm', write: false, metafile: true,
+    // Without splitting: esbuild rejects a module that is imported both statically and lazily when it
+    // re-exports an external package (src/mcp/sdk). Input edges keep their import kind either way.
+    bundle: true, platform: 'node', format: 'esm', write: false, metafile: true,
     conditions: ['happier-source'], packages: 'external', external: ['*.node'], logLevel: 'silent',
   });
   const eager = new Set<string>();

@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { mkdtemp, rm, chmod } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,20 @@ import { authorizeWorkspaceEffectLaunch } from './workspaceEffectProcess';
 import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import { resolveLocalExecutableOnPath } from '@/workspaces/source/localWorkspaceSource';
+
+// Only the sudo launch as the member's OS user is replaced; this host has no such user.
+vi.mock('@happier-dev/cli-common/process', async importOriginal => {
+  const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
+  return { ...actual, execFileWithDeadline: async (...input: Parameters<typeof actual.execFileWithDeadline>) => {
+    if (!input[2]?.inputBytes || input[1]?.at(-1) !== 'agent-launch') return await actual.execFileWithDeadline(...input);
+    const { runWorkspaceCheckoutCwdBoundary } = await import('./workspaceCheckoutNative.testkit');
+    const cwd = await runWorkspaceCheckoutCwdBoundary(input[2].inputBytes, input[2].signal);
+    if (cwd) return cwd;
+    const frame = await readAgentLaunchFrame(Readable.from([input[2].inputBytes], { objectMode: false }), input[2].signal, true);
+    expect(frame).toMatchObject({ action: 'retire_operation' });
+    return { stdout: '', stderr: '' };
+  } };
+});
 
 it.skipIf(process.platform !== 'linux')('gives the native member workspace child a usable Git search path', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-member-scm-path-'));
