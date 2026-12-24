@@ -87,6 +87,8 @@ it.each([
     HAPPIER_LOCAL_SERVER_URL: undefined,
     HAPPIER_ACTIVE_SERVER_ID: 'provider-fixture',
   } }, async ({ homeDir }) => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    onTestFinished(() => channel.close());
     const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'),
       happyHomeDir: homeDir, controller: requesterAccountId ? pluginReloadController : createPluginReloadController(),
       physicalGateway: true, probeCatalog: placement === 'peer' });
@@ -187,8 +189,6 @@ it.each([
       onTestFinished(() => home.mockRestore());
       const createRequesterBootstrap = async () => {
         if (!requesterAccountId) throw new Error('Expected a requester Account');
-        const channel = await createRequesterCurrentnessSocketHarness();
-        onTestFinished(() => channel.close());
         const prepared = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requesterCredentials,
           attribution: { serverId: configuration.activeServerId, accountId: requesterAccountId, machineId, installationId: 'shared-gateway-installation' },
           machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId: 'account', role: 'use' },
@@ -222,7 +222,7 @@ it.each([
       authorized.attempt.cleanupOnFailure();
       const basis = metadata.runtimeBindingBasis;
       if (!basis || basis.deployment.kind !== 'managedLocal') throw new Error('Expected real managed runtime basis');
-      const mismatched = await fixture.lease.registry.createManagedProviderRuntimeInvocationServices?.({
+      const mismatched = Promise.resolve(fixture.lease.registry.createManagedProviderRuntimeInvocationServices?.({
         identity: basis.deployment.implementationIdentity,
         purposeBindings: basis.deployment.purposeBindings,
         sharedGateway: { homeId: 'home', accountId: 'account', connectionId: basis.connectionId,
@@ -233,12 +233,11 @@ it.each([
           bindSessionCustody: async () => { throw new Error('Unexpected unshared custody'); },
         },
         signal: new AbortController().signal, isCurrent: () => true,
-      });
-      try {
-        // Presentation-only changes are accepted below; changed request-auth
-        // authority must still refuse before a gateway consumer is acquired.
-        expect(mismatched).toBeNull();
-      } finally { await mismatched?.cleanup(); }
+      }));
+      onTestFinished(() => mismatched.then(services => services?.cleanup(), () => undefined));
+      // Presentation-only changes are accepted below; changed request-auth
+      // authority must still refuse before a gateway consumer is acquired.
+      await expect(mismatched).rejects.toMatchObject({ code: 'plugin_services_managed_provider_authority_unavailable' });
       const retainedAgent = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
       if (!retainedAgent) throw new Error('Expected the admitted Agent runner binding');
       const processCommand = `happier ${fixture.agentId} --happy-starting-mode remote --started-by daemon --existing-session ${sessionId}`;
@@ -601,7 +600,7 @@ it.each([
         })).toBe(200);
         expect(await second.text()).toBe('ok');
         expect(requesterCatalogReads).toBe(3);
-        expect(retainedPrepares).toEqual([{ generationReads: 2, registryReads: 2 }]);
+        expect(retainedPrepares).toEqual([{ generationReads: 1, registryReads: 2 }]);
 
         // Fresh preparation still distinguishes wrong Home, an absent
         // connection, and a connection without the requester's grant.

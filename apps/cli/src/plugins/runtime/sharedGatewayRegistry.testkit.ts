@@ -64,7 +64,12 @@ export function createSharedGatewayRegistryTestkit(input: Readonly<{
     const purposeBindingOwner = createConnectedAccountPurposeBindingOwner({
         store: { read: async () => ({ v: 1, bindings: [] }), update: unexpected,
             subscribe: () => ({ dispose() {} }) },
-        selectTarget: unexpected, resolveTarget: input.resolveAccountTarget ?? unexpected,
+        selectTarget: unexpected,
+        // Every credential read checks that the chosen account is still there.
+        resolveTarget: input.resolveAccountTarget ?? (async (target, signal) => {
+            signal.throwIfAborted();
+            return target.kind === 'account' ? { account: target.account, displayName: 'Fixture account' } : null;
+        }),
         resolveCredentialRevision: async () => 'csr_0123456789ABCDEFGHJKMNPQRS',
         materializeAccount: async request => {
             request.signal.throwIfAborted();

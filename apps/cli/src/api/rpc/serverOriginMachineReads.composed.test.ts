@@ -31,6 +31,7 @@ import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import { registerMachineProviderRpcHandlers } from '@/api/machine/rpcHandlers.providers';
 import { resolveTeamCredentialBrokerSourceCatalog } from '@/providers/broker/resourceTestCandidate';
 import { projectManagedProviderBrokerApplication, resolveManagedProviderBrokerPurpose } from '@/providers/broker/applicationProjection';
@@ -53,6 +54,9 @@ import { loadSyncSingletonForTests } from '../../../../ui/sources/dev/testkit/ha
 
 const codexManifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL('../../../assets/bundled-plugin-manifests/codex.json', import.meta.url)));
 const gatewayManifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL('../../../assets/bundled-plugin-manifests/cliproxyapi.json', import.meta.url)));
+const gatewayIdentity = { pluginId: gatewayManifest.id, localId: CLIPROXYAPI_PROVIDER_CONTRIBUTION.id };
+const gatewayRow = { identity: gatewayIdentity, pluginId: gatewayManifest.id, definition: CLIPROXYAPI_PROVIDER_CONTRIBUTION, source: { kind: 'path' },
+    connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: gatewayIdentity, definition: CLIPROXYAPI_PROVIDER_CONTRIBUTION }) };
 
 vi.mock('socket.io-client', async importOriginal => {
     const { createSocketIoClientBoundary } = await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness');
@@ -159,11 +163,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                         ['codex', { id: 'codex', pluginId: codexManifest.id,
                             identity: { pluginId: codexManifest.id, localId: 'codex' },
                             definition: codexManifest.contributes.agents.find(agent => agent.id === 'codex')! }]]),
-                    providersByContributionKey: new Map([[`${gatewayManifest.id}/${CLIPROXYAPI_PROVIDER_CONTRIBUTION.id}`, {
-                        identity: { pluginId: gatewayManifest.id, localId: CLIPROXYAPI_PROVIDER_CONTRIBUTION.id },
-                        pluginId: gatewayManifest.id, definition: CLIPROXYAPI_PROVIDER_CONTRIBUTION,
-                        provenance: 'bundled', source: { kind: 'path' },
-                    }]]),
+                    providersByContributionKey: new Map([[`${gatewayManifest.id}/${CLIPROXYAPI_PROVIDER_CONTRIBUTION.id}`, { ...gatewayRow, provenance: 'bundled' }]]),
                 },
                 activateContributionsOnDemand: async () => [],
                 agentRuntimesByAgentId: worker.lease.registry.agentRuntimesByAgentId,
@@ -393,10 +393,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 contributes: {
                     agentDefinitionsById: new Map([['codex', { id: 'codex', pluginId: codexManifest.id,
                         identity: { pluginId: codexManifest.id, localId: 'codex' }, definition: agent }]]),
-                    providersByContributionKey: new Map([[`${gatewayManifest.id}/${gateway.id}`, {
-                        identity: { pluginId: gatewayManifest.id, localId: gateway.id }, pluginId: gatewayManifest.id,
-                        definition: gateway, provenance: scenario === 'installed' ? 'installed' : 'bundled', source: { kind: 'path' },
-                    }]]),
+                    providersByContributionKey: new Map([[`${gatewayManifest.id}/${gateway.id}`, { ...gatewayRow, provenance: scenario === 'installed' ? 'installed' : 'bundled' }]]),
                 },
                 activateContributionsOnDemand: async () => [],
                 agentRuntimesByAgentId: new Map([['codex', {
