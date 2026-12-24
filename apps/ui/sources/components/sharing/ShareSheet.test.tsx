@@ -634,6 +634,21 @@ describe('ShareSheet full presentation', () => {
         const options = (await section.resolve('Bob', new AbortController().signal)).options;
         expect(options.map(option => option.label)).not.toContain(t('shareSheet.noMatchingPeople', { query: 'Bob' }));
     });
+    it('does not ask to connect first when the typed name is a Team that is already on the sheet', async () => {
+        const payments = { ref: { kind: 'team', teamId: 'payments' }, key: 'team:payments', displayName: 'Payments', accessibilityLabel: 'Payments' } as const;
+        const shared: ShareSheetModel = { ...model, grants: [{
+            grant: { kind: 'team', teamId: 'payments' }, principal: payments,
+            level: { kind: 'editable', value: 'view', options: ['view'] }, removal: { kind: 'allowed' }, operation: { kind: 'idle' },
+        }], directory: { query: 'paym', sections: [{
+            kind: 'account', title: 'People', status: 'idle', cursor: null, hasMore: false, loadingMore: false, candidates: [],
+            resolveCandidates: async () => [] }] } };
+        const section = buildShareSheetSelectionStep({ host: SHARE_SHEET_HOST, model: shared, actions, adapter, presentation: 'compact',
+            onExpand: noop, idPrefix: '', revealSuggestions: true }).sections.find(entry => entry.id === 'directory:account');
+        if (section?.kind !== 'dynamic') throw new Error('people suggestions missing');
+        expect((await section.resolve('paym', new AbortController().signal)).options).toEqual([]);
+        expect((await section.resolve('zed', new AbortController().signal)).options.map(option => option.label))
+            .toEqual([t('shareSheet.noMatchingPeople', { query: 'zed' })]);
+    });
     it('opens and closes the Details disclosure in place with the turning caret rows use elsewhere', async () => {
         const screen = await renderScreen(<ShareSheet host={SHARE_SHEET_HOST} model={model} actions={actions}
             adapter={adapter} presentation="full" testID="document-share-editor" />);

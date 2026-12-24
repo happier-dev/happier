@@ -222,10 +222,12 @@ export function buildShareSheetSelectionStep<TRow extends ShareGrantRowModel>(in
         options: (rows, query, incomplete) => {
             const options = candidateOptions(rows);
             // Only friends and teammates can be found, so a people search that finds no one says so and leads to
-            // connecting first (the people directory's own empty prompt), instead of a bare "No matches". Someone
-            // found who already has access is shown under Who has access, not as a reason to connect.
+            // connecting first (the people directory's own empty prompt), instead of a bare "No matches". A person or
+            // Team who already has access is shown under Who has access, not as a reason to connect.
             const typed = query.trim();
-            const noOne = !incomplete && source.kind === 'account' && source.resolveCandidates !== undefined && typed !== '' && rows.length === 0;
+            const onSheet = [model.owner, ...model.grants].some((row) =>
+                row?.principal.displayName.toLocaleLowerCase().includes(typed.toLocaleLowerCase()));
+            const noOne = !incomplete && source.kind === 'account' && source.resolveCandidates !== undefined && typed !== '' && rows.length === 0 && !onSheet;
             return noOne ? [{ id: 'search-empty', label: host.noMatchingPeople(typed), disabled: true,
                 content: <ShareConnectedPeoplePrompt host={host} query={typed} testID={`${idPrefix}${ns}-search-empty`} /> }] : options;
         },
