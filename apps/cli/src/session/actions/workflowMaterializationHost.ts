@@ -108,7 +108,38 @@ function callThisMachine(
 ): WorkflowMaterializationHostDepsV1['callMachineAction'] {
   return async ({ machineId, method, request, signal }) => {
     if (machineId !== machineTransport?.machineId) throw workflowMaterializationSourceUnavailable();
-    return readMachineActionRpcResult(await machineTransport.invoke(method, request, signal ? { signal } : undefined));
+    try {
+      return readMachineActionRpcResult(await machineTransport.invoke(method, request, signal ? { signal } : undefined));
+    } catch (error) {
+      signal?.throwIfAborted();
+      throw machineCheckFailed(error);
+    }
+  };
+}
+
+/** The Workflow is fine: what this Run asked its computer got no answer. The cause stays for the log. */
+function machineCheckFailed(cause: unknown) {
+  return Object.assign(createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+    details: { reason: 'machine_check_failed' } }), { cause });
+}
+
+/**
+ * Asks the computer a Run uses what it has. This computer answers in its own process, with no socket
+ * connection through Home; another computer is asked through Home and again after a lost connection.
+ */
+export function createRunMachineCheck(
+  machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport,
+  askThroughHome: WorkflowMaterializationHostDepsV1['callMachineAction'],
+): WorkflowMaterializationHostDepsV1['callMachineAction'] {
+  const askThisMachine = callThisMachine(machineTransport);
+  return async (request) => {
+    if (request.machineId === machineTransport.machineId) return await askThisMachine(request);
+    try {
+      return await askThroughHome(request);
+    } catch (error) {
+      request.signal?.throwIfAborted();
+      throw machineCheckFailed(error);
+    }
   };
 }
 

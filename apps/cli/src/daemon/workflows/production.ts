@@ -95,6 +95,7 @@ import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScop
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { PushNotificationClient } from '@/api/pushNotifications';
+import { redactDoctorDiagnosticText } from '@/ui/doctorRedaction';
 import { logger } from '@/ui/logger';
 import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
 import { createWorkflowRunCommittedNotificationHandler, createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
@@ -2346,9 +2347,14 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         claim.signal?.throwIfAborted();
         const thrown = error && typeof error === 'object' && !Array.isArray(error) ? asRecord(error) : {};
         const code = thrown.code;
-        return refuse(stage, code === 'source_unavailable' || code === 'content_unavailable' || code === 'target_unavailable'
-          || code === SAVED_CONTENT_AUTHORSHIP_REQUIRED
-          ? code : 'source_unavailable', undefined, thrown.details);
+        const known = code === 'source_unavailable' || code === 'content_unavailable' || code === 'target_unavailable'
+          || code === SAVED_CONTENT_AUTHORSHIP_REQUIRED;
+        const cause = known ? thrown.cause : error;
+        if (cause !== undefined) logger.warnLocalFile('[WORKFLOW] A Run could not start', { runId: claim.runId, stage,
+          cause: redactDoctorDiagnosticText(cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause)) });
+        // Only a failed read of the Workflow itself says that the Workflow is unavailable.
+        return refuse(stage, known ? code : stage === 'source' ? 'source_unavailable' : 'admission_unavailable',
+          undefined, thrown.details);
       };
       if (!claim.automationId || !claim.automationCause) return refuse('claim', 'content_unavailable');
       const { definitionEnvelope } = claim;

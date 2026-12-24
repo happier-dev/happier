@@ -396,6 +396,8 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
         expect(writes).toEqual([]);
         return;
       }
+      const unavailable = async (): Promise<never> => { throw new Error('Account step must not dispatch a Machine effect'); };
+      let describeOwnMachine: (method: string) => Promise<unknown> = unavailable;
       if (origin.kind === 'automation') {
         const contributionKey = buildQualifiedPluginContributionKey(reference);
         const machineRoster = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
@@ -406,20 +408,16 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
             },
           } } : {}) },
         });
-        const inventory = vi.spyOn(machineRpc, 'callExactMachineRpc').mockImplementation(async request => {
-          expect(request.credentials === credentials).toBe(true);
-          expect(request).toMatchObject({ machineId, serverUrl: home, authorityCeiling: 'account_automation',
-            method: RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE });
+        describeOwnMachine = async method => {
+          expect(method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
           return machineRoster;
-        });
-        onTestFinished(() => { inventory.mockRestore(); });
+        };
       }
-      const unavailable = async (): Promise<never> => { throw new Error('Account step must not dispatch a Machine effect'); };
       const diagnostics = vi.spyOn(logger, 'debug');
       const controller = new AbortController();
       const coordinate = (signal: AbortSignal) => createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId })
         .createCoordinatorForMachine({ machineId, serverIdentityId: serverId, savedSecretOperationContext,
-        machineAdmissionTransport: unavailable, machineActionDirectTargetTransport: { machineId, invoke: unavailable },
+        machineAdmissionTransport: unavailable, machineActionDirectTargetTransport: { machineId, invoke: describeOwnMachine },
       })({ runId, attempt: 0, expectedRevision: storage.run().revision,
         ...(origin.kind === 'automation' ? { automationId: origin.automationId, automationCause: origin.cause,
           causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
@@ -2873,8 +2871,8 @@ describe('production daemon Workflow policy-only context preparation', () => {
     await removeTempDir(inventoryFixture.happyHomeDir);
   });
 
-  it.runIf(process.platform !== 'win32').each(['owner', 'member', 'session', 'wrong-home'] as const)(
-    'materializes native inventory through authenticated exact Home ingress, including its own Machine (%s)', async scenario => {
+  it.runIf(process.platform !== 'win32').each(['owner', 'member', 'wrong-home'] as const)(
+    'materializes its own Machine\'s inventory with the claim\'s admission and no connection (%s)', async scenario => {
     // One admitted daemon publication serves consecutive requester contexts.
     // Do not retire and replace the singleton's physical source between actors.
     const root = inventoryFixture?.happyHomeDir ?? await createTempDir('workflow-native-inventory-');
@@ -2928,24 +2926,8 @@ describe('production daemon Workflow policy-only context preparation', () => {
     registerDaemonContributionRegistryProjectionHandler(manager);
     const machineAdmission = { actorAccountId: scenario === 'member' ? 'member' : accountId, custodianAccountId: accountId,
       machineId, installationId: 'installation', role: scenario === 'member' ? 'use' : 'manage', encryptionMode: 'plain' } satisfies NonNullable<RpcRequest['machineAdmission']>;
-    const incomingCodes: string[] = [];
     let inventoryFacts: Record<string, unknown> | undefined;
-    let authenticatedRequests = 0;
-    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub({ async emitWithAck(event, payload) {
-      if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object' || !('method' in payload)
-        || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Unexpected Workflow inventory RPC');
-      authenticatedRequests++;
-      const request: RpcRequest = { method: payload.method, params: payload.params, callerAuthority: 'account_automation',
-        machineAdmission,
-        ...(scenario === 'session' ? { sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session',
-          starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'session-action' } } : {}) };
-      const result = await manager.handleRequest(request);
-      if (payload.method.endsWith(RPC_METHODS.CAPABILITIES_DETECT) && result && typeof result === 'object' && 'results' in result) {
-        inventoryFacts = result.results as Record<string, unknown>;
-      }
-      if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') incomingCodes.push(result.errorCode);
-      return { ok: true, result };
-    } }));
+    mocks.io.mockClear();
     const settings = AccountSettingsSchema.parse({});
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
@@ -2982,7 +2964,12 @@ describe('production daemon Workflow policy-only context preparation', () => {
       machineActionDirectTargetTransport: { machineId, invoke: async (method, params) => {
         localMethods.push(method);
         try {
-          const result = await manager.invokeLocal(method, params);
+          // The claim's transport adds the admission Home gave its requester.
+          const result = await manager.invokeLocal(method, params, { rpcContext: { machineAdmission,
+            verifyMachineAdmissionCurrent: async () => scenario !== 'wrong-home', callerAuthority: 'account_automation' } });
+          if (method === RPC_METHODS.CAPABILITIES_DETECT && result && typeof result === 'object' && 'results' in result) {
+            inventoryFacts = result.results as Record<string, unknown>;
+          }
           if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') localCodes.push(result.errorCode);
           return result;
         }
@@ -2997,21 +2984,28 @@ describe('production daemon Workflow policy-only context preparation', () => {
           blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } }),
       }).catch(error => ({ errorClass: error instanceof Error ? error.name : 'unknown',
         site: error instanceof Error ? error.stack?.split('\n').find(line => line.trimStart().startsWith('at ')) : undefined }));
-      expect({ accepted, nativeAgent: inventoryFacts?.[`cli.${agent.id}`] ?? null, authenticated: authenticatedRequests > 0 },
-        JSON.stringify({ outcome, localMethods, localCodes, incomingCodes, inventoryFacts }))
+      expect({ accepted, nativeAgent: inventoryFacts?.[`cli.${agent.id}`] ?? null, connections: mocks.io.mock.calls.length },
+        JSON.stringify({ outcome, localMethods, localCodes, inventoryFacts }))
         .toEqual({ accepted: scenario === 'owner' || scenario === 'member',
           nativeAgent: scenario === 'owner' || scenario === 'member'
             ? expect.objectContaining({ ok: true, data: expect.objectContaining({ available: true, resolvedPath: executable }) }) : null,
-          authenticated: true });
+          connections: 0 });
       if (scenario === 'member') {
         // O-MACH 2026-11-07 03:50 RULING: Use permits read-only detect;
         // the native capability owner still requires Manage for machine_install.
-        expect(incomingCodes).toEqual([]);
+        expect(localCodes).toEqual([]);
         expect(inventoryFacts).toBeDefined();
         expect(await manager.handleRequest({ method: `${machineId}:${RPC_METHODS.CAPABILITIES_INVOKE}`,
           params: { id: 'dep.gh', method: 'install' }, callerAuthority: 'account_automation', machineAdmission }))
           .toMatchObject({ ok: false, error: { code: RPC_ERROR_CODES.FORBIDDEN } });
-      } else if (scenario !== 'owner') expect(incomingCodes.length).toBeGreaterThan(0);
+      } else if (scenario === 'owner') {
+        // An Agent Session's own request stays refused without the proof of its Session.
+        expect(await manager.handleRequest({ method: `${machineId}:${RPC_METHODS.CAPABILITIES_DETECT}`,
+          params: { requests: [{ id: `cli.${agent.id}` }] }, callerAuthority: 'account_automation', machineAdmission,
+          sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 },
+            sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'session-action' } }))
+          .toMatchObject({ errorCode: expect.any(String) });
+      } else expect(localCodes.length).toBeGreaterThan(0);
     } finally { vi.unstubAllEnvs(); }
   });
 

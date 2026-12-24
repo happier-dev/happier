@@ -5364,7 +5364,9 @@ describe('production workflow coordinator', () => {
         : [expect.objectContaining({ machineId, attempt: 3,
           accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
           errorCode: fault === 'nested_workflow_typed' ? 'target_unavailable'
-            : fault === 'external_plugin_typed' ? 'content_unavailable' : 'source_unavailable',
+            : fault === 'external_plugin_typed' ? 'content_unavailable'
+              // Only a failed read of the Workflow itself says that the Workflow is unavailable.
+              : fault === 'workflow_http_500' ? 'source_unavailable' : 'admission_unavailable',
           errorDetailEnvelope: expect.any(String) })]);
     } finally { get.mockRestore(); post.mockRestore(); release(); }
   });

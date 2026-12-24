@@ -20,6 +20,7 @@ import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { logger } from '@/ui/logger';
 
 const mocks = vi.hoisted(() => ({ io: vi.fn(), answerCurrentness: vi.fn() }));
 // HTTP and Socket.IO are boundaries; admission, materialization, the installer and settlement remain real.
@@ -55,6 +56,10 @@ type Scenario = Readonly<{
   /** An encrypted Account's first start: this computer holds no sign-in that reads the Home's record. */
   firstStart?: 'homeDelegated' | 'teamArmed';
   detectedPlatformSupported?: false;
+  /** How many connections the Home opens; the ones after that never do. */
+  homeConnections?: number;
+  /** This computer's own answer to what it has fails. */
+  localCheck?: 'fails';
 }>;
 
 describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this computer does not have', () => {
@@ -134,14 +139,21 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       } };
       throw new Error(`Unexpected Machine read ${method}`);
     };
-    bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub({ async emitWithAck(event, payload) {
+    const homeSocket = createApiSessionSocketStub({ async emitWithAck(event, payload) {
       if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object' || !('method' in payload)
         || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Unexpected Machine RPC');
       const method = payload.method.slice(`${machineId}:`.length);
       const decoded = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, payload.params, payload.method);
       const result = await answerMachineRead(method);
       return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, result, decoded.callId) };
-    } }));
+    } });
+    bindApiSessionSocketMock(mocks.io, homeSocket);
+    if (scenario.homeConnections !== undefined) {
+      const silent = createApiSessionSocketStub();
+      silent.connect.mockImplementation(() => silent);
+      let opened = 0;
+      mocks.io.mockImplementation(() => opened++ < scenario.homeConnections! ? homeSocket : silent);
+    }
 
     const runtime = createProductionDaemonWorkflowRuntime({ credentials: { token: 'token', encryption: null }, accountId,
       ...(scenario.runtime === 'requester' ? {} : { machineOwnRuntime: true }) });
@@ -152,7 +164,10 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
       // The daemon's own ingress adds the claim's admission to a local Machine call.
       machineActionDirectTargetTransport: { machineId, invoke: async (method, request, options) => {
         const handler = handlers.get(method);
-        if (!handler) return await answerMachineRead(method);
+        if (!handler) {
+          if (scenario.localCheck === 'fails') throw new Error('detect broke, API_KEY=not-a-real-key');
+          return await answerMachineRead(method);
+        }
         installs.push(request);
         return await handler(request, { signal: options?.signal ?? new AbortController().signal,
           machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, machineId,
@@ -204,6 +219,27 @@ describe.skipIf(process.platform === 'win32')('a Run that needs an Agent this co
     expect(run.accepted).not.toEqual([]);
     // Two steps ask for the same Agent.
     expect(run.installs).toHaveLength(1);
+  });
+
+  it('checks this computer without a new connection through the Home', async () => {
+    const run = await startRun({ machines: [managedRecord()], homeConnections: 1 });
+    await run.finished;
+    expect(run.failRun.mock.calls).toEqual([]);
+    expect(run.accepted).not.toEqual([]);
+    expect(run.installs).toHaveLength(1);
+  }, 30_000);
+
+  it('says the computer could not be checked, and logs why without secrets', async () => {
+    const warn = vi.spyOn(logger, 'warnLocalFile');
+    const run = await startRun({ machines: [managedRecord()], localCheck: 'fails' });
+    await run.finished;
+    expect(run.accepted).toEqual([]);
+    expect(run.failRun.mock.calls[0]?.[0]).toMatchObject({ errorCode: 'target_unavailable' });
+    expect(run.readFailure()).toMatchObject({ kind: 'available',
+      failureCause: { errorCode: 'target_unavailable', diagnostic: { reason: 'machine_check_failed' } } });
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain('detect broke');
+    expect(logged).not.toContain('not-a-real-key');
   });
 
   it.each<[string, Scenario]>([

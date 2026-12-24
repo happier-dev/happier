@@ -56,7 +56,7 @@ import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/ca
 import { isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
-import { createCredentialedWorkflowMaterializationHostV1, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
+import { createCredentialedWorkflowMaterializationHostV1, createRunMachineCheck, createRestrictedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
 import type { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
@@ -405,15 +405,12 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ...(input.savedSecretOperationContext ? { savedSecretOperationContext: input.savedSecretOperationContext } : {}),
         serverId, serverIdentityId: input.serverIdentityId,
         heldRunMachineTransport: input.machineActionDirectTargetTransport,
-        callMachineAction: async (request) => {
-          // Discovery spends the original Account's current Home admission even
-          // on this Machine. A closed local call has no requester receipt and
-          // cannot stand in for owner automation at the native effect boundary.
-          return await callExactMachineRpc({ credentials: params.credentials, machineId: request.machineId,
+        // The Run's own transport carries the admission Home gave its requester with the claim.
+        callMachineAction: createRunMachineCheck(input.machineActionDirectTargetTransport, async (request) =>
+          await callExactMachineRpc({ credentials: params.credentials, machineId: request.machineId,
             serverUrl: resolveServerHttpBaseUrl(), authorityCeiling: 'account_automation',
-            method: request.method, request: request.request,
-            ...(request.signal ? { signal: request.signal } : {}) });
-        },
+            method: request.method, request: request.request, reattachOnReconnect: true,
+            ...(request.signal ? { signal: request.signal } : {}) })),
         readWorkflowDefinition: async (ref, signal) => {
           const encryption = await resolveAvailableEncryption(params.credentials, signal);
           const source = await resolveWorkflowTriggerClaimSource({ target: { kind: 'workflow', ref: formatWorkflowDefinitionRefV1(ref) },
