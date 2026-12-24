@@ -27,7 +27,8 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
     }
     const repeated = await tx.deployment.findUnique({ where: { environmentId_requestKey: {
         environmentId: input.environmentId, requestKey: input.requestKey } } });
-    if (repeated) return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding, destination);
+    if (repeated) return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
+        { environment: destination, repeatedReceipt: repeated });
     // Environment Delete retires the source's unreferenced holder archives; a new Promote would lose them.
     // A replay of an already admitted Promote keeps its receipt.
     const removal = await tx.deployment.findFirst({ where: { environmentId: source.row.id, operation: 'teardown',
@@ -37,5 +38,6 @@ export async function promoteDeploymentInTx(tx: Tx, actorAccountId: string, inpu
         href: `/deployments/environments/${encodeURIComponent(source.row.id)}/deployments/${encodeURIComponent(removal.id)}` };
     const retained = await tx.deployment.findFirst({ where: { id: input.sourceDeploymentId, environmentId: source.row.id } });
     if (!retained || (retained.state !== 'succeeded' && retained.state !== 'running_unverified')) return deploymentFailure('deployment_conflict');
-    return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding, destination);
+    return createDeploymentInTx(tx, actorAccountId, input, 'promote', authentication, executionBinding,
+        { environment: destination, repeatedReceipt: null });
 }

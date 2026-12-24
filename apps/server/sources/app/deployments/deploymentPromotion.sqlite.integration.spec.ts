@@ -292,7 +292,7 @@ describe('stored promotion storage composition', () => {
                 const result = await inTx(tx => promoteDeploymentInTx(tx, owner.id, DeploymentPromoteAdmissionInputV1Schema.parse(input), {}, root.binding));
                 expect(result).toMatchObject({ ok: true, state: 'queued' });
                 if (!result.ok || !('deploymentId' in result)) throw new Error('Expected admitted promotion');
-                expect.soft(queries.filter(query => query === 'ProjectSource.findUnique'), 'same-Source promote admits Source access once').toHaveLength(1);
+                expect.soft(queries.filter(query => query.startsWith('ProjectSource.')), 'same-Source promote admits Source access once').toEqual(['ProjectSource.findMany']);
                 // Receipt Source-custody admission (set read + permission read = 2) plus single-pass definition
                 // admission of the person's own Machine authority (1) = 3 Machine.findMany calls.
                 expect.soft(queries.filter(query => query === 'Machine.findMany'), 'receipt and definition admissions read the set once').toHaveLength(3);
