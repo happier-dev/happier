@@ -155,7 +155,7 @@ async function allocateMtlsReference(store: Pick<Tx, "repeatKey">, value: string
 }
 
 function mtlsClaimExpiry(ttlMs: number): Date {
-    return new Date(Date.now() + (Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : 60_000));
+    return new Date(Date.now() + ttlMs);
 }
 
 export async function createMtlsClaimCode(params: Readonly<{
