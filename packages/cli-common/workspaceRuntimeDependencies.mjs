@@ -724,7 +724,9 @@ export function resolveRuntimeDependencyRoots({ physicalApprovedRoot, env = proc
       if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') throw error;
     }
   }
-  return {};
+  // hstack-exec links the packages of a lane or a worker's copy from one installed checkout and names it here.
+  const installedIn = resolve(physicalApprovedRoot, 'node_modules', '.installed');
+  return existsSync(installedIn) ? { dependencyRootDir: installedIn } : {};
 }
 
 export function assertPhysicalPathWithinApprovedRoot({

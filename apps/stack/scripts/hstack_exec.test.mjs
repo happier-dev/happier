@@ -115,7 +115,7 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   assert.doesNotMatch(second.stderr, /installing dependencies/);
 
   // Tests leave folders behind that nobody may write to.
-  const locked = run('--target=w', '--', 'sh', '-c', 'mkdir -p left/locked; ln packages/a/src/index.js left/locked/; chmod 555 left/locked packages/a');
+  const locked = run('--target=w', '--', 'sh', '-c', 'ls node_modules/.installed/node_modules >/dev/null || exit 9; mkdir -p left/locked; ln packages/a/src/index.js left/locked/; chmod 555 left/locked packages/a');
   assert.equal(locked.status, 0, locked.stderr);
 
   const marker = 200_000 + process.pid;

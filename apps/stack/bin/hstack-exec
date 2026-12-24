@@ -98,6 +98,7 @@ borrow_modules() {
   mkdir -p "$root/node_modules"; echo changing >"$borrowed"
   link_modules "$main/node_modules" "$root/node_modules" @happier-dev .bin .modules.yaml
   ln -sfn "$main/node_modules/.pnpm" "$main/node_modules/.prisma" "$root/node_modules/"
+  ln -sfn "$main" "$root/node_modules/.installed"
   for package in $mine; do
     [ ! -d "$main/$package/node_modules" ] || link_modules "$main/$package/node_modules" "$root/$package/node_modules" @happier-dev .bin
   done
@@ -253,8 +254,9 @@ default_places() { # size
 needed_memory() { [ "$1" = small ] && echo 12 || echo 24; }
 
 # Prints the free memory in GB when this worker can take a run now: a place, enough memory, 20 GB of disk.
+# A Mac is used only by name: it cannot limit the memory of a run, and tests that need Linux would skip there unnoticed.
 probe_worker() { # caller size places
-  [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
+  [ "$(uname)" = Linux ] && [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
   memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge "$(needed_memory "$2")" ] || return
   for place in $(seq "${3:-$(default_places "$2")}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$2-$place"; then echo "$memory"; return; fi
@@ -347,6 +349,7 @@ serve() { # checkout-id folder wait size places command...
   $link "$mirror/src/." "$run/" || exit 1
   grep -iE 'generated|(^|/)package\.json$' "$mirror/names" | tar -C "$mirror/src" -cf - -T - | tar -C "$run" -xf -
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
+  ln -s "$installed" "$run/node_modules/.installed"
   # Generating the database clients writes into this one.
   if [ -d "$installed/node_modules/@prisma/client" ]; then
     rm "$run/node_modules/@prisma"; mkdir "$run/node_modules/@prisma"

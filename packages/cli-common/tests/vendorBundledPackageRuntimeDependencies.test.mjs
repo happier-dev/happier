@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -655,5 +655,26 @@ test('bundleInstalledPackageWithRuntimeDependencies keeps first-level deps scope
     assert.equal(existsSync(join(destNodeModulesDir, 'dep-a')), false);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('a checkout with linked packages resolves them only in the installed checkout it names', async () => {
+  const { resolveInstalledRuntimePackage } = await import('../workspaceRuntimeDependencies.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'cli-common-linked-checkout-'));
+  try {
+    const [checkout, installed] = [join(root, 'checkout'), join(root, 'installed')];
+    mkdirSync(join(installed, 'node_modules/dep'), { recursive: true });
+    writeFileSync(join(installed, 'node_modules/dep/package.json'), JSON.stringify({ name: 'dep', version: '1.0.0' }));
+    mkdirSync(join(checkout, 'node_modules'), { recursive: true });
+    writeFileSync(join(checkout, 'package.json'), '{}');
+    symlinkSync(join(installed, 'node_modules/dep'), join(checkout, 'node_modules/dep'));
+    const find = () => resolveInstalledRuntimePackage({
+      packageName: 'dep', resolveFromPackageJsonPath: join(checkout, 'package.json'), dereferenceRootDir: checkout,
+    });
+    assert.throws(find, /outside the caller-approved root/);
+    symlinkSync(installed, join(checkout, 'node_modules/.installed'));
+    assert.equal(find().packageJson.version, '1.0.0');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
