@@ -251,11 +251,13 @@ export async function prepareExecuteSpawnSessionRequest(
     const leavesPlacement = retainedPlacement !== undefined && !retainedWorkspace && !staysPlaced && !options.managedTargetPlacement;
     // A guest's own Session is theirs to write, its record of where it runs too. Its first start was admitted under
     // this Machine's policy; every later one that would run on the Machine itself asks the policy again.
+    // A scoped reopen is always a guest's: it has neither the Session's id nor an admission here.
     const machineAdmission = params.request.operationContext?.machineAdmission;
+    const reopenedByGuest = options.scopedSessionReopen !== undefined || Boolean(normalizedExistingSessionId
+        && machineAdmission && !isCustodianMachineAdmission(machineAdmission) && machineAdmission.role !== 'manage');
     const isAdmittedFirstStart = options.freshSessionCreation === true
         && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
-    if (normalizedExistingSessionId && !isAdmittedFirstStart && (leavesPlacement || !(options.managedTargetPlacement ?? retainedPlacement))
-        && machineAdmission && !isCustodianMachineAdmission(machineAdmission) && machineAdmission.role !== 'manage'
+    if (reopenedByGuest && !isAdmittedFirstStart && (leavesPlacement || !(options.managedTargetPlacement ?? retainedPlacement))
         && !await mayRunSessionsDirectly({ readMachineMetadataSnapshot: params.request.readMachineMetadataSnapshot,
             awaitReadable: params.request.agentIsolation?.awaitReadable })) {
         return projectSpawnValidationFailure('target_unavailable',

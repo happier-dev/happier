@@ -119,6 +119,29 @@ function prepare(connectedServices?: unknown, operationContext?: SavedSecretOper
   }));
 }
 
+// It runs without the guest's sign-in, so neither their Session's id nor an admission comes with it.
+it.each([
+  ['a Machine that runs Sessions in a sandbox', 'sandbox', {}, false],
+  ['a Machine that runs Sessions directly', 'directly', {}, true],
+  ['the sandbox it ran in', 'sandbox', { managedTargetPlacement: { managedId: 'guest', workspaceRoot: '/project' } }, true],
+] as const)('reopens a guest Session for a waiting message on %s', async (_where, choice, place, starts) => {
+  installHome('empty');
+  const sessions = choice === 'sandbox' ? { kind: 'sandbox', configuredSandboxId: 'container', lifecycle: 'fresh' } : { kind: 'directly' };
+  const prepared = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => prepareExecuteSpawnSessionRequest({
+    request: { credentials,
+      options: { directory: configuration.happyHomeDir, agentTarget, ...place,
+        scopedSessionReopen: { sessionId: 'guest-session', waitingMessageId: 'waiting', requester: { homeServerIdentityId: 'home',
+          attribution: { serverId: 'home', accountId: 'guest-account', machineId: 'machine-connected', installationId: 'install' } } } },
+      readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: { isolationPolicyV1: {
+        configuredSandboxes: { container: { provisioner: { pluginId: 'happier.docker', localId: 'docker' }, presetId: 'default' } },
+        workKinds: { sessions, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } },
+      } } }),
+    }, validateEnvVarRecordStrict,
+  }));
+  expect('type' in prepared ? prepared : 'starts').toEqual(starts ? 'starts'
+    : expect.objectContaining({ type: 'error', errorDetail: expect.objectContaining({ code: 'target_unavailable' }) }));
+});
+
 function execute(options: SpawnSessionOptions) {
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => executeSpawnSessionRequest({
     options, credentials, api: await ApiClient.create(credentials),
