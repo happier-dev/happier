@@ -4,7 +4,7 @@ import { USAGE_COACH_APPLY_ACTION_ID } from '../usage/usageActionIdsV1.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
 export { projectTargetActionApprovalInput } from './targetActionApprovalInputProjection.js';
-export { readTeamMemberApprovalPresentation } from './specs/teamMemberApproval.js';
+export { readTeamMemberApprovalPresentation, readTeamMemberSeatApproval } from './specs/teamMemberApproval.js';
 
 import { StructuredQuestionAnswersV1Schema } from '../tools/structuredQuestionAnswersV1.js';
 import { ActionInvokeInputSchema } from './actionInvokeInput.js';

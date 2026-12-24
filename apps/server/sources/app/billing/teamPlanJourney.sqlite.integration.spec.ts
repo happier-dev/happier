@@ -453,6 +453,98 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
         expect((await readSeats(teamId, owner)).nextSeatDueNowMinor).toBe(0);
     });
 
+    it("takes an owner's own add as the yes to the seat's charge, and nobody else's", async () => {
+        const [owner, admin] = [await createAccount(), await createAccount()];
+        const teamId = await createTeam("Owner adds Team", owner, []);
+        await db.teamMembership.create({ data: { teamId, accountId: admin, role: "admin" } });
+        await buy(teamId, owner);
+        const add = async (actor: string, accountId: string) =>
+            await post("/v1/teams/members/add", actor, { v: 1, teamId, accountId, role: "member", historyAccess: "from_membership", approveSeat: true });
+
+        const [first, second, third] = [await createAccount(), await createAccount(), await createAccount()];
+        const added = await add(owner, first);
+        expect(added.statusCode, added.body).toBe(200);
+        expect(added.json()).toMatchObject({ accountId: first, role: "member", status: "active" });
+        expect(polar.charges(teamId).slice(1)).toMatchObject([{ reason: "subscription_update", paid: true }]);
+
+        // An admin can't say yes to the owner's money; the owner's own add then answers the waiting request.
+        expect((await add(admin, second)).json()).toMatchObject({ outcome: "seat_pending" });
+        expect((await readSeats(teamId, owner)).pendingRequests).toMatchObject([{ accountId: second, status: "pending_approval" }]);
+        expect(polar.charges(teamId)).toHaveLength(2);
+        expect((await add(owner, second)).json()).toMatchObject({ accountId: second, status: "active" });
+        expect(polar.charges(teamId)).toHaveLength(3);
+
+        // A refused card adds nobody; the same press works once the card does.
+        polar.state.cardRefused = true;
+        const refused = await add(owner, third);
+        expect({ status: refused.statusCode, body: refused.json() }).toEqual({ status: 402, body: { error: "payment_failed" } });
+        expect(await db.teamMembership.count({ where: { teamId, accountId: third } })).toBe(0);
+        polar.state.cardRefused = false;
+        polar.state.unitChangesDown = true;
+        // Polar didn't answer: the yes stands, and the owner's next add brings the stuck person along.
+        const stuck = await add(owner, third);
+        expect({ status: stuck.statusCode, body: stuck.json() }).toMatchObject({ status: 200, body: { outcome: "seat_pending" } });
+        polar.state.unitChangesDown = false;
+        const fourth = await createAccount();
+        expect((await add(owner, fourth)).json()).toMatchObject({ outcome: "seat_pending" });
+        await vi.waitFor(async () => expect(await db.teamMembership.count({
+            where: { teamId, accountId: { in: [third, fourth] }, status: "active" } })).toBe(2), { timeout: 10_000 });
+        expect(polar.charges(teamId)).toHaveLength(5);
+        expect((await readSeats(teamId, owner)).pendingRequests).toEqual([]);
+    });
+
+    it("lets a waiting request follow a corrected role", async () => {
+        const [owner, admin] = [await createAccount(), await createAccount()];
+        const teamId = await createTeam("Corrected Team", owner, []);
+        await db.teamMembership.create({ data: { teamId, accountId: admin, role: "admin" } });
+        await buy(teamId, owner);
+        const add = async (accountId: string, role: string) =>
+            await post("/v1/teams/members/add", admin, { v: 1, teamId, accountId, role, historyAccess: "from_membership" });
+        const setRole = async (membershipId: string, role: string) =>
+            await post("/v1/teams/members/role/set", admin, { v: 1, teamId, membershipId, role });
+        const waiting = async () => (await readSeats(teamId, owner)).pendingRequests;
+
+        // Someone new: member becomes admin, and an approval of the old role no longer counts.
+        const joining = await createAccount();
+        const asMember = (await add(joining, "member")).json().requestId;
+        const corrected = await add(joining, "admin");
+        expect(corrected.statusCode, corrected.body).toBe(200);
+        expect(await waiting()).toMatchObject([{ id: corrected.json().requestId, requestedRole: "admin", status: "pending_approval" }]);
+        expect((await approve(teamId, owner, asMember)).statusCode).toBe(404);
+        // Billing is adding it already: the check of today decides.
+        polar.state.unitChangesDown = true;
+        await approve(teamId, owner, corrected.json().requestId);
+        polar.state.unitChangesDown = false;
+        for (const role of ["member", "guest"]) expect((await add(joining, role)).json()).toMatchObject({ error: "team_seat_request_conflict" });
+        await approve(teamId, owner, corrected.json().requestId);
+        expect(await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: joining } })).toMatchObject({ role: "admin" });
+        expect(polar.charges(teamId)).toHaveLength(2);
+
+        // Someone new, after all as a guest: they join and nothing waits or is charged.
+        const visitor = await createAccount();
+        await add(visitor, "member");
+        expect((await add(visitor, "guest")).json()).toMatchObject({ accountId: visitor, role: "guest" });
+        expect(await waiting()).toEqual([]);
+
+        // A guest whose new role waits: corrected, then taken back.
+        const guest = await db.teamMembership.findFirstOrThrow({ where: { teamId, accountId: visitor }, select: { id: true } });
+        await setRole(guest.id, "member");
+        await setRole(guest.id, "admin");
+        expect(await waiting()).toMatchObject([{ accountId: visitor, requestedRole: "admin" }]);
+        expect((await setRole(guest.id, "guest")).json()).toMatchObject({ role: "guest" });
+        expect(await waiting()).toEqual([]);
+
+        // A suspended person who waits to come back.
+        const member = await db.teamMembership.create({
+            data: { teamId, accountId: await createAccount(), role: "member", status: "suspended" }, select: { id: true, accountId: true } });
+        await post("/v1/teams/members/reactivate", admin, { v: 1, teamId, membershipId: member.id });
+        expect((await setRole(member.id, "admin")).json()).toMatchObject({ role: "admin", status: "suspended" });
+        const [back] = await waiting();
+        expect(back).toMatchObject({ accountId: member.accountId, requestedRole: "admin" });
+        expect((await approve(teamId, owner, back.id)).json()).toMatchObject({ status: "confirmed" });
+        expect(polar.charges(teamId)).toHaveLength(3);
+    });
+
     it("adds everyone let through after Polar failed once for the first of them", async () => {
         const owner = await createAccount();
         const teamId = await createTeam("Interrupted Team", owner, []);
@@ -494,6 +586,15 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const teamId = await createTeam("Overlap Team", owner, members);
             await buy(teamId, owner);
             return { owner, members, teamId };
+        };
+        /** Two approved seats Polar has not heard of yet; the second yes tries the first one again before its own turn. */
+        const approveBothDuringOutage = async (teamId: string, owner: string, firstId: string, secondId: string) => {
+            polar.state.unitChangesDown = true;
+            expect((await approve(teamId, owner, firstId)).statusCode).toBe(502);
+            const attempts = polar.unitChangeAttempts();
+            expect((await approve(teamId, owner, secondId)).json()).toMatchObject({ status: "pending_confirmation" });
+            await vi.waitFor(() => expect(polar.unitChangeAttempts()).toBeGreaterThan(attempts), { timeout: 10_000 });
+            polar.state.unitChangesDown = false;
         };
         const isMember = async (teamId: string, accountId: string) =>
             await db.teamMembership.count({ where: { teamId, accountId, status: "active" } }) === 1;
@@ -567,10 +668,7 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const [blocked, waiting] = [await createAccount(), await createAccount()];
             const blockedId = await requestSeat(teamId, owner, blocked);
             const waitingId = await requestSeat(teamId, owner, waiting);
-            polar.state.unitChangesDown = true;
-            expect((await approve(teamId, owner, blockedId)).statusCode).toBe(502);
-            expect((await approve(teamId, owner, waitingId)).json()).toMatchObject({ status: "pending_confirmation" });
-            polar.state.unitChangesDown = false;
+            await approveBothDuringOutage(teamId, owner, blockedId, waitingId);
 
             if (outcome === "declined") {
                 await post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, requestId: blockedId, decision: "reject" });
@@ -591,10 +689,7 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const declinedId = await requestSeat(teamId, owner, await createAccount());
             const waiting = await createAccount();
             const waitingId = await requestSeat(teamId, owner, waiting);
-            polar.state.unitChangesDown = true;
-            await approve(teamId, owner, declinedId);
-            await approve(teamId, owner, waitingId);
-            polar.state.unitChangesDown = false;
+            await approveBothDuringOutage(teamId, owner, declinedId, waitingId);
             await post("/v1/teams/billing/cancel", owner, { v: 1, teamId });
 
             await post("/v1/teams/seats/requests/decide", owner, { v: 1, teamId, requestId: declinedId, decision: "reject" });
@@ -631,10 +726,7 @@ describe("A Team's plan from purchase to repurchase (SQLite integration)", () =>
             const promoted = await post("/v1/teams/members/role/set", owner, { v: 1, teamId, membershipId: membership.id, role: "member" });
             expect(promoted.statusCode, promoted.body).toBe(200);
             const waitingId = await requestSeat(teamId, owner, waiting);
-            polar.state.unitChangesDown = true;
-            await approve(teamId, owner, promoted.json().requestId);
-            await approve(teamId, owner, waitingId);
-            polar.state.unitChangesDown = false;
+            await approveBothDuringOutage(teamId, owner, promoted.json().requestId, waitingId);
 
             const removed = await post("/v1/teams/members/remove", owner, { v: 1, teamId, membershipId: membership.id });
             expect(removed.statusCode, removed.body).toBe(200);

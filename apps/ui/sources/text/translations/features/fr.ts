@@ -19874,6 +19874,7 @@ const french: TeamsTranslationRoot = {
             waitingDescription: ({ price }: { price: string }) => `Un siège n’est facturé qu’une fois que vous avez dit oui : ${price} par mois chacun.`,
             requestWaiting: ({ role }: { role: string }) => `A demandé à devenir ${role}`,
             requestAdding: 'Approuvé · ajout à la facture en cours',
+            seatPriceUnknown: "Ajouter cette personne peut acheter une place payante. Le prix n’a pas pu être lu pour le moment.",
             autoApproveTitle: 'Ajouter les nouveaux sièges automatiquement',
             autoApproveBody: 'Chaque nouvelle personne est facturée aussitôt, sans demander à un propriétaire.',
             paymentOverdueTitle: 'Le dernier paiement a échoué',

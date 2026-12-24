@@ -19677,6 +19677,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             waitingDescription: ({ price }: { price: string }) => `只有在你同意后才会收取席位费用：每个每月 ${price}。`,
             requestWaiting: ({ role }: { role: string }) => `申请成为${role}`,
             requestAdding: '已批准 · 正在加入账单',
+            seatPriceUnknown: "添加此人可能会购买一个付费席位。目前无法读取价格。",
             autoApproveTitle: '自动添加新席位',
             autoApproveBody: '每加入一人都会立即收费，不再询问所有者。',
             paymentOverdueTitle: '上次付款未成功',

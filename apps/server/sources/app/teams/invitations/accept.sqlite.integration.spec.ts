@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { admitTeamMemberInTx } from "../memberships/membershipService";
 import { TEAM_CHANGE_ENTITY_ID } from "../teamChanges";
 import {
     acceptTeamInvitationInTx,
@@ -101,6 +102,13 @@ describe("Team invitation acceptance (SQLite integration)", () => {
             });
             expect(await db.teamInvitation.findUniqueOrThrow({ where: { id: second.value.invitation.id } }))
                 .toMatchObject({ acceptedAt: null });
+            // An administrator's correction changes the role, not how the person came in; the link can't change it back.
+            const corrected = await inTx(tx => admitTeamMemberInTx(tx, {
+                teamId: f.team.id, accountId: joiner.id, role: "admin", historyAccess: "from_membership",
+            }));
+            expect(corrected).toMatchObject({ ok: true, outcome: "seat_pending" });
+            expect(await db.teamSeatRequest.findFirstOrThrow({ where: { teamId: f.team.id, accountId: joiner.id } }))
+                .toMatchObject({ requestedRole: "admin", invitationId: f.invitation.id, status: "pending_approval" });
         } finally {
             vi.unstubAllEnvs();
         }

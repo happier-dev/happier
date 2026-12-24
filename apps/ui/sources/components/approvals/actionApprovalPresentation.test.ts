@@ -146,6 +146,23 @@ describe('the shared Action approval presentation owner', () => {
             .not.toContain('Grace');
     });
 
+    it('names what a Team member seat costs in the question itself', async () => {
+        await preloadTranslations('en');
+        setPreferredLanguageFromSettings('en');
+        const actionArgs = { v: 1, teamId: 'team-product', accountId: 'account-grace', role: 'member', historyAccess: 'from_membership', approveSeat: true };
+        const teamMemberSeat = { teamId: 'team-product', monthlyMinor: 2400, currency: 'usd', dueNowMinor: 1200, renewsPlan: true };
+        const summary = presentActionApproval({ actionId: 'teams.members.add', actionArgs, preview: { teamMemberSeat } }).summary;
+        expect(summary).toContain('$24');
+        expect(summary).toContain('$12');
+        expect(summary).toContain('renews again');
+        expect(presentActionApproval({ actionId: 'teams.members.add', actionArgs,
+            preview: { teamMemberSeat: { teamId: 'team-product', priceUnknown: true } } }).summary).toBe(t('teams.billing.seatPriceUnknown'));
+        // A price reviewed for another Team, or for a seat nobody approves here, is never shown.
+        for (const args of [{ ...actionArgs, teamId: 'another-team' }, { ...actionArgs, approveSeat: undefined }]) {
+            expect(presentActionApproval({ actionId: 'teams.members.add', actionArgs: args, preview: { teamMemberSeat } }).summary ?? '').not.toContain('$24');
+        }
+    });
+
     it('keeps a saved Start sentence separate from its shared credential notice', () => {
         const actionArgs = { executionTarget: { serverId: 'home', machineId: 'machine' }, directory: { kind: 'managed' },
             agentTarget: { kind: 'agent', identity: { pluginId: 'example.agent', localId: 'agent' } } };

@@ -1,5 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { TEAM_BILLING_CANCEL_ACTION_ID_V1, TEAM_MEMBER_ADD_ACTION_ID_V1, TEAM_MEMBER_REMOVE_ACTION_ID_V1, TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, TEAM_SEATS_GET_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_GET_ACTION_ID_V1, TEAM_USAGE_SHARING_SET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
+import { describeTeamMemberSeatApproval } from './teamMemberApproval.js';
 import { TeamUsageResponseV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamSharedUsageInputV1Schema, TeamSharedUsageResponseV1Schema, TeamUsageSharingSetInputV1Schema, TeamUsageSharingV1Schema } from '../../teams/teamUsageSharingV1.js';
 import { TeamBillingCancellationV1Schema, TeamSeatRequestDecisionInputV1Schema, TeamSeatRequestDecisionResultV1Schema, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
@@ -1195,11 +1196,16 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approvalPolicy: { uiConfirmation: 'direct' },
     title: TEAM_MEMBER_ADD_TITLE,
     approvalPresentation: {
-      summary: (_input, context) => context?.teamMemberPresentation
-        ? `${TEAM_MEMBER_ADD_TITLE} · ${context.teamMemberPresentation.accountName} · ${context.teamMemberPresentation.teamName}` : null,
+      summary: (_input, context) => {
+        const people = context?.teamMemberPresentation;
+        const seat = context?.teamMemberSeat;
+        if (!people && !seat) return null;
+        const title = people ? `${TEAM_MEMBER_ADD_TITLE} · ${people.accountName} · ${people.teamName}` : TEAM_MEMBER_ADD_TITLE;
+        return seat ? `${title}. ${describeTeamMemberSeatApproval(seat)}` : title;
+      },
       referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path),
     },
-    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon.',
+    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits for an owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'add'],
@@ -1211,6 +1217,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       ACCOUNT_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
+      approvalField('approveSeat', 'Approve the seat’s charge'),
     ] },
   }),
   homeDomainActionRow({

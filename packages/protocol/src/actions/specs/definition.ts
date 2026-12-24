@@ -30,7 +30,7 @@ import { readSessionVisualCapabilitiesV1 } from '../../sessions/board/visualPoli
 import type { UiSurfaceNetworkPolicyV1 } from '../../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 import type { TeamCredentialApprovalSource, TeamCredentialSourceSelection } from './teamCredentialApproval.js';
 import type { TeamSetupBatchInputV1 } from '../../teams/setupBatchV1.js';
-import type { TeamMemberApprovalPresentation } from './teamMemberApproval.js';
+import type { TeamMemberApprovalPresentation, TeamMemberSeatApproval } from './teamMemberApproval.js';
 import type { HomeLayoutApprovalEffect } from './homeHub.js';
 import type { PortableSettingDeclarationV1 } from '../settings/settingsDeclarations.js';
 
@@ -75,6 +75,8 @@ export type ApprovalPresentationContext = Readonly<{
   usageCoachRemedy?: import('../../usage/coach/coachRemedy.js').UsageCoachRemedy;
   /** Public labels captured for the exact Team admission operands. */
   teamMemberPresentation?: TeamMemberApprovalPresentation;
+  /** The seat's price, when this question approves its charge. */
+  teamMemberSeat?: TeamMemberSeatApproval;
   /** Recipient-safe source names captured before admission, never selected adapter facts. */
   teamCredentialSources?: readonly TeamCredentialApprovalSource[];
   /** The target Machine's readable form of a path (home-relative). */

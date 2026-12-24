@@ -669,7 +669,8 @@ const MemberDetail = React.memo(function MemberDetail(props: Readonly<{
                         options={roleOptions}
                         value={membership.role}
                         onChange={(role) => {
-                            if (role === membership.role) return;
+                            // Choosing the current role again takes back a role that waits for its seat.
+                            if (role === membership.role && !seatRequested) return;
                             void run('teams.members.role.set', (continuation) => setTeamMemberRole({
                                 ...continuation,
                                 scope: context.scope,

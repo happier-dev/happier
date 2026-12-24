@@ -12,6 +12,43 @@ const team = TeamSummaryV1Schema.parse({ id: input.teamId, name: 'Product Team',
   policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
     defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null } });
 
+describe('Team member seat charge in the question', () => {
+  const seats = { freeSeats: 0, paidSeats: 3, activeMemberCount: 4, activeGuestCount: 1, checkoutAvailable: false,
+    monthlyPrice: { amountMinor: 2400, currency: 'usd' }, nextSeatDueNowMinor: 1200, autoApproveSeats: false, pendingRequests: [] };
+  const billingActions = { portalAvailable: true, cancellationAvailable: false, cancellationPending: false, cancellationScheduled: true };
+  it.each([
+    { say: 'the price today and each month', input: { ...input, approveSeat: true }, seats, expected: ['$24 a month', 'about $12 today'], never: ['renews'] },
+    { say: 'that an ending plan renews again', input: { ...input, approveSeat: true }, seats: { ...seats, billingActions }, expected: ['$24 a month', 'renews again'], never: [] },
+    { say: 'that a paid seat is free', input: { ...input, approveSeat: true }, seats: { ...seats, nextSeatDueNowMinor: 0 }, expected: ['$24 a month', 'nothing today'], never: ['renews'] },
+    { say: 'no price for a guest', input: { ...input, role: 'guest', approveSeat: true }, seats, expected: [], never: ['$'] },
+    { say: 'no price while the seat waits for an owner', input, seats, expected: [], never: ['$'] },
+    { say: 'no price for someone who may not decide seats', input: { ...input, approveSeat: true }, seats: null, expected: [], never: ['$', 'price'] },
+    { say: 'that the price could not be read', input: { ...input, approveSeat: true }, seats: 'unreadable', expected: ["price couldn't be read"], never: ['$'] },
+    { say: 'that the Home names no price', input: { ...input, approveSeat: true }, seats: { ...seats, monthlyPrice: null }, expected: ["price couldn't be read"], never: ['$'] },
+  ])('says $say', async scenario => {
+    const stored: ApprovalRequest[] = [];
+    const deps = {
+      homeDomainAction: async request => request.actionId === 'teams.get' ? team
+        : request.actionId === 'teams.seats.get' && scenario.seats === 'unreadable'
+          ? { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' }
+        : request.actionId === 'teams.seats.get' && scenario.seats ? scenario.seats
+          // This person has no name yet, and the price is still named.
+          : { ok: false, errorCode: 'team_forbidden', error: 'team_forbidden' },
+      approvalsCreate: async ({ request }) => {
+        stored.push(ApprovalRequestV2Schema.parse(request));
+        return { artifactId: 'member-approval' };
+      },
+    } satisfies Pick<ActionExecutorDeps, 'homeDomainAction' | 'approvalsCreate'>;
+    await createActionExecutor(deps).execute('teams.members.add', scenario.input, {
+      surface: 'mcp', authority: 'account_automation', actionCaller: { kind: 'host' },
+      serverId: 'exact-home', runtimeAccountId: 'manager', actionRequestId: `add-${scenario.say}`,
+    });
+    expect(stored).toHaveLength(1);
+    for (const part of scenario.expected) expect(stored[0]?.summary).toContain(part);
+    for (const part of scenario.never) expect(stored[0]?.summary).not.toContain(part);
+  });
+});
+
 describe('Team member approval identity', () => {
   it.each(['matched', 'different-account', 'unavailable', 'transport-failed'] as const)(
     'captures only the named operands returned by the exact Team-scoped reader: %s', async scenario => {

@@ -70,7 +70,7 @@ import { invokeHostReviewedChildV1 } from './deploymentRoleChild.js';
 import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs/deploymentPreparationScope.js';
 import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
 import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
-import { prepareTeamMemberApprovalPresentation } from '../specs/teamMemberApproval.js';
+import { prepareTeamMemberApprovalPresentation, prepareTeamMemberSeatApproval } from '../specs/teamMemberApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
@@ -726,8 +726,8 @@ export async function prepareApprovalRequest(params: Readonly<{
       }
     }
   }
-  const teamMemberPresentation = params.actionId === 'teams.members.add'
-    ? await prepareTeamMemberApprovalPresentation(params) : null;
+  const [teamMemberPresentation, teamMemberSeat] = params.actionId === 'teams.members.add'
+    ? await Promise.all([prepareTeamMemberApprovalPresentation(params), prepareTeamMemberSeatApproval(params)]) : [null, null];
   const crewUpdateSummary = params.actionId === CREW_UPDATE_ACTION_ID_V1
     ? await prepareCrewUpdateApprovalSummary(params.input, params.context, params.deps.artifactAction) : undefined;
   // A pressed contributed Action is reviewed by its own declaration, not by the generic `action.invoke` host Action.
@@ -737,8 +737,9 @@ export async function prepareApprovalRequest(params: Readonly<{
     ...hostReviewed,
     actionArgs: observedInput,
     summary: crewUpdateSummary ?? buildApprovalPreviewSummary(spec, summaryInput, { ...(widgetPresentation ? { widgetPresentation } : {}),
-      ...(teamMemberPresentation ? { teamMemberPresentation } : {}), teamCredentialSources }),
+      ...(teamMemberPresentation ? { teamMemberPresentation } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}), teamCredentialSources }),
     ...(teamMemberPresentation ? { teamMemberPresentation } : {}),
+    ...(teamMemberSeat ? { teamMemberSeat } : {}),
     ...(teamCredentialSources.length ? { teamCredentialSources } : {}),
     ...(widgetPresentation ? { widgetPresentation } : {}),
     ...(widgetLibraryName ? { widgetLibraryName } : {}),

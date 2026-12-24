@@ -43,6 +43,7 @@ export const english = {
             waitingDescription: ({ price }: { price: string }) => `A seat is billed only after you say yes: ${price} a month each.`,
             requestWaiting: ({ role }: { role: string }) => `Asked to join ${role}`,
             requestAdding: 'Approved · being added to the bill',
+            seatPriceUnknown: "Adding this person can buy a paid seat. The price couldn’t be read just now.",
             autoApproveTitle: 'Add new seats automatically',
             autoApproveBody: 'Each new person is charged at once, without asking an owner.',
             paymentOverdueTitle: 'The last payment didn’t go through',

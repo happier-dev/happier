@@ -16,13 +16,16 @@ import {
     TeamGroupsPageV1Schema,
     TeamMembershipV1Schema,
     TeamRefInputV1Schema,
+    TeamSeatPaymentFailedV1Schema,
     teamErrorHttpStatusV1,
     type TeamErrorCodeV1,
     type TeamErrorV1,
 } from "@happier-dev/protocol/teams";
 
 import type { Fastify } from "@/app/api/types";
-import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
+import { createPolarClient, readPolarConfig } from "@/app/billing/polarClient";
+import { confirmPendingTeamSeatRequest, readTeamSeatConfirmationRefusal } from "@/app/billing/reconcileTeamBilling";
+import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import {
     applyMembershipSessionDataKeyEnvelopes,
@@ -180,7 +183,10 @@ export function registerTeamMemberRoutes(app: Fastify) {
         attachValidation: true,
         schema: {
             body: TeamMemberAddInputV1Schema,
-            response: { 200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES },
+            response: {
+                200: TeamMemberMutationResultV1Schema, ...TEAM_ERROR_RESPONSES,
+                402: TeamSeatPaymentFailedV1Schema,
+            },
         },
     }, async (request, reply) => {
         // A malformed body is answered in the one shared Team error envelope. Without
@@ -188,15 +194,31 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
         const supporterEnabled = await isServerFeatureEnabledForHome("supporter", { request });
-        const result = await inTx(async (tx) => addTeamMemberForActorInTx(tx, {
-            teamId: request.body.teamId,
+        const { teamId, accountId } = request.body;
+        const add = () => inTx(async (tx) => addTeamMemberForActorInTx(tx, {
+            teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
             supporterEnabled,
-            accountId: request.body.accountId,
+            accountId,
             role: request.body.role,
             historyAccess: request.body.historyAccess,
+            approveSeat: request.body.approveSeat,
         }), { isolationLevel: "ReadCommitted" /* Exclusive complete Team/Session/Machine audience precedes authority and eligibility reads. */ });
+        let result = await add();
+        if (result.ok && "outcome" in result && result.seatApproved) {
+            const env = await readHomeEffectiveEnv({ request });
+            const config = readPolarConfig(env);
+            const confirmed = config && await confirmPendingTeamSeatRequest({
+                teamId, requestId: result.requestId, env, polar: createPolarClient(config),
+            });
+            const refusal = confirmed && readTeamSeatConfirmationRefusal(confirmed);
+            if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
+            // When Polar doesn't answer, the owner's yes stands and the seat is still being added.
+            if (refusal && refusal.status !== 502) return fail(reply, refusal.error);
+            // The person is in now, so asking again answers with their membership.
+            if (confirmed?.ok) result = await add();
+        }
         if (!result.ok) return fail(reply, result.error, "details" in result ? result.details : undefined);
         if ("outcome" in result && result.outcome === "seat_pending") {
             return reply.send({ outcome: result.outcome, requestId: result.requestId });

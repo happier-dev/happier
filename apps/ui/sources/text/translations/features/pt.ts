@@ -19786,6 +19786,7 @@ const portuguese: TeamsTranslationRoot = {
             waitingDescription: ({ price }: { price: string }) => `Um lugar só é cobrado depois de dizer que sim: ${price} por mês cada um.`,
             requestWaiting: ({ role }: { role: string }) => `Pediu para ser ${role}`,
             requestAdding: 'Aprovado · a ser adicionado à fatura',
+            seatPriceUnknown: "Adicionar esta pessoa pode comprar um lugar pago. Não foi possível ler o preço neste momento.",
             autoApproveTitle: 'Adicionar lugares novos automaticamente',
             autoApproveBody: 'Cada pessoa nova é cobrada de imediato, sem perguntar a um proprietário.',
             paymentOverdueTitle: 'O último pagamento não foi concluído',

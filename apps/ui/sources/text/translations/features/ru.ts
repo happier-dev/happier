@@ -19840,6 +19840,7 @@ const russian: TeamsTranslationRoot = {
             waitingDescription: ({ price }: { price: string }) => `Место оплачивается только после вашего согласия: ${price} в месяц за каждое.`,
             requestWaiting: ({ role }: { role: string }) => `Запрошена роль: ${role}`,
             requestAdding: 'Одобрено · добавляется в счёт',
+            seatPriceUnknown: "Добавление этого человека может привести к покупке платного места. Сейчас не удалось прочитать цену.",
             autoApproveTitle: 'Добавлять новые места автоматически',
             autoApproveBody: 'Оплата за каждого нового участника списывается сразу, без вопроса владельцу.',
             paymentOverdueTitle: 'Последний платёж не прошёл',

@@ -2,13 +2,67 @@ import { resolveAccountDisplayLabelV1 } from '../../account/accountDisplayProfil
 import { HomeAccountSearchResultV1Schema } from '../../home/governance/accounts.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { TeamMemberAddInputV1Schema } from '../../teams/membership.js';
+import { TEAM_SEATS_GET_ACTION_ID_V1 } from '../../teams/actionIdsV1.js';
 import { TeamSummaryV1Schema } from '../../teams/projections.js';
+import { readNextTeamSeatChargeV1, TeamSeatsV1Schema } from '../../teams/teamSeatsV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../executor/types.js';
 
 /** Recipient-safe names captured by the exact Home's authorized Team/picker readers. */
 export type TeamMemberApprovalPresentation = Readonly<{
   teamId: string; accountId: string; teamName: string; accountName: string;
 }>;
+
+/** What the seat costs the Team, read when the question was asked. */
+export type TeamMemberSeatApproval = Readonly<{ teamId: string; priceUnknown: true }>
+  | Readonly<{ teamId: string; priceUnknown?: undefined; monthlyMinor: number; currency: string; dueNowMinor?: number; renewsPlan: boolean }>;
+
+/** The person may not decide seats, or the Home sells none: approving here buys nothing. */
+const NO_SEAT_CHARGE: ReadonlySet<unknown> = new Set(['team_forbidden', 'team_not_found', 'teams_unavailable']);
+
+function approvesSeat(input: unknown): boolean {
+  const operands = readRecord(input);
+  return operands.approveSeat === true && operands.role !== 'guest';
+}
+
+/** A price belongs only to a question that approves a seat of the Team it was read from. */
+export function readTeamMemberSeatApproval(preview: unknown, input: unknown): TeamMemberSeatApproval | null {
+  const { teamId, priceUnknown, monthlyMinor, currency, dueNowMinor, renewsPlan } = readRecord(readRecord(preview).teamMemberSeat);
+  if (!approvesSeat(input) || typeof teamId !== 'string' || teamId !== readRecord(input).teamId) return null;
+  if (priceUnknown === true) return { teamId, priceUnknown };
+  if (typeof monthlyMinor !== 'number' || typeof currency !== 'string') return null;
+  return { teamId, monthlyMinor, currency, ...(typeof dueNowMinor === 'number' ? { dueNowMinor } : {}), renewsPlan: renewsPlan === true };
+}
+
+export async function prepareTeamMemberSeatApproval(params: Readonly<{
+  deps: Pick<ActionExecutorDeps, 'homeDomainAction'>; input: unknown; context: ActionExecutorContext;
+}>): Promise<TeamMemberSeatApproval | null> {
+  const input = TeamMemberAddInputV1Schema.safeParse(params.input);
+  if (!input.success || !approvesSeat(input.data) || !params.deps.homeDomainAction) return null;
+  const { teamId } = input.data;
+  try {
+    const value = await params.deps.homeDomainAction({ actionId: TEAM_SEATS_GET_ACTION_ID_V1,
+      input: { v: 1, teamId }, context: params.context, signal: params.context.signal });
+    if (NO_SEAT_CHARGE.has(readRecord(value).errorCode)) return null;
+    const seats = TeamSeatsV1Schema.safeParse(value);
+    if (seats.success && seats.data.paidSeats === 0) return null;
+    if (!seats.success || !seats.data.monthlyPrice) return { teamId, priceUnknown: true };
+    const { nextSeatDueNowMinor, monthlyPrice } = seats.data;
+    return { teamId, monthlyMinor: monthlyPrice.amountMinor, currency: monthlyPrice.currency,
+      ...(nextSeatDueNowMinor === undefined ? {} : { dueNowMinor: nextSeatDueNowMinor }),
+      renewsPlan: readNextTeamSeatChargeV1(seats.data).renewsPlan };
+  } catch {
+    params.context.signal?.throwIfAborted();
+    return { teamId, priceUnknown: true };
+  }
+}
+
+export function describeTeamMemberSeatApproval(seat: TeamMemberSeatApproval): string {
+  if (seat.priceUnknown) return "Adding this person can buy a paid seat. The price couldn't be read just now.";
+  const amount = (minor: number) => new Intl.NumberFormat('en-US', { style: 'currency', currency: seat.currency.toUpperCase(),
+    minimumFractionDigits: minor % 100 === 0 ? 0 : 2 }).format(minor / 100);
+  const today = seat.dueNowMinor === undefined ? '' : seat.dueNowMinor === 0 ? ', nothing today' : `, about ${amount(seat.dueNowMinor)} today before tax`;
+  return `The seat costs the Team ${amount(seat.monthlyMinor)} a month${today}.${seat.renewsPlan ? ' The plan is set to end and renews again.' : ''}`;
+}
 
 /** Retained previews may supply labels only for the operands this request actually carries. */
 export function readTeamMemberApprovalPresentation(preview: unknown, input: unknown): TeamMemberApprovalPresentation | null {

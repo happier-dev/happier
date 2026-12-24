@@ -28,13 +28,18 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import { teamMemberDetailPath } from '@/components/settings/teams/teamsRoutes';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { addTeamMember } from '@/sync/ops/teams/teamMemberOperations';
-import { t } from '@/text';
+import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
+import { getPreferredLanguage, t } from '@/text';
 
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { teamRoleLabel } from '../teamLabels';
 import { sessionHistoryChoiceOptions } from '../teamPolicyPresentation';
 import { teamReadFailureLabel } from '../teamMutationPresentation';
+import { useTeamMemberSeatShown } from '../plan/TeamMemberSeatSection';
+import { readTeamSeatCost, TeamSeatReceipt } from '../plan/TeamSeatReceipt';
+import { shownTeamSeatPrice } from '../plan/teamPlanOverviewSummary';
+import { useTeamPlanRead } from '../plan/useTeamPlanRead';
 import { teamMemberRefusalAction, teamMemberRefusalLabel } from './teamMemberPresentation';
 
 const ADMISSIBLE_ROLES: readonly TeamAdmissibleRoleV1[] = Object.freeze(['admin', 'member', 'guest']);
@@ -73,11 +78,18 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     const [failure, setFailure] = React.useState<HomeDomainFailure | null>(null);
     // The person the Home queued behind a paid seat: nothing joined yet, and
     // the same form must not be submitted again for them.
-    const [seatRequestedFor, setSeatRequestedFor] = React.useState<string | null>(null);
+    const [seatRequestedFor, setSeatRequestedFor] = React.useState<Readonly<{ name: string; approved: boolean }> | null>(null);
+    // The seat's price is the billing owner's read: beside the button it makes this one press their yes to the charge.
+    const paidSeats = useTeamMemberSeatShown(context) && context.team.capabilities.manageOwners;
+    const seatsRead = useTeamPlanRead(context, readTeamSeats, paidSeats);
+    const seatCost = role !== 'guest' && seatsRead.value && seatsRead.value.paidSeats > 0 && shownTeamSeatPrice(seatsRead.value)
+        ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
+    const readingSeatCost = paidSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
     const error = failure ? teamMemberRefusalLabel(failure) : null;
     const blocksAdmission = Boolean(error && failure && (
         !failure.retryable || failure.code === 'team_authentication_unavailable'
-    ));
+        // Nobody was added; the same press tries again once the card works.
+    ) && failure.code !== 'payment_failed');
     const recovery = failure ? teamMemberRefusalAction(failure, context.address, (href) => router.push(href)) : undefined;
 
     const clearAccountRefusal = () => setFailure((current) => (
@@ -151,7 +163,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
     }, [context, router]);
 
     const submit = React.useCallback(async () => {
-        if (!selected || submitting || blocksAdmission || submitInFlightRef.current) return;
+        if (!selected || submitting || blocksAdmission || readingSeatCost || submitInFlightRef.current) return;
         submitInFlightRef.current = true;
         setSubmitting(true);
         setFailure(null);
@@ -159,6 +171,7 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         // the await so a later form edit cannot retarget an approved answer.
         const includeHistory = historyChoiceAvailable && historyAccess === 'all_existing';
         const candidateName = resolveAccountDisplayName({ profile: selected.profile, accountId: selected.accountId }).name;
+        const approveSeat = seatCost !== null;
         let outcome: Awaited<ReturnType<typeof addTeamMember>>;
         try {
             outcome = await addTeamMember({
@@ -167,10 +180,11 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 accountId: selected.accountId,
                 role,
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
+                approveSeat,
                 onApprovalSucceeded: (membership) => settleAdmission(membership, includeHistory),
                 onApprovalSeatPending: () => {
                     context.refresh();
-                    setSeatRequestedFor(candidateName);
+                    setSeatRequestedFor({ name: candidateName, approved: approveSeat });
                 },
                 onApprovalFailed: (code, refused) => setFailure(
                     homeDomainFailureFromActionFailure(refused ?? { errorCode: code }, 'teams.members.add'),
@@ -195,12 +209,12 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
         }
         if (outcome.kind === 'seatPending') {
             context.refresh();
-            setSeatRequestedFor(candidateName);
+            setSeatRequestedFor({ name: candidateName, approved: approveSeat });
             return;
         }
         setFailure(outcome.failure);
         if (outcome.failure.kind === 'outcome_unknown') context.refresh();
-    }, [selected, submitting, blocksAdmission, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
+    }, [selected, submitting, blocksAdmission, readingSeatCost, seatCost, context, role, historyAccess, historyChoiceAvailable, settleAdmission]);
 
     if (!context.team.capabilities.manageMembers) {
         return (
@@ -330,10 +344,20 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                 ) : null}
             </ItemGroup>
 
+            {seatCost && !seatRequestedFor ? (
+                <ItemGroup title={t('teams.billing.seat')}>
+                    <SectionContentRow testID="team-member-add-seat">
+                        <TeamSeatReceipt cost={seatCost} testID="team-member-add-seat-receipt" />
+                    </SectionContentRow>
+                </ItemGroup>
+            ) : null}
+
             <ItemGroup surface="none">
                 {seatRequestedFor ? (
                     <SectionButtonRow
-                        footnote={t('teams.billing.requestedFor', { name: seatRequestedFor })}
+                        footnote={seatRequestedFor.approved
+                            ? t('teams.billing.requestAdding')
+                            : t('teams.billing.requestedFor', { name: seatRequestedFor.name })}
                         footnoteTestID="team-member-add-seat-pending"
                     >
                         <RoundButton
@@ -344,13 +368,19 @@ const AddMemberForm = React.memo(function AddMemberForm(props: Readonly<{ contex
                         />
                     </SectionButtonRow>
                 ) : (
-                <SectionButtonRow footnote={error} footnoteTone="danger" footnoteTestID="team-member-add-error">
+                <SectionButtonRow
+                    footnote={error ?? (seatCost?.renewsAgain ? t('planSurface.renewsAgain') : null)}
+                    footnoteTone={error ? 'danger' : undefined}
+                    footnoteTestID={error ? 'team-member-add-error' : 'team-member-add-renews'}
+                >
                     <RoundButton
                         testID="team-member-add-submit"
                         size="small"
-                        title={t('teams.members.addSubmit')}
+                        title={seatCost?.monthlyIncrease
+                            ? `${t('teams.members.addSubmit')} · +${t('teams.billing.perMonthShort', { price: seatCost.monthlyIncrease })}`
+                            : t('teams.members.addSubmit')}
                         loading={submitting}
-                        disabled={!selected || submitting || blocksAdmission || !context.canMutate}
+                        disabled={!selected || submitting || blocksAdmission || readingSeatCost || !context.canMutate}
                         onPress={() => void submit()}
                     />
                     {recovery ? (

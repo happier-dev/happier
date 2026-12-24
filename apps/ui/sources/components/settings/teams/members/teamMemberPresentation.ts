@@ -17,7 +17,7 @@ export function teamMemberRefusalLabel(failure: HomeDomainFailure): string | nul
         case 'invalid_team_input': return t('homeGovernance.invalidRead');
         case 'account_not_found': return t('homeGovernance.errorAccountNotFound');
         case 'membership_not_found': return t('teams.members.memberUnavailable');
-        default: return teamMutationFailureLabel(failure);
+        default: return teamMutationFailureLabel(failure, 'seat');
     }
 }
 

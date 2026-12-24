@@ -34,7 +34,7 @@ import { isWebPlanReturnUrl, parsePlanReturnUrl } from "@/app/plans/planReturnUr
 import { readAccountReferral } from "./accountReferralAttribution";
 import { preparePolarCustomerFirstMonthDiscount, type PolarCustomerFirstMonthClient } from './customerReferralEligibility';
 import { isPolarSubscriptionPastDue } from "./billingFacts";
-import { confirmPendingTeamSeatRequest, readNextTeamSeatDueNow } from "./reconcileTeamBilling";
+import { confirmPendingTeamSeatRequest, readNextTeamSeatDueNow, readTeamSeatConfirmationRefusal } from "./reconcileTeamBilling";
 import { enqueueTeamBillingCancellationInTx, processTeamBillingCancellation, readLivePolarTeamSubscriptions, readPendingTeamBillingCancellation } from "./teamBillingCancellation";
 import { readSubscriberIntakeInTx, TEAM_SUBSCRIBER_OFFER_ID } from "./subscriberIntake";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits, scheduleReleasedTeamSeatInTx } from "./teamSeats";
@@ -181,20 +181,28 @@ export function registerTeamBillingRoutes(
             }
             if (seatRequest.status === "confirmed") return { ok: true, status: "confirmed" } as const;
             if (seatRequest.status === "pending_approval") {
-                await tx.teamSeatRequest.update({ where: { id: requestId }, data: { status: "pending_confirmation" } });
+                // The request can be corrected or withdrawn at the same moment; this yes was for what the owner saw.
+                const approved = await tx.teamSeatRequest.updateMany({
+                    where: { id: requestId, status: "pending_approval" }, data: { status: "pending_confirmation" },
+                });
+                if (approved.count === 0) {
+                    // Another owner's yes at the same moment is the same yes.
+                    const now = await tx.teamSeatRequest.findUnique({ where: { id: requestId }, select: { status: true } });
+                    if (now?.status !== "pending_confirmation" && now?.status !== "confirmed") {
+                        return { ok: false, error: "team_seat_request_conflict" } as const;
+                    }
+                }
             }
             return { ok: true, status: "pending_confirmation" } as const;
         });
         if (!decided.ok) return reply.code(teamErrorHttpStatusV1(decided.error)).send({ error: decided.error });
         if (decided.status !== "pending_confirmation") return reply.send({ requestId, status: decided.status });
         const confirmed = await confirmPendingTeamSeatRequest({ teamId, requestId, env, polar: input.polar });
-        if (confirmed.ok) return reply.send({ requestId, status: "confirmed" });
-        if (confirmed.reason === "payment_failed") return reply.code(402).send({ error: "payment_failed" });
-        if (confirmed.reason === "provider_unavailable") return reply.code(502).send({ error: "provider_unavailable" });
-        if (confirmed.reason === "billing_unavailable" || confirmed.reason === "renewal_not_agreed") return reply.code(409).send({ error: "team_seat_request_conflict" });
-        if (confirmed.reason === "admission_unavailable") return reply.code(409).send({ error: "team_seat_admission_unavailable" });
-        if (confirmed.reason === "request_not_ready") return reply.code(404).send({ error: "team_not_found" });
-        return reply.send({ requestId, status: "pending_confirmation" });
+        const refusal = readTeamSeatConfirmationRefusal(confirmed);
+        if (refusal?.status === 402) return reply.code(402).send({ error: refusal.error });
+        if (refusal?.status === 502) return reply.code(502).send({ error: refusal.error });
+        if (refusal) return reply.code(refusal.status).send({ error: refusal.error });
+        return reply.send({ requestId, status: confirmed.ok ? "confirmed" : "pending_confirmation" });
     });
     teams.post(homeDomainActionPathForMethod(TEAM_SEATS_GET_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,

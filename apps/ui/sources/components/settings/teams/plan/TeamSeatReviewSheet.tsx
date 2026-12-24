@@ -1,18 +1,13 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import {
-  HappierMetadata,
-  HappierRadioChoiceList,
-} from '@happier-dev/plugin-ui/presentation';
+import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import type { TeamRoleV1, TeamSeatsV1 } from '@happier-dev/protocol/teams';
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol';
 
-import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -27,7 +22,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 
 import { teamMutationFailureLabel } from '../teamMutationPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
-import { shownTeamSeatPrice, teamNextBill, teamSeatedCount } from './teamPlanOverviewSummary';
+import { readTeamSeatCost, TeamSeatReceipt } from './TeamSeatReceipt';
 
 type SeatedRole = Extract<TeamRoleV1, 'member' | 'admin'>;
 
@@ -102,26 +97,8 @@ export function TeamSeatReviewSheet(
   const [role, setRole] = React.useState<SeatedRole | 'guest'>('member');
   const [phase, setPhase] = React.useState<Phase>({ kind: 'choose' });
   const [message, setMessage] = React.useState<string | null>(null);
-  const { paidSeats, nextSeatDueNowMinor } = props.seats;
-  const price = shownTeamSeatPrice(props.seats);
-  const seatPrice = price
-    ? formatMinorAmount(price.amountMinor, price.currency, locale)
-    : null;
-  // Someone new takes a seat the Team already pays for before another one is bought.
-  const seatedAfter = teamSeatedCount(props.seats) + 1;
-  const seats = Math.max(paidSeats, seatedAfter);
-  // Buying a seat for a plan set to end turns its renewal on again; filling a paid one lets it end.
-  // Polar can already hold a seat the Home hasn't recorded yet, so the amount due decides when it is known.
-  const buysSeat = nextSeatDueNowMinor === undefined ? seats > paidSeats : nextSeatDueNowMinor > 0;
-  const renewsAgain = buysSeat && props.seats.billingActions?.cancellationScheduled === true;
-  const nextTotal = teamNextBill(renewsAgain ? { ...props.seats, billingActions: undefined } : props.seats, seatedAfter, locale);
-  const dueNowAmount = price && nextSeatDueNowMinor !== undefined
-    ? formatMinorAmount(nextSeatDueNowMinor, price.currency, locale)
-    : null;
-  // A discount, an open balance or the moment of the charge can move it a little; a paid seat costs nothing for certain.
-  const dueNow = dueNowAmount && nextSeatDueNowMinor ? t('teams.billing.aboutAmount', { amount: dueNowAmount }) : dueNowAmount;
-  // A seat that ends with the plan adds nothing to a monthly bill.
-  const monthlyIncrease = nextTotal ? seatPrice : null;
+  const cost = readTeamSeatCost(props.seats, locale);
+  const { seats, monthlyIncrease, renewsAgain } = cost;
   const request = subject.kind === 'request';
   const recovering = request && subject.status === 'pending_confirmation';
   const charges = request || role !== 'guest';
@@ -306,34 +283,7 @@ export function TeamSeatReviewSheet(
     title,
   ]);
 
-  const glyph = (name: React.ComponentProps<typeof Icon>['name']) => (
-    <Icon name={name} size={13} color={theme.colors.text.secondary} />
-  );
-  const receipt =
-    dueNow || nextTotal ? (
-      <HappierMetadata
-        presentation="leaders"
-        theme={pluginTheme}
-        testID="team-seat-review-receipt"
-        entries={[
-          {
-            label: t('teams.billing.receiptSeats'),
-            value: buysSeat ? `${paidSeats} → ${seats}` : `${seats}`,
-            glyph: glyph('users'),
-          },
-          ...(dueNow ? [{
-            label: t('planSurface.estimatedBeforeTax'),
-            value: dueNow,
-            glyph: glyph('credit-card'),
-          }] : []),
-          ...(nextTotal ? [{
-            label: t('teams.billing.receiptNextBill'),
-            value: t('teams.billing.perMonth', { amount: nextTotal }),
-            glyph: glyph('calendar'),
-          }] : []),
-        ]}
-      />
-    ) : null;
+  const receipt = <TeamSeatReceipt cost={cost} testID="team-seat-review-receipt" />;
   const when = formatWithCachedDateTimeFormatter(
     subject.kind === 'request' ? Date.parse(subject.askedAt) : subject.joinedAt,
     locale,

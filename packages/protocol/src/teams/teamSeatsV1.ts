@@ -69,3 +69,12 @@ export const TeamSeatsV1Schema = lazyZodSchema(() => z.strictObject({
   })),
 }));
 export type TeamSeatsV1 = z.infer<typeof TeamSeatsV1Schema>;
+
+/** What one more seated person does to the bill. Someone new takes a seat the Team already pays for before another is bought. */
+export function readNextTeamSeatChargeV1(seats: TeamSeatsV1): Readonly<{ seatedAfter: number; buysSeat: boolean; renewsPlan: boolean }> {
+  const seatedAfter = seats.activeMemberCount - seats.activeGuestCount + 1;
+  // Polar can already hold a seat the Home hasn't recorded yet, so the amount due decides when it is known.
+  const buysSeat = seats.nextSeatDueNowMinor === undefined ? seatedAfter > seats.paidSeats : seats.nextSeatDueNowMinor > 0;
+  // Buying a seat for a plan set to end turns its renewal on again; filling a paid one lets it end.
+  return { seatedAfter, buysSeat, renewsPlan: buysSeat && seats.billingActions?.cancellationScheduled === true };
+}

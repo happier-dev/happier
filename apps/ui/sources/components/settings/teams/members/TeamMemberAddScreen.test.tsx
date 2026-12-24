@@ -27,6 +27,7 @@ installHomeGovernanceBoundaries(harness);
 const TEAM_GET_PATH = '/v1/teams/get';
 const ACCOUNT_SEARCH_PATH = '/v1/home/accounts/search';
 const MEMBER_ADD_PATH = '/v1/teams/members/add';
+const SEATS_PATH = '/v1/teams/billing/seats';
 // Load the real screen before behavior deadlines; the first import traverses the full UI graph.
 const { TeamMemberAddScreen } = await import('./TeamMemberAddScreen');
 
@@ -153,6 +154,76 @@ describe('TeamMemberAddScreen search', () => {
 
         expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-add-search-retry');
         expect(screen.getTextContent()).toContain('errors.permissionDenied');
+    });
+});
+
+describe('Adding someone to a Team that pays per seat', () => {
+    const seats = { freeSeats: 0, paidSeats: 3, activeMemberCount: 3, activeGuestCount: 0, monthlyPrice: { amountMinor: 2400, currency: 'usd' },
+        nextSeatDueNowMinor: 1200, checkoutAvailable: false, autoApproveSeats: false, pendingRequests: [] };
+    async function chooseGrace(manageOwners: boolean, answer: object | null = seats) {
+        const serverId = await harness.addHome({
+            name: 'Home A', serverUrl: 'https://home-a.example', accountId: 'account-ada', teamsEnabled: true, plansEnabled: true, paidPlansEnabled: true,
+        });
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, {
+            body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({ manageMembers: true, manageOwners }) }),
+        });
+        harness.answer(serverId, SEATS_PATH, answer ? { body: answer } : { status: 503, body: { error: 'teams_unavailable' } });
+        harness.answer(serverId, ACCOUNT_SEARCH_PATH, { body: { accounts: [homeAccountPickerRowFixture('account-grace', 'Grace')] } });
+        harness.answer(serverId, MEMBER_ADD_PATH, { body: { outcome: 'seat_pending', requestId: 'seat-1' } });
+        const screen = await renderAddMember(serverId);
+        await waitForTestId(screen, 'team-member-add-search');
+        await act(() => screen.changeTextByTestId('team-member-add-search', 'Grace'));
+        await waitForTestId(screen, 'team-member-add-candidate:account-grace');
+        await screen.pressByTestIdAsync('team-member-add-candidate:account-grace');
+        return { serverId, screen };
+    }
+
+    it('shows an owner what the seat costs before the one press that adds and charges', async () => {
+        const { serverId, screen } = await chooseGrace(true);
+        await waitForTestId(screen, 'team-member-add-seat-receipt');
+        expect(screen.getTextContent()).toContain('$12');
+        expect(screen.getTextContent()).toContain('$96');
+        expect(screen.getTextContent()).toContain('$24');
+
+        // The card is refused: the reason shows, and the same press tries again.
+        harness.answer(serverId, MEMBER_ADD_PATH, { status: 402, body: { error: 'payment_failed' } });
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('teams.billing.paymentFailed'));
+        harness.answer(serverId, MEMBER_ADD_PATH, { body: { outcome: 'seat_pending', requestId: 'seat-1' } });
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        await waitForTestId(screen, 'team-member-add-seat-pending');
+        // Billing is still adding it; nobody has to approve anything.
+        expect(screen.getTextContent()).toContain('teams.billing.requestAdding');
+        expect(screen.getTextContent()).not.toContain('teams.billing.requestedFor');
+        expect(harness.requestsFor(MEMBER_ADD_PATH).map(request => request.input)).toEqual(
+            Array.from({ length: 2 }, () => expect.objectContaining({ accountId: 'account-grace', role: 'member', approveSeat: true })));
+        await screen.unmount();
+    });
+
+    it('charges nothing for a guest and asks no price', async () => {
+        const { screen } = await chooseGrace(true);
+        await waitForTestId(screen, 'team-member-add-seat-receipt');
+        await screen.pressByTestIdAsync('team-member-add-role:guest');
+        expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('team-member-add-seat-receipt');
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(MEMBER_ADD_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(MEMBER_ADD_PATH)[0]?.input).not.toHaveProperty('approveSeat');
+        await screen.unmount();
+    });
+
+    it.each([
+        { who: 'an admin', manageOwners: false, answer: seats },
+        { who: 'an owner whose price could not be read', manageOwners: true, answer: null },
+    ])('lets the request of $who wait for an owner', async ({ manageOwners, answer }) => {
+        const { screen } = await chooseGrace(manageOwners, answer);
+        await vi.waitFor(() => expect(screen.findByTestId('team-member-add-submit')?.props.disabled).toBeFalsy());
+        await screen.pressByTestIdAsync('team-member-add-submit');
+        await waitForTestId(screen, 'team-member-add-seat-pending');
+        expect(screen.getTextContent()).toContain('teams.billing.requestedFor');
+        expect(harness.requestsFor(MEMBER_ADD_PATH)[0]?.input).not.toHaveProperty('approveSeat');
+        expect(harness.requestsFor(SEATS_PATH)).toHaveLength(manageOwners ? 1 : 0);
+        await screen.unmount();
     });
 });
 

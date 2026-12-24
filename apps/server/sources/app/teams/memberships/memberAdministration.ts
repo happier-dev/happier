@@ -46,7 +46,7 @@ import {
 } from "./capabilities";
 import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
-import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx } from "./membershipService";
+import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx } from "./membershipService";
 import { assertTeamCanGrowInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
 import { isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
@@ -567,10 +567,12 @@ export async function addTeamMemberForActorInTx(
         accountId: string;
         role: TeamAdmissibleRoleV1;
         historyAccess: SessionHistoryAccess;
+        /** The actor agrees to the seat's charge; it counts only from someone who may decide the Team's seats. */
+        approveSeat?: boolean;
         authentication?: TeamOperationAuthenticationContext;
         supporterEnabled?: boolean;
     }>,
-): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | TeamMemberSeatPending> {
+): Promise<TeamMemberServiceResult<TeamMembershipV1> | TeamGrowthRefusal | (TeamMemberSeatPending & Readonly<{ seatApproved: boolean }>)> {
     await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId, input.accountId], membershipIds: [], membershipChange: { kind: "teamMembership", teamId: input.teamId }, intent: "exclusive" });
     const authorized = await resolveTeamViewerContextInTx(tx, input);
     if (!authorized.ok) return authorized;
@@ -581,14 +583,16 @@ export async function addTeamMemberForActorInTx(
     const qualified = await qualifyTeamViewerInTx(tx, { context, authentication: input.authentication });
     if (!qualified.ok) return qualified;
 
+    const seatApproved = input.approveSeat === true && context.teamCapabilities.manageOwners;
     const admitted = await admitTeamMemberInTx(tx, {
         teamId: input.teamId,
         accountId: input.accountId,
         role: input.role,
         historyAccess: input.historyAccess,
+        seatApproved,
     });
     if (!admitted.ok) return admitted;
-    if (admitted.outcome === "seat_pending") return admitted;
+    if (admitted.outcome === "seat_pending") return { ...admitted, seatApproved };
 
     if (admitted.outcome === "added") {
         await publishTeamChangedInTx(tx, {
@@ -686,6 +690,10 @@ export async function setTeamMemberRoleForActorInTx(
         return denied("account_ineligible");
     }
 
+    if (input.role === TeamRole.guest && (target.role === TeamRole.guest || target.status === TeamMembershipStatus.suspended)) {
+        const conflict = await withdrawWaitingTeamSeatRequestInTx(tx, { teamId: input.teamId, accountId: target.accountId });
+        if (conflict) return conflict;
+    }
     if (target.role !== input.role) {
         const custodyRefusal = target.accountId === context.actorAccountId ? await readTeamArtifactCustodyRefusalInTx(tx, {
             teamId: input.teamId, accountId: target.accountId, nextRole: input.role,
@@ -710,6 +718,16 @@ export async function setTeamMemberRoleForActorInTx(
                 checkRetainedLimit: false, seatDelta: -1,
             });
             if (refusal) return refusal;
+        }
+        // A suspended person can be waiting for a seat to come back with; that request follows the new role.
+        if (target.status === TeamMembershipStatus.suspended && isSeatedTeamRole(input.role)
+            && await hasPendingTeamSeatRequestInTx(tx, { teamId: input.teamId, accountId: target.accountId })) {
+            const followed = await queueTeamSeatRequestInTx(tx, {
+                teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
+                historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
+                autoApproveSeats: context.team.autoApproveSeats,
+            });
+            if (!followed.ok) return followed;
         }
         await withTeamSessionAccessEffectsInTx(tx, {
             teamId: input.teamId, accountIds: [target.accountId],

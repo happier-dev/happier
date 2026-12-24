@@ -24,7 +24,7 @@ import { readNonEmptyString, readRecord } from '@happier-dev/protocol/inputs/inp
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { describeManagedAcquireApprovalLine } from '@/components/settings/machines/managed/managedProvisionerKind';
-import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation,
+import { describeApprovalActionFields, readPluginInstallApprovalPendingReview, readSettledSessionTeamApproval, readTeamMemberApprovalPresentation, readTeamMemberSeatApproval,
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
@@ -33,6 +33,7 @@ import { describeBrowserAction } from '@/components/sessions/transcript/referenc
 import { resolveTranscriptBrowserActionReference } from '@/components/sessions/transcript/references/transcriptBrowserActionReference';
 import { projectSessionAccessLevelLabel } from '@/components/sessions/access/projectSessionAccessLevelLabel';
 import { getPreferredLanguage } from '@/text/i18n';
+import { formatMinorAmount } from '@/components/plans/planSurfaceCopy';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
@@ -285,6 +286,16 @@ function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<
 }
 
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */
+/** What an approved seat charges today and each month, in the words the Seats page uses. */
+function describeTeamSeatCost(seat: NonNullable<ReturnType<typeof readTeamMemberSeatApproval>>): string {
+    if (seat.priceUnknown) return t('teams.billing.seatPriceUnknown');
+    const amount = (minor: number) => formatMinorAmount(minor, seat.currency, getPreferredLanguage());
+    const today = seat.dueNowMinor === undefined ? null
+        : `${t('planSurface.estimatedBeforeTax')}: ${seat.dueNowMinor === 0 ? amount(0) : t('teams.billing.aboutAmount', { amount: amount(seat.dueNowMinor) })}`;
+    const cost = [today, t('teams.billing.pricePerSeat', { price: amount(seat.monthlyMinor) })].filter(Boolean).join(' · ');
+    return seat.renewsPlan ? `${cost}\n\n${t('planSurface.renewsAgain')}` : cost;
+}
+
 export function presentActionApproval(input: ActionApprovalPresentationInput): Readonly<{
     title: string | null; summary: string | null; confirmLabel: string | null; destructive?: boolean; governance?: true;
 }> {
@@ -324,6 +335,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             .find(row => row.kind === 'value' && row.path === 'name') : undefined;
     const teamMember = spec.id === 'teams.members.add'
         ? readTeamMemberApprovalPresentation(input.preview, input.actionArgs) : null;
+    const teamMemberSeat = spec.id === 'teams.members.add' ? readTeamMemberSeatApproval(input.preview, input.actionArgs) : null;
     const command = spec.id === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && input.execution?.ok
         ? CurrentUiContextCommandInvokeOutputSchema.safeParse(input.execution.result) : null;
     const commandTitle = command?.success ? command.data.commandTitle : undefined;
@@ -449,7 +461,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         readSettingDeclaration: readVoiceSettingsDeclaration,
         ...(input.formatPath ? { formatPath: input.formatPath } : {}), ...(widgetPresentation ? { widgetPresentation } : {}),
         teamCredentialSources: spawnCredentialSuffix ? [] : teamCredentialSources,
-        ...(teamMember ? { teamMemberPresentation: teamMember } : {}),
+        ...(teamMember ? { teamMemberPresentation: teamMember } : {}), ...(teamMemberSeat ? { teamMemberSeat } : {}),
         formatGovernanceSummary: review => {
             if (review.kind === 'homeLayout' && (review.effect.kind === 'groupCreate' || review.effect.kind === 'addGroup')) {
                 homeLayoutTitle = t('actionConfirmations.governance.homeLayout.groupCreateTitle');
@@ -508,6 +520,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
             t('settingsAccount.deleteAccountConsequence'),
             t('homeGovernance.erasureTeamOwnershipConsequence'),
         ].join('\n\n')
+        : teamMemberSeat && !distinctAuthoredSummary ? describeTeamSeatCost(teamMemberSeat)
         : teamMember && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary);

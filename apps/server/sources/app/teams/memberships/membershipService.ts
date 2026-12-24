@@ -59,11 +59,16 @@ type TeamMemberAdmissionParams = Readonly<{
     historyAccess: SessionHistoryAccess;
     sessionAccessImpacts?: TeamSessionAccessImpacts;
     seatRequestContext?: TeamSeatRequestContext;
+    /** An owner already agreed to the seat's charge; the caller confirms it with Polar after this transaction. */
+    seatApproved?: boolean;
     publishSeatRequestChange?: boolean;
     env?: NodeJS.ProcessEnv;
 }>;
 
-/** Record one pending paid-seat intent without granting the requested role. */
+/**
+ * Record one pending paid-seat intent without granting the requested role. While it waits for an owner, an
+ * administrator's later choice replaces it; an invitation or a directory only repeats its own request.
+ */
 export async function queueTeamSeatRequestInTx(
     tx: Tx,
     input: Readonly<{
@@ -72,6 +77,7 @@ export async function queueTeamSeatRequestInTx(
         requestedRole: TeamRole;
         historyAccess: SessionHistoryAccess;
         autoApproveSeats: boolean;
+        seatApproved?: boolean;
         context?: TeamSeatRequestContext;
         publishChange?: boolean;
     }>,
@@ -82,32 +88,66 @@ export async function queueTeamSeatRequestInTx(
         select: { id: true, status: true, requestedRole: true, historyAccess: true,
             invitationId: true, provisionedIdentityId: true, teamIdentityConnectionId: true },
     });
+    let context = input.context;
     if (previous?.status === "pending_approval" || previous?.status === "pending_confirmation") {
-        if (previous.requestedRole !== input.requestedRole
-            || previous.historyAccess !== input.historyAccess
-            || previous.invitationId !== (input.context?.invitationId ?? null)
-            || previous.provisionedIdentityId !== (input.context?.provisionedIdentityId ?? null)
-            || previous.teamIdentityConnectionId !== (input.context?.teamIdentityConnectionId ?? null)) {
-            return { ok: false, error: "team_seat_request_conflict" };
+        const sameSource = context === undefined || (previous.invitationId === (context.invitationId ?? null)
+            && previous.provisionedIdentityId === (context.provisionedIdentityId ?? null)
+            && previous.teamIdentityConnectionId === (context.teamIdentityConnectionId ?? null));
+        if (!sameSource) return { ok: false, error: "team_seat_request_conflict" };
+        if (context !== undefined
+            || (previous.requestedRole === input.requestedRole && previous.historyAccess === input.historyAccess)) {
+            if (input.seatApproved) await tx.teamSeatRequest.updateMany({
+                where: { id: previous.id, status: "pending_approval" }, data: { status: "pending_confirmation" },
+            });
+            return { ok: true, outcome: "seat_pending", requestId: previous.id };
         }
-        return { ok: true, outcome: "seat_pending", requestId: previous.id };
+        // Billing is already adding the seat as it was asked for.
+        if (previous.status === "pending_confirmation") return { ok: false, error: "team_seat_request_conflict" };
+        context = {
+            invitationId: previous.invitationId ?? undefined,
+            provisionedIdentityId: previous.provisionedIdentityId ?? undefined,
+            teamIdentityConnectionId: previous.teamIdentityConnectionId ?? undefined,
+        };
     }
-    // A new request gets its own id and date, so an answer to the settled one can't approve this one.
-    if (previous) await tx.teamSeatRequest.delete({ where: { id: previous.id }, select: { id: true } });
+    // A new request gets its own id and date, so an answer to the earlier one can't approve this one.
+    if (previous) {
+        const replaced = await tx.teamSeatRequest.deleteMany({ where: { id: previous.id, status: previous.status } });
+        if (replaced.count === 0) return { ok: false, error: "team_seat_request_conflict" };
+    }
     const request = await tx.teamSeatRequest.create({
         data: {
             teamId: input.teamId, accountId: input.accountId, requestedRole: input.requestedRole,
             historyAccess: input.historyAccess,
-            status: input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
-            invitationId: input.context?.invitationId,
-            provisionedIdentityId: input.context?.provisionedIdentityId,
-            teamIdentityConnectionId: input.context?.teamIdentityConnectionId,
+            status: input.seatApproved || input.autoApproveSeats ? "pending_confirmation" : "pending_approval",
+            invitationId: context?.invitationId,
+            provisionedIdentityId: context?.provisionedIdentityId,
+            teamIdentityConnectionId: context?.teamIdentityConnectionId,
         },
         select: { id: true },
     });
-    if (input.autoApproveSeats) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
+    if (input.autoApproveSeats && !input.seatApproved) await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId);
     if (input.publishChange !== false) await publishTeamChangedInTx(tx, { teamId: input.teamId });
     return { ok: true, outcome: "seat_pending", requestId: request.id };
+}
+
+/** The person stays or joins as a guest after all: a seat request that still waits for an owner goes away. */
+export async function withdrawWaitingTeamSeatRequestInTx(
+    tx: Tx, input: Readonly<{ teamId: string; accountId: string }>,
+): Promise<TeamSeatRequestConflict | null> {
+    const withdrawn = await tx.teamSeatRequest.updateMany({
+        where: { ...input, status: "pending_approval" }, data: { status: "cancelled" },
+    });
+    if (withdrawn.count > 0) {
+        await publishTeamChangedInTx(tx, { teamId: input.teamId });
+        return null;
+    }
+    return await hasPendingTeamSeatRequestInTx(tx, input) ? { ok: false, error: "team_seat_request_conflict" } : null;
+}
+
+export async function hasPendingTeamSeatRequestInTx(tx: Tx, input: Readonly<{ teamId: string; accountId: string }>): Promise<boolean> {
+    return await tx.teamSeatRequest.count({
+        where: { ...input, status: { in: ["pending_approval", "pending_confirmation"] } },
+    }) > 0;
 }
 
 /** Discover current membership Account identities, then admit the complete
@@ -219,12 +259,17 @@ async function admitTeamMemberWithConfirmedRequestInTx(
         teamId: params.teamId, env, now: activationNow, countPending: false, role: params.role, teamPlan: team,
     });
     if (refusal) return refusal;
+    if (params.role === "guest" && params.seatRequestContext === undefined) {
+        const conflict = await withdrawWaitingTeamSeatRequestInTx(tx, { teamId: params.teamId, accountId: params.accountId });
+        if (conflict) return conflict;
+    }
     if (hasActiveTeamPlan(team, activationNow) && isSeatedTeamRole(params.role)) {
         if (params.confirmedSeatRequestId === undefined) {
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: params.teamId, accountId: params.accountId, requestedRole: params.role,
                 historyAccess: params.historyAccess, autoApproveSeats: team.autoApproveSeats,
-                context: params.seatRequestContext, publishChange: params.publishSeatRequestChange,
+                context: params.seatRequestContext, seatApproved: params.seatApproved,
+                publishChange: params.publishSeatRequestChange,
             });
         }
         const confirmed = await tx.teamSeatRequest.findUnique({

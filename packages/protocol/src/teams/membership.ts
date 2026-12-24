@@ -112,6 +112,8 @@ export const TeamMemberAddInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   role: TeamAdmissibleRoleV1Schema,
   historyAccess: SessionHistoryAccessSchema,
+  /** A Team owner's yes to the seat's charge, given where its price was shown. From anyone else the request waits for an owner. */
+  approveSeat: z.optional(z.literal(true)),
 }));
 export type TeamMemberAddInputV1 = z.infer<typeof TeamMemberAddInputV1Schema>;
 

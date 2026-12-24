@@ -19814,6 +19814,7 @@ const catalan: TeamsTranslationRoot = {
             waitingDescription: ({ price }: { price: string }) => `Una plaça només es factura quan dius que sí: ${price} al mes cadascuna.`,
             requestWaiting: ({ role }: { role: string }) => `Ha demanat ser ${role}`,
             requestAdding: 'Aprovat · s’està afegint a la factura',
+            seatPriceUnknown: "Afegir aquesta persona pot comprar una plaça de pagament. Ara no s’ha pogut llegir el preu.",
             autoApproveTitle: 'Afegeix places noves automàticament',
             autoApproveBody: 'Cada persona nova es cobra de seguida, sense preguntar a un propietari.',
             paymentOverdueTitle: 'L’últim pagament no s’ha completat',

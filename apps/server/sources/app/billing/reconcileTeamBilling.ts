@@ -53,6 +53,19 @@ export type TeamSeatConfirmationResult =
     | Readonly<{ ok: true; outcome: "confirmed" | "already_confirmed" }>
     | Readonly<{ ok: false; reason: "request_not_ready" | "waiting_for_prior_request" | "payment_failed" | "renewal_not_agreed" | "billing_unavailable" | "provider_unavailable" | "admission_unavailable" }>;
 
+/** The refusal every route gives when an owner's yes did not add the seat; null while it is added or still being added. */
+export function readTeamSeatConfirmationRefusal(result: TeamSeatConfirmationResult) {
+    if (result.ok || result.reason === "waiting_for_prior_request") return null;
+    switch (result.reason) {
+        case "payment_failed": return { status: 402, error: "payment_failed" } as const;
+        case "provider_unavailable": return { status: 502, error: "provider_unavailable" } as const;
+        case "billing_unavailable":
+        case "renewal_not_agreed": return { status: 409, error: "team_seat_request_conflict" } as const;
+        case "admission_unavailable": return { status: 409, error: "team_seat_admission_unavailable" } as const;
+        case "request_not_ready": return { status: 404, error: "team_not_found" } as const;
+    }
+}
+
 /** What one more seated person charges today: the rest of the paid period, or nothing while a paid seat is free. */
 export function readNextTeamSeatDueNow(
     subscription: PolarUnitSubscription, input: Readonly<{ seated: number; seatAmountMinor: number; now: Date }>,
@@ -102,7 +115,11 @@ export async function confirmPendingTeamSeatRequest(input: Readonly<{
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
         select: { id: true },
     });
-    if (oldest?.id !== request.id) return { ok: false, reason: "waiting_for_prior_request" };
+    if (oldest?.id !== request.id) {
+        // One that got stuck when Polar didn't answer is tried again now, so it doesn't hold up this one.
+        await inTx(async tx => { await scheduleNextTeamSeatConfirmationInTx(tx, input.teamId); });
+        return { ok: false, reason: "waiting_for_prior_request" };
+    }
 
     const [team, pendingCancellation] = await Promise.all([
         db.team.findUnique({ where: { id: input.teamId }, select: TEAM_BILLING_LIFECYCLE_SELECT }),

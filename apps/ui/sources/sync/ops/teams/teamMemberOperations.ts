@@ -130,6 +130,8 @@ export async function addTeamMember(params: Readonly<{
     accountId: string;
     role: TeamAdmissibleRoleV1;
     historyAccess: SessionHistoryAccessV1;
+    /** Only where the seat's price was shown to the billing owner beside the press. */
+    approveSeat?: boolean;
     /**
      * Receives the created membership once a deferred approval executes. The
      * membership id exists only in this answer and is what the `all_existing`
@@ -160,6 +162,7 @@ export async function addTeamMember(params: Readonly<{
             accountId: params.accountId,
             role: params.role,
             historyAccess: params.historyAccess,
+            ...(params.approveSeat ? { approveSeat: true as const } : {}),
         },
         parse: (value) => TeamMemberMutationResultV1Schema.parse(value),
         ...(onApprovalSucceeded || onApprovalSeatPending
