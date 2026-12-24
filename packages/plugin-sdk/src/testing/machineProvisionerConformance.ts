@@ -97,9 +97,9 @@ export function createMachineProvisionerConformanceFixture(input: Readonly<{
     fixture: ProviderConformanceFixture;
 }>) {
     const { pluginId, contribution, fixture: createVendor } = input;
-    // macOS's per-user tmpdir exceeds Lima's Unix-socket path allowance. Resolve
-    // /tmp as well so native path identity checks see the same physical path.
-    const directory = realpathSync(mkdtempSync(process.platform === 'darwin' ? '/tmp/' : join(tmpdir(), 'hp-conformance-')));
+    // Lima's Unix sockets need a short path; a longer one moves its store to the test's own, even longer home.
+    // Resolve /tmp as well so native path identity checks see the same physical path.
+    const directory = realpathSync(mkdtempSync(process.platform === 'win32' ? join(tmpdir(), 'hp-conformance-') : '/tmp/'));
     const guestEnvironment = createLinuxGuestEnvironment(directory);
     const calls: HttpRequest[] = [];
     const processes: PluginExecSpawnRequest[] = [];
