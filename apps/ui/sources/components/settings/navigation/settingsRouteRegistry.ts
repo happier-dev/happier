@@ -195,10 +195,12 @@ export function resolveSettingsRouteParentPathname(
 export function shouldShowSettingsParentBackButton(params: Readonly<{
     /** The parent `useSettingsParentBack` resolved for the current page. */
     parentPathname: string | null;
+    /** The page stands among the hub's own pages, as `useSettingsParentBack` resolved it. */
+    topLevel: boolean;
     hideOnTopLevel: boolean;
 }>): boolean {
     if (!params.parentPathname) return false;
-    if (params.hideOnTopLevel && params.parentPathname === '/settings') return false;
+    if (params.hideOnTopLevel && params.topLevel) return false;
     return true;
 }
 
@@ -208,7 +210,7 @@ export function shouldShowSettingsParentBackButton(params: Readonly<{
  * a search query, a scroll position); only when it is not there (a deep link) does the parent
  * replace the current screen. `navigate` would stack a second copy of the parent instead.
  */
-export function useSettingsParentBack(tag: string, presentation?: SettingsParentRoutePresentation): Readonly<{ parentPathname: string | null; goToParent: () => void }> {
+export function useSettingsParentBack(tag: string, presentation?: SettingsParentRoutePresentation): Readonly<{ parentPathname: string | null; topLevel: boolean; goToParent: () => void }> {
     const pathname = usePathname();
     const router = useRouter();
     const phoneSettings = useNavigationLeavesLargeTitle();
@@ -221,8 +223,11 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
     const pickerContinuation = hasNewSessionPickerContinuation(params);
     // A plugin page the Settings tree stands among the hub's pages returns to the hub, not to its plugin's details.
     const pluginPageInHub = usePluginSettingsPageStandsInHub(pathname);
-    const parentHref = searchOrigin === '1' || pluginPageInHub ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
+    const structuralParentHref = pluginPageInHub ? '/settings' : resolveSettingsRouteParentHref(pathname, params,
         presentation ?? { machineAddPushesWays: phoneSettings });
+    // A nested page opened from search returns to the search, but it is still nested, so it keeps its Back.
+    const topLevel = structuralParentHref?.split('?')[0] === '/settings';
+    const parentHref = searchOrigin === '1' ? '/settings' : structuralParentHref;
     const parentPathname = parentHref?.split('?')[0] ?? null;
     const goToParent = React.useCallback(() => {
         if (!parentHref) return;
@@ -237,7 +242,7 @@ export function useSettingsParentBack(tag: string, presentation?: SettingsParent
             fireAndForget(result, { tag });
         }
     }, [parentHref, returnToOrigin, pickerContinuation, router, tag]);
-    return { parentPathname, goToParent };
+    return { parentPathname, topLevel, goToParent };
 }
 
 /**
@@ -262,10 +267,10 @@ function SettingsParentBackButton({
     /** Names the parent screen beside the arrow: the page's own large title is the only title. */
     parentLabel?: Translate;
 }>): React.ReactElement | null {
-    const { parentPathname, goToParent } = useSettingsParentBack('SettingsParentBackButton.back', { machineAddPushesWays: true });
+    const { parentPathname, topLevel, goToParent } = useSettingsParentBack('SettingsParentBackButton.back', { machineAddPushesWays: true });
     const parentTitle = useSettingsParentTitle(parentLabel ? parentPathname : null, parentLabel);
 
-    if (!shouldShowSettingsParentBackButton({ parentPathname, hideOnTopLevel })) {
+    if (!shouldShowSettingsParentBackButton({ parentPathname, topLevel, hideOnTopLevel })) {
         return null;
     }
 

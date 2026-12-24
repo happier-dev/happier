@@ -31,13 +31,13 @@ function useSettingsBackControl(collectionRootPathname: string | undefined) {
     const pathname = usePathname();
     const hosted = useDestinationInstanceKey() !== null;
     const railVisible = useSettingsRailVisible();
-    const { parentPathname, goToParent: handleBack } = useSettingsParentBack('SettingsModalFloatingControls.back');
+    const { parentPathname, topLevel, goToParent: handleBack } = useSettingsParentBack('SettingsModalFloatingControls.back');
     // In a list-detail section's split layout, neither the section's own page (landing, loading or
     // empty) nor a detail whose parent is that list gets a back control: the list or the settings
     // sidebar is already beside it. Once the section is pushed (stacked), its page keeps the back.
     const besideCollection = collectionRootPathname !== undefined
         && pathname.replace(/\/+$/, '') === collectionRootPathname;
-    const visible = shouldShowSettingsParentBackButton({ parentPathname, hideOnTopLevel: !hosted || railVisible })
+    const visible = shouldShowSettingsParentBackButton({ parentPathname, topLevel, hideOnTopLevel: !hosted || railVisible })
         && parentPathname !== null
         && parentPathname !== collectionRootPathname
         && !besideCollection;

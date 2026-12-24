@@ -273,9 +273,10 @@ describe('a page that heads itself on a phone', () => {
 });
 
 describe('shouldShowSettingsParentBackButton', () => {
-    const show = (pathname: string, hideOnTopLevel: boolean) => shouldShowSettingsParentBackButton({
-        parentPathname: resolveSettingsRouteParentPathname(pathname), hideOnTopLevel,
-    });
+    const show = (pathname: string, hideOnTopLevel: boolean) => {
+        const parentPathname = resolveSettingsRouteParentPathname(pathname);
+        return shouldShowSettingsParentBackButton({ parentPathname, topLevel: parentPathname === '/settings', hideOnTopLevel });
+    };
 
     it('never shows on the settings index (no parent)', async () => {
         expect(show('/settings', true)).toBe(false);
