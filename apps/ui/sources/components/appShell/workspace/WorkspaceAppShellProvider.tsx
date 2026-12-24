@@ -186,7 +186,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // Native keeps its navigator under the card. Sign in pushes the Home's recovery route there, so a public
     // page is shown instead of the card; leaving it brings the card back. Signed in, `/` is the workspace.
     const nativeRefusal = Platform.OS !== 'web' && homeAuthRefusal;
-    const publicPage = nativeRefusal && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
+    // Web has no navigator under its card: `useWorkspacePresentation` already leaves such a page without a workspace.
+    const publicPage = (nativeRefusal || (Platform.OS === 'web' && requestedPresentation === null))
+        && !isWelcomeRoute(routeSegments) && isPublicRouteForUnauthenticated([...routeSegments]);
     const refused = nativeRefusal && !publicPage;
     const inputPending = !publicPage && (displayScope !== null || refused);
     if (!restoring && !inputPending && !publicPage && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())

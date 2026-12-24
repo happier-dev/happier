@@ -5,6 +5,9 @@ import { useIsTablet } from '@/utils/platform/responsive';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { isTerminalConnectWebPathname } from '@/utils/path/terminalConnectUrl';
 import { isPublicRouteForUnauthenticated, readProtectedSignInDestinationParam } from '@/auth/routing/authRouting';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useStorage } from '@/sync/domains/state/storage';
+import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 /** The same shell eligibility owns both navigation and responsive chrome. */
@@ -15,15 +18,20 @@ export function useWorkspaceShellEnabled(): boolean {
 /**
  * Where the workspace owner runs: the desktop/tablet shell (it owns navigation), a phone (it owns
  * the open-tab set while the phone's stack keeps navigation), or nowhere (signed out, the activity
- * overlay). Standalone authenticated public web pages retain only route entry, so their explicit
+ * overlay, this device's Homes page while its Home didn't open). Standalone authenticated public web pages retain only route entry, so their explicit
  * destination goes through the workspace before its chrome appears.
  */
 function selectWebWorkspaceBypass(pathname: string): boolean {
+    return selectWebPublicPage(pathname) && !matchWorkspaceDestinationRoute(pathname);
+}
+
+/** Every public page but the welcome, including this device's Homes, which the workspace hosts once its Home opens. */
+function selectWebPublicPage(pathname: string): boolean {
     if (Platform.OS !== 'web') return false;
     if (isTerminalConnectWebPathname(pathname)) return true;
     const normalized = pathname.split('/').filter(Boolean);
     if (normalized.length === 0 || normalized[0] === 'index') return false;
-    return isPublicRouteForUnauthenticated(normalized) && !matchWorkspaceDestinationRoute(pathname);
+    return isPublicRouteForUnauthenticated(normalized);
 }
 
 function hasProtectedSignInDestination(params: Parameters<typeof readProtectedSignInDestinationParam>[0]): boolean {
@@ -41,10 +49,18 @@ export function useWorkspacePresentation(): 'shell' | 'destination' | 'phone' | 
     // routes never re-render the root sidebar navigator or shell wrapper.
     const returningToDestination = useCurrentRouteParamsSelector(hasProtectedSignInDestination);
     const bypass = useCurrentRoutePathnameSelector(returningToDestination ? selectSignInWorkspaceBypass : selectWebWorkspaceBypass);
+    const publicPage = useCurrentRoutePathnameSelector(selectWebPublicPage);
+    const requestedHome = useActiveServerSnapshot();
+    // A Home that didn't open can't host this device's Homes page, where its connection is changed or it is removed.
+    const homeDidNotOpen = useStorage(state => {
+        const verdict = publicPage ? selectHomeAdmission(state.homeAdmission, requestedHome)?.verdict : undefined;
+        return verdict !== undefined && 'retryable' in verdict;
+    }, { homeAdmission: true });
     const isTablet = useIsTablet();
     const windowContext = resolveDesktopWindowContext();
     if (!auth.isAuthenticated || windowContext.role === 'presenter') return null;
     if (windowContext.role === 'secondary') return windowContext.chrome === 'destination' ? 'destination' : 'shell';
     if (bypass) return 'entry';
+    if (homeDidNotOpen) return null;
     return isTablet ? 'shell' : 'phone';
 }
