@@ -26,16 +26,17 @@ import { ProfileRecordV1Schema, ProfileRowsListResponseV1Schema, PROFILE_ROWS_RO
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
 import { AUTHORING_MEMORY_ROUTE_V1 } from '@happier-dev/protocol/account/authoringMemory';
 
-const mocks = vi.hoisted(() => ({ io: vi.fn(), fetchSessionById: vi.fn(), fetchAccountEncryptionCurrentness: vi.fn() }));
+const mocks = vi.hoisted(() => ({ io: vi.fn(), fetchSessionById: vi.fn(), answerCurrentness: vi.fn() }));
 // HTTP and Socket.IO are boundaries; authorization, catalogs and materialization remain real.
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
 vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(), fetchSessionById: mocks.fetchSessionById,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness: mocks.fetchAccountEncryptionCurrentness,
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(
+    await importOriginal<typeof import('@/api/client/credentialAxios')>(), mocks.answerCurrentness);
+});
 import { createProductionDaemonWorkflowRuntime, resolveWorkflowSessionConversation } from './daemonRuntime';
 
 describe('scoped Automation daemon admission', () => {
@@ -62,7 +63,7 @@ describe('scoped Automation daemon admission', () => {
     const differentMachine = 'differentMachine' in scenario;
     const stoppedGuest = 'stoppedGuest' in scenario;
     const profile = ProfileRecordV1Schema.parse({ v: 1, id: 'origin-launch', enabled: true,
-      definition: { kind: 'inline', profile: { v: 2, id: 'origin-launch', name: 'Origin launch', createdAt: 1, updatedAt: 1 } },
+      definition: { kind: 'inline', profile: { v: 3, id: 'origin-launch', name: 'Origin launch', createdAt: 1, updatedAt: 1 } },
       promptStack: [], secretBindings: {},
     });
     const modelId = r41d ? 'claude-haiku-4-5' : 'review-model';
@@ -88,7 +89,7 @@ describe('scoped Automation daemon admission', () => {
     const captured = new Error('accepted_scoped_builtin_captured');
     const debug = vi.spyOn(logger, 'debug');
     const snapshots: WorkflowAcceptedSnapshotV1[] = [];
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     mocks.fetchSessionById.mockResolvedValue({ id: sessionId, seq: 0, active: !stoppedGuest, activeAt: 1,
       createdAt: 1, updatedAt: 1, metadataVersion: 0, agentStateVersion: 0, agentState: null,
@@ -208,6 +209,7 @@ describe('scoped Automation daemon admission', () => {
           sourceTurnId: 'native-turn-55409cc7-dd37-46cf-8154-a255805c39d0-2', policy: { kind: 'everyMatch' } } }
         : { kind: 'manual', invokedAt: 1 }),
       definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        workflowTarget: { workflowDefinitionId: 'builtin:keep-going', owner: null },
         workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
         inputs: { maxRounds: 4, strikes: 3, secondOpinion: false },
       } }),
@@ -237,7 +239,7 @@ describe('scoped Automation daemon admission', () => {
           ...(r41d ? { connectedServices, profileId: profile.id } : {}),
           modelSelection: expect.objectContaining({ ref: expect.objectContaining({ agentTargetKey: targetKey, modelId }) }) }),
         executionTarget: { kind: 'detached_run' }, authoredWorkspace: { kind: 'inherit' },
-        role: expect.objectContaining({ roleId: 'judge', ...(!r41d ? { instructions: 'Use the scoped Session judge instructions.' } : {}) }),
+        role: expect.objectContaining({ roleId: 'judge', ...(!r41d ? { instructions: roleInstructionsFromTextV1('Use the scoped Session judge instructions.') } : {}) }),
       })]),
     });
     if (r41d) expect(snapshots[0]).toMatchObject({

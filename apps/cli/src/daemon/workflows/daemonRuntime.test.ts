@@ -50,9 +50,10 @@ import { SessionActivityChangedResponseSchema } from '@/daemon/sessions/sessionA
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol';
-import { AccountSettingsSchema, ResolvedRoleV1Schema, HomeConnectionDescriptorV1Schema, FeaturesResponseSchema, ManagedMachineV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
+import { AccountSettingsSchema, ResolvedRoleV1Schema, FeaturesResponseSchema, ManagedMachineV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema,
   computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationV1Schema, StrictJsonValueSchema, zodSchemaToJsonSchemaObject } from '@happier-dev/protocol';
-import { updateSettings, writeStoredCredentialsForServerId, writeDaemonState } from '@/persistence';
+import { writeStoredCredentialsForServerId, writeDaemonState } from '@/persistence';
 import { createDaemonManagedMachineActionAdapter } from '@/daemon/startup/managedMachineActionAdapter';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -112,10 +113,12 @@ import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/re
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentRuntime, AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
+import { retainWorkflowRequesterCredentials } from './requesterCustody';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { ConnectedServiceRunMaterializeRequestSchema, ConnectedServiceRunMaterializeSuccessResponseSchema,
   ConnectedServiceRunReleaseRequestSchema, ConnectedServiceRunGenerationCurrentRequestSchema } from '@/daemon/connectedServices/runs/materializeContract';
-import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { removeTestServerProfile, seedTestServerProfile } from '@/testkit/serverProfiles';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createWorkflowActionContextResolver } from './workflowActionContext';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
@@ -124,7 +127,7 @@ import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { admitActionAgentStartV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { prepareWorkflowApprovedOperation } from '@happier-dev/protocol/actions/executor/workflowRunActions';
-import { AutomationDefinitionDetailSchema, AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -136,7 +139,7 @@ vi.mock('@/daemon/controlServer', () => ({ startDaemonControlServer: async () =>
 const mocks = vi.hoisted(() => ({
   fetchSessionById: vi.fn(),
   lookupSessionsByTags: vi.fn<typeof import('@/session/transport/http/sessionsHttp')['lookupSessionsByTags']>(),
-  fetchAccountEncryptionCurrentness: vi.fn(),
+  answerCurrentness: vi.fn(),
   callSessionRpc: vi.fn(),
   io: vi.fn(),
 }));
@@ -148,10 +151,11 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   fetchSessionById: mocks.fetchSessionById,
   lookupSessionsByTags: mocks.lookupSessionsByTags,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness: mocks.fetchAccountEncryptionCurrentness,
-}));
+vi.mock('@/api/client/credentialAxios', async (importOriginal) => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(
+    await importOriginal<typeof import('@/api/client/credentialAxios')>(), mocks.answerCurrentness);
+});
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: mocks.callSessionRpc }));
 vi.mock('socket.io-client', () => ({ io: mocks.io }));
 
@@ -352,7 +356,7 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
     features: { ...features.features, automations: { enabled: true }, workflows: { enabled: true } },
   }) : features;
   const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(serverFeatures));
-  mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+  mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
     signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
   try {
     await runWithServerHttpBaseUrl(home, async () => {
@@ -539,7 +543,7 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
     });
   } finally {
     fetch.mockRestore();
-    mocks.fetchAccountEncryptionCurrentness.mockReset();
+    mocks.answerCurrentness.mockReset();
     restore();
     await app.close();
     resetInMemoryAccountSettingsContextForTests();
@@ -711,7 +715,7 @@ it.each(['allowed', 'profile-disabled', 'grant-denied'] as const)
   await app.ready();
   const restore = installAxiosFastifyAdapter({ app, origin: home });
   const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
-  mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({
+  mocks.answerCurrentness.mockResolvedValue({
     mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
   });
 
@@ -798,7 +802,7 @@ it.each(['allowed', 'profile-disabled', 'grant-denied'] as const)
   } finally {
     executorSpy.mockRestore();
     fetchSpy.mockRestore();
-    mocks.fetchAccountEncryptionCurrentness.mockReset();
+    mocks.answerCurrentness.mockReset();
     restore();
     await app.close();
     resetInMemoryAccountSettingsContextForTests();
@@ -896,8 +900,8 @@ describe('production daemon retained operation target', () => {
       onTestFinished(restore);
       const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
         Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } })));
-      mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ ...witness, signingKeyFingerprint: null, updatedAt: 1 });
-      onTestFinished(() => { fetchSpy.mockRestore(); mocks.fetchAccountEncryptionCurrentness.mockReset(); });
+      mocks.answerCurrentness.mockResolvedValue({ ...witness, signingKeyFingerprint: null, updatedAt: 1 });
+      onTestFinished(() => { fetchSpy.mockRestore(); mocks.answerCurrentness.mockReset(); });
       const readRound = async (bearer: string) => {
         const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${reviewId}`, headers: { authorization: bearer } });
         expect(response.statusCode).toBe(200);
@@ -953,7 +957,7 @@ describe('production daemon retained operation target', () => {
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
       blocks: [{ kind: 'action', id: 'setup', actionId, input: {} }] };
     releaseHome = publishServerHttpRuntimeOrigin('http://127.0.0.1:43187', 'https');
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
@@ -1082,7 +1086,7 @@ describe('production daemon retained operation target', () => {
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {},
       blocks: [{ kind: 'action', id: 'setup', actionId, input: {} }] };
     releaseHome = publishServerHttpRuntimeOrigin('http://127.0.0.1:43187', 'https');
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
@@ -1211,7 +1215,7 @@ describe('production daemon retained operation target', () => {
       blocks: [{ kind: 'action', id: 'deploy', actionId, input: {} }] };
     const homeOrigin = 'http://127.0.0.1:43188';
     releaseHome = publishServerHttpRuntimeOrigin(homeOrigin, 'https');
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: {
@@ -1398,7 +1402,7 @@ describe('production daemon retained operation target', () => {
     const childId = '33333333-3333-4333-8333-333333333333';
     const home = 'http://127.0.0.1:43187';
     releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'step', id: 'launch', document: { text: 'launch', references: [], attachments: [] }, input: [], result: { kind: 'text' } },
@@ -1480,7 +1484,9 @@ describe('production daemon retained operation target', () => {
     const startupAccepted = new Promise<void>(resolve => { acknowledgeStartup = resolve; });
     if (late || ['exact', 'local-only', 'pending', 'foreign-account', 'foreign-machine'].includes(match)) {
       startup = operations.observeExecution({ actionId: 'session.spawn_new',
-        input: { creationKey }, execute: async context => {
+        input: { creationKey, directory: { kind: 'path', path: '/repo' }, executionTarget: { serverId: 'home', machineId },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          observeSessionCommit: true }, execute: async context => {
           if (match === 'pending' || late) {
             context.operationAcceptance?.accept({});
             await new Promise<void>(resolve => { finishStartup = resolve; acknowledgeStartup(); });
@@ -1653,9 +1659,12 @@ describe('production daemon retained operation target', () => {
     const operationHome = aliasedHome ? foreignHome ? 'srv_other_operation' : 'srv_daemon_operation' : 'home';
     // For live serverIdentityId foreign-Home cases, seed a stale profile pointing to
     // the foreign Home id to prove live serverIdentityId overrides settings.json.
-    if (aliasedHome) await seedTestServerProfile({ id: 'operation-profile',
-      homeId: liveServerIdentity && foreignHome ? 'srv_other_operation' : 'srv_daemon_operation',
-      serverUrl: 'http://127.0.0.1:43187' });
+    if (aliasedHome) {
+      const savedHome = await seedTestServerProfile({ id: 'operation-profile',
+        homeId: liveServerIdentity && foreignHome ? 'srv_other_operation' : 'srv_daemon_operation',
+        serverUrl: 'http://127.0.0.1:43187' });
+      onTestFinished(() => removeTestServerProfile(savedHome));
+    }
     const actionId = nativeStop ? 'review.start' : 'projects.script.run';
     const accountId = 'account-1';
     const machineId = 'original-worker';
@@ -1664,7 +1673,7 @@ describe('production daemon retained operation target', () => {
     const childId = '33333333-3333-4333-8333-333333333333';
     const home = 'http://127.0.0.1:43187';
     releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'action', id: 'script', actionId, input: {} },
@@ -1917,7 +1926,7 @@ describe('production daemon detached Workflow admission', () => {
     // Home cleanup finish before these surrounding boundaries are restored.
     onTestFinished(() => {
       releaseHome(); releaseHome = () => {};
-      mocks.fetchAccountEncryptionCurrentness.mockReset();
+      mocks.answerCurrentness.mockReset();
       vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); reloadConfiguration(); resetInMemoryAccountSettingsContextForTests();
     });
     const bobWorkflow = binding === 'carries admitted Bob Workflow custody through its real detached Action child Run into the sole inventory';
@@ -2095,18 +2104,21 @@ describe('production daemon detached Workflow admission', () => {
     ] });
     // The run's connected-service materializer is reached over its ordinary
     // daemon HTTP boundary, independently of the real Action RPC receiver.
+    // Another person's Run without a sign-in still asks for its own Agent home; a chosen sign-in brings one.
+    const runBindings = bobWorkflow ? { v: 2 as const, bindingsByServiceId: {} } : pool;
     let materializations = 0;
     const fetchFixture: typeof fetch = async (url, options) => {
       const path = new URL(String(url)).pathname;
       if (path === '/session-activity-changed') return Response.json(SessionActivityChangedResponseSchema.parse({ ok: true }));
       if (path === '/connected-service-run/materialize') {
         const request = ConnectedServiceRunMaterializeRequestSchema.parse(JSON.parse(String(options?.body)));
-        expect(request).toMatchObject({ connectedServices: pool, cwd: directory });
+        expect(request).toMatchObject({ connectedServices: runBindings, cwd: directory });
+        expect(request.requesterHome === true).toBe(bobWorkflow);
         materializations++;
         return Response.json(ConnectedServiceRunMaterializeSuccessResponseSchema.parse({ ok: true, result: {
-          activationId: request.activationId, env: {}, connectedServicesBindings: pool,
+          activationId: request.activationId, env: {}, connectedServicesBindings: runBindings,
           registration: { v: 1, activationId: request.activationId, runKey: request.runId, agentId: request.agentId,
-            materializationKey: request.runId, connectedServicesBindings: pool, connectedServiceSelectionsEnv: {},
+            materializationKey: request.runId, connectedServicesBindings: runBindings, connectedServiceSelectionsEnv: {},
             sessionDirectory: directory, materializedRoot: null },
         } }));
       }
@@ -2116,7 +2128,7 @@ describe('production daemon detached Workflow admission', () => {
       }
       if (path === '/connected-service-run/generation-current') {
         expect(ConnectedServiceRunGenerationCurrentRequestSchema.parse(JSON.parse(String(options?.body))))
-          .toMatchObject({ runnerPid: process.pid, registration: { connectedServicesBindings: pool } });
+          .toMatchObject({ runnerPid: process.pid, registration: { connectedServicesBindings: runBindings } });
         return Response.json({ ok: true, current: true });
       }
       if (path === '/execution-run/admission') return Response.json({ admitted: true });
@@ -2143,7 +2155,7 @@ describe('production daemon detached Workflow admission', () => {
       const path = new URL(String(url)).pathname;
       if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) {
         expect(new URL(String(url)).origin).toBe(home);
-        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 0 }) };
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ version: 1, settingsVersion: 0, updatedAt: 1 }) };
       }
       if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
       if (path.endsWith('/messages/reply-capability')) return { status: 200,
@@ -2194,10 +2206,6 @@ describe('production daemon detached Workflow admission', () => {
           record: { key: 'role-overrides', value: { v: 1, overrides: {} } } }) }] } };
       return await readInstalledHome(url, requestOptions);
     });
-    // Fresh Session input reads currentness after native startup. Keep that real
-    // reader and answer only its Home HTTP request in this composition.
-    const { fetchAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentness');
-    mocks.fetchAccountEncryptionCurrentness.mockImplementation(fetchAccountEncryptionCurrentness);
     const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
     if (!snapshot.scopeKey) throw new Error('detached-settings-unavailable');
     const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null, readRows: async () =>
@@ -2221,7 +2229,7 @@ describe('production daemon detached Workflow admission', () => {
     if (guestPresetSession) {
       // The same protected Machine accepts work on either path. Only the original requester may open its selected row.
       await expect(admit('custodian-only-preset')).resolves.toEqual({ ok: false,
-        error: { code: 'target_unavailable', reason: 'selection_unavailable', blockId: 'guest-session' } });
+        error: { code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'guest-session' } });
     }
     const materialized = await admit();
     if (!materialized.ok) throw new Error(materialized.error.code);
@@ -2440,7 +2448,7 @@ describe('production daemon detached Workflow admission', () => {
       expect(result, JSON.stringify({ result, receiverRefusals, steps: steps.map(row => row.index) })).toMatchObject({ state: 'succeeded' });
       expect(nativeRequests.filter(method => method === SESSION_RPC_METHODS.EXECUTION_RUN_START)).toHaveLength(1);
       expect(nativeOpens).toBe(1);
-      expect(materializations).toBe(bobWorkflow ? 0 : 1);
+      expect(materializations).toBe(1);
       expect(steps.map(row => row.index.lifecycle)).toEqual(bobWorkflow ? ['completed'] : ['completed', 'completed']);
       if (presetCase) {
         expect(scopedCapabilityReads).toBeGreaterThan(0);
@@ -2494,13 +2502,11 @@ describe('production FIN managed Action composition', () => {
         materializeAccount: unavailable, projectTargetAccounts: unavailable, assertTargetAccountMaterializable: unavailable }),
       requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
       createRedactionLease: () => ({ add() {}, close() {} }) });
-    await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [serverId]: { id: serverId, name: 'FIN Home',
-      serverUrl: home, webappUrl: home, createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
-      homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: homeId, canonicalServerUrl: home, revision: 1,
-        endpoints: [{ kind: 'https', url: home }] }) } } }));
+    const savedHome = await seedTestServerProfile({ id: serverId, serverUrl: home, homeId });
+    onTestFinished(() => removeTestServerProfile(savedHome));
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } })), { status: 200 }));
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
       { kind: 'action', id: 'machines', actionId: 'machines.list', input: {} },
       { kind: 'action', id: 'stop',
@@ -2610,7 +2616,7 @@ describe('production daemon scheduled service command operation', () => {
   let releaseHome = () => {};
   afterEach(() => { releaseHome(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
-  it.each(['automatic', 'ask', 'foreign-use', 'foreign-manage', 'foreign-revoked', 'foreign-missing-role', 'approved-trigger', 'changed-trigger'] as const)('keeps unattended service execution under the installed operation owner (%s)', async policy => {
+  it.each(['automatic', 'ask', 'foreign-use', 'foreign-manage', 'foreign-revoked', 'foreign-missing-role', 'approved-trigger'] as const)('keeps unattended service execution under the installed operation owner (%s)', async policy => {
     const accountId = 'scheduled-service-owner', machineId = 'scheduled-worker';
     const custodianAccountId = policy.startsWith('foreign-') ? 'machine-custodian' : accountId;
     const installationId = 'scheduled-service-installation';
@@ -2632,10 +2638,11 @@ describe('production daemon scheduled service command operation', () => {
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, installationId,
       access: { custodian: { accountId: custodianAccountId, displayName: 'Machine custodian' },
         role: policy === 'foreign-use' ? 'use' : 'manage', resourceMode: 'plain', accessState: 'ready' } });
-    await seedTestServerProfile({ id: serverId, serverUrl: home, homeId });
+    const savedHome = await seedTestServerProfile({ id: serverId, serverUrl: home, homeId });
+    onTestFinished(() => removeTestServerProfile(savedHome));
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify(FeaturesResponseSchema.parse({ features: {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } })), { status: 200 }));
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const runtimeFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
     let launches = 0;
@@ -2679,7 +2686,7 @@ describe('production daemon scheduled service command operation', () => {
       occurredAt, evidence: { scheduledFor: occurredAt } };
     AutomationRunCauseSchema.parse(cause);
     const origin = { kind: 'automation' as const, automationId: 'scheduled-service-automation', cause };
-    const approvedOperation = policy === 'approved-trigger' || policy === 'changed-trigger'
+    const approvedOperation = policy === 'approved-trigger'
       ? await prepareWorkflowApprovedOperation({ parent: { actionId: 'workflow.trigger.add', input: {
         target: { kind: 'inline', definition }, project: { machineId, directory: root },
         trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 120_000, scheduleExpr: null, timezone: null } },
@@ -2688,23 +2695,6 @@ describe('production daemon scheduled service command operation', () => {
       context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, runtimeAccountId: accountId,
         serverId, actionRequestId: 'save-service-schedule' }, nativeAccount: { accountId, serverId, isCurrent: async () => true } })
       : undefined;
-    // These are persisted HTTP boundary records. The real saved-consent reader
-    // must match the current trigger before default Ask can be inherited.
-    const savedTrigger = AutomationDefinitionDetailSchema.parse({ id: origin.automationId, name: 'Scheduled service', description: null,
-      enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
-      assignments: [{ machineId, enabled: true, priority: 0, updatedAt: 1 }],
-      triggers: [{ id: origin.cause.triggerId, revision: 1, kind: 'schedule', enabled: true, createdAt: 1, updatedAt: 1,
-        schedule: { kind: 'interval', everyMs: 120_000, scheduleExpr: null, timezone: null }, nextRunAt: 2, triggerDefinitionEnvelope: null }],
-      executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null, workflow: { t: 'plain', v: {
-        workspace: { directory: root }, executionTarget: { kind: 'detached_run' },
-        inlineDefinition: policy === 'changed-trigger' ? { ...definition, blocks: [{ kind: 'action', id: 'job',
-          actionId: 'machines.services.exec', input: Object.fromEntries(Object.entries({ ...input, argv: ['changed-command'] })
-            .map(([key, value]) => [key, { kind: 'literal', value }])) }] } : definition,
-        // The trigger update owner clears saved consent when the command changes.
-        ...(approvedOperation && policy !== 'changed-trigger'
-          ? { actionApprovals: [{ triggerId: origin.cause.triggerId, operation: approvedOperation }] } : {}),
-      } } },
-    });
     const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({ startedBy: 'user', definition,
         ...(approvedOperation ? { approvedOperation } : {}),
@@ -2720,7 +2710,6 @@ describe('production daemon scheduled service command operation', () => {
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }) }));
     const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin, acceptedEnvelope });
     WorkflowRunSummaryV1Schema.parse(storage.run());
-    let savedTriggerReads = 0;
     let machineAccessReads = 0;
     const unhandledHttp: string[] = [];
     const artifacts = new Map<string, Record<string, unknown>>();
@@ -2730,10 +2719,7 @@ describe('production daemon scheduled service command operation', () => {
       if (request.method === 'GET' && new URL(request.url!).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
         return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
       }
-      if (request.method === 'GET' && new URL(request.url!).pathname === `/v3/automations/${origin.automationId}`) {
-        savedTriggerReads++;
-        return { status: 200, data: savedTrigger };
-      }
+      // Admission already carried the trigger's saved consent: reading the trigger again is an unexpected request.
       unhandledHttp.push(`${request.method} ${new URL(request.url!).pathname}`);
       throw new Error('Unexpected scheduled trigger HTTP request');
     });
@@ -2834,7 +2820,7 @@ describe('production daemon scheduled service command operation', () => {
           operationId: 'scheduled-service-operation', waitForTerminal: true,
         })).toMatchObject({ kind: 'found', operation: { state: 'failed', error: { errorCode: 'access_denied' } } });
         expect(artifacts.size).toBe(0);
-      } else if (policy !== 'ask' && policy !== 'changed-trigger') {
+      } else if (policy !== 'ask') {
         await Promise.race([opened, coordinating.then(outcome => {
           throw new Error(`Scheduled service never reached native execution: ${JSON.stringify({ outcome, rows: storage.rows() })}`);
         })]);
@@ -2850,7 +2836,6 @@ describe('production daemon scheduled service command operation', () => {
           kind: 'found', operation: { state: 'succeeded', result: { exitCode: 0, stdout: 'scheduled service output' } } });
         expect(launches).toBe(1);
         expect(artifacts.size).toBe(0);
-        if (policy === 'approved-trigger') expect(savedTriggerReads).toBeGreaterThan(0);
       } else {
         const artifactId = await Promise.race([approvalPublished, coordinating.then(outcome => {
           throw new Error(`Scheduled service did not publish its required approval: ${JSON.stringify({ outcome, unhandledHttp })}`);
@@ -2860,7 +2845,6 @@ describe('production daemon scheduled service command operation', () => {
         expect(artifacts.size).toBe(1);
         expect(launches).toBe(0);
         expect((await operations.handlers.listV2({})).items).toEqual([]);
-        if (policy === 'changed-trigger') expect(savedTriggerReads).toBeGreaterThan(0);
       }
       // The assignment was admitted before this transport opened. Execution
       // and observation never request Machine permissions again.
@@ -2899,9 +2883,8 @@ describe('production daemon Workflow policy-only context preparation', () => {
     const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
     const home = 'http://127.0.0.1:43187';
     releaseHome = publishServerHttpRuntimeOrigin(home, 'https');
-    const marker = join(root, `native-probe-effects-${scenario}`);
     const executable = join(root, `workflow-fixture-${scenario}`);
-    await writeFile(executable, `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(marker)}, 'probe\\n'); console.log('1.2.3');\n`, { mode: 0o700 });
+    await writeFile(executable, `#!${process.execPath}\nconsole.log('1.2.3');\n`, { mode: 0o700 });
     const fixture = inventoryFixture ??= await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       happyHomeDir: root, plugins: [{ manifest: createPluginManifestV2Fixture({ id: pluginId,
         contributes: { agents: [{ id: 'agent', title: 'Workflow inventory fixture', runtime: { kind: 'custom' }, primary: 'sessions',
@@ -2943,7 +2926,7 @@ describe('production daemon Workflow policy-only context preparation', () => {
     const machineAdmission = { actorAccountId: scenario === 'member' ? 'member' : accountId, custodianAccountId: accountId,
       machineId, installationId: 'installation', role: scenario === 'member' ? 'use' : 'manage', encryptionMode: 'plain' } satisfies NonNullable<RpcRequest['machineAdmission']>;
     const incomingCodes: string[] = [];
-    let inventoryFacts: unknown;
+    let inventoryFacts: Record<string, unknown> | undefined;
     let authenticatedRequests = 0;
     bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub({ async emitWithAck(event, payload) {
       if (event !== SOCKET_RPC_EVENTS.CALL || !payload || typeof payload !== 'object' || !('method' in payload)
@@ -2955,7 +2938,7 @@ describe('production daemon Workflow policy-only context preparation', () => {
           starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'session-action' } } : {}) };
       const result = await manager.handleRequest(request);
       if (payload.method.endsWith(RPC_METHODS.CAPABILITIES_DETECT) && result && typeof result === 'object' && 'results' in result) {
-        inventoryFacts = result.results;
+        inventoryFacts = result.results as Record<string, unknown>;
       }
       if (result && typeof result === 'object' && 'errorCode' in result && typeof result.errorCode === 'string') incomingCodes.push(result.errorCode);
       return { ok: true, result };
@@ -3011,11 +2994,12 @@ describe('production daemon Workflow policy-only context preparation', () => {
           blocks: [{ kind: 'step', id: 'work', document: { text: 'Work', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } }),
       }).catch(error => ({ errorClass: error instanceof Error ? error.name : 'unknown',
         site: error instanceof Error ? error.stack?.split('\n').find(line => line.trimStart().startsWith('at ')) : undefined }));
-      const nativeEffects = await readFile(marker, 'utf8').catch(() => '');
-      expect({ accepted, nativeEffect: nativeEffects.length > 0, authenticated: authenticatedRequests > 0 },
+      expect({ accepted, nativeAgent: inventoryFacts?.[`cli.${agent.id}`] ?? null, authenticated: authenticatedRequests > 0 },
         JSON.stringify({ outcome, localMethods, localCodes, incomingCodes, inventoryFacts }))
         .toEqual({ accepted: scenario === 'owner' || scenario === 'member',
-          nativeEffect: scenario === 'owner' || scenario === 'member', authenticated: true });
+          nativeAgent: scenario === 'owner' || scenario === 'member'
+            ? expect.objectContaining({ ok: true, data: expect.objectContaining({ available: true, resolvedPath: executable }) }) : null,
+          authenticated: true });
       if (scenario === 'member') {
         // O-MACH 2026-11-07 03:50 RULING: Use permits read-only detect;
         // the native capability owner still requires Manage for machine_install.
@@ -3053,7 +3037,7 @@ describe('production daemon Workflow policy-only context preparation', () => {
     });
     const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
       origin: { kind: 'automation', automationId, cause } });
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue(currentness);
+    mocks.answerCurrentness.mockResolvedValue(currentness);
     mocks.fetchSessionById.mockResolvedValue({ ...createSessionRecordFixture({ id: sourceSessionId, encryptionMode: 'plain',
       active: false, archivedAt: occurredAt, metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }) }),
       ownerMetadata: { t: 'plain', v: { v: 1, workspace: { machineId: sourceMachineId, path: join(directory, 'archive-source') } } } });
@@ -3108,7 +3092,7 @@ describe('production daemon Workflow policy-only context preparation', () => {
     const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
       provenance: { v: 1, kind: 'terminal', authority: 'account_automation' } })).toString('base64url')}.signature`, encryption: null };
     const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-    const role = ResolvedRoleV1Schema.parse({ roleId: 'accepted-reviewer', name: 'Accepted reviewer', instructions: 'Keep the accepted instructions.',
+    const role = ResolvedRoleV1Schema.parse({ roleId: 'accepted-reviewer', name: 'Accepted reviewer', instructions: roleInstructionsFromTextV1('Keep the accepted instructions.'),
       engine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
       runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
     const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { roleId: role.roleId }, blocks: [
@@ -3130,7 +3114,7 @@ describe('production daemon Workflow policy-only context preparation', () => {
     let settingsVersion = 1;
     let settings = AccountSettingsSchema.parse({ workDepthLimit: 8, sessionAgentStartAllowListsV1: { v: 1, allowedRoleIds: [] } });
     const reads: string[] = [];
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     // Only authenticated Home HTTP is substituted. The installed context
     // resolver, Settings bootstrap, policy and Role readers remain real.
@@ -3287,6 +3271,8 @@ describe('production daemon Workflow plugin approval composition', () => {
           // Match Home's absent-row response rather than a malformed HTTP 200.
           return artifact ? { status: 200, data: artifact } : { status: 404, data: { error: 'Artifact not found' } };
         }
+        if (path === `/v1/machines/${machineId}/access`) return { status: 200,
+          data: createMachineAccessReadFixture({ machineId, custodianAccountId: accountId, role: 'manage', effectiveAccessClass: 'full' }) };
         if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [{ key: 'role-overrides', revision: 1,
           content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } } }] } };
         throw new Error(`Unexpected Workflow HTTP read ${path}`);
@@ -3329,7 +3315,7 @@ describe('production daemon Workflow plugin approval composition', () => {
         }
         throw new Error(`Unexpected Workflow HTTP request ${path}`);
       });
-      mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+      mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
       bindApiSessionSocketMock(mocks.io, createApiSessionSocketStub());
       const snapshot = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false });
       if (!snapshot.scopeKey) throw new Error('Missing Workflow Account scope');
@@ -3410,6 +3396,12 @@ describe('production daemon Workflow plugin approval composition', () => {
             publicKey: Buffer.from(installationKeys.publicKey).toString('base64url'),
             privateKey: Buffer.from(installationKeys.secretKey).toString('base64url'),
           }), { mode: 0o600 });
+          // Claiming the Run kept its requester's sign-in on this computer.
+          const custody = await retainWorkflowRequesterCredentials({ scopeId: runId, credentials, fromRunClaim: true,
+            attribution: { serverId, accountId, machineId, installationId: 'workflow-installation' },
+            happyHomeDir: configuration.happyHomeDir, homeServerIdentityId: 'srv_workflow_plugin',
+            machineAdmission: { actorAccountId: accountId, custodianAccountId: accountId, role: 'manage', encryptionMode: 'plain' } });
+          onTestFinished(() => custody.cleanup());
         },
         startup: { resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: 'srv_workflow_plugin' }),
           workflowAcceptedAuthorizationCurrentness: runtime.isAcceptedAuthorizationCurrent } });
@@ -3998,7 +3990,7 @@ describe('production daemon Workflow bootstrap', () => {
 
   it('keeps Session turn cancellation-request custody unresolved until the exact turn is terminal', async () => {
     const sessionId = 'c111111111111111111111111';
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+    mocks.answerCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     mocks.fetchSessionById.mockResolvedValue(createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
       metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo' }) }));

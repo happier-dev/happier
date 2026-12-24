@@ -1,4 +1,6 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { forgetSavedHttpHomeAnswer } from '@/api/client/savedHttpHomeAnswer';
+import { configuration } from '@/configuration';
 import { updateSettings, writeServerProfileLastUsedAt } from '@/persistence';
 import type { ServerProfile } from '@/server/serverProfiles';
 
@@ -23,4 +25,15 @@ export async function seedTestServerProfile(input: Readonly<{
   await updateSettings(settings => ({ ...settings, servers: { ...settings.servers, [profile.id]: storedProfile } }));
   await writeServerProfileLastUsedAt(profile.id, lastUsedAt);
   return profile;
+}
+
+/** Removes the seeded Home, so later cases in the same process are not held to it at any address the entry covers. */
+export async function removeTestServerProfile(profile: ServerProfile): Promise<void> {
+  await updateSettings(settings => {
+    const { [profile.id]: _removed, ...servers } = settings.servers ?? {};
+    return { ...settings, servers };
+  });
+  for (const url of [profile.serverUrl, profile.localServerUrl, configuration.serverUrl, configuration.apiServerUrl]) {
+    if (url) forgetSavedHttpHomeAnswer(url);
+  }
 }

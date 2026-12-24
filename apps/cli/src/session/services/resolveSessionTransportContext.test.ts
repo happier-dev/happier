@@ -1,12 +1,14 @@
+import type { AxiosRequestConfig } from 'axios';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 import { encodeBase64, encrypt } from '@/api/encryption';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 
-const { resolveSessionIdOrPrefix, fetchSessionById, fetchAccountEncryptionCurrentness } = vi.hoisted(() => ({
+const { resolveSessionIdOrPrefix, fetchSessionById, answerCurrentness } = vi.hoisted(() => ({
     resolveSessionIdOrPrefix: vi.fn(),
     fetchSessionById: vi.fn(),
-    fetchAccountEncryptionCurrentness: vi.fn(),
+    answerCurrentness: vi.fn(),
 }));
 
 vi.mock('@/session/query/resolveSessionId', () => ({
@@ -17,9 +19,11 @@ vi.mock('@/session/transport/http/sessionsHttp', () => ({
     fetchSessionById,
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-    fetchAccountEncryptionCurrentness,
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+    const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+    return answerAccountEncryptionCurrentness(
+        await importOriginal<typeof import('@/api/client/credentialAxios')>(), answerCurrentness);
+});
 
 const plainAccountEncryptionCurrentness = {
     mode: 'plain' as const,
@@ -33,8 +37,8 @@ describe('resolveSessionTransportContext', () => {
     beforeEach(() => {
         resolveSessionIdOrPrefix.mockReset();
         fetchSessionById.mockReset();
-        fetchAccountEncryptionCurrentness.mockReset();
-        fetchAccountEncryptionCurrentness.mockResolvedValue(plainAccountEncryptionCurrentness);
+        answerCurrentness.mockReset();
+        answerCurrentness.mockResolvedValue(plainAccountEncryptionCurrentness);
     });
 
     it('reuses an exact full-id session row returned by id resolution instead of fetching it again', async () => {
@@ -74,7 +78,7 @@ describe('resolveSessionTransportContext', () => {
         });
     });
 
-    it('threads cancellation through id, session, and account-currentness reads', async () => {
+    it('threads cancellation through id and session reads', async () => {
         const cancellation = new AbortController();
         resolveSessionIdOrPrefix.mockResolvedValue({
             ok: true,
@@ -102,7 +106,6 @@ describe('resolveSessionTransportContext', () => {
             credentials: { token: 'token', encryption: null },
             idOrPrefix: 'sess-1',
             signal: cancellation.signal,
-            accountEncryptionMode: expect.any(Function),
         });
         expect(fetchSessionById).toHaveBeenCalledWith({
             reason: 'session-control',
@@ -110,11 +113,33 @@ describe('resolveSessionTransportContext', () => {
             sessionId: 'sess-1',
             signal: cancellation.signal,
         });
-        expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledWith({
-            credentials: expect.objectContaining({ token: 'token' }),
-            token: 'token',
-            signal: cancellation.signal,
+    });
+
+    it('ends the pending account-currentness request when the caller cancels', async () => {
+        const cancellation = new AbortController();
+        resolveSessionIdOrPrefix.mockResolvedValue({ ok: true, sessionId: 'sess-1' });
+        const requested = Promise.withResolvers<AxiosRequestConfig | undefined>();
+        answerCurrentness.mockImplementation((_url: string, config?: AxiosRequestConfig) => {
+            requested.resolve(config);
+            return new Promise((_resolve, reject) => {
+                config?.signal?.addEventListener?.('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+            });
         });
+
+        const { resolveSessionTransportContext } = await import('./resolveSessionTransportContext');
+        const result = expect(resolveSessionTransportContext({
+            reason: 'session-control',
+            credentials: { token: 'token', encryption: null },
+            idOrPrefix: 'sess-1',
+            signal: cancellation.signal,
+        })).rejects.toMatchObject({ name: 'AbortError' });
+        const request = await requested.promise;
+        expect(request?.headers).toMatchObject({ Authorization: 'Bearer token' });
+        cancellation.abort();
+
+        await result;
+        expect(request?.signal?.aborted).toBe(true);
+        expect(fetchSessionById).not.toHaveBeenCalled();
     });
 
     it('threads one exact-Home feature snapshot through resolution and fallback detail hydration', async () => {
@@ -144,7 +169,6 @@ describe('resolveSessionTransportContext', () => {
             credentials: { token: 'token', encryption: null },
             idOrPrefix: 'sess-1',
             serverFeaturesSnapshot,
-            accountEncryptionMode: expect.any(Function),
         });
         expect(fetchSessionById).toHaveBeenCalledWith({
             reason: 'session-control',
@@ -156,6 +180,7 @@ describe('resolveSessionTransportContext', () => {
 
     it('checks cancellation after the exact one-shot Session read', async () => {
         const cancellation = new AbortController();
+        answerCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
         const machineKey = new Uint8Array(32).fill(7);
         const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
         const sessionDataKey = new Uint8Array(32).fill(9);
@@ -194,6 +219,7 @@ describe('resolveSessionTransportContext', () => {
     });
 
     it('settles a missing recipient envelope without an encryption-specific retry loop', async () => {
+        answerCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
         const machineKey = new Uint8Array(32).fill(7);
         const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
         const sessionDataKey = new Uint8Array(32).fill(9);
