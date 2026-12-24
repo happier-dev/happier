@@ -224,7 +224,7 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
             const current = await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { metadataVersion: true, agentStateVersion: true } });
             return await updateSessionMetadataEnvelopeTuple({ ...ownerPatch(current.metadataVersion, current.agentStateVersion),
                 sharedMetadata: { ciphertext: JSON.stringify({ v: 1, summary: { text: 'Edited', updatedAt: current.metadataVersion } }), expectedVersion: current.metadataVersion },
-                actorUserId, authentication, usageLimitWaitV1: armed });
+                actorUserId, usageLimitWaitV1: armed });
         };
         const archive = (archived: boolean) => inTx(tx => transitionSessionArchiveStateInTx({
             tx, sessionId: session.id, wasArchived: !archived, archivedAt: archived ? new Date() : null }));

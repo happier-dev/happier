@@ -439,12 +439,12 @@ describe('exact requester pending activation target (real SQLite)', () => {
         const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: f.session.id, createdByAccountId: f.requester.id,
             accountId: guest.id, accessLevel: 'edit' } });
-        const publishWait = (intentRevision: number, status: 'armed' | 'cleared', dueAtMs: number | null) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
-            sessionId: f.session.id, accountId: f.requester.id, archived: false, intentRevision, wait: { status, dueAtMs } }));
+        const publishWait = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
+            sessionId: f.session.id, accountId: f.requester.id, archived: false, intentRevision, wait }));
         // Both messages arrive while the runner is alive, so neither asks for a start. Then the runner is lost.
         await db.session.update({ where: { id: f.session.id }, data: { active: true } });
         await inTx(tx => writeSessionRuntimeActivityProjectionInTx({ tx, sessionId: f.session.id, state: 'idle', activeCount: 0 }));
-        await publishWait(1, 'armed', Date.now() + 60_000);
+        await publishWait(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
         const waiting = { ...f.input, requestedAction: { v: 1, kind: 'enqueue' } } as const;
         const guestLocalId = randomUUID();
         expect(await enqueuePendingMessage({ ...waiting, actorUserId: guest.id, localId: guestLocalId })).toMatchObject({ ok: true });
@@ -488,7 +488,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
                 expect(hints()).toHaveLength(1);
             });
         } finally { eventRouter.removeConnection(connection.userId, connection); }
-        await publishWait(2, 'cleared', null);
+        await publishWait(2, { status: 'cleared', dueAtMs: null });
         const binding = { accountId: f.requester.id, sessionId: f.session.id, machineId: f.selectedMachine.id };
         const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
             binding, completeActivitySnapshot: { state: 'idle', activeCount: 0 } });

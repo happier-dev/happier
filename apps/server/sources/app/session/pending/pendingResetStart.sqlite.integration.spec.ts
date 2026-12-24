@@ -83,8 +83,8 @@ describe('Pending reset start custody (real SQLite)', () => {
 
     it.each(['reset', 'failed check'] as const)('holds an ordinary message while the Session waits for its limit, lets Send now pass, and releases it after the %s', async ending => {
         const f = await fixture();
-        const publish = (intentRevision: number, status: 'armed' | 'cleared', dueAtMs: number | null) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
-            sessionId: f.session.id, accountId: f.session.accountId, archived: false, intentRevision, wait: { status, dueAtMs } }));
+        const publish = (intentRevision: number, wait: Parameters<typeof publishSessionUsageLimitWaitInTx>[1]['wait']) => inTx(tx => publishSessionUsageLimitWaitInTx(tx, {
+            sessionId: f.session.id, accountId: f.session.accountId, archived: false, intentRevision, wait }));
         const enqueue = async (kind: 'steer_if_active' | 'send_now') => {
             const localId = randomUUID();
             expect(await enqueuePendingMessage({ ...f.params, localId, targetMachineId: f.machine.id, requestedAction: { v: 1, kind },
@@ -93,7 +93,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         };
         const queued = (localId: string) => db.sessionPendingMessage.findUnique({
             where: { sessionId_localId: { sessionId: f.session.id, localId } }, select: { status: true, deliveryState: true } });
-        await publish(1, 'armed', Date.now() + 60_000);
+        await publish(1, { status: 'armed', dueAtMs: Date.now() + 60_000 });
         const steerIfActive = await enqueue('steer_if_active');
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: false, deferredReason: 'waiting_for_quota_reset' });
         // A turn that is still finishing does not take a held message either.
@@ -109,7 +109,7 @@ describe('Pending reset start custody (real SQLite)', () => {
         await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId: f.session.id, localId: urgent } } });
 
         // A check that failed leaves the wait saved with nothing due that could end it.
-        await publish(2, ending === 'reset' ? 'cleared' : 'armed', null);
+        await publish(2, { status: ending === 'reset' ? 'cleared' as const : 'armed' as const, dueAtMs: null });
         expect(await materializeNextPendingMessage(f.claim)).toMatchObject({ ok: true, didMaterialize: true,
             message: { localId: f.params.localId, providerAction: 'send' } });
     });
