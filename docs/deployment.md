@@ -1369,7 +1369,11 @@ It uses a sole connection automatically and lets you choose among several.
 The reviewed update binds the exact chosen account to the watcher setup Action.
 The Home attaches the PR admission listener and the receipt watcher to the
 template Environment. Settings reads the attachment for the selected Environment.
-Turning previews off keeps the listeners for existing previews. Removing the
+Turning previews off keeps the pull request listener while a preview is open, so
+its close still removes it; with none open the listener is switched off. An open
+preview takes its template's current plain variables with the next push. When its
+first data copy was put back, that push copies again into the same database and
+then deploys. Previews moved to another target start new ones there. Removing the
 template withdraws both through the Environment's Automation lifecycle. Retained
 inline enrollments acquire the same attachment when the Account opens their
 existing definitions. Their trigger identities, source checkpoints and private
