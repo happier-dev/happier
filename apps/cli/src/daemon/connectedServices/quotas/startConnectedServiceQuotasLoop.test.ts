@@ -20,18 +20,20 @@ describe('startConnectedServiceQuotasLoop', () => {
     const coordinator = new ConnectedServiceQuotasCoordinator({
       credentials: { token: 'quota-cancellation-account', encryption: null },
       now: () => 500, randomBytes: length => new Uint8Array(length),
-      qualifiedConnectedAccountRuntime: idleQuotaRuntime,
-      // Account HTTP is the boundary; the coordinator and loop remain real.
-      api: {
-        getAccountEncryptionCurrentness: async options => {
-          requestSignal = options?.signal;
+      // Account inventory HTTP opens every tick, due work or not; the coordinator and loop remain real.
+      qualifiedConnectedAccountRuntime: {
+        ...idleQuotaRuntime,
+        listScheduledAccounts: async (_service, signal) => {
+          requestSignal = signal;
           requestStarted = true;
           await new Promise<void>((resolve, reject) => {
             release = resolve;
             requestSignal?.addEventListener('abort', () => reject(requestSignal!.reason), { once: true });
           });
-          return createAccountEncryptionCurrentnessFixture();
+          return [];
         },
+      },
+      api: {
         getConnectedServiceQuotaSnapshotSealed: async () => null,
         getConnectedServiceCredentialSealed: async () => null,
       },

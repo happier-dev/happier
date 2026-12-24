@@ -255,7 +255,7 @@ async function createQualifiedQuotaRuntimeFixture(profile: QualifiedConnectedAcc
   };
 }
 
-it('uses fresh Account authority on every quota tick that can reseal retained quota Refresh outcomes', async () => {
+it('uses fresh Account authority on every due quota tick that can reseal retained quota Refresh outcomes', async () => {
   const homeUrl = 'https://quota-rotated-home.test';
   const now = 1_000_000;
   const oldSecret = new Uint8Array(32).fill(7);
@@ -365,25 +365,33 @@ it('uses fresh Account authority on every quota tick that can reseal retained qu
     const afterFirstTick = countCurrentness();
     expect(afterFirstTick - afterWarmRead).toBe(1);
 
+    // Nothing is due after the settled outcome, so an unrelated wake reads no Account authority.
+    await coordinator.tickOnce();
+    expect(countCurrentness()).toBe(afterFirstTick);
+
+    const requestRefresh = () => coordinator.invalidateInventory({ quotaRefreshRecordIds: [retained.recordId] });
+    requestRefresh();
     await coordinator.tickOnce();
     const afterSameClockTick = countCurrentness();
     expect(afterSameClockTick - afterFirstTick).toBe(1);
-    expect(durableWrites).toHaveLength(1);
+    expect(durableWrites).toHaveLength(2);
 
     revoked = true;
+    requestRefresh();
     await expect(coordinator.tickOnce(new AbortController().signal))
       .rejects.toMatchObject({ code: 'account_encryption_currentness_unavailable' });
     expect(countCurrentness() - afterSameClockTick).toBe(1);
   }));
 
-  expect(durableWrites).toHaveLength(1);
+  // Each addressed request settles once with its own history lease; the revoked one writes nothing.
+  expect(durableWrites).toHaveLength(2);
   const write = durableWrites[0]!;
   expect(write).toMatchObject({ payloadMode: 'sealed_account_scoped_v1', status: 'error', recordId: retained.recordId,
     sealedPayload: { ciphertext: expect.stringMatching(/^pqc2:/) } });
   expect(openSealedProviderAccountUsageSnapshot({ material: { type: 'contentRoot', contentRoot }, sealed: write.sealedPayload! })).toMatchObject({
     ...retained, state: 'error_last_known_good', diagnostics: [{ kind: 'provider_http', code: 'quota_refresh_consent_required', observedAtMs: now }],
   });
-  expect(post.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(1);
+  expect(post.mock.calls.map(([url]) => new URL(url).pathname).filter(path => path === ACCOUNT_RECOVERY_HISTORY_PATH_V1)).toHaveLength(2);
   expect(fixture.readCredential).not.toHaveBeenCalled();
 });
 
