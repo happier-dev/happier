@@ -259,6 +259,8 @@ describe('SecretsSettingsPage', () => {
 
         await screen.update(<SecretsSettingsPage {...props} sharedCatalogStatus="ready" />);
         expect(screen.findAllByProps({ testID: 'saved-secret-unavailable', kind: 'unavailable' })).not.toHaveLength(0);
+        const { t } = await import('@/text');
+        expect(screen.getTextContent()).toContain(t('secrets.catalog.goneReason'));
         expect(screen.findByTestId('saved-secret:empty')).toBeNull();
         expect(screen.findByTestId('saved-secret-add')).toBeNull();
         expect(screen.findByTestId(`saved-secret:${foreign.ref}:header`)).toBeNull();

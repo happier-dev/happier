@@ -20814,6 +20814,8 @@ settingsSession: {
   secrets: {
     catalog: {
       unavailableName: "Segredo compartilhado",
+      goneTitle: "Segredo não encontrado",
+      goneReason: "Ele pode ter sido excluído ou não está compartilhado com você.",
       operationFailed: "Este segredo compartilhado mudou ou está temporariamente indisponível. Atualize e tente de novo.",
       outcomeUnknown: "O Happier não conseguiu confirmar se este segredo foi compartilhado. Atualize a lista antes de tentar de novo.",
       rekeyTitle: "Backups usam este segredo",

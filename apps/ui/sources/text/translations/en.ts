@@ -22844,6 +22844,8 @@ const enFeed = {
 const enSecrets = {
   catalog: {
     unavailableName: 'Shared secret',
+    goneTitle: 'Secret not found',
+    goneReason: 'It may have been deleted, or it isn’t shared with you.',
     operationFailed:
       'This shared secret changed or is temporarily unavailable. Refresh and try again.',
     outcomeUnknown:

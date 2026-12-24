@@ -20232,6 +20232,8 @@ settingsSession: {
   secrets: {
     catalog: {
       unavailableName: "Secret partagé",
+      goneTitle: "Secret introuvable",
+      goneReason: "Il a peut-être été supprimé, ou il n’est pas partagé avec toi.",
       operationFailed: "Ce secret partagé a changé ou est momentanément indisponible. Actualise et réessaie.",
       outcomeUnknown: "Happier n’a pas pu confirmer si ce secret a été partagé. Actualise la liste avant de réessayer.",
       rekeyTitle: "Des sauvegardes utilisent ce secret",

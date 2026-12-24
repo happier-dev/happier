@@ -316,7 +316,8 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                 <SurfaceStateCard
                     testID={loading ? 'saved-secret-catalog-loading' : 'saved-secret-unavailable'}
                     kind={loading ? 'loading' : 'unavailable'}
-                    title={t(loading ? 'common.loading' : 'secrets.catalog.unavailableName')}
+                    title={t(loading ? 'common.loading' : 'secrets.catalog.goneTitle')}
+                    {...(loading ? {} : { reason: t('secrets.catalog.goneReason') })}
                     accessibilitySemantics="status"
                 />
             </ItemList>

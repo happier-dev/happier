@@ -20628,6 +20628,8 @@ settingsSession: {
   secrets: {
     catalog: {
       unavailableName: "共有シークレット",
+      goneTitle: "シークレットが見つかりません",
+      goneReason: "削除されたか、あなたに共有されていない可能性があります。",
       operationFailed: "この共有シークレットは変更されたか、一時的に利用できません。更新してもう一度お試しください。",
       outcomeUnknown: "このシークレットを共有できたかどうか、Happier は確認できませんでした。再試行する前にリストを更新してください。",
       rekeyTitle: "このシークレットはバックアップで使われています",

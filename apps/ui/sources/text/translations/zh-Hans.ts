@@ -20342,6 +20342,8 @@ settingsSession: {
   secrets: {
     catalog: {
       unavailableName: "共享机密",
+      goneTitle: "未找到机密",
+      goneReason: "它可能已被删除，或未与您共享。",
       operationFailed: "该共享机密已更改或暂时不可用。请刷新后重试。",
       outcomeUnknown: "Happier 无法确认此机密是否已共享。请先刷新列表再重试。",
       rekeyTitle: "备份正在使用此密钥",

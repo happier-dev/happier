@@ -2044,6 +2044,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     secrets: {
         catalog: {
             unavailableName: '共用機密',
+            goneTitle: '找不到機密',
+            goneReason: '它可能已被刪除，或未與您共用。',
             operationFailed: '這個共用機密已變更或暫時無法使用。請重新整理後再試一次。',
             outcomeUnknown: 'Happier 無法確認這個機密是否已共用。請先重新整理清單再試一次。',
             rekeyTitle: "備份正在使用此機密",

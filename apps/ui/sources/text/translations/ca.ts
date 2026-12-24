@@ -19591,6 +19591,8 @@ La meva pregunta: `,
     secrets: {
         catalog: {
             unavailableName: 'Secret compartit',
+            goneTitle: 'No s’ha trobat el secret',
+            goneReason: 'Potser s’ha suprimit o no es comparteix amb tu.',
             operationFailed: 'Aquest secret compartit ha canviat o no està disponible ara mateix. Actualitza-ho i torna-ho a provar.',
             outcomeUnknown: 'Happier no ha pogut confirmar si aquest secret s’ha compartit. Actualitza la llista abans de tornar-ho a provar.',
             rekeyTitle: "Hi ha còpies de seguretat que fan servir aquest secret",

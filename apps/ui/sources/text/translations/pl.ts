@@ -20174,6 +20174,8 @@ settingsSession: {
   secrets: {
     catalog: {
       unavailableName: "Udostępniony sekret",
+      goneTitle: "Nie znaleziono sekretu",
+      goneReason: "Mógł zostać usunięty albo nie jest Ci udostępniony.",
       operationFailed: "Ten udostępniony sekret zmienił się lub jest chwilowo niedostępny. Odśwież i spróbuj ponownie.",
       outcomeUnknown: "Happier nie potwierdził, czy ten sekret został udostępniony. Odśwież listę przed kolejną próbą.",
       rekeyTitle: "Kopie zapasowe używają tego sekretu",
