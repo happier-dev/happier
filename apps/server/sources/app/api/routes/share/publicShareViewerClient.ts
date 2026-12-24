@@ -516,8 +516,8 @@ function renderPublicShareHeader(document: Document, title: HTMLElement, result:
         head.append(encryption);
     }
     const describe = (kind?: string) => {
-        subtitle.textContent = [kind, result.revision === undefined ? undefined : `${kind ? 'revision' : 'Revision'} ${result.revision}`]
-            .filter(Boolean).join(' · ');
+        // A preview is its own frozen copy: the copy's number isn't the version its owner sees, so only its kind is named.
+        subtitle.textContent = kind ?? (result.revision === undefined ? '' : `Revision ${result.revision}`);
     };
     describe();
     return { head, slot, describe };

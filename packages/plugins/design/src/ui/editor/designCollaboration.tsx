@@ -221,7 +221,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
                 <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}>{first.author.initials}</span><b>{first.author.name}</b>
                     {first.author.relation ? <span className="rel">{first.author.relation}</span> : null}<span className="tm">{first.at}</span></span>
                 <span className="p">{first.text}</span>
-                <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{thread.messages.length - 1} {thread.messages.length === 2 ? 'reply' : 'replies'}</> : null}</span>
+                <span className="f">{thread.where}{thread.messages.length > 1 ? <>{thread.where ? <i>·</i> : null}{sayCount(thread.messages.length - 1, ['plugins.design.ui.1Reply', '1 reply'], ['plugins.design.ui.replies', '{count} replies'])}</> : null}</span>
             </span>
         </button>
     );
@@ -1037,9 +1037,9 @@ export const DESIGN_COLLABORATION_CSS = `
 .dce-cm:hover{background:var(--dce-row-sel)}
 .dce-cm .n{width:20px;height:20px;border-radius:10px;flex:none;display:grid;place-items:center;background:var(--dce-text);color:var(--dce-base);font-size:var(--dce-micro-size);font-weight:var(--dce-semi);margin-top:1px}
 .dce-cm .x{flex:1;min-width:0;display:flex;flex-direction:column}
-.dce-cm .h{display:flex;align-items:center;gap:6px}
+.dce-cm .h{display:flex;flex-wrap:wrap;align-items:center;gap:2px 6px}
 .dce-cm .h b{font-size:var(--dce-body-size);font-weight:var(--dce-semi)}
-.dce-cm .h .tm{margin-left:auto;color:var(--dce-text3);font-size:var(--dce-meta-size)}
+.dce-cm .h .tm{margin-left:auto;white-space:nowrap;color:var(--dce-text3);font-size:var(--dce-meta-size)}
 .dce-cm .p{margin-top:4px;font-size:var(--dce-body-size);line-height:var(--dce-body-line)}
 .dce-cm .f{margin-top:4px;font-size:var(--dce-meta-size);color:var(--dce-text3)}
 .dce-cm .f i{font-style:normal;margin:0 4px}
