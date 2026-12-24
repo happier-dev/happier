@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { prepareDaemonAgentIsolationIdentity } from './prepareDaemonAgentIsolationIdentity';
 import { deriveAgentIsolationMemberIdentity } from '../agentIsolation/provisioning';
 import { readAgentIsolationNativeIdentity } from '../agentIsolation/agentIsolationNativeIdentity';
-import { createSessionAgentIsolationMemberPreparation } from '../agentIsolation/sessionPreparation';
+import { createSessionAgentIsolationMemberPreparation, type SessionAgentIsolationAccountSource } from '../agentIsolation/sessionPreparation';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createAgentIsolationMemberPreparationBoundary } from '../agentIsolation/agentIsolationEffects.testkit';
 import { SpawnSessionControlErrorResponseSchema, projectSpawnSessionControlErrorResponse } from '@/session/shared/spawnSessionContract';
@@ -122,6 +122,23 @@ describe.skipIf(process.platform !== 'linux')('managed cwd native identity prepa
       if (!prepared.ok) throw new Error('Managed cwd admission refused');
       if (kind === 'member') expect(prepared.memberIdentity).toBe(prepared.nativeIdentity);
     } finally { nativeHomes.clear(); await rm(root, { recursive: true, force: true }); }
+  });
+
+  it.each(['from the App', 'in a terminal'] as const)('starts the owner\'s new Session %s as the shared Agent user', async entry => {
+    const owner = { accountId: 'owner', machineId: 'machine', installationId: 'installation' };
+    const source: SessionAgentIsolationAccountSource = { kind: 'freshAccount',
+      origin: { machineId: 'machine', serverIdentityId: 'canonical-home' }, hostAccountAgent: { ...owner, custodianAccountId: 'owner' } };
+    const prepare = createSessionAgentIsolationMemberPreparation({ machineId: 'machine', custodianAccountId: 'owner',
+      agentIsolation: { read: () => ({ enabled: true, status: { kind: 'effective', platform: 'linux' }, workspaceRoots: [] }) },
+    })(null, new AbortController().signal, entry === 'in a terminal' ? async () => source : source);
+    // The App's start carries the admitted requester, whose Home is named by this computer's saved profile.
+    const start = (attribution: typeof owner) => prepareDaemonAgentIsolationIdentity({ hasAgentRuntime: true, prepareAgentIsolationMember: prepare,
+      ...(entry === 'from the App' ? { requesterWorkAttributionV1: { serverId: 'saved-home-profile', ...attribution } } : {}) });
+    expect(await start(owner)).toMatchObject({ ok: true, nativeIdentity: { agentUid: 2403 } });
+    if (entry === 'from the App') {
+      expect(await start({ ...owner, accountId: 'guest' })).toMatchObject({ ok: false });
+      expect(await start({ ...owner, installationId: 'another-installation' })).toMatchObject({ ok: false });
+    }
   });
 
   it('refuses ambiguous shared managed placement before creating daemon-private payloads', async () => {

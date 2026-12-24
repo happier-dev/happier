@@ -148,8 +148,7 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
       // Both native placements retain the admitted Account source. A missing
       // historical Session requester never becomes focused-Account authority.
       if (!isolationEnabled) return undefined;
-      const accountSource = typeof accountSourceInput !== 'function' ? accountSourceInput
-        : policy?.memberProvisioning === 'linuxUsersV1' ? await accountSourceInput(signal) : undefined;
+      const accountSource = typeof accountSourceInput === 'function' ? await accountSourceInput(signal) : accountSourceInput;
       if (!accountSource || accountSource.origin.machineId !== options.machineId
         || !accountSource.origin.serverIdentityId) throw new PluginError({ code: 'agent_isolation_unavailable',
           message: 'Ordinary Session requester custody is unavailable', retryable: false });
@@ -173,8 +172,9 @@ export function createSessionAgentIsolationMemberPreparation(options: Readonly<{
       if (identity.kind !== 'isolated' || identity.separationRequired
         || identity.requester.accountId !== options.custodianAccountId
         || identity.requester.machineId !== options.machineId
+        // An attribution names the Home by this computer's saved profile, a fresh source by the Home's own id.
         || accountSource.kind === 'freshAccount' && input.requesterWorkAttributionV1
-          && !isDeepStrictEqual(input.requesterWorkAttributionV1, identity.requester)) {
+          && !isDeepStrictEqual({ ...input.requesterWorkAttributionV1, serverId: identity.requester.serverId }, identity.requester)) {
         throw new PluginError({ code: 'agent_isolation_unavailable',
           message: 'Ordinary Session requester custody is unavailable', retryable: false });
       }
