@@ -250,9 +250,10 @@ describe('managed activity transport lifetime', () => {
                         body: { t: 'update-machine', machineId: machine.enrolledMachineId } });
                     await bridge.confirmIdle(machine);
                     expect(wakes).toBe(2);
+                    // A reconnect or Team change arrives without details and can hide this row's only idle notification.
                     await feed.notifyManagedMachinePolicyInvalidated(undefined);
                     await new Promise<void>(resolve => setImmediate(resolve));
-                    expect(wakes).toBe(2);
+                    expect(wakes).toBe(3);
                 } finally { cancellation.abort(); await waiting; }
             }, { requestId: 'retention' }, machine, undefined, listener => apiMachine.onManagedMachinePolicyInvalidated(listener));
         } finally { await apiMachine.shutdown(); }

@@ -117,7 +117,8 @@ export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAc
     let wake: (() => void) | undefined;
     const activityChanged = () => { changed = 'activity'; wake?.(); };
     const unsubscribeManagedChanges = input.subscribeManagedMachineChanges?.(change => {
-        if (change?.kind !== 'managed' || !change.managedIds.includes(machine.id)) return;
+        // A change without details is a full reset and may contain this row's only idle notification.
+        if (change && (change.kind !== 'managed' || !change.managedIds.includes(machine.id))) return;
         activityChanged();
     });
     let ready!: () => void;
