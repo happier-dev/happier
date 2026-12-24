@@ -157,14 +157,14 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             e2ee: { sent: { t: 'encrypted', c: 'sealed-by-the-sender' }, settled: { t: 'encrypted', c: 'sealed-by-the-runner' } },
         } as const;
 
-        async function claimedInput(encryptionMode: keyof typeof cases) {
+        async function claimedInput(encryptionMode: keyof typeof cases, reply?: Parameters<typeof enqueuePendingMessage>[0]['reply']) {
             const { owner, machine, session } = await placedSession();
             await db.session.update({ where: { id: session.id }, data: { currentStorageState: 'machine_only', encryptionMode } });
             const { sent, settled } = cases[encryptionMode];
             const localId = randomUUID();
             const context = { actorUserId: owner.id, sessionId: session.id, localId };
             const enqueue = () => enqueuePendingMessage({ ...context, authentication, content: sent, messageRole: 'user',
-                requestedAction: { v: 1, kind: 'send_now' } });
+                requestedAction: { v: 1, kind: 'send_now' }, ...(reply ? { reply } : {}) });
             expect(await enqueue()).toMatchObject({ ok: true, didWrite: true });
             const binding = { accountId: owner.id, sessionId: session.id, machineId: machine.id };
             const registered = await createSessionPublisherPresence().registerPublisher({ socket: createFakeSocket() as unknown as Socket,
@@ -213,6 +213,22 @@ describe('pending pipeline operations per turn event (real SQLite)', () => {
             expect(await f.storedRows()).toBe(0);
             expect(await db.session.findUniqueOrThrow({ where: { id: f.session.id }, select: { seq: true, latestTurnId: true, latestTurnStatus: true } }))
                 .toEqual({ seq: 0, latestTurnId: turnId, latestTurnStatus: 'completed' });
+        });
+
+        it.each([['plain', 'before'], ['plain', 'after'], ['e2ee', 'before'], ['e2ee', 'after']] as const)(
+            'tells the waiting sender of a %s message that its turn ended, when the Agent\'s receipt arrives %s that', async (encryptionMode, receipt) => {
+            const f = await claimedInput(encryptionMode, { mode: 'wait' });
+            await f.settle();
+            const turnId = `turn-${randomUUID()}`;
+            const turn = async (action: 'begin' | 'complete') => expect(await applySessionTurnMutation({ actorUserId: f.context.actorUserId, authentication, mutation: {
+                v: 1, sessionId: f.session.id, mutationId: randomUUID(), action, turnId, observedAt: Date.now() } })).toMatchObject({ ok: true });
+            const accept = async () => expect(await f.accept({ kind: 'newTurn', turnId })).toMatchObject({ ok: true });
+            await turn('begin');
+            if (receipt === 'before') await accept();
+            await turn('complete');
+            if (receipt === 'after') await accept();
+            expect(await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: f.session.id, localId: f.context.localId } },
+                select: { replyProgress: true } })).toMatchObject({ replyProgress: { acceptedTurnId: turnId, outcome: { kind: 'terminal_no_result' } } });
         });
 
         it.each(['plain', 'e2ee'] as const)('gives the %s message a runner claimed back to its own check only', async (encryptionMode) => {

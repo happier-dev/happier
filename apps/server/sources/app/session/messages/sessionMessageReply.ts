@@ -1259,12 +1259,18 @@ export async function projectSessionInputRepliesFromTurnInTx(tx: Tx, turn: Reado
             replyDisposition: { not: null }, ...(lateAcceptedLocalId === undefined ? {} : { localId: lateAcceptedLocalId }) },
         select: { localId: true },
     }) : [];
+    // An accepted input without a message row keeps its custody on its Pending entry; only one still waited for matters.
+    const retained = terminal ? (await tx.sessionPendingMessage.findMany({
+        where: { sessionId: turn.sessionId, messageRole: 'user', targetExecutionRunId: null, replyDisposition: { in: ['observing', 'return_pending'] },
+            ...(lateAcceptedLocalId === undefined ? { status: 'discarded', discardedReason: 'provider_accepted' } : { localId: lateAcceptedLocalId }) },
+        select: { localId: true, replyProgress: true },
+    })).filter(entry => parseProgress(entry.replyProgress)?.acceptedTurnId === turn.turnId) : [];
     const final = inputs.length > 0 && terminal && typeof anchors?.finalAssistantMessageSeq === 'number'
         ? await tx.sessionMessage.findFirst({ where: { sessionId: turn.sessionId, seq: anchors.finalAssistantMessageSeq,
             sidechainId: null, messageRole: { in: ['agent', 'assistant'] } }, select: { id: true } }) : null;
     const inputKeys: ReplyKey[] = [];
     const seenInputs = new Set<string>();
-    for (const input of inputs) {
+    for (const input of [...inputs, ...retained]) {
         if (!input.localId) continue;
         const identity = { sessionId: turn.sessionId, localId: input.localId };
         const key = replyKey(identity);

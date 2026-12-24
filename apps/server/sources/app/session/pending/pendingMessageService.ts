@@ -4669,9 +4669,9 @@ async function commitResolvedPendingDelivery(
             await reconcileAutonomousExchangeAcceptedTurnInTx(tx, {
                 sessionId: params.sessionId, turnId: acceptedTurn.turnId,
             });
-            if (publishedTurn && params.existing.replyDisposition != null) {
-                await projectSessionInputRepliesFromTurnInTx(tx, publishedTurn, params.localId);
-            }
+        }
+        if (publishedTurn && params.existing.replyDisposition != null) {
+            await projectSessionInputRepliesFromTurnInTx(tx, publishedTurn, params.localId);
         }
     }
     const readyProjection = committed.didWrite
