@@ -367,6 +367,23 @@ describe('native connected-service Action adapter', () => {
     } finally { await server.close(); }
   });
 
+  it('says when a used-up pool account can be used again', async () => {
+    const group = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'used-up-pool' };
+    const server = Fastify();
+    server.post('/v4/connect/qualified/group/active-account', async (_request, reply) =>
+      reply.code(409).send({ error: 'connect_group_profile_runtime_cooldown', resetAtMs: Date.UTC(2026, 11, 25, 6) }));
+    const home = await server.listen({ host: '127.0.0.1', port: 0 });
+    const action = createCliConnectedServiceAction({ serverId: 'home', credentials: { token: 'pool-owner', encryption: null },
+      serverHttpBaseUrl: home, resolveHeaders: () => ({ Authorization: 'Bearer pool-owner' }),
+      callMachineAction: async () => { throw new Error('Pool mutations use HTTP'); } });
+    try {
+      expect(await createActionExecutor({ ...createUnavailableActionTransportDeps(), connectedServiceAction: action }).execute(
+        'connectedServices.pools.switchNow', { group, connectedAccountId: 'used-up', expectedIncarnation: 'row', expectedGeneration: 4 },
+        accountDirectUserContext)).toMatchObject({ ok: false, errorCode: 'connect_group_profile_runtime_cooldown',
+        error: expect.stringContaining('2026-12-25T06:00:00.000Z') });
+    } finally { await server.close(); }
+  });
+
   it.each(['member', 'pool'] as const)('sends a bodyless %s DELETE through the real JSON HTTP parser', async kind => {
     const group = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId: 'bodyless-pool' };
     const row = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1, ref: group, incarnation: 'bodyless-row',

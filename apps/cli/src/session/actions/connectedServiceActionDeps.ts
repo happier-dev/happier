@@ -364,7 +364,12 @@ export function createCliConnectedServiceAction(params: Readonly<{
           const code = response.data && typeof response.data === 'object' && 'error' in response.data && typeof response.data.error === 'string'
             ? response.data.error : [404, 405, 501].includes(response.status) ? 'unsupported' : 'connected_service_operation_failed';
           const credentialError = QualifiedConnectedAccountCredentialErrorV4Schema.safeParse(response.data);
-          throw Object.assign(new Error(code), { code,
+          const resetAt = response.data && typeof response.data === 'object' && 'resetAtMs' in response.data
+            && typeof response.data.resetAtMs === 'number' ? new Date(response.data.resetAtMs).toISOString() : null;
+          const error = code === 'connect_group_profile_runtime_cooldown'
+            ? `This account reached its limit${resetAt ? ` and can be used again at ${resetAt}` : ''}.` : code;
+          // The Home's own refusal reaches the person. After a 5xx the change may still have been made.
+          throw Object.assign(response.status < 500 ? createActionExecuteFailureError({ ok: false, errorCode: code, error }) : new Error(code), { code,
             ...(credentialError.success && credentialError.data.error === 'managed_resources_review_required'
               ? { resources: credentialError.data.resources } : {}) });
         }
