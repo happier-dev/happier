@@ -125,12 +125,14 @@ function savePlacement(automations: Automations, request: HomeMonitorPlacementSe
 }
 
 /** A person whose computers are all off opens Monitoring. */
-async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels }: Readonly<{
+async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels, phones }: Readonly<{
   placement?: (request: HomeMonitorPlacementSetInputV1, automations: Automations) => HomeDomainAnswer | undefined;
   e2eeSecret?: Uint8Array;
   machines?: readonly (typeof laptop)[];
   /** The places the Account saved to be told. */
   channels?: readonly object[];
+  /** The phones the Home can send a notification to; without it the Home does not say. */
+  phones?: readonly string[];
 }> = {}) {
   const boundary = createWorkflowAutomationHttpBoundary();
   const placements: HomeMonitorPlacementSetInputV1[] = [];
@@ -150,6 +152,7 @@ async function openMonitoring({ placement, e2eeSecret, machines = [laptop], chan
     '/v1/account/plan': { body: PLAN },
     ...(channels ? { [`GET ${NOTIFICATION_CHANNELS_ROUTE_V1}`]: { body: { status: 'present', revision: 1,
       content: { t: 'plain', v: NotificationChannelCatalogRecordV1Schema.parse({ v: 1, channels }) } } } } : {}),
+    ...(phones ? { 'GET /v1/push-tokens': { body: { tokens: phones.map(token => ({ id: token, token, createdAt: 1, updatedAt: 1 })) } } } : {}),
     'GET /v3/automations': { select: persist },
     'POST /v3/automations': { select: persist },
     'POST /v3/automations/query': { select: (input, request) => (input as { savedHealthWatchers?: unknown }).savedHealthWatchers
@@ -353,6 +356,23 @@ describe('Add check while every computer is off', () => {
     }
   });
 
+  it.each([[[], true], [['ExponentPushToken[phone]'], false], [undefined, false]] as const)(
+    'says before Add when no phone could hear of a failure (phones: %j)', async (phones, missing) => {
+      const view = await openMonitoring({ phones });
+      try {
+        await view.call('monitoring.empty.addCheck', 'onPress');
+        await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+        await view.call('home-check.then', 'onSelect', 'notifyMe');
+        await vi.waitFor(() => expect(view.screen.getTextContent()).toContain(t(missing ? 'projects.deployments.monitoring.homeCheck.noPhoneYet' : 'projects.deployments.monitoring.homeCheck.nothingStarts')));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(view.screen.getTextContent().includes(t('projects.deployments.monitoring.homeCheck.noPhoneYet'))).toBe(missing);
+        // The check still shows its result, so it can be added either way.
+        expect(view.node('home-check.add', 'onPress')?.props.disabled).toBe(false);
+      } finally {
+        await view.screen.unmount();
+      }
+    });
+
   it('asks where it runs and what to say once a webhook is told as well', async () => {
     const view = await openMonitoring({ channels: [WEBHOOK] });
     try {
@@ -503,6 +523,16 @@ describe('The page of a check the Home runs', () => {
       await vi.waitFor(() => expect(page.screen.findByTestId(`services.check.result.${CHECKED_AT}`)).not.toBeNull());
       expect(page.screen.getTextContent()).toContain(t('projects.deployments.healthUp'));
       expect(page.screen.getTextContent()).not.toContain(t(`${h}.alertNotStarted`));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('says that a check the Home could not make has no known result', async () => {
+    const page = await openCheck({ previousStatus: 'unknown' });
+    try {
+      await vi.waitFor(() => expect(page.screen.getTextContent()).toContain(t('projects.deployments.healthUnknown')));
+      expect(page.screen.getTextContent()).not.toContain(t('projects.deployments.monitoring.notChecked'));
     } finally {
       await page.screen.unmount();
     }

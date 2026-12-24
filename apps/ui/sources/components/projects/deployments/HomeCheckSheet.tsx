@@ -26,8 +26,11 @@ import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { fetchPushTokenRegistrationProjection } from '@/sync/api/session/apiPush';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { serverFetch } from '@/sync/http/client';
 import { addHomeHealthCheck } from '@/sync/ops/plans/addHomeHealthCheck';
+import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -94,6 +97,22 @@ function homeTells(then: TriggerThenValue): boolean {
   return then.kind === 'notifyMe' && then.channels.length === 1 && then.channels[0]!.channelId === PHONE[0]!.channelId;
 }
 
+/** Whether the Home says it knows no phone to notify. A read that fails claims nothing. */
+function useNoPhoneRegistered(enabled: boolean, lifetime: ServerAccountScopeLifetime): boolean {
+  const [none, setNone] = React.useState(false);
+  React.useEffect(() => {
+    if (!enabled) return;
+    const controller = new AbortController();
+    void runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope, activeRequest: serverFetch }, authority =>
+      fetchPushTokenRegistrationProjection({ token: authority.context.token }, (path, init) => authority.request(path, {
+        ...init, signal: controller.signal })))
+      .then(({ tokens }) => tokens.length === 0, () => false)
+      .then(value => { if (!controller.signal.aborted && lifetime.isCurrent()) setNone(value); });
+    return () => controller.abort();
+  }, [enabled, lifetime]);
+  return enabled && none;
+}
+
 /** Until the person writes their own words, they name the check as it is typed. */
 function withDefaultWords(then: TriggerThenValue, name: string, address: string, heartbeat: boolean): TriggerThenValue {
   if (then.kind === 'sendPrompt') return { ...then, prompt: heartbeat ? t(`${h}.heartbeatPrompt`, { name }) : t(`${h}.prompt`, { address }) };
@@ -145,6 +164,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
   };
 
   const byHome = homeTells(onFailure);
+  const noPhone = useNoPhoneRegistered(byHome, lifetime);
   const missing = !check ? t(`${h}.needsCheck`) : byHome ? null
     : (onFailure.kind === 'sendPrompt' && !onFailure.prompt.trim()) || (onFailure.kind === 'notifyMe' && !onFailure.message.trim())
       ? t(`${h}.needsWords`)
@@ -227,7 +247,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
             ...(channels.result?.kind === 'ready' ? channels.result.options : []).filter(option => option.value !== PHONE[0]!.channelId)]}
           failure={channels.result?.kind === 'failed'
             ? { message: resolveWorkflowProblemPresentation(channels.result.error).message, retry: channels.retry } : null}
-          {...(byHome ? { description: t(`${h}.nothingStarts`) } : {})}
+          {...(byHome ? { description: t(noPhone ? `${h}.noPhoneYet` : `${h}.nothingStarts`) } : {})}
           machineId={project?.machineId ?? null} onChange={next => changeThen({ ...onFailure, channels: next })} /> : null}
         {byHome ? null : <><TriggerRunsOnRow testID={`${TEST_ID}.runs-on`} accountLifetime={lifetime} target={project}
           onChange={next => { setStatus(null); setProject(next); }} description={t(`${h}.runsOnDescription`)} />
