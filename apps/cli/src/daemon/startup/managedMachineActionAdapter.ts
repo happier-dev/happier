@@ -1,5 +1,5 @@
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps, ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { isManagedPresetAcquireInputV1, ManagedAcquireInputV1Schema, ManagedCredentialInstallInputV1Schema, ManagedMachineActionOutputSchemasV1, ManagedGetOutputV1Schema, type ManagedAcquireInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -514,7 +514,10 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
         }) satisfies AcquireSessionIsolationSandbox, {
             preparePresetPlacement: ({ acquisition, binding, signal, requireAccountAuthorship }: Parameters<NonNullable<
                 import('@/session/actions/cliActionDeps/types').SessionIsolationSandboxAcquisition['preparePresetPlacement']>>[0]) =>
-                withBoundDriver(params, signal, driver => driver.readSessionPresetPlacement(acquisition, binding, signal, requireAccountAuthorship)),
+                withBoundDriver(params, signal, driver => driver.readSessionPresetPlacement(acquisition, binding, signal, requireAccountAuthorship))
+                    // The start asks before anything is created; the generic executor would hide why it can't go on.
+                    .catch(error => { throw error instanceof ManagedMachineControllerError
+                        ? createActionExecuteFailureError(error.toActionFailure(SESSION_SPAWN_NEW_ACTION_ID_V1)) : error; }),
         }),
         acquireWorkflowPlacement: (async request => {
             const preparation = request.context.workflowPreparation;

@@ -16,6 +16,7 @@ import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-de
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { ACCOUNT_KEY_PROOF_REQUIRED, ACCOUNT_UPGRADE_REQUIRED_REASON, OWN_MACHINE_ACCOUNT_KEYS_PHASE, PQ_ACCOUNT_FOREIGN_MACHINE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 
@@ -1070,6 +1071,7 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;
+    if (cause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED) return t('errors.presetCloudAccountMissing');
     if (code === 'requester_account_material_unavailable'
         && cause.nativeErrorReason === REQUESTER_READMISSION_REQUIRED_REASON_V1) return t('errors.requesterReadmissionRequired');
     if (cause.phase !== 'execution_authorization') return null;

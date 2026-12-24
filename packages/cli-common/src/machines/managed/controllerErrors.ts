@@ -10,6 +10,7 @@ import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
 import { PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { readMachineProvisionerOptionsRefusalV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { PluginError } from '../../plugins/errors.js';
 
 export class ManagedMachineControllerError extends Error {
@@ -38,6 +39,8 @@ export class ManagedMachineControllerError extends Error {
         return { ok: false, ...normalized, errorCode: this.code,
             ...(phase === MANAGED_POWER_SET_ACTION_ID_V1 && this.code === 'controller_unavailable' && this.status === 409
                 ? { error: 'Power control needs an available controller. Re-attach a controller to this managed Machine and retry.' } : {}),
+            ...(failureCause && 'nativeErrorReason' in failureCause && failureCause.nativeErrorReason === CLOUD_ACCOUNT_NOT_CONNECTED
+                ? { error: "This Preset has no cloud account connected, so it can't create a computer. Connect one in the Preset, or ask whoever manages it." } : {}),
         };
     }
 

@@ -6,6 +6,8 @@ import type { ManagedMachineFullV1 } from '@happier-dev/protocol/machines/manage
 import type { ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import { isMachineProvisionerCredentialPurposeRequiredV1,
     type MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/acquireActionIdV1';
+import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { ManagedMachineControllerError } from './controllerErrors.js';
 
 /** Both hosts join their selected role declaration to the already admitted launch selections. */
@@ -24,7 +26,10 @@ export function bindManagedMachineRoleCredentials<T extends Readonly<{
             && credential.purpose.consumer.localId === input.provider.localId
             && credential.purpose.purpose === authorization.purpose.purpose) ?? [];
         const credential = matches[0];
-        if (matches.length !== 1 || !credential || 'account' in credential && !authorization.serviceRefs.some(service =>
+        if (!credential) throw new ManagedMachineControllerError('credential_unavailable', undefined, undefined, {
+            phase: MANAGED_ACQUIRE_ACTION_ID_V1, errorClass: 'ManagedMachineControllerError', errorCode: 'credential_unavailable',
+            nativeErrorReason: CLOUD_ACCOUNT_NOT_CONNECTED, httpStatus: null });
+        if (matches.length !== 1 || 'account' in credential && !authorization.serviceRefs.some(service =>
             service.pluginId === credential.account.service.pluginId && service.localId === credential.account.service.localId)) {
             throw new ManagedMachineControllerError('credential_unavailable');
         }

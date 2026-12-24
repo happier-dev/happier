@@ -27,6 +27,7 @@ import { TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protoco
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { ManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { projectExternalActionRequesterInvocationV1, sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -51,6 +52,7 @@ it.each([
   { name: "follows the member's own rules when only the member asks first", ownerActions: allows, memberActions: asks, placement: 'remote', outcome: 'action_interactive_review_required' },
   { name: "refuses a Preset that would run on the owner's own computer", ownerActions: allows, memberActions: allows, placement: 'controller-local', outcome: 'requester_account_material_unavailable' },
   { name: "is refused when it doesn't bring the member's own rules", ownerActions: allows, memberActions: null, placement: 'remote', outcome: 'requester_prepare_unavailable' },
+  { name: "says that the Preset's cloud account isn't connected", ownerActions: allows, memberActions: allows, placement: 'remote', outcome: 'credential_unavailable' },
 ] as const)("a member's start with a Team Preset $name", async ({ ownerActions, memberActions, placement, outcome }) => {
   resetServerFeaturesClientForTests();
   onTestFinished(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); boundary.control = null; resetActiveAccountSettingsSnapshotForTests(); resetServerFeaturesClientForTests(); });
@@ -71,6 +73,7 @@ it.each([
   native.retire();
   const provisioner = nativeManifest.contributes.machineProvisioners[0]!;
   const pluginId = 'acme.project-launch';
+  const needsCloudAccount = outcome === 'credential_unavailable';
   let machine: ApiMachineClient | undefined;
   let launchedHere = 0;
   const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, {
@@ -78,13 +81,21 @@ it.each([
       agents: [{ id: 'agent', title: 'Fixture Agent', runtime: { kind: 'custom' }, primary: 'sessions',
         capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }],
       machineProvisioners: [{ ...provisioner, sessionPlacement: { kind: placement }, billing: { location: 'cloud', stoppedBilling: 'unknown' } }],
-      actions: nativeManifest.contributes.actions,
-    } }), files: {
+      actions: nativeManifest.contributes.actions.map(action => needsCloudAccount && action.id === 'acquire'
+        ? { ...action, hostAccess: ['cloud-api'] } : action),
+      ...(needsCloudAccount ? { connectedAccountDescriptors: [{ id: 'cloud', title: 'Cloud', authentication: { defaultModeId: 'token',
+        modes: [{ id: 'token', kind: 'manual', outcomeReconciliation: 'none',
+          fields: [{ id: 'token', title: 'Token', schema: { type: 'string' }, secret: true }] }] } }] } : {}),
+    }, ...(needsCloudAccount ? { hostAccess: { required: [{ id: 'cloud-api', capability: 'connectedAccounts', reason: 'Creates the computer',
+      scope: { serviceRefs: ['cloud'], operations: ['use'], materializationKinds: ['environment'] } }], optional: [] } } : {}) }), files: {
       'agent.mjs': 'export function factory() { throw new Error("The Session starts on the acquired computer"); }',
       'daemon.mjs': `import { factory } from './agent.mjs';
         export function activate(api) {
           api.agents.register('agent', factory, { sessionRunnerFactory: { module: './agent.mjs', export: 'factory', runtimeApiVersion: 1 } });
           ${nativeManifest.contributes.actions.map(({ id }) => `api.actions.register(${JSON.stringify(id)}, async () => (${JSON.stringify(roleResult(id))}));`).join('\n')}
+          ${needsCloudAccount ? `const unused = async () => { throw new Error('No cloud account is connected'); };
+          api.connectedAccounts.register('cloud', { authentication: { modes: { token: { kind: 'manual', complete: unused } } },
+            refresh: unused, revoke: unused, status: unused, materialize: unused });` : ''}
         }`,
     },
   }, undefined, {
@@ -227,6 +238,7 @@ it.each([
     : { kind: 'invalid_request', failureCause: { nativeErrorReason: outcome } });
   if (placement === 'controller-local') expect(result, seen).toMatchObject({ response: { execution: {
     failureCause: { nativeErrorReason: TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 }, effectAttempted: false } } });
+  if (needsCloudAccount) expect(result, seen).toMatchObject({ response: { execution: { failureCause: { nativeErrorReason: CLOUD_ACCOUNT_NOT_CONNECTED } } } });
   expect(homePaths.filter(path => path.endsWith('/controller/admit')), seen).toEqual([]);
   expect(handovers).toEqual([]);
 }, 120_000);
