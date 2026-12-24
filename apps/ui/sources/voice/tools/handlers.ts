@@ -16,7 +16,7 @@ import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { withoutClientActionInput } from '@happier-dev/protocol/actions/clientActionInput';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import type { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -639,6 +639,12 @@ export function createVoiceToolHandlers(
       && areServerProfileIdentifiersEquivalent(serverId, deps.currentExecutionTarget.serverId)) {
       actionInput = { ...input, machineId: deps.currentExecutionTarget.machineId };
     }
+    // A start that names no place runs on the computer of this call; a Project has its own default.
+    if (actionId === 'session.spawn_new' && input && deps.currentExecutionTarget && input.executionTarget === undefined
+      && input.projectContext === undefined && input.sessionPlacement === undefined
+      && input.managedTargetPlacement === undefined && input.managedCreation === undefined) {
+      actionInput = { ...input, executionTarget: deps.currentExecutionTarget };
+    }
     const heldItem = actionId === 'session.message.send' && input?.heldItem !== undefined
       ? VoiceHeldItemV1Schema.safeParse(input.heldItem) : null;
     const visual = heldItem?.success ? await readTurnVisualTools(ctx) : null;
@@ -682,7 +688,7 @@ export function createVoiceToolHandlers(
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
-        ...(heldItem ? { reviewOnCard: true } : {}) });
+        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) });
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
@@ -756,7 +762,8 @@ export function createVoiceToolHandlers(
     if (actionId === 'session.spawn_new' && res.ok) {
       // The Action owner already validated its settlement. Only its success
       // supplies a child address; pending/approval never opens the source Session.
-      const spawned = res.result as SessionSpawnNewActionResultV1;
+      // Voice starts Sessions on a Machine; its input has no way to name the Home as the place.
+      const spawned = res.result as ReturnType<typeof projectSessionSpawnNewActionResultV1>;
       if (spawned.type === 'success') {
         const address = { sessionId: spawned.sessionId, serverId: spawned.executionTarget.serverId };
         // The input receipt describes admission. Attach the latest turn's state

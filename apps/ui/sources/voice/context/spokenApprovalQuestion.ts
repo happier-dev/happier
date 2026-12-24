@@ -1,4 +1,4 @@
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
@@ -46,9 +46,11 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const { serverId } = account;
     const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
     const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
-    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request)) return t('voiceSurface.approvalDetailsOnScreen');
+    // A stored request can hold an Action that no longer exists.
+    const known = ActionIdSchema.safeParse(parsed?.request.actionId);
+    if (!artifact || parsed?.family !== 'built_in' || isHistoricalPublishApprovalRequestV2(parsed.request) || !known.success) return t('voiceSurface.approvalDetailsOnScreen');
     const { request } = parsed;
-    const actionId: ActionId = request.actionId;
+    const actionId = known.data;
     const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;
     const ownWords = readOwnWords(input);
     let withheld = false;

@@ -124,7 +124,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
                 readBacks.push(text);
                 return { status: 'completed' };
             },
-                resolveSessionId: () => null, currentServerId: serverId, decisionLedger }),
+                resolveSessionId: () => null, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
             // The provider begins the next reply for the same person turn.
@@ -212,6 +212,13 @@ describe('What Voice asks aloud before it does something', () => {
         const [{ actionArgs }] = call.requests() as [{ actionArgs: Record<string, unknown> }];
         expect(actionArgs).toMatchObject({ agentTarget: { kind: 'agent', identity: { localId: 'opencode' } } });
         expect(actionArgs).not.toHaveProperty('spokenAgentName');
+    });
+
+    it('starts on the computer of the call when Voice names none', async () => {
+        await begin();
+        const asked = await call.calls('spawnSession', { spokenAgentName: 'Open Code', initialInput: { text: 'say hello' }, directory: { kind: 'managed' } });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        expect(call.requests()).toMatchObject([{ actionArgs: { executionTarget: { machineId: MACHINE } } }]);
     });
 
     it('asks nothing for an Agent it does not know, and says where the names are', async () => {
@@ -308,6 +315,18 @@ describe('What Voice asks aloud before it does something', () => {
         await call.reads();
         call.hangUp();
         await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'canceled' }]));
+        expect(call.saved()).toBe(0);
+    });
+
+    it('takes no spoken yes for a request that came after the call ended here, because nobody was asked', async () => {
+        await begin();
+        call.hangUp();
+        const asked = await asksForSetting(1100);
+        await call.reads();
+        call.personSpeaks();
+        const { artifactId } = asked.output.result ?? asked.output;
+        expect(await says(artifactId)).toMatchObject({ status: 'error' });
+        expect(call.requests()).toMatchObject([{ status: 'open' }]);
         expect(call.saved()).toBe(0);
     });
 

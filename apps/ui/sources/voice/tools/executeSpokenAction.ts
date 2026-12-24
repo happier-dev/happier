@@ -6,6 +6,7 @@ import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client
 import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionExecutor';
 import {
+  isVoiceActionApprovalPending,
   isVoiceSpokenDecisionAction,
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
@@ -28,6 +29,8 @@ export type SpokenActionDecisionTurn = Readonly<{
   personTurnSeq?: number;
   /** The approval names something the spoken words do not, so an Action that asks shows its card. */
   reviewOnCard?: boolean;
+  /** The call is over here, so nobody hears the question of a new request and no spoken yes may count for it. */
+  unasked?: boolean;
 }>;
 
 export function withSpokenActionAuthority(
@@ -111,7 +114,7 @@ export async function executeSpokenAction(
     }
   }
   const recordResult = (result: ActionExecuteResult): ActionExecuteResult => {
-    if (decisionTurn) {
+    if (decisionTurn && !(decisionTurn.unasked && isVoiceActionApprovalPending(result.ok ? result.result : null))) {
       recordVoiceSpokenDecisionRequestsFromResult(decisionTurn.ledger, actionId, result);
     }
     return result;
