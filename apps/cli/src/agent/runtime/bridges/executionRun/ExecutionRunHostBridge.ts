@@ -653,19 +653,67 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     return captureExecutionRunResumeMaterialization({ runId, occurrenceId, controllers: this.controllers });
   }
 
-  /** Borrow the admitted Workflow requester from the existing live controller. */
-  captureWorkflowRequester(runId: string): Readonly<{
+  /** Lend the requester already admitted to this detached Run occurrence. */
+  async captureRequester(runId: string): Promise<Readonly<{
     bootstrap: NonNullable<ExecutionRunBackendController['requesterSessionBootstrap']>;
-    workflowRunId: string;
+    workflowRunId?: string;
     isCurrent(): boolean;
-  }> | null {
+  }> | null> {
     const controller = this.controllers.get(runId);
     const run = this.runs.get(runId);
-    if (controller?.kind !== 'backend' || !controller.workflowRunId || !controller.requesterSessionBootstrap
-      || run?.sessionId !== null || run.originWorkflowRunId !== controller.workflowRunId) return null;
-    return Object.freeze({ bootstrap: controller.requesterSessionBootstrap, workflowRunId: controller.workflowRunId,
-      isCurrent: () => this.controllers.get(runId) === controller && !controller.cancelled
-        && !controller.backend.getRuntimeLifetimeSignal().aborted });
+    if (controller?.kind !== 'backend' || run?.sessionId !== null
+      || run.originWorkflowRunId !== controller.workflowRunId) return null;
+    const signal = controller.backend.getRuntimeLifetimeSignal();
+    const isCurrent = () => this.controllers.get(runId) === controller && !controller.cancelled && !signal.aborted;
+    if (!isCurrent()) return null;
+    if (controller.workflowRunId) {
+      const bootstrap = controller.requesterSessionBootstrap;
+      return bootstrap ? Object.freeze({ bootstrap, workflowRunId: controller.workflowRunId, isCurrent }) : null;
+    }
+    const preparation = controller.requesterAccountBootstrap ??= this.prepareDetachedRequesterBootstrap(run, signal, isCurrent);
+    let bootstrap: Awaited<typeof preparation> | undefined;
+    try {
+      bootstrap = await preparation;
+    } finally {
+      if (!bootstrap && controller.requesterAccountBootstrap === preparation) delete controller.requesterAccountBootstrap;
+    }
+    return bootstrap && isCurrent() ? Object.freeze({ bootstrap, isCurrent }) : null;
+  }
+
+  private async prepareDetachedRequesterBootstrap(run: ExecutionRunState, signal: AbortSignal, isCurrent: () => boolean) {
+    const attribution = run.requesterWorkAttributionV1;
+    const requester = readRequesterAccountActionContext(run.executionAuthorization);
+    const binding = requester?.authorization.binding;
+    if (!attribution || !requester || !binding || binding.accountId === binding.custodianAccountId
+      || binding.accountId !== attribution.accountId || binding.machineId !== attribution.machineId
+      || binding.installationId !== attribution.installationId
+      || requester.authorization.requesterAccountProjection?.serverId !== attribution.serverId) return null;
+
+    const { prepareRequesterSessionBootstrap } = await import('@/daemon/sessionEncryption/requesterSessionCredentials');
+    if (!isCurrent()) return null;
+    let custodyCurrent: Promise<boolean> | undefined;
+    const verifyMachineAdmissionCurrent = async () => isCurrent() && await (custodyCurrent ??= requester.isCurrent());
+    const prepared = await prepareRequesterSessionBootstrap({
+      admittedAccount: requester,
+      credentials: requester.credentials,
+      attribution,
+      machineAdmission: { actorAccountId: binding.accountId, custodianAccountId: binding.custodianAccountId },
+      homeServerIdentityId: binding.serverIdentityId,
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: requester.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
+      ownRequestEvidence: { kind: 'admitted' },
+      verifyMachineAdmissionCurrent,
+      signal,
+    });
+    if (!prepared) return null;
+    const release = () => prepared.cleanupOnFailure().catch(() => {
+      logger.warnLocalFile('[EXECUTION RUN] Requester credential preparation cleanup failed', { runId: run.runId });
+    });
+    if (!isCurrent()) {
+      await release();
+      return null;
+    }
+    signal.addEventListener('abort', () => { void release(); }, { once: true });
+    return prepared.admitted;
   }
 
   /** Resolve broker/Follow authority from the exact live controller owner. */

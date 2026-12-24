@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import axios from 'axios';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -7,12 +9,23 @@ import { AGENT_STATE_SHARING_DESCRIPTOR } from '../../../../../packages/plugins/
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { claudeModelPoolBindings, startClaudeModelPoolDaemon } from '@/agent/runtime/bridges/executionRun/testkit/claudeQuotaPool.testkit';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
+import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { prepareInstalledRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { encodeRequesterCredentials } from '@/persistence';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { reloadConfiguration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
-import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import {
+  FeaturesResponseSchema, ExternalActionExecutionAuthorizationV1Schema, computeExternalActionRequestEnvelopeDigestV1,
+} from '@happier-dev/protocol';
+import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { EXECUTION_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { withClaudeEngine } from './claude';
 import { openSession, resolveRunEngine, startRun as openRun } from './host';
@@ -23,6 +36,47 @@ const OWNER = 'computer-owner';
 const GUEST = 'guest';
 const MACHINE = 'machine';
 const SERVER = 'home';
+const HOME_ID = 'srv_engine_test_home';
+const HOME_URL = 'https://engine-home.test';
+const signIn = (accountId: string) => ({
+  token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+  encryption: null,
+});
+
+/** Simulate Home's approval and Account storage, then open its requester carrier through the installed Action owner. */
+async function admitGuestRunStart(input: Record<string, unknown>, signal: AbortSignal,
+  mode: 'plain' | 'e2ee', isCustodyCurrent: () => boolean) {
+  const installation = readOrCreateInstallationIdentitySync();
+  const target = { kind: 'machine' as const, machineId: MACHINE };
+  const envelope = { v: 1 as const, requestId: 'guest-run-start', target, input };
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-approved-run', binding: {
+    accountId: GUEST, custodianAccountId: OWNER, authentication: { kind: 'account', tokenEpoch: 0 },
+    serverIdentityId: HOME_ID, accountEncryptionMode: mode, machineId: MACHINE, installationId: installation.installationId,
+    admittedMachineRole: 'use', actionId: EXECUTION_RUN_START_ACTION_ID_V1, requestId: envelope.requestId, target,
+    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+  } });
+  const purpose = { kind: 'external_action' } as const;
+  const signed = sealExternalActionRequesterAccountContextV1({
+    authorization, purpose, credentials: await encodeRequesterCredentials(signIn(GUEST)), randomBytes,
+    installationPublicKey: Buffer.from(installation.publicKey, 'base64url'),
+    ...(mode === 'e2ee' ? {
+      // Only a per-request transport key travels with this foreign invocation.
+      transportMaterial: { type: 'dataKey' as const, machineKey: randomBytes(32) },
+      invocation: { caller: { kind: 'host' as const }, surface: 'cli' as const, authority: 'present_user' as const,
+        requesterPolicy: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId,
+          approvalRequired: false, settingsVersion: 1 } },
+    } : {}),
+  });
+  const opened = await prepareInstalledRequesterAccountActionContext({
+    authorization: signed, purpose, machineId: MACHINE, serverId: SERVER, serverHttpBaseUrl: HOME_URL,
+    ownCredentials: signIn(OWNER), signal,
+    isRetainedCustodyCurrent: async () => isCustodyCurrent(),
+    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: MACHINE, serverIdentityId: HOME_ID }),
+    createExecutor: () => ({ execute: async () => { throw new Error('The receiving Run RPC owns dispatch'); } }),
+  });
+  if (!opened) throw new Error('Home admitted the guest, but this Machine could not open the requester Action');
+  return opened;
+}
 
 let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 beforeAll(async () => {
@@ -44,7 +98,7 @@ afterEach(() => {
 });
 
 /** The computer as other devices reach it: the Run requests of its daemon, each with the person Home admitted. */
-async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>) {
+async function withComputer(engine: SimulatedEngine, act: (computer: Computer) => Promise<void>, signedGuest?: { custody: 'current' | 'retired' | 'briefly_unavailable'; mode?: 'plain' | 'e2ee' }) {
   // The login each vendor process was started with.
   const logins: (string | undefined)[] = [];
   const exec = engine.services.exec as ExecService;
@@ -54,9 +108,24 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
   };
   const { profileCatalog, engineRegistry } = await resolveRunEngine({ ...engine, connectedAccountLaunch: { stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR },
     services: { ...engine.services, exec: { ...exec, clients: { ...exec.clients, spawn } } } });
+  let custodyCurrent = true;
+  let checkedTransientRefusal = false;
   let host: ExecutionRunHostBridge | null = null;
   const daemon = await startClaudeModelPoolDaemon({ directory: engine.cwd, machineId: MACHINE, serverId: SERVER,
-    accountIds: [OWNER, GUEST], readRunHost: () => host });
+    accountIds: [OWNER, GUEST], readRunHost: () => host,
+    beforeMaterialize: async materialize => {
+      if (signedGuest?.custody === 'retired') custodyCurrent = false;
+      if (signedGuest?.custody !== 'briefly_unavailable' || checkedTransientRefusal) return;
+      checkedTransientRefusal = true;
+      custodyCurrent = false;
+      try {
+        expect(await materialize()).toMatchObject({ ok: false, errorCode: 'connected_service_run_materialization_blocked' });
+        expect(logins).toEqual([]);
+      } finally {
+        custodyCurrent = true;
+      }
+    },
+  });
   let rpc!: RpcHandlerManager;
   let registration: ReturnType<typeof registerExecutionRunRpcHandlers> | undefined;
   const boot = () => {
@@ -67,6 +136,24 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
       resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
       getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: { execution: { runs: { enabled: true } } } }) }),
       onManagerCreated: created => { host = created; },
+      ...(signedGuest ? { resolveAccountSettingsSnapshot: createExecutionRunAccountSettingsSnapshotResolver({
+        machineId: MACHINE, serverHttpBaseUrl: HOME_URL,
+        readCredentials: async () => signIn(OWNER), isOwnerCurrent: () => Boolean(host), onSettings: () => {},
+        readHostAgentExecutionContext: async () => {
+          const requesterIdentity = selectHostRequesterExecutionIdentity({
+            hostHomeServerIdentityId: HOME_ID,
+            hostAccountAgent: { accountId: OWNER, custodianAccountId: OWNER, machineId: MACHINE,
+              installationId: readOrCreateInstallationIdentitySync().installationId },
+          });
+          return requesterIdentity.kind === 'owner_person' ? null : { requesterIdentity, isolationEnabled: false };
+        },
+      }),
+      resolveProjectLaunchContext: async context => ({
+        isCurrent: async () => !context.signal?.aborted,
+        ingress: { ...context, signal: context.signal ?? new AbortController().signal, callerAuthority: context.authority,
+          localActionContext: context },
+        resolveRuntime: async () => { throw new Error('The plain background Run has no Project'); },
+      }) } : {}),
     });
   };
   const shutDown = async () => { registration?.dispose(); await host?.dispose(); host = null; };
@@ -77,9 +164,28 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
       as: accountId => (method, input) => rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal, callerAuthority: 'present_user', verifyMachineAdmissionCurrent: async () => true,
         machineAdmission: { actorAccountId: accountId, custodianAccountId: OWNER, machineId: MACHINE, installationId: 'installation',
           role: accountId === OWNER ? 'manage' : 'use', encryptionMode: 'plain' },
-        // What Home hands the computer for somebody who isn't its owner.
+        // The visibility control below begins after the requester's sign-in is prepared.
         ...(accountId === OWNER ? {} : { requesterSessionBootstrap: { credentials: { token: accountId, encryption: null }, allowNativeAccountCredentials: false,
           attribution: { serverId: SERVER, accountId, machineId: MACHINE, installationId: 'installation' }, isCurrent: async () => true } }) } }),
+      startAsGuest: async (method, input) => {
+        if (method !== EXECUTION_RUN_START_ACTION_ID_V1) {
+          return rpc.invokeLocal(method, input, { rpcContext: { signal: new AbortController().signal,
+            callerAuthority: 'present_user', machineAdmission: { actorAccountId: GUEST, custodianAccountId: OWNER,
+              machineId: MACHINE, installationId: readOrCreateInstallationIdentitySync().installationId,
+              role: 'use', encryptionMode: signedGuest?.mode ?? 'plain' } } });
+        }
+        const lifetime = new AbortController();
+        const opened = await admitGuestRunStart(input, lifetime.signal, signedGuest?.mode ?? 'plain', () => custodyCurrent);
+        try {
+          return await rpc.invokeLocal(method, input, { rpcContext: { signal: lifetime.signal, callerAuthority: 'present_user',
+            callerInputAuthorization: opened.authorization, verifyMachineAdmissionCurrent: async () => true,
+            machineAdmission: { actorAccountId: GUEST, custodianAccountId: OWNER, machineId: MACHINE,
+              installationId: opened.authorization.binding.installationId, role: 'use', encryptionMode: signedGuest?.mode ?? 'plain' } } });
+        } finally {
+          lifetime.abort();
+          await opened.dispose();
+        }
+      },
       async restart() { await shutDown(); boot(); },
     });
   } finally {
@@ -90,6 +196,7 @@ async function withComputer(engine: SimulatedEngine, act: (computer: Computer) =
 type Ask = (method: string, input: Record<string, unknown>) => Promise<unknown>;
 type Computer = Readonly<{
   as(accountId: string): Ask;
+  startAsGuest: Ask;
   restart(): Promise<void>;
   logins: readonly (string | undefined)[];
   daemon: Awaited<ReturnType<typeof startClaudeModelPoolDaemon>>;
@@ -117,8 +224,7 @@ const prompted = (ask: Ask, engine: SimulatedEngine, runId: string, times: numbe
 const turnResult = (run: Awaited<ReturnType<typeof readRun>>['run']) => run.inputTurns?.last?.result;
 
 /** Starts a Run on the person's pool and lets the first login reach its limit; resolves once the work goes on. */
-async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, accountId: string) {
-  const ask = computer.as(accountId);
+async function startAndHitLimit(computer: Computer, engine: SimulatedEngine, accountId: string, ask = computer.as(accountId)) {
   const { vendor } = engine;
   const runId = await startRun(ask, engine, claudeModelPoolBindings);
   await prompted(ask, engine, runId, 1);
@@ -250,9 +356,7 @@ it("gives a guest's result to the guest, not to the computer's owner", () =>
     expect(await computer.as(OWNER)('execution.run.get', { runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
   })), 60_000);
 
-// `captureExecutionRunConnectedServicesRunnerIdentity` gives a guest's own background Run no accounts; only a Workflow's Run gets them.
-// Both cases change when Runs are Sessions (track CORE): the first shows today's exact end, the second what the guest should get.
-it("refuses a guest's Run on the guest's own logins with a reason and never spends the owner's", () =>
+it("refuses a guest's Run on their own logins without a signed requester and never spends the owner's", () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {
     const ask = computer.as(GUEST);
     const runId = await startRun(ask, engine, claudeModelPoolBindings);
@@ -261,13 +365,61 @@ it("refuses a guest's Run on the guest's own logins with a reason and never spen
     expect({ prompts: engine.vendor.prompts, logins: computer.logins, changes: computer.daemon.readChanges(OWNER) }).toEqual({ prompts: [], logins: [], changes: [] });
   })), 60_000);
 
-it.fails("goes on with the guest's own other login when a guest started it", () =>
-  withClaudeEngine(engine => withComputer(engine, async computer => {
-    const { ask, runId } = await startAndHitLimit(computer, engine, GUEST);
-    await finishWith(ask, engine, runId, 'The build is repaired');
-    expect(computer.daemon.readChanges(OWNER)).toEqual([]);
-    expect(await computer.as(OWNER)('execution.run.get', { runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
-  })), 60_000);
+it.each([
+  { name: "goes on with the guest's own other login when a guest started it", custody: 'current' as const },
+  { name: 'refuses a signed guest Run whose custody retires before provider open', custody: 'retired' as const },
+  { name: 'retries the signed guest preparation after a temporary custody failure', custody: 'briefly_unavailable' as const },
+  { name: 'explains why an encrypted guest cannot use their own connected accounts', custody: 'current' as const, mode: 'e2ee' as const },
+])('$name', async ({ custody, mode = 'plain' }) => {
+  const homeChannel = await createRequesterCurrentnessSocketHarness();
+  const seen: Array<{ origin: string; path: string; requester: boolean }> = [];
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
+    const { origin, pathname: path } = new URL(url);
+    const requester = Object.entries(options?.headers ?? {}).some(([key, value]) =>
+      key.toLowerCase() === 'authorization' && value === `Bearer ${signIn(GUEST).token}`);
+    seen.push({ origin, path, requester });
+    expect(origin).toBe(HOME_URL);
+    expect(requester).toBe(true);
+    if (path === '/v1/account/profile') return { status: 200, data: { id: GUEST } };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode, settingsVersion: 1 }) };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    if (path === '/v1/account/entity-rows/mcp') return { status: 200, data: {
+      status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
+    } };
+    if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed', rows: [] } };
+    if (path === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+    throw new Error(`Unexpected guest Home read ${path}`);
+  });
+  const post = vi.spyOn(axios, 'post').mockImplementation(async (url: string) => {
+    expect(new URL(url).origin).toBe(HOME_URL);
+    expect(new URL(url).pathname).toMatch(/execution-authorization.*verify/);
+    return { status: 200, data: { ok: true } };
+  });
+  try {
+    await withClaudeEngine(engine => withComputer(engine, async computer => {
+      const ask = computer.startAsGuest;
+      let runId: string;
+      if (custody === 'retired' || mode === 'e2ee') {
+        runId = await startRun(ask, engine, claudeModelPoolBindings);
+        await vi.waitFor(async () => expect((await readRun(ask, runId)).run).toMatchObject({
+          status: 'failed',
+          error: { code: 'connected_service_run_materialization_blocked',
+            ...(mode === 'e2ee' ? { message: expect.stringMatching(/cannot use your own connected accounts/i) } : {}) },
+        }), { timeout: 10_000 });
+        expect(engine.vendor.prompts).toEqual([]);
+        expect(computer.logins).toEqual([]);
+        expect(computer.daemon.readChanges(GUEST)).toEqual([]);
+      } else {
+        ({ runId } = await startAndHitLimit(computer, engine, GUEST, ask));
+        await finishWith(ask, engine, runId, 'The build is repaired');
+      }
+      expect(computer.daemon.readChanges(OWNER)).toEqual([]);
+      expect(await computer.as(OWNER)('execution.run.get', { runId })).toMatchObject({ errorCode: 'execution_run_not_found' });
+    }, { custody, mode }));
+  } catch (error) {
+    throw new Error(`Guest Run failed after Home reads ${JSON.stringify(seen)}`, { cause: error });
+  } finally { get.mockRestore(); post.mockRestore(); await homeChannel.close(); }
+}, 60_000);
 
 it('ends for good when the person presses Stop after the login changed', () =>
   withClaudeEngine(engine => withComputer(engine, async computer => {

@@ -260,13 +260,13 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
       await retainExecutionRunState({ ...retained(runId, accountId, 'long_lived'), originWorkflowRunId: 'guest-workflow',
         requesterWorkAttributionV1: { ...bootstrap.attribution, accountId } });
     }
-    let borrowed: ReturnType<ExecutionRunHostBridge['captureWorkflowRequester']> = null;
+    let borrowed: Awaited<ReturnType<ExecutionRunHostBridge['captureRequester']>> = null;
     const bridge = manager as unknown as { createExecutionRunRuntime(opts: Record<string, unknown>): unknown };
     vi.mocked(bridge.createExecutionRunRuntime).mockImplementation(opts => {
       launches.push({ runId: opts.runId as string, resolver: opts.resolveAccountSettingsSnapshot });
       return createTestExecutionRunHostRuntime({ readResumeSupport: async () => true, provisionRuntime: async () => {
         // The AI accounts of the resumed Agent are chosen for this person.
-        borrowed = manager.captureWorkflowRequester(String(opts.runId));
+        borrowed = await manager.captureRequester(String(opts.runId));
         throw new Error('provider boundary observed');
       } }).runtime;
     });

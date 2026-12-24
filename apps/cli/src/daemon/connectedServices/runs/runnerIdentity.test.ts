@@ -31,7 +31,7 @@ it.each(['running', 'succeeded'] as const)('prepares a home, but no account, for
   await retainExecutionRunState(run(status));
   const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
     externalActionAccountId: 'account-a', trackedSessionsByKey: new Map(), isCurrent: () => true,
-    getApiMachineForSessions: () => ({ captureExecutionRunWorkflowRequester: () => null,
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => null,
       captureExecutionRunResumeMaterialization: (runId: string, occurrence: string) => ({
         isCurrent: () => runId === 'run-b' && occurrence === 'resume-occurrence' }) }) as unknown as ApiMachineClient });
   const request = { runnerPid: process.pid, runId: 'run-b', controllerOccurrenceId: 'resume-occurrence' };

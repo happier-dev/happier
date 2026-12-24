@@ -60,6 +60,8 @@ export type ExecutionRunBackendController = {
   kind: 'backend';
   /** The admitted Workflow's existing private requester, held by this occurrence only. */
   requesterSessionBootstrap?: import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap;
+  /** Share a pending or successful Account preparation for this signed detached start. */
+  requesterAccountBootstrap?: Promise<import('@/daemon/sessionEncryption/requesterSessionCredentials').AdmittedRequesterSessionBootstrap | null>;
   /** The canonical resume owner's in-flight preparation, never retained authority. */
   resumeMaterialization?: Readonly<{ isCurrent(): boolean }>;
   /** Same admitted snapshot as this occurrence's executable runtime. */

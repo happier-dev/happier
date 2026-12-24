@@ -55,16 +55,15 @@ export function createExecutionRunConnectedServicesRunnerIdentityCapture(params:
         // admitted resume controller owns current custody on the replacement host.
         // An empty home carries no Account custody, so it needs none.
         const foreign = !requesterHome && attribution !== undefined && attribution.accountId !== params.externalActionAccountId;
-        const requester = foreign
-          ? params.getApiMachineForSessions()?.captureExecutionRunWorkflowRequester(runId) : null;
-        // A Workflow borrows its already admitted requester. Attribution alone
-        // cannot turn another Account's ordinary detached Run into guest custody.
         if (attribution && (attribution.serverId !== params.serverId || attribution.machineId !== params.machineId
-          || (foreign && (!requester
-            || record.state.originWorkflowRunId !== requester.workflowRunId
-            || attribution.installationId !== readInstallationIdentityIfExistsSync()?.installationId
-            || !isDeepStrictEqual(attribution, requester.bootstrap.attribution)
-            || !requester.isCurrent() || !await requester.bootstrap.isCurrent())))) return null;
+          || (foreign && attribution.installationId !== readInstallationIdentityIfExistsSync()?.installationId))) return null;
+        // Only the installed live controller can lend Account custody for a detached Run.
+        const requester = foreign
+          ? await params.getApiMachineForSessions()?.captureExecutionRunRequester(runId) : null;
+        if (foreign && (!requester
+          || record.state.originWorkflowRunId !== requester.workflowRunId
+          || !isDeepStrictEqual(attribution, requester.bootstrap.attribution)
+          || !requester.isCurrent() || !await requester.bootstrap.isCurrent())) return null;
         return Object.freeze({ identity: params, parentSessionId: null,
           ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
           isCurrent: () => params.isCurrent() && (!requester || requester.isCurrent()) && (!resume || resume.isCurrent()) });

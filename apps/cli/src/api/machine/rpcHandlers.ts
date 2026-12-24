@@ -476,7 +476,7 @@ export type MachineRpcLifecycleRegistration = Readonly<{
   restoreSessionAccountUsageLimitRecovery: ReturnType<typeof registerMachineSessionGoalRpcHandlers>['restoreSessionAccountUsageLimitRecovery'];
   /** Closed custodian work consumes the same capability service without requester ingress. */
   hostCapabilities: ReturnType<typeof registerCapabilitiesHandlers>;
-  captureExecutionRunWorkflowRequester?: ExecutionRunHostBridge['captureWorkflowRequester'];
+  captureExecutionRunRequester?: ExecutionRunHostBridge['captureRequester'];
   captureExecutionRunResumeMaterialization?: ExecutionRunHostBridge['captureResumeMaterialization'];
   /** Close this ingress occurrence while retaining observation until actual finite settlement. */
   retireFiniteExecution(): Promise<void>;
@@ -1260,7 +1260,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
     retireFiniteExecution,
     captureExecutionRunResumeMaterialization: (runId, occurrenceId) =>
       detachedExecutionRunManager?.captureResumeMaterialization(runId, occurrenceId) ?? null,
-    captureExecutionRunWorkflowRequester: runId => detachedExecutionRunManager?.captureWorkflowRequester(runId) ?? null,
+    captureExecutionRunRequester: async runId => (await detachedExecutionRunManager?.captureRequester(runId)) ?? null,
     getFiniteTerminalSessions: terminalRegistration.getSessionManager,
     readRecordedProgramFailures: terminalRegistration.readRecordedProgramFailures,
     liveWorkProducers: [

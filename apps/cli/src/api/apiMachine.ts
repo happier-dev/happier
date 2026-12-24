@@ -989,11 +989,11 @@ export class ApiMachineClient {
         await this.rpcLifecycleRegistrations.at(-1)?.restoreSessionAccountUsageLimitRecovery(sessionId);
     }
 
-    /** Borrow the requester already held by this installed Workflow controller. */
-    captureExecutionRunWorkflowRequester(runId: string): ReturnType<NonNullable<MachineRpcLifecycleRegistration['captureExecutionRunWorkflowRequester']>> {
+    /** Lend the requester held by the installed Run controller. */
+    async captureExecutionRunRequester(runId: string): ReturnType<NonNullable<MachineRpcLifecycleRegistration['captureExecutionRunRequester']>> {
         if (this.projectionSchedulingClosed) return null;
         const registration = this.rpcLifecycleRegistrations.at(-1);
-        const requester = registration?.captureExecutionRunWorkflowRequester?.(runId);
+        const requester = await registration?.captureExecutionRunRequester?.(runId);
         return requester ? Object.freeze({ ...requester,
             isCurrent: () => !this.projectionSchedulingClosed && this.rpcLifecycleRegistrations.at(-1) === registration
                 && requester.isCurrent() }) : null;

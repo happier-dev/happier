@@ -127,6 +127,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
     /** The computer's owner first, then everybody else who works there. */
     accountIds: readonly [string, ...string[]];
     readRunHost(): ExecutionRunHostBridge | null;
+    beforeMaterialize?(materialize: () => ReturnType<ReturnType<typeof createExecutionRunConnectedServicesBridge>['materialize']>): void | Promise<void>;
 }>) {
     const [ownerAccountId] = input.accountIds;
     const pools = new Map(input.accountIds.map(accountId => [accountId, createClaudeModelPool(join(input.directory, accountId))]));
@@ -143,7 +144,7 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         getApiMachineForSessions: () => ({
             captureExecutionRunResumeMaterialization: (runId: string, occurrenceId: string) =>
                 input.readRunHost()?.captureResumeMaterialization(runId, occurrenceId) ?? null,
-            captureExecutionRunWorkflowRequester: () => null,
+            captureExecutionRunRequester: async (runId: string) => (await input.readRunHost()?.captureRequester(runId)) ?? null,
         }) as never,
         isCurrent: () => true,
     });
@@ -194,7 +195,11 @@ export async function startClaudeModelPoolDaemon(input: Readonly<{
         spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
         requestShutdown() {}, onHappySessionWebhook() {},
         verifyRunMaterializeToken: provided => isValidConnectedServiceRunMaterializeToken(provided, controlToken),
-        materializeConnectedServicesForExecutionRun: bridge.materialize,
+        materializeConnectedServicesForExecutionRun: async materialization => {
+            const materialize = () => bridge.materialize(materialization);
+            await input.beforeMaterialize?.(materialize);
+            return materialize();
+        },
         recoverConnectedServiceRuntimeFailureForExecutionRun: bridge.recoverRuntimeFailure,
         completeConnectedServiceRuntimeTurnForExecutionRun: bridge.completeRuntimeTurn,
         checkConnectedServicesGenerationForExecutionRun: async ({ runId, runnerPid }) => {
