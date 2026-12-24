@@ -1932,7 +1932,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         <WorkflowEditorValidationPublisher draftStore={draftStore} readValidation={readValidation} onValidationChange={props.onValidationChange} />
     );
     const nameEditable = props.showNameField !== false && documentEditable;
-    // The save line (or, without one, what to fix). Run review opens below it, so it never covers it.
+    // The save line (or, without one, what to fix). Without a Run now beside it, run review opens below it.
     const headerStatus = (saveStatusNode ?? validityNode) === null ? null : (
         <View ref={props.runNowPlacementRef} collapsable={false}>
             {saveStatusNode ?? validityNode}

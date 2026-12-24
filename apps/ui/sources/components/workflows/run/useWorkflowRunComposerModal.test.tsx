@@ -132,6 +132,16 @@ describe('useWorkflowRunComposerModal', () => {
         expect(mounted.screen.findHostByTestId('workflow-run-inputs-run')).not.toBeNull();
     });
 
+    it('opens at the control that was pressed, and at the save line only where that control is not drawn', async () => {
+        const anchorRef = React.createRef<React.ElementRef<typeof View>>();
+        const placementRef = { current: {} as React.ElementRef<typeof View> };
+        const pressed = await present({ open: true, props: sheetProps(), anchorRef, placementRef }, true);
+        expect(pressed.visible()[0]).toMatchObject({ chrome: { anchor: { kind: 'view', ref: anchorRef } } });
+        await pressed.unmountPresenter();
+        const undrawn = await present({ open: true, props: sheetProps(), anchorRef: React.createRef(), placementRef });
+        expect(undrawn.visible()[0]).toMatchObject({ chrome: { anchor: { kind: 'view', ref: placementRef } } });
+    });
+
     it('uses the canonical modal when the anchoring trigger is not on screen', async () => {
         const anchorRef = React.createRef<React.ElementRef<typeof View>>();
         const mounted = await present({

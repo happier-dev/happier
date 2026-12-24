@@ -5,6 +5,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { t } from '@/text';
 
+import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
+
 /**
  * A refused Workflow start, said where the person pressed Start: the canonical problem's title and
  * message, with its phase and code under Technical details. Every surface that takes an `inline`
@@ -30,6 +32,9 @@ export function WorkflowStartRefusal(
         reason={refusal.message}
         accessibilitySemantics={refusal.accessibilitySemantics}
       />
+      {refusal.machineLink ? (
+        <WorkflowRefusalMachineLink link={refusal.machineLink} testID={`${props.testID}-machine`} />
+      ) : null}
       {refusal.technicalDetails ? (
         <TechnicalDetailsDisclosure
           title={t('workflows.run.technicalDetails')}

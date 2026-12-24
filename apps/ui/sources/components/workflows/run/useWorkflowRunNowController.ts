@@ -7,6 +7,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import {
+    nameMissingAgentProblem,
     resolveWorkflowProblemPresentation,
     type WorkflowProblemPresentation,
 } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -19,6 +20,7 @@ import {
 } from '@/hooks/ui/useTransientCommandAcknowledgement';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -520,6 +522,7 @@ export function useWorkflowRunNowController(
             let didSubmit = false;
             let accepted = false;
             let submitted: PreparedWorkflowRunNowRequest | null = null;
+            let namedMachineId: string | undefined;
             let discussionQuestionPosted = false;
             const result = await command.run({
                 commandId: runId,
@@ -531,6 +534,7 @@ export function useWorkflowRunNowController(
                     } else {
                         const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
                         discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
+                        namedMachineId = prepared.project && 'machineId' in prepared.project ? prepared.project.machineId : undefined;
                         submitted = prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
                             ...prepared, runId,
                         }, requestLifetime));
@@ -584,8 +588,16 @@ export function useWorkflowRunNowController(
                     // definition that needs repair — read as one generic sentence.
                     const machineId = submitted?.context?.externalActionTarget?.machineId;
                     const machine = machineId ? resolveServerScopedMachine(storage.getState(), requestLifetime.scope.serverId, machineId) : null;
-                    const problem = resolveWorkflowProblemPresentation(admission.unresolved ? unresolvedAdmission() : error,
-                        undefined, { machineName: machine ? getMachineDisplayName(machine) : null });
+                    const machineName = machine ? getMachineDisplayName(machine) : null;
+                    const described = nameMissingAgentProblem(resolveWorkflowProblemPresentation(
+                        admission.unresolved ? unresolvedAdmission() : error, undefined, { machineName }),
+                    { name: machineName, canManage: canManageMachine(machine) });
+                    // A computer a preset or pool gave this start stays on after the refusal, so the person can reach it.
+                    const page = described.repair === 'agent_setup' ? 'agents' as const : undefined;
+                    const problem: WorkflowProblemPresentation = machineId && (page || machineId !== namedMachineId && !admission.unresolved) ? { ...described,
+                        machineLink: { label: page ? t('machineAgents.setUp') : t('runs.openMachine'),
+                            target: { serverId: requestLifetime.scope.serverId, machineId },
+                            ...(page ? { page, agentId: described.missingAgentId } : {}) } } : described;
                     if (request.refusal === 'inline') {
                         requestState.refusals.set(key, discussionQuestionPosted && !admission.unresolved ? {
                             ...problem,

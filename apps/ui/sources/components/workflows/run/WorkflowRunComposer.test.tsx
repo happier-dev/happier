@@ -39,6 +39,9 @@ vi.mock('@/utils/web/radixCjs', async () => {
     return createRadixCjsModuleMock();
 });
 
+const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
+
 const home = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(home);
 installDisconnectedServerSocketBoundary();
@@ -856,6 +859,17 @@ describe('workflow composer admission', () => {
         expect(screen.findByTestId('workflow-run-inputs-reason')?.props.accessibilityRole).toBe('alert');
         expect(screen.findByTestId('workflow-run-inputs-reason-text')?.props.children).toBe('workflows.problem.targetUnavailable');
         expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false);
+    });
+
+    it('leads from a refused Start to the computer it names, closing the panel first', async () => {
+        const onCancel = vi.fn();
+        routerPush.mockClear();
+        const screen = await renderScreen(<WorkflowRunComposer inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}}
+            onCancel={onCancel} startProblem={{ message: 'refused',
+                machineLink: { label: 'Set up', target: { serverId: 'home-a', machineId: 'build-box' }, page: 'agents' } }} />);
+        await screen.pressByTestIdAsync('workflow-run-inputs-start-problem-machine');
+        expect(onCancel).toHaveBeenCalledTimes(1);
+        expect(JSON.stringify(routerPush.mock.calls)).toContain('build-box');
     });
 
     it('discloses the typed Start code and owner reason without exposing the failure payload', async () => {

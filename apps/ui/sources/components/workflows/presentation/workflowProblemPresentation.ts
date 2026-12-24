@@ -66,6 +66,8 @@ export type WorkflowProblemPresentation = Readonly<{
     startRecovery?: 'choose_own_machine';
     /** The Agent the Run's computer didn't have; the Run's page names it with that computer. */
     missingAgentId?: string;
+    /** A refused start's way to the computer it concerns, for whoever draws the refusal. */
+    machineLink?: Readonly<{ label: string; target: Readonly<{ serverId: string; machineId: string }>; page?: 'agents'; agentId?: string }>;
     /** Already-translated label, or `null` when nothing the person presses helps. */
     repairLabel: string | null;
     /**

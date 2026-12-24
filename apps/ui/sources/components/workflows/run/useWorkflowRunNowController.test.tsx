@@ -409,13 +409,24 @@ describe('useWorkflowRunNowController', () => {
     expect(executeMock.mock.calls.at(-1)![0].target).toEqual(
       { kind: 'machine', machineId: 'machine-1', project: { machineId: 'machine-1', directory: '~' } });
 
+    // A refused start leaves the computer it woke or made running, so the refusal leads to it.
+    executeMock.mockResolvedValueOnce({ ok: false, errorCode: 'target_unavailable', error: 'refused' });
+    await act(async () => {
+      await hook.getCurrent().runNow({ source, refusal: 'inline',
+        project: { directory: '~', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
+    });
+    expect(hook.getCurrent().refusal?.machineLink).toEqual({
+      label: 'runs.openMachine', target: { serverId: homeA, machineId: 'machine-1' } });
+    executeMock.mockClear();
+    executeMock.mockResolvedValue(admitted('created'));
+
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
     await act(async () => {
       result = await hook.getCurrent().runNow({ source, refusal: 'inline',
         project: { machineId: 'laptop', directory: '/Users/person/app', sessionPlacement: { kind: 'preset', homeId, presetId: preset.id } } });
     });
     expect(result).toBeNull();
-    expect(executeMock).toHaveBeenCalledTimes(2);
+    expect(executeMock).not.toHaveBeenCalled();
     expect(hook.getCurrent().refusal?.message).not.toBe('workflows.problem.generic');
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'plan_lapsed' } });
     await act(async () => {
@@ -769,6 +780,28 @@ describe('useWorkflowRunNowController', () => {
       await hook.getCurrent().runNow({ source, refusal: 'inline', project: { machineId: 'machine-1', directory: '/repo' } });
     });
     expect(hook.getCurrent().refusal).toMatchObject({ code: 'target_unavailable', message: expect.stringContaining('tester.local') });
+  });
+
+  it('names the Agent a refused Start is missing and leads to where it can be set up', async () => {
+    executeMock.mockResolvedValue({ ok: false, errorCode: 'target_unavailable', error: 'refused',
+      details: { code: 'target_unavailable', reason: 'agent_not_installed', agentId: 'opencode' } });
+    const { useWorkflowRunNowController } = await import('./useWorkflowRunNowController');
+    const hook = await renderHook(() => useWorkflowRunNowController());
+    const machine = storage.getState().machines['machine-1']!;
+    const start = async (role: 'manage' | 'use') => {
+      storage.getState().applyMachines([{ ...machine, access: { ...machine.access!, role } }], true, { sourceServerId: homeA });
+      await act(async () => {
+        await hook.getCurrent().runNow({ source, refusal: 'inline', project: { machineId: 'machine-1', directory: '/repo' } });
+      });
+      return hook.getCurrent().refusal;
+    };
+    expect(await start('manage')).toMatchObject({ message: 'machineAgents.blockNotInstalled',
+      machineLink: { label: 'machineAgents.setUp', target: { serverId: homeA, machineId: 'machine-1' }, page: 'agents' } });
+    const told = await start('use');
+    expect(storage.getState().machines['machine-1']?.access?.role).toBe('use');
+    // Someone who may only use the computer is told, and isn't sent to a page they can't change.
+    expect(told?.message).toBe('machineAgents.blockNotInstalled');
+    expect(told?.machineLink).toBeUndefined();
   });
 
   it('keeps a known refusal for the composer instead of interrupting with an alert', async () => {

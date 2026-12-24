@@ -3395,6 +3395,8 @@ describe('WorkflowEditorHostScreen composition', () => {
             await waitForHomeGovernance(() => expect(readBodyProps()?.draftStore.get().name).toBe('Saved workflow'));
             for (const presetId of ['preset-a', 'preset-b', 'preset-c']) {
                 await act(async () => { readBodyProps()!.onChangeProjectTarget!(cloud(presetId)); });
+                // The Home gives the Run its computer: nothing is left to choose before a background run can be picked.
+                await waitForHomeGovernance(() => expect(readBodyProps()!.runAsTargets).toContainEqual({ kind: 'detached_run', available: true }));
                 await saveDirectlyFromUi();
             }
             await act(async () => { readBodyProps()!.onChangeProjectTarget!(cloud('preset-b')); });

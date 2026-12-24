@@ -105,6 +105,7 @@ import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './use
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
+import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
 import {
@@ -241,7 +242,7 @@ export type WorkflowRunComposerProps = Readonly<{
   /**
    * Why the last Start was refused, from the canonical Workflow problem owner.
    */
-  startProblem?: Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery'> | null;
+  startProblem?: Pick<WorkflowProblemPresentation, 'message' | 'technicalDetails' | 'startRecovery' | 'machineLink'> | null;
   startDisabled?: boolean;
   /**
    * The request this surface already sent while its admission is unsettled
@@ -1226,6 +1227,10 @@ export function WorkflowRunComposer(
                 </Text>
               </View>
             )}
+            {props.startProblem?.machineLink ? (
+              <WorkflowRefusalMachineLink link={props.startProblem.machineLink} onLeave={props.onCancel}
+                testID={`${prefix}-start-problem-machine`} />
+            ) : null}
             {props.notice ? (
               <Text style={styles.secondary}>{props.notice}</Text>
             ) : null}

@@ -722,7 +722,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // it can never bypass the reason the page shows beside the visible action.
     const editorCommandsRef = React.useRef<WorkflowEditorCommands | null>(null);
     const runNowAnchorRef = React.useRef<View | null>(null);
-    /** The header's save line: Run review opens below it rather than over it. */
+    /** The header's save line: Run review opens below it where the header draws no Run now of its own. */
     const runNowPlacementRef = React.useRef<View | null>(null);
     const testRunAnchorRef = React.useRef<View | null>(null);
     // The contextual default comes from the canonical New Session resolver, and
@@ -789,10 +789,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     // to the protocol default. Which runtimes are offered is projected from the
     // canonical Execution Run capability owner for the exact selected machine,
     // never from a standing policy constant.
-    const detachedRunSupport = useWorkflowDetachedRunSupport(
+    const machineDetachedRunSupport = useWorkflowDetachedRunSupport(
         projectTarget?.machineId ?? null,
         activeAccountScope?.serverId ?? null,
     );
+    // A place without a machine is a saved cloud computer: the Home sets it up with this Happier for the Run.
+    const detachedRunSupport = projectTarget !== null && projectTarget.machineId === undefined
+        ? 'supported' : machineDetachedRunSupport;
     const runAsTargets = React.useMemo(
         () => resolveWorkflowRunAsTargets({ detachedExecutionRun: detachedRunSupport }),
         [detachedRunSupport],
