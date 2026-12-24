@@ -1,3 +1,4 @@
+import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { plainShare } from './teamCredentialShareAdmission.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
@@ -429,6 +430,9 @@ describe('Connected Services Team credential broker source', () => {
       operationClaim: {
         kind: 'providerBroker',
         operation: { kind: 'session', sessionId: 'session-1' },
+        // Each member has its own gateway, so an answer already running keeps its Account.
+        poolMemberKey: computeTeamCredentialSourceMemberKeyV1({ kind: 'connected_account',
+          service: selectedAccount.service, connectedAccountId: selectedAccount.accountId }),
       },
     });
   });
