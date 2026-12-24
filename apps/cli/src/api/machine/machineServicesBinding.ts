@@ -5,6 +5,8 @@ import { machineServiceAdmissionFailure } from '@/daemon/local/services/launch/m
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import type { MachineServiceActionDirectTargetInvocation } from '@/session/actions/createCliActionDeps';
+import { configuration } from '@/configuration';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineMetadataChange } from './machineMetadataPublication';
 import { logger } from '@/ui/logger';
 import {
@@ -59,11 +61,29 @@ export function createApiMachineServicesBinding(input: Readonly<{
         const runtime = await acquire();
         if (!disposed) await runtime?.reconcile();
     }
+    /** Nobody may open the app for days, so a deployed app is followed from daemon start, not from its first reader. */
+    async function followDeployments() {
+        if (!input.restoreEnvironmentServices) return;
+        const { hasOwnServerDeploymentsForHost } = await import('@/deployments/targets/ownServer/paths');
+        if (disposed || !await hasOwnServerDeploymentsForHost(configuration.happyHomeDir, input.profileId)) return;
+        const runtime = await acquire();
+        if (!disposed) await runtime?.ensureEnvironmentServices();
+    }
     const wake = () => {
         // Push has no awaiting caller. Reporting does not settle native custody;
         // explicit Actions and disposal retain their original fallible promises.
         void reconcile().catch(() => logger.warn('[API MACHINE] Machine service observation reconciliation failed'));
+        wakeDeployments();
     };
+    // The restored inventory is kept, so a repeated wake reads nothing. A failed one is read again at the next wake,
+    // such as the Home coming back after a reboot.
+    function wakeDeployments() {
+        void followDeployments().catch(error => {
+            if (!disposed) logger.warnLocalFile('[API MACHINE] Deployed services are not followed yet', {
+                failureCause: projectActionFailureCauseV1(error, 'service.environment_start', { allowUnknownErrorCode: false }),
+            });
+        });
+    }
     const wakeInfrastructure = () => {
         infrastructurePending = infrastructurePending.catch(() => {}).then(async () => {
             if (lifetime.signal.aborted) return;
@@ -104,6 +124,7 @@ export function createApiMachineServicesBinding(input: Readonly<{
         });
         releaseConnection = input.onConnectionStateChange?.(state => {
             if (state.phase !== 'online') return;
+            wakeDeployments();
             void acquire().then(runtime => {
                 const summary = runtime?.getSummary();
                 if (!disposed && summary) input.publishSummary?.(summary);

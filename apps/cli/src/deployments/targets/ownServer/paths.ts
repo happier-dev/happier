@@ -1,6 +1,7 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbsolute, join, relative, resolve, sep, posix, win32 } from 'node:path';
 import { createHash } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
 import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { createCanonicalAbsolutePathComparator, resolveCanonicalAbsolutePath } from '@happier-dev/cli-common/path';
 
@@ -14,6 +15,16 @@ export async function resolveOwnServerDeploymentRootForHost(happierHomeDir: stri
     const { getServerProfile } = await import('@/server/serverProfiles');
     const profile = await getServerProfile(serverId);
     return deploymentRootForServerDir(join(resolveCliHomeStoragePaths(happierHomeDir).serversDir, profile.id));
+}
+
+/** Cheap local fact: only a Machine that has deployed for this Home has a deployment folder. */
+export async function hasOwnServerDeploymentsForHost(happierHomeDir: string, serverId: string): Promise<boolean> {
+    try {
+        return (await readdir(await resolveOwnServerDeploymentRootForHost(happierHomeDir, serverId))).length > 0;
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+    }
 }
 
 function deploymentRootForServerDir(serverDir: string, platform: NodeJS.Platform = process.platform): string {

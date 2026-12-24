@@ -1,6 +1,6 @@
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -188,6 +188,83 @@ it('serves Machine service Actions and accepted Project Starts through the insta
     }
 });
 
+it.each([
+    { deployed: true, name: 'follows the apps deployed here from daemon start, and again when the Home comes back' },
+    { deployed: false, name: 'asks the Home for no Environment at daemon start on a Machine without a deployed app' },
+])('$name', async ({ deployed }) => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-api-service-start-'));
+    const previous = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
+        activeServerId: configuration.activeServerId, serversDir: configuration.serversDir,
+        installationIdentityFile: configuration.installationIdentityFile };
+    Object.assign(configuration, { happyHomeDir: home, settingsFile: join(home, 'settings.json'),
+        serversDir: join(home, 'servers'), installationIdentityFile: join(home, 'installation-identity.json') });
+    let client: ApiMachineClient | undefined;
+    let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    let homeOnline = false;
+    let inventoryReads = 0;
+    try {
+        const profile = await addServerProfile({ name: 'service-start', serverUrl: 'https://service-start.invalid',
+            webappUrl: 'https://service-start.invalid' });
+        const target = { serverId: 'srv_service_start', machineId: 'machine' };
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact', descriptor: {
+            v: 1, homeServerIdentityId: target.serverId, canonicalServerUrl: profile.serverUrl, revision: 1,
+            endpoints: [{ kind: 'https', url: profile.serverUrl }],
+        } });
+        configuration.activeServerId = profile.id;
+        await installationStore.readOrCreateInstallationIdentity();
+        if (deployed) await mkdir(join(home, 'servers', profile.id, 'deployments', 'environment-instance'), { recursive: true });
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+        await credentialStore.writeStoredCredentialsForServerId(profile.id, { token, encryption: null });
+        const respond = (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: AccountProfileSchema.parse({ id: 'owner' }) };
+            if (path === '/v1/account/encryption') return { status: 200,
+                data: AccountEncryptionModeResponseSchema.parse({ mode: 'plain', updatedAt: 1 }) };
+            if (path === '/v1/deployments/environments') {
+                inventoryReads += 1;
+                if (!homeOnline) throw new Error('Home offline');
+                return { status: 200, data: DeploymentEnvironmentListResultV1Schema.parse({ ok: true, items: [], nextCursor: null,
+                    coverage: 'complete', runtimeTargetLinks: [] }) };
+            }
+            throw new Error(`Unexpected service start HTTP request: ${path}`);
+        };
+        vi.spyOn(axios, 'request').mockImplementation(async request => respond(request.url!));
+        vi.spyOn(axios, 'get').mockImplementation(async url => respond(String(url)));
+        fixture = await createAdmittedPluginRuntimeFixture({ happyHomeDir: home, controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [] } });
+        const machine: Machine = { id: target.machineId, encryptionMode: 'plain', metadataVersion: 1,
+            daemonState: null, daemonStateVersion: 0, metadata: { host: 'worker', platform: 'linux', happyCliVersion: 'dev',
+                homeDir: home, happyHomeDir: home, serviceWatchesV1: { v: 1, watches: [] } } };
+        client = await runWithServerHttpBaseUrl(profile.serverUrl, () => new ApiMachineClient(token, machine));
+        Reflect.set(client, 'socket', createApiSessionSocketStub({ connected: true }));
+        const connection = vi.spyOn(client, 'onConnectionStateChange');
+        client.registerLocalServicesRoutes({ machineId: target.machineId, serverId: profile.id, accountId: 'owner',
+            projectManagedServices: fixture.registry.projectManagedServices });
+        const reconnect = () => { for (const [listener] of connection.mock.calls) listener({ phase: 'online' } as Parameters<typeof listener>[0]); };
+        if (!deployed) {
+            homeOnline = true;
+            reconnect();
+            // The deployed case reads within a few milliseconds of the same start.
+            await new Promise(resolve => setTimeout(resolve, 500));
+            expect(inventoryReads).toBe(0);
+            return;
+        }
+        await vi.waitFor(() => expect(inventoryReads).toBe(1));
+        homeOnline = true;
+        await vi.waitFor(() => { reconnect(); expect(inventoryReads).toBeGreaterThan(1); });
+        const settled = inventoryReads;
+        await client.ensureEnvironmentServices();
+        expect(inventoryReads, 'a later reader joins what the start already restored').toBe(settled);
+    } finally {
+        await client?.shutdown();
+        await fixture?.dispose();
+        vi.restoreAllMocks();
+        Object.assign(configuration, previous);
+        await rm(home, { recursive: true, force: true });
+    }
+});
+
 it('preserves the public service failure cause and retries an incomplete installed Home inventory', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-api-service-inventory-'));
     const previous = { happyHomeDir: configuration.happyHomeDir, settingsFile: configuration.settingsFile,
@@ -206,7 +283,8 @@ it('preserves the public service failure cause and retries an incomplete install
         const target = { serverId: 'srv_service_inventory', machineId: 'machine' };
         configuration.activeServerId = profile.id;
         await installationStore.readOrCreateInstallationIdentity();
-        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
         const credentials = { token, encryption: null };
         await credentialStore.writeStoredCredentialsForServerId(profile.id, credentials);
         const respond = (url: string) => {

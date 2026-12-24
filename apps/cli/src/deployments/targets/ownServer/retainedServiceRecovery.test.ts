@@ -667,7 +667,9 @@ describe('retained Environment service recovery on first use', () => {
             await vi.waitFor(async () => {
                 expect(await fixture.readNotices(), JSON.stringify(fixture.noticeDiagnostics())).toEqual(expect.arrayContaining([expect.objectContaining({
                     kind: 'account_notice.v1', healthPhase: 'open',
-                    source: { kind: 'host', topic: 'service_health', subject: fixture.service },
+                    source: { kind: 'host', topic: 'service_health', subject: expect.objectContaining({ kind: 'environment',
+                        environmentId: fixture.readInput.environmentId }) },
+                    title: expect.stringContaining('app stopped'),
                     recoveryChoices: [expect.objectContaining({ actionId: 'deployments.restart', input: expect.objectContaining({
                         environmentId: fixture.readInput.environmentId, deploymentId: fixture.readInput.deploymentId,
                         service: fixture.service, expectedGeneration: listed.services[0]!.generation,
@@ -677,7 +679,7 @@ describe('retained Environment service recovery on first use', () => {
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
             const notice = (await fixture.readNotices()).find(value => value?.kind === 'account_notice.v1'
                 && value.source.kind === 'host' && value.source.topic === 'service_health'
-                && value.page && 'kind' in value.page && value.page.kind === 'host' && value.page.page === 'machine_service');
+                && value.page && 'kind' in value.page && value.page.kind === 'host' && value.page.page === 'environment');
             if (notice?.kind !== 'account_notice.v1') throw new Error('Expected restored service notice');
             const restart = notice.recoveryChoices?.find(choice => choice.actionId === 'deployments.restart');
             if (!restart) throw new Error('Expected native restart recovery choice');

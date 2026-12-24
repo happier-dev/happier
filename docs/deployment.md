@@ -1184,6 +1184,10 @@ matching revisions for the optional `failureStatus` event field.
 
 The Environment health notice identifies the selected edge Machine when its
 failure makes the routed app unreachable. Recovery updates the same notice.
+It also names the stopped services it follows, so one outage is one notice; a
+service outside that aggregate writes its own. The daemon follows the services of
+a Machine that has deployed for its Home from daemon start and again when the Home
+comes back, so an outage after a reboot is reported before anyone opens the app.
 
 Configured Domain check transitions publish independent C1 conditions for probes
 and certificate renewal. Each condition recovers only from its own successful
