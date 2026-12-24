@@ -2105,6 +2105,9 @@ admits only the step's Project source rows and its Review record, for the person
 who signed the Run and only through the computer that Start was bound to. It
 starts no Review there and names no computer: the computer that opened the signed
 Start reads the step's Project and computer from the definition.
+Every step also reads the Session it works on under the signed Start, from the requester's own
+computer or the one the Session runs on: its detail for any starter within the token's Sessions
+and computers, its messages only for a token that may use `session.transcript.get`.
 `reports.board.digest` declares `artifact.get`, which Home admits only for reading
 a Data View Artifact, so a Data View on the Board reads the same in a direct
 digest as in a scheduled one. The Artifact route still decides whether the

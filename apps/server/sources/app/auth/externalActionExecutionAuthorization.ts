@@ -6276,6 +6276,23 @@ async function isWorkflowReviewStepHttpPurpose(verified: VerifiedSignedChildRequ
     return await isReviewRecordWriteHttpPurpose(proof);
 }
 
+/**
+ * A step of a signed Run reads the Session it works on, before any Action of its own. The token's Sessions and
+ * computers are checked for every Session route, and the route keeps the requester's own access.
+ */
+async function isWorkflowStepSessionHttpRead(verified: VerifiedSignedChildRequest,
+    proof: ExternalActionExecutionRequestProof): Promise<boolean> {
+    const { binding } = verified;
+    const session = proof.sessionRouteTarget;
+    if (binding.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || verified.effectActionId !== binding.actionId
+        || !session?.actionId || !isSessionTranscriptSourceHttpRead(proof)
+        || !await isSessionReadFromItsMachine(verified, proof, session.sessionId)) return false;
+    // Every step needs the Session itself; its conversation only to a token that may read conversations.
+    return isExactSessionDetailHttpRead(proof, session.sessionId) || 'authentication' in binding
+        || evaluateApiTokenGrantV1({ grant: binding.grant, actionId: session.actionId,
+            target: binding.target, targetMachineId: binding.machineId }).ok;
+}
+
 /** The Run Action owner spends its storage phases without acquiring a worker claim. */
 function isWorkflowRunActionHttpPurpose(verified: VerifiedSignedChildRequest,
     proof: ExternalActionExecutionRequestProof): boolean {
@@ -6799,7 +6816,7 @@ export async function verifyExternalActionDomainExecutionRequest(
         }
     } else if ((isWorkflowRunActionIdV1(verified.binding.actionId) || verified.signedChildPurpose.sibling.reviewWorkflowAction)
         && !admittedReadRootRequesterGet) {
-        if (!isWorkflowRunActionHttpPurpose(verified, proof)) return refuse('workflow_run_purpose');
+        if (!isWorkflowRunActionHttpPurpose(verified, proof) && !await isWorkflowStepSessionHttpRead(verified, proof)) return refuse('workflow_run_purpose');
         // Direct and Session-origin Runs use the same requester storage port.
         // Automation workers retain their separate installed-publisher path.
     } else if (verified.binding.actionId === 'discussion.candidates.list' && !admittedReadRootRequesterGet) {
