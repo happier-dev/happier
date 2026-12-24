@@ -328,6 +328,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         ? { kind: 'administered', administratorNames: [] }
         : { kind: 'off' });
     if (code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return t('errors.networkError');
+    // Refused before anything ran, for a cause the Machine could not name: the same press can simply be given again.
+    if (code === 'action_not_admitted') return `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}`;
     if (code === INPUT_STOPPED_BEFORE_READ) return t('session.runtimeFailure.inputStopped');
     if (code === 'database_outcome_unknown') return t('plugins.database.failure.database_outcome_unknown');
     const transient = readTransientFailure(record, options);

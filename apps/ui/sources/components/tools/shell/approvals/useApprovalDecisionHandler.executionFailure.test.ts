@@ -25,6 +25,22 @@ describe('approval decision execution outcome', () => {
         expect(alert).toHaveBeenLastCalledWith(t('toolView.pending.unknownTitle'),
             t('toolView.pending.unknownDescription'), expect.any(Array));
     });
+    it.each([
+        { name: 'while the Machine is away', code: 'target_unavailable' as const, diagnostic: {
+            reason: 'machine_offline' as const, requiredFact: 'machine_online' as const, remedy: 'reconnect_machine' as const },
+            says: () => t('errors.machineNotAnswering') },
+        { name: 'when the Machine refused before it began', code: 'action_not_admitted' as const, diagnostic: undefined,
+            says: () => `${t('ui.pluginUi.actionFailed')} ${t('errors.tryAgain')}` },
+    ])('says that nothing changed and the same answer can be given again $name', async ({ code, diagnostic, says }) => {
+        const { projectExternalActionHttpError, projectExternalActionHttpFailureV1 } = await import('@happier-dev/protocol/actions/externalActionHttpError');
+        const { requireActionSuccess } = await import('@/sync/ops/actions/actionResult');
+        // What the App receives from the Home for a press that never ran.
+        const failure = projectExternalActionHttpFailureV1(projectExternalActionHttpError(code, 'press', undefined, undefined, undefined, diagnostic).payload);
+        alert.mockClear();
+        try { requireActionSuccess(failure); } catch (error) { alertApprovalFailure(error); }
+        expect(alert).toHaveBeenCalledTimes(1);
+        expect(alert.mock.calls[0]?.[1]).toBe(says());
+    });
     it('tells a window that cannot finish the Ask where to approve it, without a bare code', () => {
         const failure = { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable',
             details: { reason: 'live_invocation_unavailable' }, effectAttempted: false };
