@@ -85,6 +85,7 @@ export function normalizeGitlabWebhookDelivery(input: Readonly<{ eventType?: str
       payload: GitlabPullRequestLifecyclePayloadSchema.parse({ repository,
         pullRequest: { id: positiveId(mr.id), number: Number(positiveId(mr.iid)), action, headSha,
           headRef: mr.source_branch, baseRef: mr.target_branch, baseRepository, headRepository,
+          ...(typeof mr.draft === 'boolean' ? { draft: mr.draft } : {}),
           // The webhook user is the actor, not necessarily the MR author. No author login or membership is supplied.
           author: { id: positiveId(mr.author_id), login: null, kind: 'unsupported' }, authorAssociation: 'unknown' },
         reviewTarget: { entryRef: { source: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_TRIAGE_CONTRIBUTION_LOCAL_ID }, ...identity.identity },

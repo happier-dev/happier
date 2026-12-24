@@ -165,6 +165,7 @@ type GitlabAuthorizedReviewWorkspace =
     kind: 'authorized';
     sourceTip: GitlabPreparedSourceTip;
     pullRequest: Readonly<{ number: number; title?: string }>;
+    botAuthorId?: string;
   }>
   | Readonly<{ kind: 'unsupported' }>
   | Readonly<{ kind: 'unavailable'; reason: 'account'; failure?: TriageSourceFailureV1 }>
@@ -254,8 +255,12 @@ async function authorizeGitlabReviewWorkspace(
   if (sourceTip.kind === 'unavailable') return { kind: 'unavailable', reason: 'account', ...(sourceTip.failure === undefined ? {} : { failure: sourceTip.failure }) };
   if (sourceTip.kind !== 'ok') return { kind: 'refused', reason: 'pullRequestMoved', ...(sourceTip.failure === undefined ? {} : { failure: sourceTip.failure }) };
 
+  const author = readRecord(row.author);
+  const authorId = author?.id;
   return Object.freeze({
     kind: 'authorized' as const,
+    ...(author?.bot === true && typeof authorId === 'number' && Number.isSafeInteger(authorId) && authorId > 0
+      ? { botAuthorId: String(authorId) } : {}),
     sourceTip: sourceTip.sourceTip,
     pullRequest: Object.freeze({ number: pullRequestNumber,
       ...(typeof row.title === 'string' ? { title: row.title } : {}) }),
@@ -311,6 +316,8 @@ export async function prepareGitlabReviewWorkspace(
     created: materialized.created,
     currentness: materialized.currentness,
     pullRequest,
+    ...(authorized.botAuthorId === undefined ? {}
+      : { reviewAuthor: { id: authorized.botAuthorId, kind: 'bot' } }),
   };
 }
 

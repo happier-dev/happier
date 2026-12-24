@@ -197,6 +197,11 @@ const preparedReviewWorkspace = defineProtocolObject({
      */
     pullRequest: defineProtocolJsonValue(),
     comparisonSource: ScmComparisonSourceProtocolSchema.optional(),
+    /** The author this source's own pull request read names as a bot; its event may not say. */
+    reviewAuthor: defineProtocolObject({
+        id: TriageIdentifierV1ProtocolSchema,
+        kind: defineProtocolLiteral('bot'),
+    }, { policy: 'closed' }).optional(),
 }, { policy: 'closed' });
 export interface TriagePreparedReviewWorkspaceV1 extends ProtocolSchemaOutput<typeof preparedReviewWorkspace> {}
 const preparedReviewWorkspaceSchema: ProtocolComposableSchema<TriagePreparedReviewWorkspaceV1> = preparedReviewWorkspace;

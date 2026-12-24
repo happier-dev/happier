@@ -440,15 +440,20 @@ async function settlePreparedPullRequestReview({
     const review = { instance: request.instance, entryRef: request.entryRef, lastKnownLocator: request.lastKnownLocator,
         observed: request.observed, workspace: request.workspace, repositoryPath: preparedWorkspace.repositoryPath,
         pullRequest: preparedWorkspace.pullRequest };
-    const resolved = ruleOccurrence === undefined ? undefined : await readPullRequestReviewRules({
-        repositoryPath: review.repositoryPath, baseRevision: review.observed.baseSha, occurrence: ruleOccurrence,
+    const sourceAuthor = preparedWorkspace.reviewAuthor;
+    const occurrence = sourceAuthor !== undefined && ruleOccurrence?.author?.kind === 'unsupported'
+        && sourceAuthor.id === ruleOccurrence.author.id
+        ? { ...ruleOccurrence, author: sourceAuthor }
+        : ruleOccurrence;
+    const resolved = occurrence === undefined ? undefined : await readPullRequestReviewRules({
+        repositoryPath: review.repositoryPath, baseRevision: review.observed.baseSha, occurrence,
         project: reviewRules, context,
     });
     if (resolved?.kind === 'invalid' || resolved?.kind === 'unavailable') return {
         v: 1, status: 'unavailable', reason: resolved.kind === 'invalid' ? 'invalidReviewRules' : 'reviewRulesUnavailable',
     };
     const skip = async (reason: SkipReason, rules: PullRequestReviewResolvedRulesV1) => {
-        await recordReviewSkip(context, review, ruleOccurrence, reason, rules);
+        await recordReviewSkip(context, review, occurrence, reason, rules);
         return { v: 1 as const, status: 'skipped' as const, reason, rules };
     };
     if (resolved?.kind === 'skipped') return await skip(resolved.reason, resolved.rules);

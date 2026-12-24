@@ -8,6 +8,9 @@ import {
     type TriageConfiguredSourceInstanceV1,
     type TriagePrepareReviewWorkspaceInputV1,
     type TriagePrepareReviewWorkspaceResultV1,
+    type TriagePullRequestReviewTargetV1,
+    type TriageGetResultV1,
+    TriagePrepareReviewWorkspaceInputV1Schema,
     type TriageReviewWorkspaceObservedRevisionV1,
     type TriageSourceFailureV1,
     type TriageSelectedWorkspaceScopeV1,
@@ -246,8 +249,8 @@ export function testkitConfiguredInstance(
 }
 
 /** Discovery metadata required by the lifecycle writer, unlike a retained configured context. */
-export function testkitSourceInstanceDraft() {
-    const { instance: _identity, ...scope } = testkitConfiguredInstance();
+export function testkitSourceInstanceDraft(instance = testkitConfiguredInstance()) {
+    const { instance: _identity, ...scope } = instance;
     return TriageSourceInstanceDraftV1Schema.parse({
         ...scope,
         keyStability: 'stable',
@@ -339,12 +342,14 @@ export const TESTKIT_SPAWN_REQUEST = Object.freeze({
 });
 
 /** The selected-PR input produced by the start controller, with identity-only Account binding. */
-export function createTriageSelectedPrStartApprovalInput() {
-    const entryRef = testkitEntryRef();
-    const instance = testkitConfiguredInstance();
+export function createTriageSelectedPrStartApprovalInput(
+    target?: TriagePullRequestReviewTargetV1, instance = testkitConfiguredInstance(),
+) {
+    const entryRef = target?.entryRef ?? testkitEntryRef();
+    const locator = target?.lastKnownLocator ?? testkitLocator();
     if (!('account' in instance.binding)) throw new Error('Expected the Connected Account test binding');
     const sourceInput = projectTriagePrepareReviewWorkspaceInputV1({
-        instance, entryRef, lastKnownLocator: testkitLocator(), observed: TESTKIT_OBSERVED_REVISION,
+        instance, entryRef, lastKnownLocator: locator, observed: TESTKIT_OBSERVED_REVISION,
         workspace: TESTKIT_SELECTED_WORKSPACE,
     });
     const { account: _selectedAccount, ...binding } = instance.binding;
@@ -355,7 +360,7 @@ export function createTriageSelectedPrStartApprovalInput() {
         destination: {
             kind: 'new', creationKey: 'creation-key-1', spawn: TESTKIT_SPAWN_REQUEST,
             materialization: { kind: 'reviewWorkspace', request: {
-                instance, entryRef, workflowSubject: 'pullRequest', lastKnownLocator: testkitLocator(),
+                instance, entryRef, workflowSubject: 'pullRequest', lastKnownLocator: locator,
                 observed: TESTKIT_OBSERVED_REVISION, workspace: TESTKIT_SELECTED_WORKSPACE,
             } },
         },
@@ -395,6 +400,12 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     signal?: AbortSignal;
     executeReview?: (input: unknown) => Promise<unknown>;
     baseRules?: Record<string, unknown>;
+    forge?: Readonly<{
+        target: TriagePullRequestReviewTargetV1;
+        instance: TriageConfiguredSourceInstanceV1;
+        get: (input: unknown) => Promise<TriageGetResultV1>;
+        prepare: (input: TriagePrepareReviewWorkspaceInputV1) => Promise<TriagePrepareReviewWorkspaceResultV1>;
+    }>;
     /** SCM's own answer to the comparison read, in place of the current revision's capture. */
     captureComparison?: () => unknown;
     rejectPreparation?: () => TriagePrepareReviewWorkspaceResultV1 | undefined;
@@ -405,14 +416,14 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
     /** The host-stamped caller, as a workflow run's Action invocation carries it. */
     caller?: Readonly<{ kind: 'automationRun'; runId: string; automationId: string; cause: unknown }>;
 }> = {}) {
-    const start = createTriageSelectedPrStartApprovalInput();
+    const start = createTriageSelectedPrStartApprovalInput(options.forge?.target, options.forge?.instance);
     if (start.destination.kind !== 'new' || start.destination.materialization.kind !== 'reviewWorkspace'
         || start.prepareReviewWorkspaceSelection === undefined) throw new Error('Expected selected PR fixture');
     const request = start.destination.materialization.request;
     const selected = start.prepareReviewWorkspaceSelection;
     const { collections } = createTestkitCorpusCollections();
     await administerConfiguredSourceInstance({ collections, source: request.entryRef.source,
-        declaredPurpose: request.instance.binding.purpose, request: { kind: 'create', draft: testkitSourceInstanceDraft() },
+        declaredPurpose: request.instance.binding.purpose, request: { kind: 'create', draft: testkitSourceInstanceDraft(request.instance) },
         nowMs: 1, mintSourceInstanceId: () => request.instance.instance.sourceInstanceId });
     let currentRevision = TESTKIT_OBSERVED_REVISION;
     const providerRevisions = new Map([[currentRevision.headSha, currentRevision]]);
@@ -433,10 +444,14 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         point: selected.selection.point, contributor: { ...selected.selection.contributor, occurrenceId: 'source-1' },
         role: 'prepareReviewWorkspace' } };
     const verifyOperation = { role: 'verifyReviewWorkspace' };
-    const comparisonSource = { kind: 'pullRequest' as const, locator: {
+    const targetSource = options.forge?.target.comparisonSource;
+    if (targetSource !== undefined && targetSource.kind !== 'pullRequest') throw new Error('Expected a pull request target');
+    const comparisonSource = targetSource ?? { kind: 'pullRequest' as const, locator: {
         providerId: 'example-forge', repository: 'example/repository', number: 17,
         baseOid: request.observed.baseSha, headOid: request.observed.headSha,
     } };
+    const descriptor = testkitReadOnlySourceSnapshot().contributions[0]!.descriptor;
+    descriptor.kinds[0] = { id: request.entryRef.kindId, workflowSubject: 'pullRequest', displayName: 'Pull request' };
     const sourceAt = (revision: TriageReviewWorkspaceObservedRevisionV1) => ({
         ...comparisonSource, locator: { ...comparisonSource.locator, number: currentPullRequestNumber,
             baseOid: revision.baseSha, headOid: revision.headSha },
@@ -460,8 +475,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
         targetedContributions: { observeForSelf: () => ({
             readCurrent: async () => ({ occurrenceId: 'target-1', sourceCustody: selected.selection.target.sourceCustody,
                 contributions: [{ contributor: { ...selected.selection.contributor, occurrenceId: 'source-1' },
-                    descriptor: testkitReadOnlySourceSnapshot().contributions[0]!.descriptor,
-                    protocol: selected.selection.point.protocol,
+                    descriptor, protocol: selected.selection.point.protocol,
                     operations: { get: getOperation, prepareReviewWorkspace: prepareOperation, verifyReviewWorkspace: verifyOperation,
                         ...(options.manualCheckout ? { resolveResource: resolveOperation } : {}) } }] }),
             dispose() {},
@@ -481,6 +495,7 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 }
                 if (operation === getOperation) {
                     events.push('source.get');
+                    if (options.forge) return await options.forge.get(input);
                     const { localRef } = input as { localRef: Pick<typeof currentEntryRef, 'kindId' | 'collisionScope' | 'entryId'> };
                     if (options.manualCheckout && localRef.entryId !== currentEntryRef.entryId) return {
                         kind: 'unresolved', localRef, failure: { class: 'unknown', code: 'github_not_found' },
@@ -501,6 +516,17 @@ export async function createTriagePullRequestReviewActionTestkit(options: Readon
                 }
                 executionOptions.push(invocationOptions);
                 if (operation === prepareOperation) {
+                    if (options.forge) {
+                        if (!('account' in request.instance.binding) || invocationOptions === null || typeof invocationOptions !== 'object'
+                            || !('expectedSelectedConnectedAccountRef' in invocationOptions)
+                            || JSON.stringify(invocationOptions.expectedSelectedConnectedAccountRef) !== JSON.stringify(selected.credentialRef)) {
+                            throw new Error('Forge preparation did not retain the selected Connected Account');
+                        }
+                        const wire = TriagePrepareReviewWorkspaceInputV1Schema.parse({
+                            ...(input as object), instance: request.instance,
+                        });
+                        return await options.forge.prepare(wire);
+                    }
                     const requested = input as TriagePrepareReviewWorkspaceInputV1;
                     const refused = options.rejectPreparation?.();
                     if (refused) return refused;

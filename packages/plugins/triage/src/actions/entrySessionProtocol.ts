@@ -51,7 +51,7 @@ const reviewOccurrenceBoolean = defineProtocolUnion([defineProtocolLiteral(true)
 
 const PullRequestReviewRuleOccurrenceV1Schema = defineProtocolObject({
     baseRef: reviewOccurrenceText.optional(),
-    author: defineProtocolObject({ kind: PullRequestReviewAuthorKindV1Schema }, { policy: 'additive-open/drop' }).optional(),
+    author: defineProtocolObject({ id: reviewOccurrenceText.optional(), kind: PullRequestReviewAuthorKindV1Schema }, { policy: 'additive-open/drop' }).optional(),
     draft: reviewOccurrenceBoolean.optional(),
 }, { policy: 'additive-open/drop' });
 export type PullRequestReviewRuleOccurrenceV1 = ReturnType<typeof PullRequestReviewRuleOccurrenceV1Schema.parse>;
