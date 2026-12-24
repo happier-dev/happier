@@ -1039,6 +1039,23 @@ export const NewAppScreen = React.memo(function NewAppScreen(
               onConnectGithub={connectGithub} />
           </View>
         ) : null}
+        {/* A person's own code comes before the catalog, also when none of it is here yet. */}
+        {props.onClone ? (
+          <View style={styles.haveCode}>
+            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+              {t('newApp.haveCode')}
+            </Text>
+            <TextLinkButton
+              testID="newApp.clone"
+              size="meta"
+              label={t('newApp.clone')}
+              onPress={() => {
+                stepAside();
+                props.onClone?.();
+              }}
+            />
+          </View>
+        ) : null}
         {/* Lab f1src From the catalog: an app that already exists runs without a repository; the rest is in the Store.
             Reserve the two rows while the catalog read is in flight so content below never jumps; omit only when settled empty. */}
         {(() => {
@@ -1125,22 +1142,6 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             ) : null}
           </View>
         </ItemGroup>
-        {props.onClone ? (
-          <View style={styles.haveCode}>
-            <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
-              {t('newApp.haveCode')}
-            </Text>
-            <TextLinkButton
-              testID="newApp.clone"
-              size="meta"
-              label={t('newApp.clone')}
-              onPress={() => {
-                stepAside();
-                props.onClone?.();
-              }}
-            />
-          </View>
-        ) : null}
       </>
     );
   } else if (step === 'deploy' && deploySource && lifetime) {
@@ -1725,7 +1726,7 @@ const styles = StyleSheet.create((theme) => ({
   stepHeading: { gap: theme.space.s4 },
   root: { flex: 1 },
   list: { flex: 1 },
-  // The picker's closing line stands on the section titles' edge, as the lab's callout does.
+  // The line stands on the section titles' edge, as the lab's callout does.
   haveCode: {
     flexDirection: 'row',
     alignItems: 'center',
