@@ -5,7 +5,6 @@ import {
     type ManagedAcceptedV1,
     type ManagedAcquireInputV1,
     type ManagedMachineActionIdV1,
-    unwrapManagedMachineReadV1,
     type ManagedMachineActionInputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_AGENT_START_PHASE_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -142,21 +141,32 @@ export function isManagedMachineCreationEnded(machine: ManagedMachineReadSnapsho
         || machine.desired === 'delete' && machine.desiredWhen === 'now';
 }
 
-/** Reads one creation's row, by its request where no answer named the machine. That lookup never allocates: null says Home holds none. */
+type ManagedMachineReadContext = NonNullable<Parameters<FrontDoorActionExecute>[2]> & Readonly<{ serverId: string; expectedAccountId: string }>;
+
+class ManagedMachineReadError extends Error {
+    constructor(readonly code: string, readonly failure?: ActionExecuteFailure) { super(code); }
+}
+
+/**
+ * Reads and opens one creation's row, by its request where no answer named the machine. That lookup never allocates:
+ * null says Home holds none. A row this Account cannot open is still that computer, without its sealed facts.
+ */
 export async function readManagedMachineCreation(
     execute: FrontDoorActionExecute,
     target: ManagedMachineActionInputV1<'machines.managed.get'>,
-    context: Parameters<FrontDoorActionExecute>[2],
+    context: ManagedMachineReadContext,
 ): Promise<ManagedMachineReadSnapshotV1 | null> {
-    const outcome = classifyHomeActionOutcome(await execute('machines.managed.get', target, context));
+    const result = await execute('machines.managed.get', target, context);
+    const outcome = classifyHomeActionOutcome(result);
     if (outcome.kind !== 'completed') {
         const code = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
         if ('creationRequestId' in target && code === 'managed_not_found') return null;
-        throw Object.assign(new Error(code), { code });
+        throw new ManagedMachineReadError(code, result.ok ? undefined : result);
     }
-    const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result));
-    if (machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
-        throw Object.assign(new Error('managed_response_invalid'), { code: 'managed_response_invalid' });
+    const [machine] = await openManagedMachineReadSnapshots({ serverId: context.serverId, accountId: context.expectedAccountId },
+        [ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result)], context.signal);
+    if (!machine || machine.homeId !== target.homeId || ('managedId' in target && machine.id !== target.managedId)) {
+        throw new ManagedMachineReadError('managed_response_invalid');
     }
     return machine;
 }
@@ -171,7 +181,7 @@ export async function readManagedMachineCreation(
 export async function settleEarlierManagedCreation(
     execute: FrontDoorActionExecute,
     acquisition: ManagedMachineAcquisitionDraft,
-    context: NonNullable<Parameters<FrontDoorActionExecute>[2]>,
+    context: ManagedMachineReadContext,
 ): Promise<Readonly<{ kind: 'none' }> | Readonly<{ kind: 'ended' | 'installation' | 'continues'; managedId: string }>> {
     const { homeId } = acquisition.selection;
     let machine: ManagedMachineReadSnapshotV1 | null;
@@ -362,20 +372,19 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     let readFailure: ActionExecuteFailure | undefined;
     const read = async (): Promise<ManagedMachineReadSnapshotV1 | null> => {
         if (!acquisition.managedId || !current()) return null;
-        const result = await execute('machines.managed.get', { homeId: acquisition.selection.homeId, managedId: acquisition.managedId }, context);
-        if (!current()) return null;
-        const outcome = classifyHomeActionOutcome(result);
-        readFailure = result.ok ? undefined : result;
-        if (outcome.kind !== 'completed') {
-            readFailureCode = outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required';
+        readFailure = undefined;
+        try {
+            const machine = await readManagedMachineCreation(execute, { homeId: acquisition.selection.homeId, managedId: acquisition.managedId }, context);
+            if (!current()) return null;
+            if (controller && !sameStrictJsonValue(machine?.controller, controller)) throw new ManagedMachineReadError('managed_response_invalid');
+            return machine;
+        } catch (error) {
+            if (!current()) return null;
+            if (!(error instanceof ManagedMachineReadError)) throw error;
+            readFailureCode = error.code;
+            readFailure = error.failure;
             return null;
         }
-        const parsed = ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(outcome.result);
-        const [machine] = await openManagedMachineReadSnapshots(input.scope, [parsed], input.signal);
-        if (!current()) return null;
-        if (!machine || machine.id !== acquisition.managedId || machine.homeId !== acquisition.selection.homeId
-            || controller && !sameStrictJsonValue(machine.controller, controller)) { readFailureCode = 'managed_response_invalid'; return null; }
-        return machine;
     };
     const alreadyAdmitted = acquisition.managedId ? await read() : null;
     if (!current()) return fail('continuation_retired');
