@@ -184,7 +184,6 @@ it.each([
   { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
   { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
   { name: 'a Preset that starts a Crew', target: true, permission: true, crewId: 'release-crew' },
-  { name: 'a Preset and a Crew row', target: true, permission: true, crewRowId: 'builder', issue: 'crewRowId' },
   { name: 'a backend that is not an Agent', target: true, permission: true, otherBackend: true },
 ] as const)('admits a Present User Run start with $name', async testCase => {
   const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -206,7 +205,6 @@ it.each([
     ...base, intent: 'agent',
     ...('omitPreset' in testCase ? {} : { presetId }),
     ...('roleId' in testCase ? { roleId: testCase.roleId } : {}),
-    ...('crewRowId' in testCase ? { crewRowId: testCase.crewRowId } : {}),
     ...('explicitPermission' in testCase ? { permissionMode: testCase.explicitPermission } : {}),
     ...(explicit ? { backendTarget: parseBackendTargetKeyV2(explicitTargetKey), permissionMode: 'default', modelId: 'explicit-model' } : {}),
     ...('otherBackend' in testCase ? { backendTarget: parseBackendTargetKeyV2('backend:review-bot') } : {}),

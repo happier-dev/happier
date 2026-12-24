@@ -456,6 +456,36 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(starts, JSON.stringify([decided, stored?.execution])).toEqual(expected);
     expect(presetReads).toBe(reads);
   });
+  it('starts a Crew row with the Preset the start names instead of the row’s own', async () => {
+    const starts: unknown[] = [];
+    const [rowPreset, named] = ['b7f7a7c2-6a0c-4f3e-9d86-2f1f3a3a1c55', 'c8a8b8d3-7b1d-4a4f-8e97-3a2a4b4b2d66'];
+    // The person's saved Presets and the Run host are the boundaries.
+    const executor = createActionExecutor({
+      profileActionExecute: async request => {
+        const { id } = request.input as { id: string };
+        return { ok: true, result: { status: 'present', location: { kind: 'builtin' }, profile: AiLaunchProfileV1Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id, name: id, createdAt: 1, updatedAt: 1,
+          defaultPermissionModeByTargetKey: { [targetKey]: id === named ? 'read-only' : 'default' },
+          envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }], secretBindings: { TOKEN: `secret-${id}` } }) } };
+      },
+      executionRunCheckProtocolV2: async () => ({ ok: true }),
+      executionRunStart: async (_sessionId, request) => {
+        starts.push(request);
+        return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+      },
+    });
+    const agentStartContext = { ...agent.agentStartContext!, availableAgentTargetKeys: [targetKey],
+      baseline: { ...agent.agentStartContext!.baseline, configuration: {
+        agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } },
+      crew: { source: { kind: 'session_edit' as const, sessionId: source }, rows: [
+        { rowId: 'check', label: 'Checker', as: 'subagent' as const, job: 'Check the release', setup: { kind: 'preset' as const, presetId: rowPreset, presetName: 'Row' } },
+      ] } };
+    const result = await executor.execute('execution.run.start', { sessionId: source, crewRowId: 'check', presetId: named,
+      backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, instructions: 'Check the release',
+      intent: 'delegate', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' }, { ...agent, agentStartContext });
+    expect(starts, JSON.stringify(result)).toEqual([expect.objectContaining({ launchProfileId: named, permissionMode: 'read_only',
+      secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: `secret-${named}` } } } })]);
+  });
   it('delegates by Role alone to the Crew row that Role fills, and refuses an engine-less Role outside the Crew as unavailable', async () => {
     const starts: unknown[] = [];
     const executor = createActionExecutor({

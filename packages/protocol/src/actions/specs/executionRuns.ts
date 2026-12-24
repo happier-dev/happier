@@ -197,9 +197,6 @@ function refineExecutionRunStartAction(
     if (value.launchProfileId !== undefined && value.launchProfileId !== value.presetId) {
       ctx.addIssue({ code: 'custom', message: 'Select one Preset', path: ['presetId'] });
     }
-    if (value.crewRowId !== undefined) {
-      ctx.addIssue({ code: 'custom', message: 'Select either a Preset or a Crew row', path: ['crewRowId'] });
-    }
   } else if (value.permissionMode === undefined && value.crewRowId === undefined) {
     // A selected row may supply permission from its own setup after admission opens it.
     ctx.addIssue({ code: 'custom', message: 'Permission mode is required', path: ['permissionMode'] });

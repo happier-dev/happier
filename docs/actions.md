@@ -3805,7 +3805,7 @@ start names itself wins, and then `presetId` is absent. The Session's `profileId
 stays the Preset the person chose.
 
 A Run carries its Preset's `launchProfileId`: the one the start names, the one its
-Crew row uses, or the one an Agent's own Session has. It carries Saved Secrets as
+Crew row uses, or the one an Agent's own Session has, in that order. It carries Saved Secrets as
 `secretReferenceOverlay`. The launching Machine reads that Preset's environment values
 for the person who started the Run, on every start and resume, and never stores them
 with the Run. A Preset that is gone ends the Run with `profile_resume_unavailable` when
