@@ -439,6 +439,43 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('keeps the database and stored files from other local accounts while the data directory stays passable', async () => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-'));
+    const previousUmask = process.umask(0o022);
+    try {
+      const payloadRoot = join(homeDir, 'payload');
+      await mkdir(payloadRoot, { recursive: true });
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+      const { dataDir } = resolveRelayRuntimeDefaults({ platform: 'linux', mode: 'user', channel: 'preview', homeDir });
+      const database = join(dataDir, 'happier-server-light.sqlite');
+      const modeOf = async (path: string) => ((await lstat(path)).mode & 0o777).toString(8);
+      const install = async (runMigrationCommand: () => Promise<void>) => installOrUpdateRelayRuntimeLocal({
+        serverBinaryPath, channel: 'preview', mode: 'user', platform: 'linux', arch: 'arm64', homeDir,
+        runServiceCommands: false, skipHealthCheck: true, runMigrationCommand,
+      });
+
+      await install(async () => { await writeFile(database, 'new'); });
+      expect(await modeOf(database)).toBe('600');
+      for (const name of ['files', 'private-files', 'pglite', 'derived']) expect(await modeOf(join(dataDir, name))).toBe('700');
+
+      // What an earlier version left behind.
+      for (const path of [database, `${database}-wal`, `${database}-shm`]) {
+        await writeFile(path, 'old');
+        await chmod(path, 0o644);
+      }
+      for (const name of ['files', 'private-files', 'pglite', 'derived']) await chmod(join(dataDir, name), 0o755);
+      await install(async () => undefined);
+      for (const path of [database, `${database}-wal`, `${database}-shm`]) expect(await modeOf(path)).toBe('600');
+      for (const name of ['files', 'private-files', 'pglite', 'derived']) expect(await modeOf(join(dataDir, name))).toBe('700');
+      // Members' home folders and the web server live below the same directory.
+      expect(await modeOf(dataDir)).toBe('755');
+    } finally {
+      process.umask(previousUmask);
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('creates and populates the sqlite migrations directory from the server payload', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-relay-runtime-'));
     try {

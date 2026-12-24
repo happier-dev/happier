@@ -1114,6 +1114,26 @@ async function runInstalledRelayRuntimeMigrations(params: Readonly<{
     });
 }
 
+/**
+ * Keeps the Home's database and stored files from the other local accounts of
+ * its computer. The data directory itself stays passable: a system Home shares
+ * it with the web server and the home folders of isolated members.
+ */
+export async function protectRelayRuntimeData(dataDir: string, platform: NodeJS.Platform): Promise<void> {
+    if (platform === 'win32') return;
+    for (const name of ['files', 'private-files', 'pglite', 'derived']) {
+        const directory = join(dataDir, name);
+        await mkdir(directory, { recursive: true });
+        await chmod(directory, 0o700);
+    }
+    // SQLite gives new -wal and -shm files the mode of the database.
+    for (const suffix of ['', '-wal', '-shm']) {
+        await chmod(join(dataDir, `happier-server-light.sqlite${suffix}`), 0o600).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+        });
+    }
+}
+
 async function resolvePayloadUiDeployment(params: Readonly<{
     payloadRoot: string;
     platform: NodeJS.Platform;
@@ -1406,6 +1426,7 @@ async function reconcileInterruptedPersonalHomeUpdate(params: Readonly<{
         };
         await runInstalledRelayRuntimeMigrations({ serverBinaryPath, installRoot: params.installRoot,
             platform: params.layout.platform, env, runMigrationCommand: params.runMigrationCommand });
+        await protectRelayRuntimeData(params.layout.dataDir, params.layout.platform);
         await rm(receiptPath, { force: true });
         const definition = buildServiceDefinition({ backend: params.backend, homeDir: params.homeDir,
             spec: { ...candidateSpec, env } });
@@ -2038,6 +2059,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             runMigrationCommand: params.runMigrationCommand,
         });
 
+        await protectRelayRuntimeData(renderedDataDir, platform);
         await rm(startupReceiptPath, { force: true });
         const serviceSpec = buildRelayRuntimeServiceSpec({
             serviceName,

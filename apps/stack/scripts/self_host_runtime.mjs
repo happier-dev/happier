@@ -41,6 +41,7 @@ import {
 import {
   mergeSelfHostServerEnvText,
   parseEnvText as parseEnvTextShared,
+  protectRelayRuntimeData,
   removeRuntimePayloadPath,
   renderSelfHostServerEnvText as renderSelfHostServerEnvTextShared,
   resolveSelfHostServerMigrationPlan,
@@ -1949,6 +1950,7 @@ async function performSelfHostPostPromoteSteps({
       await applySelfHostServerMigrationsAtInstallTime({ config, env: installEnv }).catch((e) => {
         throw new Error(`[self-host] failed to apply database migrations at install time: ${String(e?.message ?? e)}`);
       });
+      await protectRelayRuntimeData(config.dataDir, config.platform ?? process.platform);
 
       const serverShimPath = join(config.binDir, config.serverBinaryName);
       await mkdir(config.binDir, { recursive: true });

@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -55,6 +55,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
       writeFileSync(restorePath, 'old snapshot must never replace acknowledged writes');
       const retainedDataPath = join(layout.dataDir, 'acknowledged-write.txt');
       writeFileSync(retainedDataPath, 'acknowledged after candidate activation');
+      const databasePath = join(layout.dataDir, 'happier-server-light.sqlite');
       const readiness = { authenticated: true, homeServerIdentityId: 'home-expected', accountCount: 1, sessionCount: 1 };
       const nonce = 'exact-candidate-nonce';
       const activation = { nonce, pid: 2147483647, host: '127.0.0.1', port: address.port, readiness };
@@ -94,6 +95,8 @@ describe('Personal Home exact candidate forward recovery through the installer',
         if (command === 'systemctl' && args.includes('restart')) {
           expect(readFileSync(serviceEnvPath, 'utf8')).toContain(nonce);
           expect(readFileSync(binaryPath, 'utf8')).toBe('exact installed candidate');
+          // Other local accounts can't read the database once the Home runs again.
+          if (process.platform !== 'win32') expect(statSync(databasePath).mode & 0o777).toBe(0o600);
           started = true;
           writeFileSync(receiptPath, JSON.stringify({ ...activation, pid: process.pid,
             personalHomeReadiness: { ...readiness, homeServerIdentityId: wrongIdentity ? 'wrong-home' : readiness.homeServerIdentityId } }));
@@ -107,7 +110,11 @@ describe('Personal Home exact candidate forward recovery through the installer',
         assertPersonalHomeStopped: async () => undefined,
         readPersonalHomeWasRunning: async () => false,
         // The database upgrade ends before the service starts: its time never counts as an unhealthy Home.
-        runMigrationCommand: async ({ args }) => { migrations.push({ args, started }); },
+        runMigrationCommand: async ({ args }) => {
+          migrations.push({ args, started });
+          writeFileSync(databasePath, '');
+          chmodSync(databasePath, 0o644);
+        },
       });
       if (interruption === 'legacy-candidate-less') {
         await expect(invoke()).rejects.toMatchObject({ code: 'personal_home_update_retry_required', recoveryAction: 'retry_prior_runtime' });
@@ -137,6 +144,7 @@ describe('Personal Home exact candidate forward recovery through the installer',
         expect(await readPersonalHomeUpdateRecoveryRecord(layout)).toMatchObject({ phase: 'prepared' });
         expect(await readFile(restorePath, 'utf8')).toBe('old snapshot must never replace acknowledged writes');
         wrongIdentity = false;
+        await rm(databasePath);
       }
       const result = await invoke();
       expect(result).toEqual({ baseUrl: canonicalServerUrl, version: 'candidate-version' });

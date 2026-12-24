@@ -226,6 +226,7 @@ export {
   installOrUpdateRelayRuntimeLocal,
   PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY,
   PERSONAL_HOME_UPDATER_FORWARD_RECOVERY_CAPABILITY_ENV,
+  protectRelayRuntimeData,
   readUnfinishedPersonalHomeUpdatePayload,
   RELAY_RUNTIME_IRREVERSIBLE_MIGRATIONS,
   uninstallRelayRuntimePayloadLocal,

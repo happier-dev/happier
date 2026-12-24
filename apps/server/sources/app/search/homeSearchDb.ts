@@ -243,7 +243,7 @@ export function resolveHomeSearchDbPath(dataDir: string): string {
 export async function openHomeSearchDb(params: Readonly<{ dbPath?: string; dataDir?: string }>): Promise<HomeSearchDb> {
     if (!params.dbPath && !params.dataDir) throw new Error('Personal Home search database path is required');
     const path = resolve(params.dbPath ?? resolveHomeSearchDbPath(params.dataDir!));
-    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     let db: HomeSearchSqliteDatabase;
     try {
         db = await openHomeSearchSqliteBinding(path);

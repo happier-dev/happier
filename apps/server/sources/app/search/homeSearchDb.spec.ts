@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -66,6 +66,17 @@ describe('Home search FTS5 owner', () => {
         const reopened = await openHomeSearchDb({ dbPath: join(root, 'derived', 'search.sqlite') });
         expect(reopened.search({ query: '東京' })).toHaveLength(1);
         reopened.close();
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps the index folder from other local accounts', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-home-search-'));
+        try {
+            const db = await openHomeSearchDb({ dataDir: root });
+            db.close();
+            expect((await stat(join(root, 'derived'))).mode & 0o777).toBe(0o700);
+        } finally {
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('replaces edits and removes deleted messages without touching canonical data', async () => {
