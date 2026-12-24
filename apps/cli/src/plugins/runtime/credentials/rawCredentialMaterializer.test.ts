@@ -5,7 +5,6 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 
 import {
   PluginInstallReviewPrincipalDigestSchema,
-  sealSavedSecretResourceStoredContentV1,
   type PluginPermissionGrantAuthoritySourceV1,
   type PluginPermissionGrantListActionInputV1,
   type PluginPermissionGrantListActionOutputV1,
@@ -18,6 +17,7 @@ import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, res
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { refreshSavedSecretCatalogForOperation } from "@/settings/secrets/hydrateSavedSecretCatalog";
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import {
   createConnectedAccountPurposeBindingOwner,
   type ConnectedAccountPurposeBindingStore,
@@ -153,8 +153,13 @@ function snapshot(params: Readonly<{
   const source = params.source ?? 'connectedAccount';
   const secretId = params.secretId ?? 'saved-secret';
   const sharedSecret = params.sharedSecret === true;
-  const resourceId = sharedSecret ? params.sharedResourceId ?? 'resource_plugin_voice' : secretId;
-  const name = sharedSecret ? 'Shared plugin Voice key' : 'Voice API key';
+  const savedSecret = homeSavedSecretFixture({
+    resourceId: sharedSecret ? params.sharedResourceId ?? 'resource_plugin_voice' : secretId,
+    name: sharedSecret ? 'Shared plugin Voice key' : 'Voice API key',
+    relationship: sharedSecret ? params.sharedRelationship ?? 'recipient' : 'owner',
+    revision: params.secretUpdatedAt ?? 1,
+    value: params.secret ?? (sharedSecret ? 'shared-plugin-raw' : 'saved-secret-raw'),
+  });
   return {
     source: 'network',
     scopeKey: params.scopeKey ?? 'account-scope',
@@ -167,26 +172,7 @@ function snapshot(params: Readonly<{
           : { kind: 'account', account: { service, accountId } } }] : [],
     } } },
     savedSecretCatalogState: 'ready',
-    savedSecretResources: params.includeSecret === false ? [] : [{
-      resourceId,
-      relationship: sharedSecret ? params.sharedRelationship ?? 'recipient' : 'owner',
-      ownerAccountId: 'owner-account',
-      displayName: name,
-      kind: 'apiKey',
-      encryptionMode: 'plain',
-      revision: params.secretUpdatedAt ?? 1,
-      storedContent: sealSavedSecretResourceStoredContentV1({
-        resourceId,
-        mode: 'plain',
-        content: {
-          v: 1,
-          name,
-          kind: 'apiKey',
-          value: params.secret ?? (sharedSecret ? 'shared-plugin-raw' : 'saved-secret-raw'),
-        },
-      }),
-      materialStatus: 'ready',
-    }],
+    savedSecretResources: params.includeSecret === false ? [] : [savedSecret.resource],
     settings: {
       secrets: [],
       voiceSettingsV1: {
@@ -194,7 +180,7 @@ function snapshot(params: Readonly<{
           contribution,
           credentialSlotId: 'api_key',
           credentialSource: { kind: source },
-          credentialBindings: { account: { api_key: `happier:shared-secret:v1:${resourceId}` } },
+          credentialBindings: { account: { api_key: savedSecret.ref } },
         }],
         ...(params.unrelatedVoiceProvider
           ? {
@@ -1150,14 +1136,8 @@ describe('plugin raw credential materializer', () => {
     const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(new URL(String(url)).pathname).toBe('/v1/account/saved-secrets/resources/materials');
       expect(config?.params).toMatchObject({ resourceIds: ['resource_plugin_voice'] });
-      return { status: 200, data: { resources: [{
-        resourceId: 'resource_plugin_voice', encryptionMode: 'plain', recipientEnvelope: null,
-        entry: { ref: 'happier:shared-secret:v1:resource_plugin_voice', source: 'shared_resource',
-          relationship: 'recipient', name: 'Shared plugin Voice key', kind: 'apiKey', ownerAccountId: 'owner-account',
-          revision: 1, materialStatus: 'ready',
-          capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
-        storedContent: admitted.savedSecretResources?.[0]?.storedContent,
-      }] } };
+      return { status: 200, data: homeSavedSecretFixture({ resourceId: 'resource_plugin_voice',
+        name: 'Shared plugin Voice key', relationship: 'recipient', value: 'shared-plugin-raw' }).materials };
     });
     onTestFinished(() => { http.mockRestore(); });
     const saved = createHarness({ initialSnapshot: cold,

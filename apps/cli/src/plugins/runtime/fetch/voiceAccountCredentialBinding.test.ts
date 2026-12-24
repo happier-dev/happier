@@ -31,7 +31,8 @@ import {
     createVoiceAccountPluginHttpCredentialBindingHost as createUnboundVoiceAccountPluginHttpCredentialBindingHost,
     createVoiceAccountOperationService,
 } from './voiceAccountCredentialBinding';
-import { writeCredentialsTokenOnlyForServerId } from '@/persistence';
+import * as persistence from '@/persistence';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -203,6 +204,21 @@ function response(
     });
 }
 
+const HOME_CREDENTIALS = { token: 'synthetic-voice-home', encryption: null };
+const accountVoiceKey = homeSavedSecretFixture({
+    resourceId: 'account-voice-key', name: 'Account voice key', value: 'long-lived-account-secret',
+});
+
+/** The stored sign-in and the Home's answer for the selected key are system boundaries; admission stays real. */
+function signInToHome(): void {
+    vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(HOME_CREDENTIALS);
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+        const path = new URL(String(input)).pathname;
+        if (path !== '/v1/account/saved-secrets/resources/materials') throw new Error(`Unexpected Home request: ${path}`);
+        return { status: 200, data: accountVoiceKey.materials };
+    });
+}
+
 function publishCredential(providerId = 'acme.voice/conversation'): void {
     const separator = providerId.lastIndexOf('/');
     if (separator <= 0 || separator === providerId.length - 1) throw new Error('qualified provider identity required');
@@ -210,30 +226,25 @@ function publishCredential(providerId = 'acme.voice/conversation'): void {
         pluginId: providerId.slice(0, separator),
         localId: providerId.slice(separator + 1),
     };
+    signInToHome();
     setActiveAccountSettingsSnapshot({
         source: 'network',
-        scopeKey: 'account-scope',
+        scopeKey: resolveAccountSettingsScopeKey(HOME_CREDENTIALS),
         settingsVersion: 1,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
         connectedPurposeCatalog: { status: 'ready', revision: 1,
             record: { key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } },
+        savedSecretCatalogState: 'ready',
+        savedSecretResources: [accountVoiceKey.resource],
         settings: protocol.accountSettingsParse({
-            secrets: [protocol.SavedSecretSchema.parse({
-                id: 'account-voice-key',
-                name: 'Account voice key',
-                kind: 'apiKey',
-                encryptedValue: { _isSecretValue: true, value: 'long-lived-account-secret' },
-                createdAt: 1,
-                updatedAt: 1,
-            })],
             voiceSettingsV1: {
                 credentialBindings: [{
                     contribution,
                     credentialSlotId: 'api_key',
                     credentialSource: { kind: 'savedSecret' },
                     credentialBindings: {
-                        account: { api_key: 'account-voice-key' },
+                        account: { api_key: accountVoiceKey.ref },
                         byMachineId: {
                             machine_a: { api_key: 'machine-voice-key' },
                         },
@@ -252,31 +263,26 @@ function publishDormantCredentialSelection(
         pluginId: 'acme.voice',
         localId: 'conversation',
     };
+    signInToHome();
     setActiveAccountSettingsSnapshot({
         source: 'network',
-        scopeKey: 'account-scope',
+        scopeKey: resolveAccountSettingsScopeKey(HOME_CREDENTIALS),
         settingsVersion,
         loadedAtMs: 1,
         settingsSecretsReadKeys: [],
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: { key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1,
             bindings: selection === 'connectedAccount' ? [{ purpose: { consumer: contribution, purpose: 'voice.client-auth' },
                 target: { kind: 'account', account: { service: { pluginId: 'happier.agent.openai', localId: 'openai' }, accountId: 'openai-account' } } }] : [] }) } },
+        savedSecretCatalogState: 'ready',
+        savedSecretResources: [accountVoiceKey.resource],
         settings: protocol.accountSettingsParse({
-            secrets: [protocol.SavedSecretSchema.parse({
-                id: 'account-voice-key',
-                name: 'Account voice key',
-                kind: 'apiKey',
-                encryptedValue: { _isSecretValue: true, value: 'long-lived-account-secret' },
-                createdAt: 1,
-                updatedAt: 1,
-            })],
             voiceSettingsV1: {
                 credentialBindings: [{
                     contribution,
                     credentialSlotId: 'api_key',
                     credentialSource: { kind: selection },
                     credentialBindings: {
-                        account: { api_key: 'account-voice-key' },
+                        account: { api_key: accountVoiceKey.ref },
                     },
                 }],
             },
@@ -417,30 +423,22 @@ describe('Voice account Plugin fetch credential binding', () => {
             if (!snapshot) throw new Error('Expected Voice credential fixture');
             const voiceSettings = snapshot.settings.voiceSettingsV1;
             if (!voiceSettings || typeof voiceSettings !== 'object') throw new Error('Expected Voice settings fixture');
-            const resourceId = 'mediated-secret';
-            const ref = `happier:shared-secret:v1:${resourceId}`;
+            const mediated = homeSavedSecretFixture({ resourceId: 'mediated-secret', name: 'Mediated credential',
+                value: 'mediated-fixture-key', relationship, ownerAccountId: 'custodian' });
             setActiveAccountSettingsSnapshot({
                 ...snapshot,
                 // This is an admitted Home catalog fixture. Network hydration
                 // is tested separately; declaration, selection and custody run real.
                 scopeKey: undefined,
                 savedSecretCatalogState: 'ready',
-                savedSecretResources: [{
-                    resourceId, ownerAccountId: 'custodian', relationship,
-                    capabilities: { use: true }, displayName: 'Mediated credential',
-                    kind: 'apiKey', encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
-                    storedContent: protocol.sealSavedSecretResourceStoredContentV1({
-                        resourceId, mode: 'plain', content: { v: 1,
-                            name: 'Mediated credential', kind: 'apiKey', value: 'mediated-fixture-key' },
-                    }),
-                }],
+                savedSecretResources: [mediated.resource],
                 settings: protocol.accountSettingsParse({
                     ...snapshot.settings,
                     voiceSettingsV1: {
                         ...voiceSettings,
                         credentialBindings: [{ contribution: { pluginId: 'acme.voice', localId: 'conversation' },
                             credentialSlotId: 'api_key', credentialSource: { kind: 'savedSecret' },
-                            credentialBindings: { account: { api_key: ref }, byMachineId: {} } }],
+                            credentialBindings: { account: { api_key: mediated.ref }, byMachineId: {} } }],
                     },
                 }),
             });
@@ -528,14 +526,13 @@ describe('Voice account Plugin fetch credential binding', () => {
         try {
         const provenance = AuthTokenProvenanceSchema.parse({ v: 1, kind: 'terminal', authority: 'account_automation' });
         const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'voice-owner', provenance })).toString('base64url')}.signature`, encryption: null };
-        await writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: credentials.token });
+        await persistence.writeCredentialsTokenOnlyForServerId(configuration.activeServerId, { token: credentials.token });
         publishCredential();
+        // This case signs in through the real credential file written above.
+        vi.restoreAllMocks();
         const snapshot = getActiveAccountSettingsSnapshot();
         if (!snapshot) throw new Error('Missing Voice fixture');
-        const raw = { ...snapshot.settings, secrets: [protocol.SavedSecretSchema.parse({
-            id: 'account-voice-key', name: 'Account voice key', kind: 'apiKey', createdAt: 1, updatedAt: 1,
-            encryptedValue: { _isSecretValue: true, value: 'long-lived-account-secret' },
-        })] };
+        const raw = snapshot.settings;
         setActiveAccountSettingsSnapshot({ ...snapshot, scopeKey: resolveAccountSettingsScopeKey(credentials),
             settings: protocol.accountSettingsParse(raw), rawSettings: raw, connectedPurposeCatalog: { status: 'loading' } });
         vi.spyOn(axios, 'get').mockImplementation(async input => {
@@ -545,6 +542,7 @@ describe('Voice account Plugin fetch credential binding', () => {
             if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: { status: 'present', revision: 4,
                 content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [] } } } } };
+            if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: accountVoiceKey.materials };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: raw } } };
             if (path === PROFILE_TRANSFER_ROUTE_V1 || path.includes('/settings/history')) return { status: 404, data: { error: 'unsupported' } };
             throw new Error(`Unexpected Home request: ${path}`);
@@ -566,6 +564,7 @@ describe('Voice account Plugin fetch credential binding', () => {
         }
     });
   afterEach(() => {
+    vi.restoreAllMocks();
     resetActiveAccountSettingsSnapshotForTests();
   });
 

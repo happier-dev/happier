@@ -1,13 +1,16 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as undici from 'undici';
+import axios from 'axios';
 
 import {
   accountSettingsParse,
-  SavedSecretSchema,
   type VoiceProviderContribution,
 } from '@happier-dev/protocol';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { clearActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
+import * as persistence from '@/persistence';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
 import type { SpeechProviderRuntime } from '@happier-dev/plugin-sdk/voice/speech';
@@ -37,6 +40,8 @@ import type { PluginPermissionGrantListReader } from '@/plugins/runtime/credenti
 
 const ORIGIN = 'https://speech.example.test';
 const SECRET = 'external-account-speech-secret';
+const HOME_CREDENTIALS = { token: `header.${Buffer.from(JSON.stringify({ sub: 'speech-owner' })).toString('base64url')}.signature`, encryption: null };
+const speechKey = homeSavedSecretFixture({ resourceId: 'external-speech-key', name: 'External speech key', value: SECRET });
 const target = Object.freeze({ pluginId: 'acme.speech', localId: 'external-stt' });
 
 type SpeechContribution = Extract<VoiceProviderContribution, { kind: 'speech' }>;
@@ -184,19 +189,13 @@ function accountSnapshot(options: Readonly<{
 }>): ActiveAccountSettingsSnapshot {
   return {
     source: 'network' as const,
-    scopeKey: 'account-scope',
+    scopeKey: resolveAccountSettingsScopeKey(HOME_CREDENTIALS),
     settingsVersion: options.settingsVersion ?? 1,
     loadedAtMs: 1,
     settingsSecretsReadKeys: [],
+    savedSecretCatalogState: 'ready',
+    savedSecretResources: [speechKey.resource],
     settings: accountSettingsParse({
-      secrets: [SavedSecretSchema.parse({
-        id: 'external-speech-key',
-        name: 'External speech key',
-        kind: 'apiKey',
-        encryptedValue: { _isSecretValue: true, value: SECRET },
-        createdAt: 1,
-        updatedAt: 1,
-      })],
       voiceSettingsV1: {
         providers: {
           [`${target.pluginId}/${target.localId}`]: {
@@ -216,7 +215,7 @@ function accountSnapshot(options: Readonly<{
           contribution: { ...target },
           credentialSlotId: 'api_key',
           credentialSource: { kind: options.credentialSource ?? 'savedSecret' },
-          credentialBindings: { account: { api_key: 'external-speech-key' } },
+          credentialBindings: { account: { api_key: speechKey.ref } },
         }],
       },
     }),
@@ -255,6 +254,7 @@ afterAll(async () => {
 });
 afterEach(() => {
   clearActiveAccountSettingsSnapshot();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -273,8 +273,12 @@ async function registerCatalog(options: Readonly<{
   }
   const snapshot = options.snapshot ?? accountSnapshot({ contribution });
   const readSettingsSnapshot = options.readSnapshot ?? (() => snapshot);
+  let published: ReturnType<typeof accountSnapshot> | null = null;
   const readSnapshot = () => {
-    setActiveAccountSettingsSnapshot(readSettingsSnapshot());
+    // Settings are published when they change; a read keeps the keys the Home delivered since.
+    const next = readSettingsSnapshot();
+    if (next !== published) setActiveAccountSettingsSnapshot(next);
+    published = next;
     const admitted = getActiveAccountSettingsSnapshot();
     if (!admitted) throw new Error('Expected admitted Account snapshot');
     return admitted;
@@ -313,6 +317,14 @@ async function registerCatalog(options: Readonly<{
     }],
   });
   admittedFixtures.push(fixture);
+  // The stored sign-in and the Home's answer for the selected key are system boundaries. Signed in after the
+  // runtime starts: a signed-in start also asks the Home which plugins this Account uses, which is not under test.
+  vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(HOME_CREDENTIALS);
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(String(url)).pathname;
+    if (path !== '/v1/account/saved-secrets/resources/materials') throw new Error(`Unexpected Home request: ${path}`);
+    return { status: 200, data: speechKey.materials };
+  });
   readSnapshot();
   const registration = registerMachineVoiceSpeechRpcHandlers({
     rpcHandlerManager: registrar,

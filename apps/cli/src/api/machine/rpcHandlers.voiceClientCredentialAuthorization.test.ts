@@ -6,14 +6,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import {
   accountSettingsParse,
   PluginInstallReviewPrincipalDigestSchema,
-  SavedSecretSchema,
   PluginPermissionGrantRequestActionInputV1Schema,
   type PluginPermissionGrantRequestActionInputV1,
-  sealSavedSecretResourceStoredContentV1,
 } from '@happier-dev/protocol';
 import { DaemonVoiceClientRawCredentialAuthorizationInspectResponseV1Schema, DaemonVoiceClientRawCredentialAuthorizationRequestResponseV1Schema } from '@happier-dev/protocol/daemon/voiceCredentials';
 import { ConnectedPurposeCatalogV1Schema } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -171,6 +170,7 @@ async function createHarness(overrides: Readonly<{
   accountSettingsSnapshot?: ActiveAccountSettingsSnapshot | null;
   mediatedOnly?: boolean;
   cold?: boolean;
+  answerFromOtherInstallation?: boolean;
 }> = {}) {
   const exactManifest = manifest(overrides.mediatedOnly);
   const requesterRequest = vi.fn<(input: PluginPermissionGrantRequestActionInputV1) => void>();
@@ -235,10 +235,13 @@ async function createHarness(overrides: Readonly<{
     return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() }, data: {
       pendingRequest: { v: 1, id: 'request-1', accountId: 'account-1', pluginId: input.pluginId,
         capability: input.capability, targetScope: input.targetScope, subject: input.subject,
-        requester: input.requester, reason: input.reason, authoritySource,
+        requester: input.requester, reason: input.reason,
+        authoritySource: overrides.answerFromOtherInstallation
+          ? { ...authoritySource, installationId: 'another-installation' } : authoritySource,
         status: 'pending', createdAt: 1, updatedAt: 1 },
     } };
   });
+  const ownKey = homeSavedSecretFixture({ resourceId: 'saved-secret', value: 'not-disclosed' });
   const getAccountSettingsSnapshot = vi.fn(() => overrides.accountSettingsSnapshot === undefined
       ? {
           source: 'network' as const,
@@ -249,21 +252,15 @@ async function createHarness(overrides: Readonly<{
           connectedPurposeCatalog: { status: 'ready', revision: 1, record: {
             key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }),
           } },
+          savedSecretCatalogState: 'ready',
+          savedSecretResources: [ownKey.resource],
           settings: accountSettingsParse({
-            secrets: [SavedSecretSchema.parse({
-              id: 'saved-secret',
-              name: 'Voice API key',
-              kind: 'apiKey',
-              encryptedValue: { _isSecretValue: true, value: 'not-disclosed' },
-              createdAt: 1,
-              updatedAt: 1,
-            })],
             voiceSettingsV1: {
               credentialBindings: [{
                 contribution,
                 credentialSlotId: 'api_key',
                 credentialSource: { kind: 'savedSecret' },
-                credentialBindings: { account: { api_key: 'saved-secret' } },
+                credentialBindings: { account: { api_key: ownKey.ref } },
               }],
             },
           }),
@@ -286,21 +283,17 @@ async function createHarness(overrides: Readonly<{
 
 describe('Voice client raw credential authorization RPC', () => {
   it.each([false, true])('uses the existing inspect and request RPCs for a mediated-only recipient with the same custodian subject (cold: %s)', async (cold) => {
-    const resourceId = 'mediated-custodian-secret';
-    const secretRef = `happier:shared-secret:v1:${resourceId}`;
+    const custodianKey = homeSavedSecretFixture({ resourceId: 'mediated-custodian-secret', name: 'Voice credential',
+      value: 'custodian-secret-never-disclosed', relationship: 'recipient', ownerAccountId: 'custodian' });
     const { service, requesterRequest, fixture } = await createHarness({ mediatedOnly: true, cold,
       accountSettingsSnapshot: { source: 'network', scopeKey: 'account-scope', settingsVersion: 1,
         loadedAtMs: 1, settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready',
         connectedPurposeCatalog: { status: 'ready', revision: 1, record: {
           key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } },
-        savedSecretResources: [{ resourceId, ownerAccountId: 'custodian', relationship: 'recipient',
-          capabilities: { use: true }, displayName: 'Voice credential', kind: 'apiKey',
-          encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
-          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
-            content: { v: 1, name: 'Voice credential', kind: 'apiKey', value: 'custodian-secret-never-disclosed' } }) }],
+        savedSecretResources: [custodianKey.resource],
         settings: accountSettingsParse({ voiceSettingsV1: { credentialBindings: [{ contribution,
           credentialSlotId: 'api_key', credentialSource: { kind: 'savedSecret' },
-          credentialBindings: { account: { api_key: secretRef } } }] } }),
+          credentialBindings: { account: { api_key: custodianKey.ref } } }] } }),
       } });
     const { handlers, registrar } = manager();
     registerMachineVoiceClientCredentialAuthorizationRpcHandlers({ rpcHandlerManager: registrar, service });
@@ -390,8 +383,8 @@ describe('Voice client raw credential authorization RPC', () => {
         (provider) => provider.pluginId === 'happier.voice.google',
       );
       expect(contributions.map((provider) => provider.identity.localId).sort()).toEqual(['gemini-stt', 'google-cloud-tts']);
-      const resourceId = randomUUID();
-      const secretRef = `happier:shared-secret:v1:${resourceId}`;
+      const googleKey = homeSavedSecretFixture({ resourceId: randomUUID(), name: 'Google credential',
+        value: 'never-disclosed', relationship: 'recipient', ownerAccountId: 'custodian' });
       const service = createMachineVoiceClientCredentialAuthorizationService({
         machineId: 'machine-1',
         currentInstallReviewPrincipal: principalReader,
@@ -401,14 +394,10 @@ describe('Voice client raw credential authorization RPC', () => {
           connectedPurposeCatalog: { status: 'ready', revision: 1, record: {
             key: 'purposes', value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }),
           } },
-          savedSecretResources: [{ resourceId, ownerAccountId: 'custodian', relationship: 'recipient',
-            capabilities: { use: true }, displayName: 'Google credential', kind: 'apiKey',
-            encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
-            storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
-              content: { v: 1, name: 'Google credential', kind: 'apiKey', value: 'never-disclosed' } }) }],
+          savedSecretResources: [googleKey.resource],
           settings: accountSettingsParse({ voiceSettingsV1: { credentialBindings: contributions.map((provider) => ({
             contribution: provider.identity, credentialSlotId: 'api_key', credentialSource: { kind: 'savedSecret' },
-            credentialBindings: { account: { api_key: secretRef } },
+            credentialBindings: { account: { api_key: googleKey.ref } },
           })) } }),
         }),
       });
@@ -456,6 +445,15 @@ describe('Voice client raw credential authorization RPC', () => {
       reason: 'Voice provider raw credential access review',
       caller: materialization,
     }));
+  });
+
+  it('refuses a returned request that belongs to another installation', async () => {
+    const { service, requesterRequest } = await createHarness({ answerFromOtherInstallation: true });
+
+    await expect(service.request({ contribution, rawGrant: webConnectionAuthorizationGrant })).rejects.toMatchObject({
+      code: 'plugin_voice_credential_access_unavailable',
+    });
+    expect(requesterRequest).toHaveBeenCalledOnce();
   });
 
   it('fails closed before requesting when the exact current materialization is unavailable', async () => {
