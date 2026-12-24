@@ -8,7 +8,7 @@ import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
 import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
-import { walkWorkflowBlocks, type WorkflowDefinitionV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
 import { isRecord, readRecord } from '../../inputs/inputRecords.js';
@@ -244,18 +244,25 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   };
 }
 
-/** A publication never carries its author's own Agent. Where it leaves the Agent open, the person's choice stays,
- *  and stays their own change: the copy remembers the published content, so a later update asks first. */
+/** Who runs a step and how, as the person chose it; permissions and placement come with the publication. */
+function withRecipientChoice(published: WorkflowStepSelectionV1 | undefined, copy: WorkflowStepSelectionV1): WorkflowStepSelectionV1 {
+  const { permissionMode: _permissionMode, executionTarget: _executionTarget, ...own } = copy;
+  return { ...own, ...published };
+}
+
+/** A publication never carries its author's own Agent, Role or Preset. Where it leaves that open, the person's choice
+ *  stays, and stays their own change: the copy remembers the published content, so a later update asks first. */
 function keepRecipientAgent(published: WorkflowDefinitionV1, copy: WorkflowDefinitionV1): WorkflowDefinitionV1 {
-  if (validateWorkflowDefinition(published).valid) return published;
+  const checked = validateWorkflowDefinition(published);
+  if (checked.valid) return published;
+  const open = new Set(checked.issues.flatMap(issue => issue.code === 'target_unavailable' ? [issue.blockId] : []));
   const kept = structuredClone(published);
-  const { agentTarget } = copy.defaults;
-  if (agentTarget) kept.defaults.agentTarget = agentTarget;
-  const agents = new Map(walkWorkflowBlocks(copy.blocks).flatMap(block =>
-    block.kind === 'step' && block.execution?.agentTarget ? [[block.id, block.execution.agentTarget] as const] : []));
+  kept.defaults = withRecipientChoice(kept.defaults, copy.defaults);
+  const chosen = new Map(walkWorkflowBlocks(copy.blocks).flatMap(block =>
+    block.kind === 'step' && block.execution ? [[block.id, block.execution] as const] : []));
   for (const block of walkWorkflowBlocks(kept.blocks)) {
-    const own = block.kind === 'step' && !block.execution?.agentTarget ? agents.get(block.id) : undefined;
-    if (own && block.kind === 'step') block.execution = { ...block.execution, agentTarget: own };
+    const own = block.kind === 'step' && open.has(block.id) ? chosen.get(block.id) : undefined;
+    if (own && block.kind === 'step') block.execution = withRecipientChoice(block.execution, own);
   }
   return kept;
 }

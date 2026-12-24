@@ -44,6 +44,13 @@ describe('portable Store Workflow payloads', () => {
     });
   });
 
+  it('keeps a built-in Role, which everyone has', () => {
+    const frozen = freezeRegistryWorkflowV1(RegistryWorkflowFreezeInputV1Schema.parse({ version: portable.version,
+      definition: { ...portable.definition, blocks: portable.definition.blocks.map(block => ({ ...block, execution: { roleId: 'builder' } })) },
+      members: [], automations: [] }));
+    expect(frozen?.definition.blocks).toMatchObject([{ execution: { roleId: 'builder' } }]);
+  });
+
   it('accepts a portable Workflow with a schedule recipe and preserves legacy catalog reads', () => {
     const { format: _format, automations: _automations, ...legacy } = portable;
     expect(RegistryItemPayloadV1Schema.parse(legacy)).toEqual(legacy);

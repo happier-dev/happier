@@ -267,6 +267,7 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
     answer(`/v1/community-index/listings/${itemId}/versions/1`, { body: original });
     answer(`/v1/community-index/listings/${itemId}/versions/2`, { body: listing('2', 'Review it twice') });
     answer(`/v1/community-index/listings/${itemId}/versions/2.1`, { body: listing('2.1', 'Review it slowly') });
+    answer(`/v1/community-index/listings/${itemId}/versions/2.2`, { body: listing('2.2', 'Review it calmly') });
     answer(`/v1/community-index/listings/${itemId}/versions/3`, { body: listing('3', 'Review it again', publicAgent) });
     const opened: unknown[] = [];
     let state: ListingState = { kind: 'unavailable' };
@@ -304,14 +305,23 @@ it('opens a Store Workflow without an Agent as a draft, keeps its source once sa
         metadata: updated.metadata, accountLifetime: recipient });
     await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: moved.revision,
         latestVersion: '2.1', mode: 'replace_confirmed', recipient });
+    const onAgent = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
+    expect(onAgent.definition.blocks).toMatchObject([{ document: { text: 'Review it slowly' }, execution: { agentTarget: chosenAgent } }]);
+
+    // So does a Role they picked for it instead.
+    const withRole = await updateWorkflowDefinition({ definitionId: copy.definitionId, expectedRevision: onAgent.revision,
+        definition: { ...onAgent.definition, blocks: [{ ...onStep.blocks[0], execution: { roleId: 'assistant' } }] },
+        metadata: onAgent.metadata, accountLifetime: recipient });
+    await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: withRole.revision,
+        latestVersion: '2.2', mode: 'replace_confirmed', recipient });
     const kept = await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient });
-    expect(kept.definition.blocks).toMatchObject([{ document: { text: 'Review it slowly' }, execution: { agentTarget: chosenAgent } }]);
+    expect(kept.definition.blocks).toMatchObject([{ document: { text: 'Review it calmly' }, execution: { roleId: 'assistant' } }]);
 
     // The chosen Agent stays the person's own change: a version that brings an Agent asks before it replaces theirs.
     expect(await applyStoreCopyWorkflowUpdate({ definitionId: copy.definitionId, expectedRevision: kept.revision,
         latestVersion: '3', mode: 'replace_unedited', recipient })).toMatchObject({ kind: 'needs_choice' });
     expect((await getWorkflowDefinition({ definitionId: copy.definitionId, accountLifetime: recipient })).definition.blocks)
-        .toMatchObject([{ execution: { agentTarget: chosenAgent } }]);
+        .toMatchObject([{ execution: { roleId: 'assistant' } }]);
 
     // Copying the just-saved Workflow makes an ordinary Workflow, as it does after reopening.
     const duplicate = await saveWorkflowEditorDefinition({ draft, description: '', definition: validateWorkflowEditorDraft(draft).normalizedDefinition!,

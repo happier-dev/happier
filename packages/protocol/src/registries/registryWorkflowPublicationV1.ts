@@ -9,6 +9,7 @@ import { WorkflowDefinitionRefV1StringSchema, parseWorkflowDefinitionRefV1 } fro
 import { omitAuthorsAgentsV1, projectWorkflowActionLocalInputsV1 } from '../workflows/workflowEnvironmentNamesV1.js';
 import { WorkflowDefinitionV1Schema, walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1,
   type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../workflows/workflowV1.js';
+import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import type { RegistryItemPointerV1 } from './registryContentRefV1.js';
 import { RegistryCopyMemberKeyV1Schema, hashRegistryCopyContentV1 } from './registryCopyLineageV1.js';
 import { StoreWorkflowAutomationRecipeV1Schema } from './storeWorkflowAutomationRecipeV1.js';
@@ -24,13 +25,13 @@ type StoreWorkflowTriggerV1 = StoreWorkflowAutomationV1['triggers'][number];
 const StoreWorkflowAutomationsV1Schema = z.array(StoreWorkflowAutomationV1Schema);
 export const StoreWorkflowAutomationsV1ReadSchema = createStoredReadSchema(StoreWorkflowAutomationsV1Schema);
 
-/** Project declarative choices. The recipient supplies all local launch bindings. */
+/** Project declarative choices. The recipient supplies all local launch bindings; everyone has the built-in Roles. */
 function portableSelection(selection: WorkflowStepSelectionV1, inlineRoles: ReadonlySet<string>): WorkflowStepSelectionV1 {
   const { agentTarget, permissionMode, roleId, engine, participant, executionTarget, conversation } = selection;
   return {
     ...(agentTarget && agentTarget.definitionId === undefined ? { agentTarget } : {}),
     ...(permissionMode === undefined ? {} : { permissionMode }),
-    ...(roleId !== undefined && inlineRoles.has(roleId) ? { roleId } : {}),
+    ...(roleId !== undefined && (inlineRoles.has(roleId) || Object.hasOwn(BUILT_IN_ROLES_V1, roleId)) ? { roleId } : {}),
     ...(engine === undefined ? {} : { engine }),
     ...(participant === undefined ? {} : { participant }),
     ...(executionTarget === undefined ? {} : { executionTarget }),
