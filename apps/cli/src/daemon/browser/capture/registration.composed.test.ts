@@ -400,10 +400,12 @@ describe('browser live capture', () => {
     it('lets the controlling viewer resize once per geometry change and returns value-free keyboard hints', async () => {
         const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
         const commands: Array<{ method: string; params?: Record<string, unknown> }> = [];
+        let typing = Promise.resolve();
         const transport = {
             openPage: async () => ({ targetId: 'page', sessionId: 'cdp-page' }),
             dispatchPageCommand: async (command: (typeof commands)[number]) => {
                 commands.push(command);
+                if (command.method === 'Input.insertText') await typing;
                 if (command.params?.expression === 'navigator.userAgent') return { result: { value: 'Mozilla/5.0 Chrome/142.0.7444.0 Safari/537.36' } };
                 if (command.method === 'Runtime.evaluate') return { result: { value: {
                     editable: true, inputMode: 'email', multiline: false, secret: false,
@@ -511,6 +513,19 @@ describe('browser live capture', () => {
             expect(await setEmulation({ kind: 'fitViewer' })).toMatchObject({ status: 'dispatched' });
             expect(adapter.viewportOwner.getViewport(view)).toMatchObject({ width: 800, height: 600, deviceScaleFactor: 3,
                 emulation: { kind: 'fitViewer' } });
+            // What one person still had waiting never runs once another person has control.
+            let finishTyping = () => {};
+            typing = new Promise<void>(resolve => { finishTyping = resolve; });
+            const typed = () => commands.filter(command => command.method === 'Input.insertText').map(command => command.params?.text);
+            expect(send(controller, 'controller', { kind: 'text', target: 'page', text: 'first', sequence: 9 }, 'type-1')).toEqual({ ok: true });
+            await vi.waitFor(() => expect(typed()).toEqual(['first']));
+            expect(send(controller, 'controller', { kind: 'text', target: 'page', text: 'waiting', sequence: 9 }, 'type-2')).toEqual({ ok: true });
+            const handedBack = automation.handBack({ ...view, authority: 'present_user' });
+            finishTyping();
+            expect(await handedBack).toEqual({ ok: true });
+            expect(send(observer, 'observer', { kind: 'text', target: 'page', text: 'second person', sequence: 9 }, 'type-3')).toEqual({ ok: true });
+            await vi.waitFor(() => expect(typed()).toContain('second person'));
+            expect(typed()).toEqual(['first', 'second person']);
             await controller.stop(); await observer.stop(); await agent.stop();
         } finally { registration.dispose(); await producer.dispose(); automation.dispose(); adapter.dispose(); }
     });

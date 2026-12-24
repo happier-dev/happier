@@ -237,6 +237,11 @@ export function registerBrowserLiveCapture(input: Readonly<{
                                 failInput('human_input_interruption_uncertain');
                                 return;
                             }
+                            // Control may have passed on while this waited behind an earlier input.
+                            if (!automation.isViewerControlling({ ...view, viewerId: startInput.streamId })) {
+                                failInput('viewer_not_controlling');
+                                return;
+                            }
                             if (viewEvent && viewportOwner) {
                                 const applied = await automation.getInputControl(view).execute({ requestedBy: 'human',
                                     effect: async signal => {
