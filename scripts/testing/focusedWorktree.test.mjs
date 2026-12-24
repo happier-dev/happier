@@ -57,7 +57,7 @@ function fixture(t) {
   git(lane, 'sparse-checkout', 'set', 'apps/ui/src', 'apps/cli/src', 'packages/transitive/src');
   git(lane, 'read-tree', '-mu', 'HEAD');
   const selectedConfig = 'storage/repo-0-3-fixture';
-  write(primary, `${selectedConfig}/dev-targets.json`, '{}');
+  write(primary, `${selectedConfig}/dev-targets.json`, '{"version":1,"targets":[]}');
   write(primary, `${selectedConfig}/dev-target-exec-v1.sh`, `HSTACK_EXEC_PROJECTION_VERSION=3
 projection_repo_root='${root}'
 projection_config_path='${join(primary, selectedConfig, 'dev-targets.json')}'
