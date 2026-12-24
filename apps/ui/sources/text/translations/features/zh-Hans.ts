@@ -1132,6 +1132,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: '选择…',
     scheduleTitle: '每晚备份',
     scheduleOff: '关闭 · 每晚 02:00 备份、校验每个副本并按你的数量保留',
+    scheduleOffAt: ({ schedule }) => `关闭 · ${schedule} · 运行时不询问`,
+    scheduleAsks: '每次备份前都会询问。请在 Workflows 中关闭。',
     scheduleOn: '开启 · 每晚 02:00',
     scheduleTurnOn: '开启',
     scheduleReadFailed: '无法读取备份计划',

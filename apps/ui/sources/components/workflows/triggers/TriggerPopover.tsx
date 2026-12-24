@@ -919,6 +919,7 @@ function TriggerSheetPushedPage(props: Readonly<{
 export function ScheduleRows(props: Readonly<{
     currentUiContextCommandScope?: string;
     recurringTimezoneFixed?: boolean;
+    recurringOnly?: boolean;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;

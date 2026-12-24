@@ -382,6 +382,81 @@ describe('deployment UI Action callbacks', () => {
         expect(saved().actionApprovals?.map(entry => entry.triggerId)).toEqual([approval!.triggerId]);
     });
 
+    it('moves the nightly backup, turns it off and on again, and it still runs by itself unless the person set it to ask', async () => {
+        const homeId = `srv_${'8'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Backup time', serverUrl: 'https://backup-time.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, runtimeTargetLinkId: undefined });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const automations = createWorkflowAutomationHttpBoundary();
+        homes.answer(serverId, `GET /v1/machines/${environment.controllerMachineId}`, {
+            body: { machine: { ...createPlainMachineRowFixture({ id: environment.controllerMachineId, accountId: 'owner' }), accessClass: 'full' } },
+        });
+        const persist = { select: async (input: unknown, request: { url: string; init?: RequestInit }) => {
+            const response = await automations.handle(new URL(request.url), { ...request.init,
+                ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
+            if (!response) throw new Error('Expected canonical Automation persistence boundary');
+            return { status: response.status, body: await response.json() };
+        } };
+        homes.answer(serverId, 'POST /v3/automations', persist);
+        homes.answer(serverId, 'POST /v3/automations/query', persist);
+        const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 3,
+            destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
+            credentialBindings: [], ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
+            sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
+        const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+        const at = (scheduleExpr: string) => ({ kind: 'cron' as const, scheduleExpr, everyMs: null, timezone: 'Europe/Amsterdam' });
+        const { set: added } = await actions.addBackupSchedule({ environment, controllerMachineId: environment.controllerMachineId,
+            configuration, schedule: at('0 2 * * *') });
+        const { automationId } = added;
+        const triggerId = added.triggers[0]!.id;
+        homes.answer(serverId, `/v3/automations/${automationId}`, persist);
+        const stored = () => {
+            const row = automations.rows.get(automationId);
+            const recipe = row?.executionRecipe;
+            if (!row || recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
+            return { schedule: row.triggers[0]?.kind === 'schedule' ? row.triggers[0].schedule : null,
+                enabled: row.enabled && row.triggers[0]?.enabled === true,
+                automatic: (AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v).actionApprovals ?? []).length === 1 };
+        };
+
+        await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('45 4 * * *') });
+        expect(stored()).toMatchObject({ schedule: { scheduleExpr: '45 4 * * *' }, enabled: true, automatic: true });
+        await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: null });
+        expect(stored()).toMatchObject({ schedule: { scheduleExpr: '45 4 * * *' }, enabled: false });
+        // A page opened later still finds it, off and with its time; a switched-off schedule misses nothing.
+        const [off] = await actions.backupScheduleSets({ environmentId: environment.id });
+        expect(off?.triggers).toMatchObject([{ id: triggerId, enabled: false, schedule: { scheduleExpr: '45 4 * * *' } }]);
+        expect(await actions.missedBackupSchedules({ environmentId: environment.id })).toEqual([]);
+        // The backups move while it is off. That leaves it alone until it is turned on: then it takes over the saved destination.
+        const moved = { environmentId: environment.id,
+            configuration: DeploymentBackupConfigurationV1Schema.parse({ ...configuration, config: { path: '/elsewhere' } }) };
+        await actions.followBackupSchedules(moved);
+        expect((await actions.backupScheduleSets({ environmentId: environment.id }))[0]?.revision).toBe(off?.revision);
+        await actions.followBackupSchedules({ ...moved, turningOn: automationId });
+        expect(stored()).toMatchObject({ enabled: false });
+        const { set: on } = await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('45 4 * * *') });
+        expect(stored()).toMatchObject({ enabled: true, automatic: true });
+        expect(on.context?.inputs?.backupPolicy).toMatchObject({ config: { path: '/elsewhere' } });
+
+        const row = automations.rows.get(automationId)!;
+        const recipe = row.executionRecipe;
+        if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
+        const { actionApprovals: _stored, ...asking } = AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+        automations.rows.set(automationId, { ...row, executionRecipe: { ...recipe, workflow: { t: 'plain', v: asking } } });
+        await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('0 6 * * *') });
+        expect(stored()).toMatchObject({ schedule: { scheduleExpr: '0 6 * * *' }, enabled: true, automatic: false });
+        expect(automations.rows.size).toBe(1);
+
+        // Pausing the whole Workflow ends its approval and leaves the schedule itself on. The page calls that off too.
+        automations.rows.set(automationId, { ...automations.rows.get(automationId)!, enabled: false });
+        expect(stored()).toMatchObject({ enabled: false, automatic: false });
+        expect((await actions.backupScheduleSets({ environmentId: environment.id }))[0]).toMatchObject({ enabled: false, triggers: [{ enabled: true }] });
+        await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('0 6 * * *') });
+        expect(stored()).toMatchObject({ schedule: { scheduleExpr: '0 6 * * *' }, enabled: true, automatic: true });
+    });
+
     it('hands Prepare and Import to the selected workspace Machine with direct person consent', async () => {
         const homeId = `srv_${'6'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Prepare', serverUrl: 'https://prepare.test',

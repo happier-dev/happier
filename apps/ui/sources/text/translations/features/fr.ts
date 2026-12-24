@@ -1166,6 +1166,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: 'Choisir…',
     scheduleTitle: 'Sauvegardes nocturnes',
     scheduleOff: 'Désactivées · chaque nuit à 02:00, sauvegarde, vérifie et conserve vos nombres',
+    scheduleOffAt: ({ schedule }) => `Désactivées · ${schedule} · s’exécute sans demander`,
+    scheduleAsks: 'Demande avant chaque sauvegarde. Se désactive dans Workflows.',
     scheduleOn: 'Activées · chaque nuit à 02:00',
     scheduleTurnOn: 'Activer',
     scheduleReadFailed: 'Impossible de lire la planification des sauvegardes',

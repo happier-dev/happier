@@ -60,9 +60,14 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { DeploymentBackupReceiverFailureDetailsV1Schema, DeploymentBackupAnotherMachineSetupV1Schema, type DeploymentBackupAnotherMachineSetupV1 } from '@happier-dev/protocol/deployments/deploymentBackupAnotherMachineV1';
 import { sourceWord } from './DeploymentCreationDefaultsRows';
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { DeploymentBackupPolicyV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
+import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
+import { buildTriggerDefinition, readScheduleWhen, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
 import { formatAutomationScheduleLabel } from '@/components/automations/list/automationListFormatting';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
-import { WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
+import { WORKFLOWS_LIBRARY_ROUTE, WORKFLOWS_NEW_ROUTE } from '@/components/workflows/workflowsRoutes';
 import { SFTP_BACKUP_DESTINATION_REF_V1, isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { BackupVaultPreviewConsentSchema } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { prepareHostedTermsOptIn } from '@/components/account/auth/ensureHostedTermsOptIn';
@@ -1107,7 +1112,7 @@ export function DeploymentRestoreDrillRow(props: Readonly<{ serverId: string; te
 }
 
 /**
- * Backup schedules for the stable Environment, read and added through the trigger owner.
+ * Backup schedules for the stable Environment, read, added, changed and turned off through the trigger owner.
  */
 export function DeploymentBackupScheduleRow(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
@@ -1122,7 +1127,9 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
   const presented = props.presented ?? true;
   const [sets, setSets] = React.useState<Awaited<ReturnType<ActionsFactory['backupScheduleSets']>> | null>(null);
   const [failure, setFailure] = React.useState<Readonly<{ reason: string; code: string | null; detail: string | null }> | null>(null);
-  const [adding, setAdding] = React.useState(false);
+  const router = useRouter();
+  const [working, setWorking] = React.useState<'on' | 'save' | 'off' | null>(null);
+  const [draft, setDraft] = React.useState<Readonly<{ triggerId: string; when: ReturnType<typeof readScheduleWhen> }> | null>(null);
   const [reads, setReads] = React.useState(0);
   // The page's one failure presenter: its reason leads, the code and request id stay in Details for support.
   const showFailure = (error: unknown, phase: 'read' | 'change') => {
@@ -1146,9 +1153,24 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     });
     return () => { live = false; };
   }, [actions, environmentId, presented, reads]);
+  const schedules = sets?.flatMap(set => set.triggers.flatMap(trigger => trigger.kind === 'schedule'
+    ? [{ set, trigger, on: set.enabled && trigger.enabled }] : []));
+  const change = async ({ set, trigger }: NonNullable<typeof schedules>[number], schedule: typeof trigger.schedule | null, press: 'on' | 'save' | 'off') => {
+    if (!actions || working) return;
+    setWorking(press);
+    try {
+      // It may have missed a new destination, and with an older one it would be refused at night.
+      if (press === 'on') await actions.followBackupSchedules({ environmentId, configuration: props.configuration, turningOn: set.automationId });
+      const result = await actions.changeBackupSchedule({ environmentId, automationId: set.automationId, triggerId: trigger.id, schedule });
+      setSets(current => (current ?? []).map(entry => entry.automationId === result.set.automationId ? result.set : entry));
+      setDraft(null);
+      setFailure(null);
+    } catch (error) { showFailure(error, 'change'); }
+    finally { setWorking(null); }
+  };
   const turnOn = actions && controllerMachineId ? async () => {
-    if (adding) return;
-    setAdding(true);
+    if (working) return;
+    setWorking('on');
     try {
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
       if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
@@ -1158,16 +1180,48 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       setSets(current => [...(current ?? []), result.set]);
       setFailure(null);
     } catch (error) { showFailure(error, 'change'); }
-    finally { setAdding(false); }
+    finally { setWorking(null); }
   } : null;
-  const schedules = sets?.flatMap(set => set.triggers.flatMap(trigger => trigger.kind === 'schedule' && trigger.enabled
-    ? [formatAutomationScheduleLabel(trigger)] : []));
   // A failed read says so once, on the line under the row; the row itself then only names the schedule.
-  const status = schedules === undefined ? failure ? undefined : t('common.unavailable') : schedules.length > 0
-    ? schedules.join(' · ') : t('projects.deployments.settingsSections.scheduleOff');
+  const status = schedules === undefined ? failure ? undefined : t('common.unavailable') : t('projects.deployments.settingsSections.scheduleOff');
+  const definition = draft ? buildTriggerDefinition({ when: draft.when, enabled: true, sessionId: null }) : null;
+  const next = definition?.kind === 'schedule' ? definition.schedule : null;
+  const setWhen = (when: TriggerWhenValue) => setDraft(current => current && when.kind === 'schedule' ? { ...current, when } : current);
   return (
     <>
-    <Item
+    {schedules?.length ? schedules.map((entry, index) => {
+      const { set, trigger, on } = entry;
+      const id = `${props.testID}.schedule${index === 0 ? '' : `.${trigger.id}`}`;
+      const editing = draft?.triggerId === trigger.id ? draft : null;
+      const time = formatAutomationScheduleLabel(trigger);
+      // A Workflow that backs up more than this Environment is changed where all of it shows. So is turning off one that
+      // asks before it runs: turned back on here it would run by itself.
+      const own = DeploymentBackupPolicyV1Schema.safeParse(set.context?.inputs?.backupPolicy).data?.ownership.environmentId === environmentId;
+      const asks = on && !set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id);
+      return <React.Fragment key={trigger.id}>
+        <Item testID={id} title={t('projects.deployments.settingsSections.scheduleTitle')} mode="info"
+          subtitle={`${joinHappierFacts(on ? time : t('projects.deployments.settingsSections.scheduleOffAt', { schedule: time }),
+            own && !asks ? null : describeAccountWorkflowLibraryRecord(set).name)}${asks
+            ? `\n${t('projects.deployments.settingsSections.scheduleAsks')}` : ''}`}
+          subtitleLines={asks ? 0 : undefined}
+          rightElement={<View style={styles.checks}>{editing ? <>
+            <SectionActionButton testID={`${id}.cancel`} title={t('projects.deployments.settingsSections.keepCancel')}
+              disabled={working !== null} onPress={() => setDraft(null)} />
+            <SectionActionButton testID={`${id}.save`} title={t('projects.deployments.settingsSections.keepSave')}
+              disabled={working !== null || !next} loading={working === 'save'} onPress={() => { if (next) void change(entry, next, 'save'); }} />
+          </> : <>
+            {own && on && actions ? <SectionActionButton testID={`${id}.change`} title={t('projects.deployments.settingsSections.keepChange')}
+              disabled={working !== null} onPress={() => setDraft({ triggerId: trigger.id, when: readScheduleWhen(trigger.schedule) })} /> : null}
+            {!own || asks ? <SectionActionButton testID={`${id}.open`} title={t('workflows.triggers.row.openWorkflow')}
+              onPress={() => router.push({ pathname: WORKFLOWS_LIBRARY_ROUTE, params: { trigger: set.automationId, triggerId: trigger.id } })} />
+              : actions ? <SectionActionButton testID={`${id}.${on ? 'off' : 'on'}`}
+                title={t(on ? 'projects.deployments.maintenance.turnOff' : 'projects.deployments.settingsSections.scheduleTurnOn')}
+                disabled={working !== null} loading={working === (on ? 'off' : 'on')}
+                onPress={() => { void change(entry, on ? null : trigger.schedule, on ? 'off' : 'on'); }} /> : null}
+          </>}</View>} />
+        {editing ? <ScheduleRows testID={`${id}.fields`} recurringOnly when={editing.when} onChange={setWhen} /> : null}
+      </React.Fragment>;
+    }) : <Item
       testID={`${props.testID}.schedule`}
       title={t('projects.deployments.settingsSections.scheduleTitle')}
       subtitle={turnOn && schedules?.length === 0 && !props.detail.environment.capabilities.manage
@@ -1175,9 +1229,9 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       mode="info"
       rightElement={turnOn && schedules?.length === 0 ? (
         <SectionActionButton testID={`${props.testID}.schedule.on`}
-          title={t('projects.deployments.settingsSections.scheduleTurnOn')} disabled={adding} onPress={turnOn} />
+          title={t('projects.deployments.settingsSections.scheduleTurnOn')} disabled={working !== null} loading={working === 'on'} onPress={turnOn} />
       ) : undefined}
-    />
+    />}
     {failure ? <SurfaceStateCard testID={`${props.testID}.schedule.failed`} size="line" kind="error" title={failure.reason}
       diagnosticCode={failure.code} diagnosticDetail={failure.detail}
       action={{ label: t('common.retry'), onPress: () => setReads(count => count + 1) }} /> : null}

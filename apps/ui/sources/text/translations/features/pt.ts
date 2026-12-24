@@ -1147,6 +1147,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: 'Escolher…',
     scheduleTitle: 'Backups noturnos',
     scheduleOff: 'Desativados · todas as noites às 02:00 copia, verifica e mantém as suas contagens',
+    scheduleOffAt: ({ schedule }) => `Desativados · ${schedule} · é executado sem perguntar`,
+    scheduleAsks: 'Pergunta antes de cada backup. Desative em Workflows.',
     scheduleOn: 'Ativados · todas as noites às 02:00',
     scheduleTurnOn: 'Ativar',
     scheduleReadFailed: 'Não foi possível ler o agendamento das cópias',

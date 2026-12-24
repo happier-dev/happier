@@ -32,6 +32,8 @@ function readScheduleTimezone(value: string): string | null {
 export function useTriggerScheduleCommands(props: Readonly<{
     currentUiContextCommandScope?: string;
     recurringTimezoneFixed?: boolean;
+    /** What only makes sense again and again, such as nightly backups, offers no single time. */
+    recurringOnly?: boolean;
     when: Extract<TriggerWhenValue, { kind: 'schedule' }>;
     onChange: (next: TriggerWhenValue) => void;
 }>) {
@@ -46,7 +48,7 @@ export function useTriggerScheduleCommands(props: Readonly<{
         units: INTERVAL_UNITS.map(id => ({ id, title: t(`workflows.triggers.popover.interval.${id}`) })),
     };
     const authoredRepeats = [
-        { id: 'once', label: t('workflows.triggers.once.label') },
+        ...(props.recurringOnly ? [] : [{ id: 'once', label: t('workflows.triggers.once.label') }]),
         { id: 'interval', label: t('workflows.triggers.popover.interval.mode') },
         ...SIMPLE_SCHEDULE_REPEATS.map(repeat => ({ id: repeat, label: t(`workflows.triggers.popover.${REPEAT_LABEL_KEYS[repeat]}`) })),
         { id: 'custom', label: t('newSession.automationChip.cron') },

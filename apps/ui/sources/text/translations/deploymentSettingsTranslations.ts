@@ -320,6 +320,9 @@ export type DeploymentSettingsTranslations = Readonly<{
   credentialChoose: string;
   scheduleTitle: string;
   scheduleOff: string;
+  /** A schedule that is off keeps its time and, turned on again, runs by itself. */
+  scheduleOffAt: (params: { schedule: string }) => string;
+  scheduleAsks: string;
   scheduleOn: string;
   scheduleTurnOn: string;
   scheduleReadFailed: string;
@@ -484,6 +487,8 @@ export const deploymentSettingsTranslations = {
     credentialChoose: 'Choose…',
     scheduleTitle: 'Nightly backups',
     scheduleOff: 'Off · backs up every night at 02:00, checks each copy and keeps your counts',
+    scheduleOffAt: ({ schedule }) => `Off · ${schedule} · runs without asking`,
+    scheduleAsks: "Asks before each backup. Turn it off in Workflows.",
     scheduleOn: 'On · every night at 02:00',
     scheduleTurnOn: 'Turn on',
     scheduleReadFailed: 'Couldn’t read the backup schedule',

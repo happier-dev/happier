@@ -1146,6 +1146,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: 'Tria…',
     scheduleTitle: 'Còpies nocturnes',
     scheduleOff: 'Desactivades · cada nit a les 02:00 copia, comprova i conserva les teves xifres',
+    scheduleOffAt: ({ schedule }) => `Desactivades · ${schedule} · s’executa sense preguntar`,
+    scheduleAsks: 'Pregunta abans de cada còpia de seguretat. Es desactiva a Workflows.',
     scheduleOn: 'Activades · cada nit a les 02:00',
     scheduleTurnOn: 'Activa',
     scheduleReadFailed: 'No s’ha pogut llegir la programació de còpies',

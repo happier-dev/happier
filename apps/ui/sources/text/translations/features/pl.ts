@@ -1139,6 +1139,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: 'Wybierz…',
     scheduleTitle: 'Nocne kopie',
     scheduleOff: 'Wyłączone · co noc o 02:00 kopiuje, sprawdza i zachowuje Twoje liczby',
+    scheduleOffAt: ({ schedule }) => `Wyłączone · ${schedule} · działa bez pytania`,
+    scheduleAsks: 'Pyta przed każdą kopią zapasową. Wyłączysz to w Workflows.',
     scheduleOn: 'Włączone · co noc o 02:00',
     scheduleTurnOn: 'Włącz',
     scheduleReadFailed: 'Nie udało się odczytać harmonogramu kopii',

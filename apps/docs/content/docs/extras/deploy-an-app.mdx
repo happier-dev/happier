@@ -746,8 +746,12 @@ completed result. Open **Verify backup**, select the new snapshot, and use
 **Manifest read-back** to read back its manifest and payload. This checks the
 backup before a restore. Check the recent backup history before relying on it.
 
-To schedule backups, choose **Turn on** under **Nightly backups** and review
-the schedule. The Workflow backs up the configured data, verifies each
+To schedule backups, choose **Turn on** under **Nightly backups**. They run at
+2:00 AM without asking; choose **Change** on that row for another time, or
+**Turn off** to stop them. A schedule that is off keeps its time. If the row
+shows **Open workflow**, change the schedule there: that Workflow backs up
+another Environment too, or asks before it runs.
+The Workflow backs up the configured data, verifies each
 returned snapshot, then applies the selected retention policy. To rehearse a
 restore, open the **Restore Drill** Workflow starter and select the exact
 snapshot, an existing isolated Environment, and a read-only query for checking

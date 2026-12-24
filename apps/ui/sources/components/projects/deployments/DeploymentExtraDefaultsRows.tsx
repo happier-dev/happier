@@ -266,7 +266,7 @@ export function DeploymentDefaultsEditorSections(props: Readonly<{
           detailFormatter: selected => preferences.backupSchedule === undefined ? scheduleLabel(resolved.values.backupSchedule)
             : selected?.title ?? null,
           itemProps: { disabled: props.disabled, accessoryLayout: 'adaptive' } }} />
-      {preferences.backupSchedule && !props.disabled ? <ScheduleRows testID="deployment-defaults.backupSchedule.fields"
+      {preferences.backupSchedule && !props.disabled ? <ScheduleRows testID="deployment-defaults.backupSchedule.fields" recurringOnly
         when={readScheduleWhen(preferences.backupSchedule)} onChange={when => {
           const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
           if (trigger?.kind === 'schedule') change('backupSchedule', trigger.schedule);

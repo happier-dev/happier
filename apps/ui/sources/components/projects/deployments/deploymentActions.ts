@@ -162,7 +162,13 @@ export interface DeploymentActions {
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>;
         controllerMachineId: string;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
-    followBackupSchedules(input: Readonly<{ environmentId: string; configuration: DeploymentBackupConfigurationV1 }>): Promise<void>;
+    /** `null` turns the schedule off; a schedule moves it, and turns on one that was off. */
+    changeBackupSchedule(input: Readonly<{
+        environmentId: string; automationId: string; triggerId: string;
+        schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']> | null;
+    }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
+    /** `turningOn` also takes along the one that is off and about to be turned on; others that are off stay as they are. */
+    followBackupSchedules(input: Readonly<{ environmentId: string; configuration: DeploymentBackupConfigurationV1; turningOn?: string }>): Promise<void>;
     pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
@@ -446,7 +452,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                     ...input, serverId: lifetime.scope.serverId,
                 })));
         },
-        /** Enabled backup Workflows for this stable Environment, selected by the trigger owner. */
+        /** Backup Workflows for this stable Environment, on or off, selected by the trigger owner. */
         async backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>) {
             return readBackupScheduleSets(input.environmentId, operation);
         },
@@ -475,6 +481,24 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
             }));
         },
         /**
+         * Moves one schedule or turns it off. A new time ends the approval it ran with, so one that ran by itself is
+         * approved again. So is one a person turns back on, as when it was added; pausing its whole Workflow ended the
+         * approval too. One that asks keeps asking.
+         */
+        async changeBackupSchedule({ environmentId, automationId, triggerId, schedule }) {
+            // Read again: new keep counts move the saved schedules after the page read them.
+            const set = (await readBackupScheduleSets(environmentId)).find(entry => entry.automationId === automationId);
+            const trigger = set?.triggers.find(entry => entry.id === triggerId);
+            assertCurrent();
+            if (!set || !trigger) throw new HappyError('source_unavailable', false);
+            const automatic = !(set.enabled && trigger.enabled) || set.context?.actionApprovals?.some(approval => approval.triggerId === triggerId) === true;
+            return WorkflowTriggerWriteResultV1Schema.parse(await execute('workflow.trigger.update', {
+                automationId, expectedRevision: set.revision, triggerId,
+                patch: schedule === null ? { enabled: false } : { enabled: true, trigger: { kind: 'schedule', schedule },
+                    ...(automatic ? { actionApproval: 'automatic' } : {}) },
+            }));
+        },
+        /**
          * A schedule carries the backup configuration it was approved for, so after an edit this person's own schedules
          * take over the saved one. Otherwise the next nightly backup would be refused. A schedule that ran by itself
          * keeps running by itself; one that asks keeps asking.
@@ -482,6 +506,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         async followBackupSchedules(input) {
             const backupPolicy = deploymentBackupPolicyV1(input.configuration);
             for (const set of await readBackupScheduleSets(input.environmentId)) {
+                if (set.automationId !== input.turningOn && !(set.enabled && set.triggers.some(trigger => trigger.enabled))) continue;
                 const inputs = set.context?.inputs;
                 const saved = DeploymentBackupPolicyV1Schema.safeParse(inputs?.backupPolicy);
                 if (!saved.success || saved.data.ownership.environmentId !== input.environmentId) continue;

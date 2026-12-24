@@ -809,7 +809,7 @@ resolveServerFeaturesSnapshot?: () =>
           const result = await workflowTriggerList({ deploymentBackupEnvironment: {
             serverId: deploymentHomeId, environmentId: environment.environment.id,
           } }, context);
-          return result.sets.map(set => set.automationId);
+          return result.sets.flatMap(set => set.enabled && set.triggers.some(trigger => trigger.enabled) ? [set.automationId] : []);
         },
         resolveRequesterIdentity: async context => apiMachineForSessions
           ? await apiMachineForSessions.resolveDeploymentSourceRequesterIdentity(context)

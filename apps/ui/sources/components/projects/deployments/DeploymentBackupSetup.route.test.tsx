@@ -305,6 +305,97 @@ it('shows the saved custom schedule for the stable Environment before a deployme
   } finally { await screen.unmount(); account.dispose(); }
 });
 
+it('changes the time of the nightly backup, turns it off and, after a reload, the same one on again', async () => {
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+    destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
+    sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
+    ownership: { environmentId: detail.environment.id, prefix: '' }, retention: { kind: 'keepEverything' } });
+  type Change = Readonly<{ schedule: unknown }>;
+  const at = (scheduleExpr: string) => ({ kind: 'cron' as const, scheduleExpr, everyMs: null, timezone: 'Europe/Amsterdam' });
+  // What the trigger owner lists: a schedule that is off runs without an approval, which it gets back when it is turned on.
+  const nightly = (schedule: unknown, enabled: boolean, revision: number) => ({ automationId: 'nightly', revision, enabled: true, health: 'available',
+    context: { inputs: { backupPolicy: deploymentBackupPolicyV1(configuration) }, ...(enabled ? { actionApprovals: [{ triggerId: 'nightly-trigger' }] } : {}) },
+    triggers: [{ id: 'nightly-trigger', kind: 'schedule', enabled, schedule }] });
+  let saved = nightly(at('0 2 * * *'), true, 1);
+  // The page's actions owner is the injected seam; its own test proves what a change writes and what the list returns.
+  const changeBackupSchedule = vi.fn(async ({ schedule }: Change) => {
+    saved = nightly(schedule ?? saved.triggers[0]!.schedule, schedule !== null, saved.revision + 1);
+    return { set: saved };
+  });
+  const addBackupSchedule = vi.fn();
+  const followBackupSchedules = vi.fn(async () => {});
+  const page = () => renderScreen(<DeploymentBackupScheduleRow detail={detail} configuration={configuration} drill={false}
+    actions={{ backupScheduleSets: async () => [saved], changeBackupSchedule, addBackupSchedule, followBackupSchedules } as never} testID="backups" />);
+  let screen = await page();
+  const says = () => screen.findAllByType(Item).find(row => row.props.testID === 'backups.schedule')?.props.subtitle;
+  const { ScheduleRows } = await import('@/components/workflows/triggers/TriggerPopover');
+  const { readScheduleWhen } = await import('@/components/workflows/triggers/sessionTriggerForm');
+  const time = formatAutomationScheduleLabel({ schedule: at('45 4 * * *') });
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.change')).not.toBeNull());
+    expect(screen.findByTestId('backups.schedule.on')).toBeNull();
+    await screen.pressByTestIdAsync('backups.schedule.change');
+    const fields = screen.findAllByType(ScheduleRows)[0]!;
+    // Nightly backups never become a single one.
+    expect(screen.findByTestId('backups.schedule.fields-repeat:daily') ?? screen.findByTestId('backups.schedule.fields-repeat')).not.toBeNull();
+    expect(screen.getTextContent()).not.toContain(t('workflows.triggers.once.label'));
+    await act(async () => fields.props.onChange(readScheduleWhen(at('45 4 * * *'))));
+    expect(changeBackupSchedule).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('backups.schedule.save');
+    expect(changeBackupSchedule).toHaveBeenLastCalledWith(expect.objectContaining({ triggerId: 'nightly-trigger',
+      schedule: expect.objectContaining({ scheduleExpr: '45 4 * * *', timezone: 'Europe/Amsterdam' }) }));
+    expect(says()).toBe(time);
+    expect(screen.findAllByType(ScheduleRows)).toHaveLength(0);
+    await screen.pressByTestIdAsync('backups.schedule.off');
+    expect(changeBackupSchedule).toHaveBeenLastCalledWith(expect.objectContaining({ schedule: null }));
+
+    await screen.unmount();
+    screen = await page();
+    await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.on')).not.toBeNull());
+    expect(says()).toContain(time);
+    expect(says()).not.toBe(time);
+    // It takes over the saved destination first. When that fails it stays off, and the same press tries all of it again.
+    changeBackupSchedule.mockClear();
+    followBackupSchedules.mockRejectedValueOnce(new Error('refused'));
+    await screen.pressByTestIdAsync('backups.schedule.on');
+    expect(changeBackupSchedule).not.toHaveBeenCalled();
+    await screen.pressByTestIdAsync('backups.schedule.on');
+    expect(addBackupSchedule).not.toHaveBeenCalled();
+    expect(followBackupSchedules).toHaveBeenLastCalledWith({ environmentId: detail.environment.id, configuration, turningOn: 'nightly' });
+    expect(changeBackupSchedule).toHaveBeenLastCalledWith(expect.objectContaining({ triggerId: 'nightly-trigger',
+      schedule: expect.objectContaining({ scheduleExpr: '45 4 * * *' }) }));
+    expect(says()).toBe(time);
+  } finally { await screen.unmount(); }
+});
+
+it.each(['anotherEnvironment', 'asksEachTime'] as const)('names the Workflow of a schedule this page must not change (%s) and leads there', async kind => {
+  const detail = { ...createDeploymentEnvironmentDetailV1(), runtimeTargetLink: null, memberVersions: {}, secretRevisions: [], builtInUrls: [] };
+  const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
+    destinationRef: SFTP_BACKUP_DESTINATION_REF_V1, occurrenceId: 'sftp', config: {}, credentialBindings: [],
+    sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }],
+    ownership: { environmentId: kind === 'anotherEnvironment' ? 'another' : detail.environment.id, prefix: '' }, retention: { kind: 'keepEverything' } });
+  const schedule = { kind: 'cron' as const, scheduleExpr: '45 4 * * *', everyMs: null, timezone: 'Europe/Amsterdam' };
+  const set = { automationId: 'both', name: 'Back up both', revision: 1, enabled: true, health: 'available',
+    context: { inputs: { backupPolicy: deploymentBackupPolicyV1(configuration) },
+      ...(kind === 'anotherEnvironment' ? { actionApprovals: [{ triggerId: 'both-trigger' }] } : {}) },
+    triggers: [{ id: 'both-trigger', kind: 'schedule', enabled: true, schedule }] };
+  const screen = await renderScreen(<DeploymentBackupScheduleRow detail={detail} configuration={configuration} drill={false}
+    actions={{ backupScheduleSets: async () => [set] } as never} testID="backups" />);
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('backups.schedule.open')).not.toBeNull());
+    const row = screen.findAllByType(Item).find(item => item.props.testID === 'backups.schedule');
+    expect(row?.props.subtitle).toContain(formatAutomationScheduleLabel({ schedule }));
+    expect(row?.props.subtitle).toContain('Back up both');
+    expect(screen.findByTestId('backups.schedule.off')).toBeNull();
+    // Its own time can still be moved, and it keeps asking.
+    expect(screen.findByTestId('backups.schedule.change') !== null).toBe(kind === 'asksEachTime');
+    expect(screen.getTextContent().includes(t('projects.deployments.settingsSections.scheduleAsks'))).toBe(kind === 'asksEachTime');
+    await screen.pressByTestIdAsync('backups.schedule.open');
+    expect(route.push).toHaveBeenLastCalledWith({ pathname: '/workflows', params: { trigger: 'both', triggerId: 'both-trigger' } });
+  } finally { await screen.unmount(); }
+});
+
 it('asks object storage for its place first, and never reviews free space for it', async () => {
   await homes.reset();
   const serverId = await homes.addHome({ name: 'Bucket backup', serverUrl: 'https://bucket-backup.test',

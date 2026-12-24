@@ -1802,7 +1802,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const authorizeExactScopes = 'workflow' in input && isWorkflowTriggerAgentCallerV1(caller);
       const resolveWorkflowForList = resolveWorkflowSourcesForList(authorizeExactScopes ? [] : uniqueRows.flatMap(row => {
         if (!row.workflowDefinitionId || row.hostedWorkflow) return [];
-        if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return [];
         return [row.workflowDefinitionId];
       }));
       const listProjectionOptions = { resolveWorkflow: resolveWorkflowForList, caller };
@@ -1816,17 +1815,19 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           if (!(await admission).ok) return null;
         }
         if (deploymentBackup || deploymentBackupEnvironment) {
-          if (deploymentBackupEnvironment && (!row.enabled || !row.triggers.some(trigger => trigger.enabled))) return null;
-          const { set, definition, children } = await projectedDefinition(row, undefined, undefined, listProjectionOptions);
-          if (set.health !== 'available') refuse('source_unavailable');
-          if (!definition || !set.context) return null;
+          // One that is off backs up nothing: when it can't be read it must not hide the others.
+          const off = deploymentBackupEnvironment !== null && (!row.enabled || !row.triggers.some(trigger => trigger.enabled));
+          const { set, definition, children } = await projectedDefinition(row, undefined, undefined, listProjectionOptions)
+            .catch(error => { if (off) return { set: null, definition: undefined, children: undefined }; throw error; });
+          if (!off && set?.health !== 'available') refuse('source_unavailable');
+          if (!definition || !set?.context) return null;
           const targets = backupTargets({ set, definition, children });
           const matches = deploymentBackupEnvironment
             ? targets.environments.some(value => value.serverId === deploymentBackupEnvironment.serverId
               && value.environmentId === deploymentBackupEnvironment.environmentId)
             : targets.captures.some(value => sameStrictJsonValue(value, deploymentBackup));
           if (matches) {
-            if (row.scheduleOccurrences === undefined) refuse('source_unavailable');
+            if (!off && row.scheduleOccurrences === undefined) refuse('source_unavailable');
             return set;
           }
           return null;

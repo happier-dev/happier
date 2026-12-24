@@ -1139,6 +1139,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: '選択…',
     scheduleTitle: '夜間バックアップ',
     scheduleOff: 'オフ · 毎晩 02:00 にバックアップし、各コピーを確認して保持数を守ります',
+    scheduleOffAt: ({ schedule }) => `オフ · ${schedule} · 確認なしで実行`,
+    scheduleAsks: 'バックアップのたびに確認します。オフにするには Workflows を開いてください。',
     scheduleOn: 'オン · 毎晩 02:00',
     scheduleTurnOn: 'オンにする',
     scheduleReadFailed: 'バックアップのスケジュールを読み込めませんでした',

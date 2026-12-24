@@ -1836,7 +1836,7 @@ describe('trigger source display provenance', () => {
       .toMatchObject({ ok: true, result: { sets: [{ automationId: inline.set.automationId }] } });
   });
 
-  it('finds an enabled Nightly Automation before a Target exists and excludes its paused trigger', async () => {
+  it('finds a Nightly Automation before a Target exists, also while its trigger is off', async () => {
     const nightly = createNightlyBackupsWorkflowV1();
     const f = fixture(nightly);
     const backupEnvironment = { serverId: 'home', environmentId: 'environment' };
@@ -1854,7 +1854,13 @@ describe('trigger source display provenance', () => {
     f.rows.set(row.id, { ...row, scheduleOccurrences: undefined,
       triggers: row.triggers.map(item => ({ ...item, enabled: false })) });
     expect(await executor.execute('workflow.trigger.list', { deploymentBackupEnvironment: backupEnvironment }, ownCaller))
-      .toMatchObject({ ok: true, result: { sets: [] } });
+      .toMatchObject({ ok: true, result: { sets: [{ automationId: row.id, triggers: [{ enabled: false }] }] } });
+    // One that is off and can't be read hides nothing else.
+    const { executionRecipe: _recipe, ...unreadable } = row;
+    f.rows.set('unreadable', { ...unreadable, id: 'unreadable', enabled: false });
+    expect(await executor.execute('workflow.trigger.list', { deploymentBackupEnvironment: backupEnvironment }, ownCaller))
+      .toMatchObject({ ok: true, result: { sets: [{ automationId: row.id }] } });
+    f.rows.delete('unreadable');
     f.rows.set(row.id, { ...row, scheduleOccurrences: undefined });
     expect(await executor.execute('workflow.trigger.list', { scope: 'account_all' }, ownCaller))
       .toMatchObject({ ok: true, result: { sets: [{ automationId: row.id }] } });
@@ -1865,7 +1871,7 @@ describe('trigger source display provenance', () => {
       .toMatchObject({ ok: false, errorCode: 'source_unavailable' });
   });
 
-  it('finds active backup Automations for an Environment across captures and excludes paused definitions and triggers', async () => {
+  it('finds backup Automations for an Environment across captures, and one that is off and unreadable hides nothing', async () => {
     const nightly = capturedBackup();
     const f = fixture(nightly);
     const target = { serverId: 'home', environmentId: 'env', machineId: project.machineId,
@@ -1882,7 +1888,8 @@ describe('trigger source display provenance', () => {
     const executor = f.executor(f.actions);
     const listed = await executor.execute('workflow.trigger.list', { deploymentBackupEnvironment: {
       serverId: target.serverId, environmentId: target.environmentId } }, ownCaller);
-    expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { sets: [{ automationId: active.set.automationId }] } });
+    expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { sets: [{ automationId: active.set.automationId },
+      { automationId: pausedTrigger.set.automationId, triggers: [{ enabled: false }] }] } });
     expect(await executor.execute('workflow.trigger.list', { deploymentBackupEnvironment: {
       serverId: 'other-home', environmentId: target.environmentId } }, ownCaller))
       .toMatchObject({ ok: true, result: { sets: [] } });

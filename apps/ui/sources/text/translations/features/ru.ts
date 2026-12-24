@@ -1149,6 +1149,8 @@ const deploymentSettingsTranslations = {
     credentialChoose: 'Выбрать…',
     scheduleTitle: 'Ночные копии',
     scheduleOff: 'Выключено · каждую ночь в 02:00 копирует, проверяет и хранит заданное число',
+    scheduleOffAt: ({ schedule }) => `Выключено · ${schedule} · запускается без запроса`,
+    scheduleAsks: 'Спрашивает перед каждой резервной копией. Отключить можно в Workflows.',
     scheduleOn: 'Включено · каждую ночь в 02:00',
     scheduleTurnOn: 'Включить',
     scheduleReadFailed: 'Не удалось прочитать расписание резервных копий',
