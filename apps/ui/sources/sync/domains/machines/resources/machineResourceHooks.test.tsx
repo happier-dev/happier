@@ -124,9 +124,9 @@ describe('machine resource visibility and demand', () => {
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
         const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
         const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [
-            createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 }),
+            createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 }),
         ]);
         let shellReads = 0;
         const root = { getBoundingClientRect: () => {
@@ -199,9 +199,9 @@ describe('machine resource visibility and demand', () => {
     it('shares one live summary for the session chooser columns and releases it on close', async () => {
         const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const machine = { ...createMachineFixture({ id: 'chooser-machine', active: true, activeAt: Date.now() }),
+        const machine = { ...createAnsweredMachineFixture({ id: 'chooser-machine', active: true, activeAt: Date.now() }),
             serverId: homeA, serverName: 'Home A' };
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const pending = createDeferred<unknown>();
@@ -239,9 +239,9 @@ describe('machine resource visibility and demand', () => {
         const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const sampledAt = Date.now();
-        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt });
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const aborted: string[] = [];
         boundary.rpc.mockImplementation(async input => {
@@ -295,12 +295,12 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const sampledAt = Date.now();
         const resources = { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 4, effectiveCores: 0.5, memoryTotalBytes: 100, bootedAt: 1 },
             attention: { level: 'calm', reasons: [] } };
-        const machine = createMachineFixture({ id: 'cpu-capacity', active: true, activeAt: sampledAt,
+        const machine = createAnsweredMachineFixture({ id: 'cpu-capacity', active: true, activeAt: sampledAt,
             daemonStateVersion: 1, daemonState: { resources } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         boundary.rpc.mockResolvedValue({ state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
@@ -332,10 +332,10 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const sampledAt = Date.now();
-        const fixture = createMachineFixture({ id: 'off-summary', active: true, activeAt: sampledAt,
+        const fixture = createAnsweredMachineFixture({ id: 'off-summary', active: true, activeAt: sampledAt,
             daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 attention: { level: 'calm', reasons: [] } } } });
         const publish = (mode: 'always' | 'off') => storage.setState({
@@ -367,9 +367,9 @@ describe('machine resource visibility and demand', () => {
 
     it('shows and clears Machine enrollment recovery from a cold row with Monitoring Off', async () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
-        const machine = createMachineFixture({ id: 'off-enrollment-recovery', active: true, activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ id: 'off-enrollment-recovery', active: true, activeAt: Date.now() });
         const reason = 'account_mode_downgrade_unverified';
         const publish = async (enrollmentRecovery: typeof reason | null, revision: number) => {
             const operationProtocolCapabilities = { ...machine.operationProtocolCapabilities, enrollmentRecovery };
@@ -392,8 +392,8 @@ describe('machine resource visibility and demand', () => {
     it('reads row-local published availability without creating value reads or live demand', async () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
             resources: { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } },
         } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
@@ -448,8 +448,8 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const machine = createMachineFixture({ id: 'machine-a', activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
             resources: { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } },
         } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
@@ -472,7 +472,8 @@ describe('machine resource visibility and demand', () => {
         await hook.rerender();
         await flushHookEffects({ cycles: 3, turns: 3 });
         expect(boundary.rpc).toHaveBeenCalledTimes(reads);
-        await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2 }] } }); });
+        const restarted = createAnsweredMachineFixture({ ...machine, daemonStateVersion: 2 });
+        await act(() => publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [restarted]));
         await flushHookEffects({ cycles: 3, turns: 3 });
         await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledTimes(reads + 1));
         await hook.unmount();
@@ -481,8 +482,8 @@ describe('machine resource visibility and demand', () => {
     it('recovers standalone Overview after daemon version changes without retrying an unchanged unsupported daemon', async () => {
         const { useMachineVitalsOverview } = await import('./useMachineVitalsOverview');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         boundary.rpc.mockRejectedValue(new RpcError('Method not found', RPC_ERROR_CODES.METHOD_NOT_FOUND));
         // No Summary helper is mounted: the Overview/Metric demand must carry its own version.
@@ -506,7 +507,8 @@ describe('machine resource visibility and demand', () => {
                 };
                 return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
             });
-            await act(async () => { storage.setState({ machineListByServerId: { [homeA]: [{ ...machine, daemonStateVersion: 2 }] } }); });
+            const restarted = createAnsweredMachineFixture({ ...machine, daemonStateVersion: 2 });
+            await act(() => publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [restarted]));
             await flushHookEffects({ cycles: 3, turns: 3 });
             await waitForHomeGovernance(() => {
                 expect(boundary.rpc.mock.calls.length).toBeGreaterThan(reads);
@@ -523,9 +525,9 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const sampledAt = Date.now();
-        const machine = createMachineFixture({ id: 'machine-a', activeAt: sampledAt });
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', activeAt: sampledAt });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         const watches: Array<ReturnType<typeof createDeferred<unknown>>> = [];
         boundary.rpc.mockImplementation(async input => {
@@ -567,10 +569,10 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const sampledAt = Date.now();
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
-        const machine = (id: string) => createMachineFixture({ id, activeAt: sampledAt, daemonState: { resources } });
+        const machine = (id: string) => createAnsweredMachineFixture({ id, activeAt: sampledAt, daemonState: { resources } });
         storage.setState({ machineListByServerId: { [homeA]: [machine('first'), machine('second')], [homeB]: [machine('first')] },
             machineListStatusByServerId: { [homeA]: 'idle', [homeB]: 'idle' } });
         const pendingFirst = createDeferred<unknown>();
@@ -605,12 +607,12 @@ describe('machine resource visibility and demand', () => {
     it('never demands a machine whose monitoring is Off, and demands it again once monitoring is back on', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
         const sampledAt = Date.now();
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
         const machine = (id: string, mode: 'off' | 'always') => {
-            const fixture = createMachineFixture({ id, activeAt: sampledAt, daemonState: { resources } });
+            const fixture = createAnsweredMachineFixture({ id, activeAt: sampledAt, daemonState: { resources } });
             return { ...fixture, metadata: { ...fixture.metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode } }) } };
         };
         const fleet = (quietMode: 'off' | 'always') => {
@@ -644,7 +646,7 @@ describe('machine resource visibility and demand', () => {
 
     it('reads only the changed monitoring target in a 400-Machine demand, and none on a foreign write', async () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { machineResourceStore } = await import('./machineResourceStore');
         const resolver = await import('@/sync/domains/machines/resolveServerScopedMachine');
@@ -654,7 +656,7 @@ describe('machine resource visibility and demand', () => {
         const resolve = vi.spyOn(resolver, 'resolveServerScopedMachine');
         const mode = vi.spyOn(monitoring, 'readMachineMonitoringMode');
         const rows = Array.from({ length: 400 }, (_, index) =>
-            createMachineFixture({ id: `monitor-${index}`, activeAt: Date.now() }));
+            createAnsweredMachineFixture({ id: `monitor-${index}`, activeAt: Date.now() }));
         await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, rows);
         await publishMachineInventoryForTest({ serverId: homeB, accountId: 'owner-b' }, [rows[0]!]);
         boundary.rpc.mockImplementation(() => new Promise(() => {}));
@@ -699,7 +701,7 @@ describe('machine resource visibility and demand', () => {
             const foreign = current(homeB);
             await push({ ...foreign, metadataVersion: foreign.metadataVersion + 1,
                 metadata: { ...foreign.metadata!, displayName: 'Other Home' } }, homeB);
-            await push(createMachineFixture({ id: 'foreign-monitor-join', activeAt: Date.now() }), homeB);
+            await push(createAnsweredMachineFixture({ id: 'foreign-monitor-join', activeAt: Date.now() }), homeB);
             expect(resolve).not.toHaveBeenCalled();
             expect(mode).not.toHaveBeenCalled();
             expect(demand).not.toHaveBeenCalled();
@@ -859,8 +861,8 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         // The daemon cannot answer right now: the held state is a failure, which a real daemon change re-reads.
         boundary.rpc.mockRejectedValue(new RpcError('Daemon unavailable', RPC_ERROR_CODES.INTERNAL_ERROR));
@@ -894,8 +896,8 @@ describe('machine resource visibility and demand', () => {
         const { useMachineDaemonReadIdentities } = await import('../useMachineDaemonReadTarget');
         const { machineResourceStore } = await import('./machineResourceStore');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        storage.setState({ machineListByServerId: { [homeA]: [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })] } });
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        storage.setState({ machineListByServerId: { [homeA]: [createAnsweredMachineFixture({ id: 'machine-a', activeAt: Date.now() })] } });
         const pending = createDeferred<unknown>();
         const aborted: string[] = [];
         boundary.rpc.mockImplementation(input => {
@@ -948,8 +950,8 @@ describe('machine resource visibility and demand', () => {
     ] as const)('maps first-read unavailable $reason without host facts or value demand', async ({ reason, expected }) => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        const machine = createMachineFixture({ id: 'machine-a', activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', activeAt: Date.now(), daemonStateVersion: 1, daemonState: {
             resources: { v: 1, vitals: { state: 'unavailable', reason, since: 1 }, attention: { level: 'calm', reasons: [] } },
         } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
@@ -964,8 +966,8 @@ describe('machine resource visibility and demand', () => {
     it('reads the selected history range and suspends a mounted Overview when its route loses focus', async () => {
         const { useMachineVitalsOverview } = await import('./useMachineVitalsOverview');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-        storage.setState({ machineListByServerId: { [homeA]: [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })] } });
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        storage.setState({ machineListByServerId: { [homeA]: [createAnsweredMachineFixture({ id: 'machine-a', activeAt: Date.now() })] } });
         boundary.rpc.mockImplementation(async input => {
             if (input.method === 'daemon.vitals.watch') {
                 const answer = createDeferred<unknown>();
@@ -1007,10 +1009,10 @@ describe('machine resource visibility and demand', () => {
     it('ignores equivalent reader-failed clocks and preserves failure ordering across an authorized live recovery', async () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { publishMachineInventoryForTest: publishRecoveryInventory } = await import('@/dev/testkit/harness/machinePresence');
         const sampledAt = Date.now();
-        const machine = createMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt, daemonStateVersion: 1, daemonState: {
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', active: true, activeAt: sampledAt, daemonStateVersion: 1, daemonState: {
             resources: { v: 1, vitals: { state: 'unavailable', reason: 'reader_failed', since: sampledAt - 60_000 },
                 attention: { level: 'calm', reasons: [] } },
         } });
@@ -1060,10 +1062,10 @@ describe('machine resource visibility and demand', () => {
         const { useMachineResourceSummary } = await import('./useMachineResourceSummary');
         const { machineResourceStore } = await import('./machineResourceStore');
         const { storage } = await import('@/sync/domains/state/storageStore');
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const sampledAt = Date.now();
         const resources = { v: 1, vitals: { state: 'reporting' }, host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } };
-        const machine = createMachineFixture({ id: 'machine-a', activeAt: sampledAt, daemonState: { resources } });
+        const machine = createAnsweredMachineFixture({ id: 'machine-a', activeAt: sampledAt, daemonState: { resources } });
         storage.setState({ machineListByServerId: { [homeA]: [machine] }, machineListStatusByServerId: { [homeA]: 'idle' } });
         boundary.rpc.mockResolvedValue({ state: 'reporting', sample: {
             v: 1, sampledAt, intervalMs: 15_000, cpu: { reported: true, busyPct: 20 },
