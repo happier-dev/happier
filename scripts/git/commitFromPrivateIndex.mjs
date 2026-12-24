@@ -141,6 +141,85 @@ function combine(repo, draft, base, landed) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+const diffFlags = ['-p', '-U0', '--no-renames', '--full-index', '--first-parent', '--no-ext-diff', '--no-textconv', '--no-color', '--src-prefix=a/', '--dst-prefix=b/'];
+
+/** What a patch changes in each file: line -> how often it came (above 0) or went (below 0). Lines that only moved don't count. */
+function changedLines(patch) {
+  const files = new Map();
+  let lines;
+  let blobs;
+  let inBody = false;
+  const count = (line, n) => {
+    const sum = (lines.get(line) ?? 0) + n;
+    if (sum) lines.set(line, sum); else lines.delete(line);
+  };
+  for (const row of patch.split('\n')) {
+    if (row.startsWith('diff --git ')) {
+      // "diff --git a/<name> b/<name>"
+      files.set(row.slice(-(row.length - 16) / 2), lines = new Map());
+      inBody = false;
+    }
+    else if (row.startsWith('@@')) inBody = true;
+    else if (inBody) { if (/^[+-].*\S/u.test(row)) count(row.slice(1).trim(), row[0] === '+' ? 1 : -1); }
+    else if (row.startsWith('index ')) blobs = row.split(' ')[1].split('..');
+    else if (row.startsWith('Binary files ')) { count(`binary file ${blobs[0]}`, -1); count(`binary file ${blobs[1]}`, 1); }
+  }
+  return files;
+}
+
+/**
+ * The landings of other Lanes that this one would undo: nothing they changed in a file would be left. An older
+ * copy of the file does that, and then always to the newest landings in it, so the last few of two days are enough.
+ * Taking out what somebody only added is also ordinary work: that counts for six hours.
+ */
+function undoneLandings({ git }, base, tree, names, message) {
+  if (!names.length) return [];
+  const lane = message.match(/^Lane:\s*(.+?)\s*$/mu)?.[1];
+  const landings = new Map();
+  const last = new Map(names.map(name => [name, new Set()]));
+  const log = git(['log', '--first-parent', '--since=2.days', '-z', '--name-only', '--no-renames',
+    '--format=%x01%h%x09%ct%x09%(trailers:key=Lane,valueonly,separator=%x2C)%x09%s', base, '--', ...names]);
+  for (const entry of log.split('\x01').slice(1)) {
+    const [head, ...files] = entry.split(/[\0\n]+/u);
+    const [commit, time, by, subject] = head.split('\t');
+    if (lane && by.trim() === lane) continue;
+    landings.set(commit, { commit, by, subject, minutes: Math.round((Date.now() / 1000 - time) / 60) });
+    for (const file of files) if (last.get(file)?.size < 5) last.get(file).add(commit);
+  }
+  const commits = [...landings.keys()].filter(commit => names.some(name => last.get(name).has(commit)));
+  if (!commits.length) return [];
+  const mine = changedLines(git(['-c', 'core.quotepath=off', 'diff', ...diffFlags, base, tree, '--', ...names]));
+  const found = [];
+  for (const entry of git(['-c', 'core.quotepath=off', 'show', '--format=%x01%h', ...diffFlags, ...commits, '--', ...names]).split('\x01').slice(1)) {
+    const commit = entry.slice(0, entry.indexOf('\n'));
+    const changed = changedLines(entry);
+    for (const name of names) {
+      const lines = last.get(name).has(commit) && changed.get(name);
+      const undone = lines?.size && [...lines].every(([line, n]) => (mine.get(name)?.get(line) ?? 0) * -Math.sign(n) >= Math.abs(n));
+      const onlyAdded = undone && [...lines.values()].every(n => n > 0);
+      if (undone && !(onlyAdded && landings.get(commit).minutes > 360)) found.push({ name, ...landings.get(commit), lines });
+    }
+  }
+  return found;
+}
+
+function undoneText(found) {
+  const files = new Map();
+  for (const landing of found) files.set(landing.name, [...files.get(landing.name) ?? [], landing]);
+  const text = [...files].map(([name, landings]) => {
+    let left = 10;
+    return [`  ${name}`, ...landings.flatMap(({ commit, by, minutes, subject, lines }) => {
+      const shown = [...lines].slice(0, left);
+      left -= shown.length;
+      return [`    ${commit} ${subject} (${by || 'no Lane'}, ${minutes} min ago)`,
+        ...shown.map(([line, n]) => `      ${n > 0 ? 'would be lost:  ' : 'would come back:'} ${line.slice(0, 160)}`),
+        ...(lines.size > shown.length ? [`      and ${lines.size - shown.length} more lines`] : [])];
+    })].join('\n');
+  });
+  return `This would undo what others landed:\n${text.join('\n')}\n`
+    + 'An older copy of these files does that. Put your change into the newest v0.3 and land again. Only if these lines shall go: add --merged <file> for each.';
+}
+
 // A file whose open edit conflicts with a landed change keeps its bytes. Its hold remembers which
 // landed version the edit started from, so that landing the file later cannot undo that change.
 const holdFile = (repo, name) => join(repo.common, 'p03-checkout-holds', createHash('sha256').update(name).digest('hex'));
@@ -473,13 +552,15 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       const rows = changes(repo, base, tree);
       if (!rows.length) throw new Error('Nothing to land: v0.3 already has this');
       if (patchFile) {
-        const undone = rows.filter(row => {
+        const held = rows.filter(row => {
           const hold = !merged.includes(row.name) && holdOf(repo, row.name);
           const old = hold && versions(repo, hold, [row.name]).get(row.name);
           return hold && old !== row.from && !(row.to && row.from && old && contains(repo, row.to, old, row.from));
         });
-        if (undone.length) throw conflict(repo, undone.map(row => row.name));
+        if (held.length) throw conflict(repo, held.map(row => row.name));
       }
+      const undone = undoneLandings(repo, base, tree, rows.map(row => row.name).filter(name => !merged.includes(name)), message);
+      if (undone.length) throw new Error(undoneText(undone));
       const found = problems(repo, { base, tree, rows, message });
       if (found.length) throw new Error(`Not landed:\n${found.map(line => `  ${line}`).join('\n')}`);
       const commit = git(['commit-tree', tree, '-p', base, '-F', resolve(messageFile)]).trim();

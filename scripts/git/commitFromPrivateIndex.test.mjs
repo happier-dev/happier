@@ -35,7 +35,7 @@ function setup(t, files) {
   for (const [path, text] of Object.entries(files)) a.write(path, text);
   a.git('checkout', '--quiet', '-B', 'v0.3');
   a.git('add', '.');
-  a.git('commit', '--quiet', '-m', 'start');
+  execFileSync('git', ['commit', '--quiet', '-m', 'start'], { cwd: a.root, env: { ...process.env, GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' } });
   a.git('push', '--quiet', 'origin', 'v0.3');
   const b = checkout('b');
   const landed = path => git(join(dir, 'origin'), 'show', `v0.3:${path}`);
@@ -253,6 +253,77 @@ test('a patch lands part of a file and the rest stays open, also right beside it
   assert.equal(a.read('file.txt'), all);
   a.land(['file.txt']);
   assert.equal(landed('file.txt'), all);
+});
+
+/** What `git diff HEAD` gives for older copies of files: also the reverse of all that landed since. */
+function stalePatch(checkout, start, own, paths = []) {
+  const env = { ...process.env, GIT_INDEX_FILE: join(checkout.root, '../stale-index') };
+  const git = (args, input) => execFileSync('git', args, { cwd: checkout.root, env, input, encoding: 'utf8' });
+  git(['read-tree', start]);
+  for (const [path, text] of Object.entries(own)) {
+    git(['update-index', '--add', '--cacheinfo', `100644,${git(['hash-object', '-w', '--stdin'], text).trim()},${path}`]);
+  }
+  const file = join(checkout.root, '../stale.patch');
+  writeFileSync(file, git(['diff', '--cached', '--binary', 'HEAD', '--', ...paths]));
+  return file;
+}
+const others = { message: 'fix: theirs\n\nLane: OTHERS\n' };
+
+test('refuses a patch made from an older tree, and shows whose lines it would undo', t => {
+  const { a, b, landed } = setup(t, { 'mine.txt': numbered, 'theirs.txt': numbered, 'added.txt': numbered, 'gone.txt': 'gone\n', 'image.bin': 'a\0a' });
+  const start = a.git('rev-parse', 'HEAD').trim();
+  const theirs = numbered.replace('line 7\n', 'line 7 landed\n');
+  b.write('theirs.txt', theirs);
+  b.write('added.txt', numbered.replace('line 7\n', 'line 7\nonly added\n'));
+  b.write('image.bin', 'b\0b');
+  b.write('new.txt', 'new\n');
+  rmSync(join(b.root, 'gone.txt'));
+  const first = b.land(['theirs.txt', 'added.txt', 'image.bin', 'new.txt', 'gone.txt'], others);
+  // A later landing in the same file must not hide the earlier one.
+  b.write('theirs.txt', theirs.replace('line 12\n', 'line 12 later\n'));
+  const tip = b.land(['theirs.txt'], others);
+  catchUp(a.root);
+  const mine = numbered.replace('line 2\n', 'line 2 mine\n');
+  const own = { 'mine.txt': mine, 'added.txt': numbered.replace('line 20\n', 'line 20 mine\n') };
+  assert.throws(() => a.land([], { patchFile: stalePatch(a, start, own) }), error => {
+    for (const name of ['theirs.txt', 'added.txt', 'image.bin', 'new.txt', 'gone.txt']) assert.match(error.message, new RegExp(`^  ${name}$`, 'mu'));
+    assert.doesNotMatch(error.message, /mine\.txt/u);
+    for (const part of [first.slice(0, 7), tip.slice(0, 7), 'OTHERS', 'lost: +line 7 landed$', 'back: +line 7$', 'lost: +only added$']) assert.match(error.message, new RegExp(part, 'mu'));
+    return true;
+  });
+  assert.equal(b.git('ls-remote', 'origin', 'refs/heads/v0.3').split('\t')[0], tip);
+  a.land([], { patchFile: stalePatch(a, 'HEAD', { 'mine.txt': mine }) });
+  assert.equal(landed('mine.txt'), mine);
+  assert.equal(landed('theirs.txt'), theirs.replace('line 12\n', 'line 12 later\n'));
+});
+
+test('refuses a named file that somebody wrote over with an older copy', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered });
+  const theirs = numbered.replace('line 7\n', 'line 7 landed\n');
+  b.write('file.txt', theirs);
+  b.land(['file.txt'], others);
+  catchUp(a.root);
+  const stale = numbered.replace('line 20\n', 'line 20 mine\n');
+  a.write('file.txt', stale);
+  assert.throws(() => a.land(['file.txt']), /line 7 landed/u);
+  assert.equal(landed('file.txt'), theirs);
+  a.land(['file.txt'], { merged: ['file.txt'] });
+  assert.equal(landed('file.txt'), stale);
+});
+
+test('lands changes of lines others landed, and lets a Lane take back its own', t => {
+  const { a, b, landed } = setup(t, { 'file.txt': numbered });
+  const theirs = numbered.replace('line 7\n', 'line 7 landed\nand more\n');
+  b.write('file.txt', theirs);
+  b.land(['file.txt'], others);
+  catchUp(a.root);
+  const edited = theirs.replace('line 7 landed\n', 'line 7 again\n').replace('and more\n', '');
+  a.write('file.txt', edited);
+  a.land(['file.txt']);
+  assert.equal(landed('file.txt'), edited);
+  a.write('file.txt', theirs);
+  a.land(['file.txt']);
+  assert.equal(landed('file.txt'), theirs);
 });
 
 test('an untracked file at a path that lands elsewhere keeps its bytes', t => {
