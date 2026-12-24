@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -149,6 +150,148 @@ describe('native prompt loop non-admission recovery', () => {
             expect(runtime.readSessionIdentity().sessionId).toBe(providerSessionId);
             await expect(runtime.updateSessionRuntimeConfig({ permissionMode: 'read-only' }))
                 .resolves.toMatchObject({ status: 'unsupported' });
+        } finally {
+            abort.abort();
+            await runtime.resetOrDisposeRuntime();
+        }
+    });
+
+    const openingFailedTurn = { turnId: 'opening', status: 'failed', startedAt: 1, updatedAt: 1, terminalAt: 1,
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'agent_startup_failed', occurredAt: 1,
+            failureCause: { phase: 'client_start', failureReason: 'unknown' } } } as const;
+    // As a real stuck Session recorded it: the Home was briefly away before the turn, and each failure left its notice.
+    const undeliveredTurn = { ...openingFailedTurn, turnId: 'undelivered', lastRuntimeIssue: { ...openingFailedTurn.lastRuntimeIssue,
+        failureCause: { phase: 'turn_start', failureReason: 'unknown' } } } as const;
+    const answeredTurn = { turnId: 'answered', status: 'completed', startedAt: 1, updatedAt: 1, terminalAt: 1 } as const;
+    it.each([
+        { name: 'opens new when the first message changes the permission', turns: [], opened: ['create', 'resume', 'create'], delivered: ['first', 'second'] },
+        { name: 'continues the conversation when a later message changes the permission', later: true,
+            opened: ['create', 'resume'], delivered: ['first', 'second'] },
+        { name: 'opens new when a restarted Session never had a message', saved: 'never-used', turns: [undeliveredTurn, openingFailedTurn],
+            opened: ['resume', 'create'], delivered: ['first', 'second'] },
+        { name: 'refuses when the lost conversation had an answer', saved: 'lost', turns: [answeredTurn, openingFailedTurn], opened: ['resume'] },
+        { name: 'refuses when an older Session has answers but no turns', saved: 'lost', turns: [], answers: true, opened: ['resume'] },
+        { name: 'refuses when the turns are unknown', saved: 'lost', turns: null, opened: ['resume'] },
+        { name: 'refuses when the person named a conversation of their own', resume: 'own', turns: [], opened: ['resume'] },
+        { name: 'refuses when the lost conversation came from outside', saved: 'lost', turns: [], opened: ['resume'],
+            imported: { externalHistoryImportV1: { v: 1 } } },
+    ] as ReadonlyArray<Readonly<{ name: string; opened: readonly string[]; delivered?: readonly string[]; later?: boolean; answers?: boolean;
+        saved?: string; resume?: string; imported?: Record<string, unknown>;
+        turns?: ReadonlyArray<typeof openingFailedTurn | typeof undeliveredTurn | typeof answeredTurn> | null }>>)('$name', async scenario => {
+        const abort = new AbortController();
+        const agentId = 'acme-first-message';
+        const sessionId = 'first-message';
+        const resume = scenario.saved ?? scenario.resume;
+        const contributions = createExternalContributionFixtures(agentId);
+        const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(
+            mode => mode.permissionMode, { batcher: combinePermissionModeQueuedPrompts });
+        const metadata = createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
+            ...(scenario.saved ? { nativeResumeIdentityV1: { v: 1, vendorResumeId: scenario.saved } } : {}), ...scenario.imported });
+        const session = createMutableApiSessionClientFixture({ sessionId, metadata, overrides: {
+            reconcileSessionInputForProviderDispatch: async () => 'admitted',
+            enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
+            enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
+            readSessionTurnsProjection: async () => scenario.turns
+                ? { v: 1, sessionId, updatedAt: 1, turns: scenario.turns } : null,
+            flush: async () => undefined,
+            fetchCommittedTranscriptIdentitySnapshot: async () => ({ complete: true, rows: [
+                { localId: 'first', role: 'user', meta: null },
+                ...(scenario.turns ?? []).filter(turn => turn.status === 'failed').map(turn => ({ localId: `${turn.turnId}:runtime_issue`,
+                    role: 'agent' as const, meta: { source: 'runtime', runtimeIssueV1: turn.lastRuntimeIssue } })),
+                ...(scenario.answers ? [{ localId: 'answer', role: 'agent' as const, meta: null }] : []),
+            ] }),
+        } });
+        const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[FirstMessage]' });
+        permissionHandler.setPermissionMode('default');
+        const opened: string[] = [];
+        const delivered: string[] = [];
+        // The Agent keeps a conversation only once it got a message, and says so when asked for another.
+        const kept = new Set<string>();
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+            runtime: { sessions: { async open(request) {
+                opened.push(request.kind);
+                if (request.kind === 'resume' && !kept.has(request.providerSessionId)) {
+                    throw Object.assign(new Error('Unknown session identifier'),
+                        { diagnostic: buildAgentResumeStateMissingDiagnostic({ providerErrorCode: -32602 }) });
+                }
+                const providerSessionId = request.kind === 'resume' ? request.providerSessionId : `native-${opened.length}`;
+                let listener: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+                let sequence = 0;
+                const emit = (event: Record<string, unknown>) => listener?.({
+                    sessionId, sequence: ++sequence, emittedAtMs: sequence, ...event,
+                } as AgentSessionRuntimeEvent);
+                return {
+                    async send(input) {
+                        kept.add(providerSessionId);
+                        delivered.push(...input.inputIds);
+                        emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        emit({ kind: 'turn-complete', turnId: input.delivery.turnId });
+                        return { status: 'admitted' };
+                    },
+                    watch(next) {
+                        listener = next;
+                        emit({ kind: 'provider-session-id', providerSessionId });
+                        // The Session host saves the announced conversation; it stays outside this composition.
+                        void session.updateMetadata(current => ({ ...current, nativeResumeIdentityV1: { v: 1, vendorResumeId: providerSessionId } }));
+                        return { dispose() { listener = undefined; } };
+                    },
+                    dispose() {},
+                };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory: '/tmp/first-message', ...(resume ? { resume, existingSessionId: sessionId } : {}),
+            }),
+        });
+        const opening = plan.config.createSessionRuntime({
+            directory: '/tmp/first-message', metadata, machineId: 'machine', session, transcriptSession: session,
+            messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler,
+            getPermissionMode: () => permissionHandler.getPermissionMode(),
+            setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+        } as Parameters<typeof plan.config.createSessionRuntime>[0]);
+        if (!scenario.delivered) {
+            const failure: unknown = await opening.then(() => null, error => error);
+            expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failure, startupPhase: 'client_start' }).code)
+                .toBe('AGENT_RESUME_PROVIDER_STATE_MISSING');
+            expect(opened).toEqual(scenario.opened);
+            return;
+        }
+        const runtime = (await opening).operations;
+        const send = (localId: string, permissionMode: 'default' | 'read-only') => queue.push(
+            { text: localId, localId, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } },
+            { permissionMode, causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: permissionMode } });
+        const first = resume || scenario.later ? 'default' : 'read-only';
+        const second = scenario.later ? 'read-only' : first;
+        send('first', first);
+        let ready = 0;
+        try {
+            await runPermissionModePromptLoop({
+                providerName: 'First-message Agent', agentMessageType: 'copilot', explicitPermissionMode: undefined,
+                session, messageQueue: queue, permissionHandler, runtime, startRuntimeBeforeFirstPrompt: true,
+                ...(resume ? { initialResumeId: resume } : {}),
+                createOverrideSynchronizer: isStarted => createRuntimeOverrideSynchronizers({
+                    agentTargetKey: `agent:test/${agentId}`, session, isStarted,
+                    runtime: createRuntimeOverrideTarget({
+                        runtime,
+                        transitionModelSelection: async () => { throw new Error('Unexpected model transition'); },
+                    }),
+                }),
+                messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
+                keepAlive() {}, setThinking() {}, sendReady() {
+                    if (++ready === 1) send('second', second);
+                    else abort.abort();
+                },
+                currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
+                formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
+                onPromptFailure: error => { throw error; },
+            });
+            expect(delivered).toEqual(scenario.delivered);
+            expect(opened).toEqual(scenario.opened);
         } finally {
             abort.abort();
             await runtime.resetOrDisposeRuntime();

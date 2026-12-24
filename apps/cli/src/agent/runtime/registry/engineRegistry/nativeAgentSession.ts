@@ -83,6 +83,7 @@ import {
 } from '@happier-dev/agents';
 import { readRuntimeDescriptorV1ForAgent } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { projectRuntimeDescriptorForAgentSurface, readAgentSurfaceRuntimeDescriptorV1ForAgentFromSessionMetadata } from '@happier-dev/agents/runtime/identity/readAgentSurfaceRuntimeDescriptorV1';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { createDaemonRuntimeAuthRefreshService, type RuntimeAuthRefreshViaDaemon } from '@/plugins/runtime/context/runtimeAuthRefresh';
@@ -1844,6 +1845,38 @@ export function createNativeAgentSessionOperations(
     return Object.freeze({ ...placementControls, ...operations });
 }
 
+/**
+ * The Agent says the conversation is gone. Some Agents keep one only once it got a message, so a Session
+ * nobody used yet opens a new one. Anything ever said, or a history from elsewhere, keeps the refusal.
+ */
+async function isLostConversationUnused(input: Readonly<{
+    error: unknown;
+    providerSessionId: string;
+    session: Pick<ApiSessionClient, 'getMetadataSnapshot' | 'flush' | 'readSessionTurnsProjection' | 'fetchCommittedTranscriptIdentitySnapshot'>;
+    signal: AbortSignal;
+}>): Promise<boolean> {
+    if (input.signal.aborted || classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error: input.error, startupPhase: 'client_start',
+    }).code !== 'AGENT_RESUME_PROVIDER_STATE_MISSING') return false;
+    const metadata = input.session.getMetadataSnapshot();
+    if (!metadata || readProviderSessionIdSessionState(metadata).value !== input.providerSessionId
+        || metadata.externalSessionV1 || metadata.externalHistoryImportV1 || 'forkV1' in metadata) return false;
+    try {
+        await input.session.flush();
+        const [turns, transcript] = await Promise.all([
+            input.session.readSessionTurnsProjection(),
+            input.session.fetchCommittedTranscriptIdentitySnapshot({ signal: input.signal }),
+        ]);
+        // Happier's own failure notices are no answers, and a turn that failed before phase `turn` never reached the Agent.
+        return turns !== null && transcript.complete
+            && transcript.rows.every(row => row.role === 'user' || row.meta?.runtimeIssueV1 !== undefined)
+            && turns.turns.every(({ status, lastRuntimeIssue }) => status === 'failed'
+                && lastRuntimeIssue?.failureCause !== undefined && lastRuntimeIssue.failureCause.phase !== 'turn');
+    } catch {
+        return false;
+    }
+}
+
 export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
     scmCommandRunner?: ScmCommandRunner;
     scmCheckpointPhaseRunner?: RepositoryCheckpointPhaseRunner;
@@ -2103,7 +2136,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 startupIdleCompaction = Object.freeze({ nativePreference: nativeIdleCompactionOpenPreference(idle, preference) });
             }
             const idleCompaction = startupIdleCompaction.nativePreference;
-            const resumeId = openIntent.kind === 'resume'
+            let resumeId = openIntent.kind === 'resume'
                 ? openIntent.providerSessionId
                 : null;
             const strictNativeResumeIdentity = openIntent.kind === 'resume'
@@ -3553,23 +3586,41 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         throw error;
                     }
                 };
+                const openWithStartupFallback = async (): Promise<AgentSessionRuntime> => {
+                    try {
+                        recordOpenPhase('open_preparation');
+                        const opened = await openNativeSession();
+                        recordOpenPhase('factory_open');
+                        return opened;
+                    } catch (error) {
+                        if (!startupInstructions || !isPluginError(error)
+                            || error.code !== 'agent_session_startup_instructions_unsupported') throw error;
+                        // The native transport refuses before effects. Retry only this same open,
+                        // leaving the complete plan to the host's ordinary prefix delivery owner.
+                        startupInstructions = null;
+                        nativeStartupInstructionsSupported = false;
+                        openRequest = buildOpenRequest();
+                        assertGenerationCurrent();
+                        await attestOpenOutcome('prepare');
+                        recordOpenPhase('startup_fallback_preparation');
+                        const opened = await openNativeSession();
+                        recordOpenPhase('factory_open_fallback');
+                        return opened;
+                    }
+                };
                 try {
-                    recordOpenPhase('open_preparation');
-                    session = await openNativeSession();
-                    recordOpenPhase('factory_open');
+                    session = await openWithStartupFallback();
                 } catch (error) {
-                    if (!startupInstructions || !isPluginError(error)
-                        || error.code !== 'agent_session_startup_instructions_unsupported') throw error;
-                    // The native transport refuses before effects. Retry only this same open,
-                    // leaving the complete plan to the host's ordinary prefix delivery owner.
-                    startupInstructions = null;
-                    nativeStartupInstructionsSupported = false;
+                    if (!resumeId || strictNativeResumeIdentity || !sessionCapabilities.open.includes('create')
+                        || !await isLostConversationUnused({
+                            error, providerSessionId: resumeId, session: hostRuntimeParams.session, signal,
+                        })) throw error;
+                    logger.infoFile('[NativeAgentSession] The Agent kept no conversation because nobody used it yet; opening a new one', { sessionId });
+                    resumeId = null;
                     openRequest = buildOpenRequest();
                     assertGenerationCurrent();
                     await attestOpenOutcome('prepare');
-                    recordOpenPhase('startup_fallback_preparation');
-                    session = await openNativeSession();
-                    recordOpenPhase('factory_open_fallback');
+                    session = await openWithStartupFallback();
                 }
             } catch (error) {
                 const boundaryError = await sanitizeOpenFailure(error);
