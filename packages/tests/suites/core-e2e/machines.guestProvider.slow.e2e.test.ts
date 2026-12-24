@@ -1,7 +1,7 @@
 // @happier-test-required-tools docker
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
@@ -91,7 +91,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   for (const person of [guest, stranger]) await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' }), 'Team join');
-  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: true, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
   const { machineId } = machine.target;
   await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
     principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass: 'full' }), 'Full share');
@@ -208,13 +208,32 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     const first = await agentWithProvider(provider.baseUrl);
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('First message with my own Provider'));
     if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId);
+    // The computer keeps the running Session across a restart of Happier there, and keeps the key in no file for it.
+    expect(await filesContaining(testDir, key)).toEqual([]);
+    const oldRecordValue = `old-record-${randomUUID()}`;
+    await machine.restart(async () => {
+      // A record from before kept what the Agent was started with. The next start of Happier drops that.
+      const records = join(machine.homeDir, 'tmp', 'daemon-sessions');
+      for (const name of await readdir(records)) {
+        const record = JSON.parse(await readFile(join(records, name), 'utf8'));
+        if (record.happySessionId !== sessionId) continue;
+        record.agentRuntimeDaemonServiceSessionOpenAttestation.request.launchEnvironment = { values: { PROVIDER_KEY: oldRecordValue }, unset: [] };
+        await writeFile(join(records, name), JSON.stringify(record));
+      }
+      expect(await filesContaining(testDir, oldRecordValue)).toHaveLength(1);
+    });
+    expect(await filesContaining(testDir, oldRecordValue)).toEqual([]);
+    // The same Agent goes on: it still holds what it was started with.
+    await send(execute, sessionId, 'Message after a restart');
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message after a restart'), { invocationId: first.invocationId });
     await stop(execute, sessionId);
     return { sessionId, first };
   });
 
-  // A new App connection opens the same conversation again. An encrypted Session on a shared computer can't be reopened yet.
-  if (plain) await guest.withPersonActionClient(async execute => {
-    await settle(execute('session.open', { sessionId, intent: 'resume' }), 'Reopen');
+  // A new App connection opens the same conversation again.
+  await guest.withPersonActionClient(async execute => {
+    // An encrypted guest can't press Resume on somebody else's computer yet; their next message starts the Session again.
+    if (plain) await settle(execute('session.open', { sessionId, intent: 'resume' }), 'Reopen');
     await send(execute, sessionId, 'Second message after reopening');
     const reopened = await agentWithProvider(provider.baseUrl, first.invocationId);
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Second message after reopening'),
