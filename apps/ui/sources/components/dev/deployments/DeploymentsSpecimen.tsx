@@ -289,7 +289,8 @@ function receiptFor(
       ...base.content,
       sourceIntent:
         base.content.sourceIntent.kind === 'repository'
-          ? { ...base.content.sourceIntent, sha: shaOf(id) }
+          ? { ...base.content.sourceIntent, sha: shaOf(id),
+            compose: { path: 'compose.yaml', profiles: [], services: [], primaryService: 'web' } }
           : base.content.sourceIntent,
       ...(subject ? { commitSubject: subject } : {}),
       ...(state === 'failed' ? { failure: { code: 'native_health_check_failed', phase: 'observe' as const } } : {}),
@@ -574,6 +575,11 @@ function transportFor(
   // `?state=reader`: a reader sees everything but Deploy; `?state=plugin`: a target with no Deploy producer.
   const staging = createDeploymentEnvironmentDetailV1({
     content: { ...base.content, name: 'Staging', bindings: SPECIMEN_BINDINGS,
+      ...(state === 'gone' ? { retainPreviousDeployments: 0 } : {}),
+      // `?state=needs-values`: a stored Compose file names two values nothing supplies yet.
+      ...(state === 'needs-values' ? { definition: { kind: 'stored' as const, contentRevision: 1,
+        composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  postgres:\n    image: postgres:17\n    environment:\n      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}\n      REPLICATION_PASSWORD: ${REPLICATION_PASSWORD}\n' } } : {}),
       ...(state === 'private-sharing' ? { definition: { kind: 'stored' as const, contentRevision: 1,
         composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [],
         document: 'services:\n  postgres:\n    image: postgres:17\n    expose: [5432]\n' },
@@ -636,8 +642,13 @@ function transportFor(
     })),
   });
   const receiptEnvironmentId = state === 'handoff' ? production.environment.id : staging.environment.id;
+  // `?state=again`: the release that served was run again (its own rollback). `?state=gone`: this deploy replaced a
+  // version retention has let go of, so nothing is kept for rollback although a version came before.
+  const latestReceipt = receiptFor(receiptEnvironmentId, 'deployment-a', receiptState, 0.4,
+    state === 'again' ? 'rollback' : 'deploy', 'deployment-b', RECEIPT_TITLES[0]);
   const receiptFixtures = [
-    receiptFor(receiptEnvironmentId, 'deployment-a', receiptState, 0.4, 'deploy', 'deployment-b', RECEIPT_TITLES[0]),
+    state === 'again' ? { ...latestReceipt, deployment: { ...latestReceipt.deployment,
+      rollbackOfDeploymentId: 'deployment-b', predecessorDeploymentId: 'deployment-b' } } : latestReceipt,
     receiptFor(receiptEnvironmentId, 'deployment-b', 'succeeded', 26, 'deploy', 'deployment-d', RECEIPT_TITLES[1]),
     receiptFor(receiptEnvironmentId, 'deployment-c', 'failed', 30, 'deploy', 'deployment-d', RECEIPT_TITLES[2]),
     receiptFor(receiptEnvironmentId, 'deployment-d', 'succeeded', 52, 'rollback', null, undefined),
@@ -792,7 +803,7 @@ const SPECIMEN_SECRET_SAVES: Readonly<Record<string, Readonly<{ recipients: read
 
 /**
  * The Action owner's answers, by `?deploy=`: `unsupported` (the own-server producer cannot build), `denied`,
- * `offline`, `started` (accepted, the rail shows it) or `conflict`. A held review is not drawn here: it opens
+ * `offline`, `start-first` (the Compose file can't run two releases at once), `started` (accepted, the rail shows it) or `conflict`. A held review is not drawn here: it opens
  * the real approval page, which only a real request has.
  */
 function specimenActions(deploy: string, restore: string | undefined, tabs: string | undefined) {
@@ -867,6 +878,7 @@ function specimenActions(deploy: string, restore: string | undefined, tabs: stri
       if (deploy === 'unsupported') throw new HappyError('unsupported', false, { code: 'unsupported' });
       if (deploy === 'started') return { ok: true as const, kind: 'pending' as const } as never;
       return refusal(deploy === 'denied' ? 'deployment_access_denied'
+        : deploy === 'start-first' ? 'deployment_start_first_unavailable'
         : deploy === 'offline' ? 'machine_unavailable' : 'deployment_conflict');
     },
     prepareCreate: async () => {
