@@ -2229,8 +2229,10 @@ test('the running Home keeps serving while its replacement loads', async (t) => 
   await withTempServerDir(t, async (serverDir) => {
     const home = createLoadFirstHome(serverDir, {
       onSpawn: (child, calls) => { calls.push('loaded'); child.emit('message', { type: 'loaded' }); } });
-    assert.deepEqual(await home.executor.restart(home.context), { restarted: true });
-    assert.deepEqual(home.calls, ['spawn 5102', 'loaded', 'maintenance', 'stop 101', 'released', 'activate', 'ready', 'flip 5102']);
+    const onIncumbentStopped = () => home.calls.push('daemon may start');
+    assert.deepEqual(await home.executor.restart({ ...home.context, onIncumbentStopped }), { restarted: true });
+    assert.deepEqual(home.calls,
+      ['spawn 5102', 'loaded', 'maintenance', 'stop 101', 'daemon may start', 'released', 'activate', 'ready', 'flip 5102']);
     assert.equal(home.serverProcRef.current.pid, 202);
   });
 });

@@ -2751,6 +2751,36 @@ test('shared edits refresh server and daemon independently in restart order', as
   ]);
 });
 
+// Measured 2026-12-24 on main-live: the daemon began its 25 s start only after the new Home was in service.
+test('the daemon starts loading once the previous Home has stopped, before the new one is in service', async () => {
+  const calls = [];
+  const shared = descriptor({ id: 'shared:protocol', target: 'shared' });
+  let daemonRestarted;
+  const daemonRestart = new Promise((resolve) => { daemonRestarted = resolve; });
+  const onChange = startCoordinator({
+    descriptors: [shared],
+    executors: [
+      executor('server', calls, {
+        async restart(context) {
+          assert.equal(calls.some((call) => String(call).startsWith('daemon:')), false);
+          context.onIncumbentStopped();
+          await daemonRestart;
+          calls.push('server:in-service');
+        },
+      }),
+      executor('daemon', calls, { restart: () => daemonRestarted() }),
+    ],
+    calls,
+  });
+
+  shared.set('1');
+  await onChange({ eventType: 'change', filename: 'index.ts' });
+
+  assert.deepEqual(calls.filter((call) => /^(?:server|daemon):/.test(String(call))),
+    ['server:build:1', 'server:restart:1', 'daemon:build:1', 'daemon:restart:1', 'server:in-service']);
+  await onChange.watcher.close();
+});
+
 test('shared source edits restart services without re-checking installed dependencies', async () => {
   // Measured 2026-12-23 on main-live: the install check added 5-13 s before every Home reload.
   const calls = [];

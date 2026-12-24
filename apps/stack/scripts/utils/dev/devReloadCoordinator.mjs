@@ -798,26 +798,27 @@ export function startDevReloadCoordinator(
     const preparingPair = tracksServingRef('server') && tracksServingRef('daemon')
       && targets.includes('server') && targets.includes('daemon');
     let preparedServingDaemon;
-    for (const target of targets) {
+    let daemonActivation;
+    const activateTarget = async (target) => {
       if (closed || isShuttingDown?.()) return;
       if (target === 'server' && preparingPair) {
         // Both immutable trees must be usable before the serving Server stops.
         preparedServingDaemon = await prepareTarget('daemon', contextForTarget('daemon'));
         if (!preparedServingDaemon) {
           if (retryEpisodeState === 'consumed') commitTargetObservationBaseline({ target, signatures: nextSignatures });
-          continue;
+          return;
         }
       }
       if (target === 'daemon' && tracksServingRef(target) && tracksServingRef('server')
         && requestedServingRevision !== servingServerRevision) {
         if (retryEpisodeState === 'consumed') commitTargetObservationBaseline({ target, signatures: nextSignatures });
-        continue;
+        return;
       }
       const executor = executorsByTarget.get(target);
       const targetContext = contextForTarget(target);
       const prepared = target === 'daemon' && preparingPair
         ? preparedServingDaemon : await prepareTarget(target, targetContext);
-      if (!prepared || closed || isShuttingDown?.()) continue;
+      if (!prepared || closed || isShuttingDown?.()) return;
       const buildResult = prepared.result;
       if (buildResult?.runsCheckout === true) checkoutTargets.add(target);
       if (buildResult?.requestFollowup === true) {
@@ -831,7 +832,7 @@ export function startDevReloadCoordinator(
       if (!await targetContext.revalidateGeneration()) {
         await publishIdleForTargets([target]);
         preserveForcedTargetsForTrailingCycle([target]);
-        continue;
+        return;
       }
 
       if (buildResult?.skipped !== true) {
@@ -840,6 +841,15 @@ export function startDevReloadCoordinator(
           const result = await executor?.restart?.({
             ...targetContext,
             allowSupersededActivation: mayActivateSuperseded,
+            // The daemon loads its code while the new Home takes over. It cannot reach the previous
+            // Home any more, and a daemon that is ready first waits for the new one.
+            ...(target === 'server' && targets.includes('daemon') && !tracksServingRef('daemon') ? {
+              onIncumbentStopped() {
+                daemonActivation ??= activateTarget('daemon');
+                // The loop below awaits the same promise and reports its failure.
+                daemonActivation.catch(() => {});
+              },
+            } : {}),
           });
           if (result?.skipped === true && result?.reason === 'backoff') {
             const remainingMs = Number(result.retryAfterMs);
@@ -856,13 +866,13 @@ export function startDevReloadCoordinator(
         } catch (error) {
           if (closed || isShuttingDown?.()) return;
           await handleTargetFailure({ target, error, stage: 'restart' });
-          continue;
+          return;
         }
       }
 
       if (!await targetContext.revalidateGeneration()) {
         preserveForcedTargetsForTrailingCycle([target]);
-        continue;
+        return;
       }
 
       commitTargetObservationBaseline({
@@ -875,6 +885,10 @@ export function startDevReloadCoordinator(
         // earlier would invalidate the very generation starting its service.
         await handleTargetFailure({ target, error: buildResult.retainedBuildError, stage: 'build', retainedBuild: true });
       }
+    };
+    for (const target of targets) {
+      if (closed || isShuttingDown?.()) return;
+      await (target === 'daemon' && daemonActivation || activateTarget(target));
     }
 
     clearSignatureInitializationRecovery();

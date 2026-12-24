@@ -1910,6 +1910,7 @@ export function createDevServerReloadExecutor({
     const activateAfterLoad = preparedSourceRuntimeLaunchSpec?.loadsBeforeActivation === true && hasCurrentServer
       && !hasChildExited(currentServerProc) && (async () => {
       if (!await stopIncumbent()) throw superseded;
+      context.onIncumbentStopped?.();
       await awaitIncumbentRelease();
     });
 
