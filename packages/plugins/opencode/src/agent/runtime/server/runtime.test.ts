@@ -313,6 +313,7 @@ async function createStartedRuntime(params?: Readonly<{
   executionRunId?: string;
   permissionMode?: 'safe-yolo' | 'read-only';
   dialect?: 'v1' | 'v2';
+  toolPolicy?: Parameters<typeof createOpenCodeServerRuntime>[0]['toolPolicy'];
   readManagedServiceSnapshot?: () => ManagedServiceSnapshot | null;
   mcpRegistration?: Promise<Readonly<{
     requiredHappier: Readonly<
@@ -328,6 +329,7 @@ async function createStartedRuntime(params?: Readonly<{
     directory: '/repo',
     ...(params?.executionRunId ? { executionRunId: params.executionRunId } : { happierSessionId: 'happy-session-1' }),
     ...(params?.dialect ? { dialect: params.dialect } : {}),
+    ...(params?.toolPolicy ? { toolPolicy: params.toolPolicy } : {}),
     baseUrl: 'http://127.0.0.1:49196',
     client: params?.client ?? createClientFixture(),
     env: params?.env,
@@ -3322,6 +3324,62 @@ describe('createOpenCodeServerRuntime', () => {
       await ask('other-directory', { ...directory, resources: ['/etc/*'], save: ['/etc/*'] }, 'deny');
       handler.setPermissionMode('plan');
       await ask('plan', build, 'deny');
+    } finally {
+      lifetime.abort();
+      await handler.abortPendingRequestsAndFlush('test cleanup');
+      await runtime.resetOrDisposeRuntime();
+      await session.close();
+    }
+  });
+
+  // OpenCode 2.x names one permission for several tools, and asks for a directory outside the working folder on its own.
+  it.each([
+    ['a listed Write', ['Write'], ['write', { path: 'a.ts', content: 'x' }], ['edit', 'a.ts'], 'asks'],
+    ['a listed Edit for another file tool', ['Edit'], ['write', { path: 'a.ts', content: 'x' }], ['edit', 'a.ts'], 'asks'],
+    ['a listed Task', ['Task'], ['subagent', { prompt: 'look' }], ['subagent', 'explore'], 'asks'],
+    ['a listed read of another directory', ['Read'], ['read', { path: '/srv/shared/a.md' }], ['external_directory', '/srv/shared/*'], 'asks'],
+    ['a listed command in another directory', ['Bash(git:*)'], ['shell', { command: 'git -C /srv/shared status' }], ['external_directory', '/srv/shared/*'], 'asks'],
+    ['a file change without a listed file tool', ['Read', 'Task'], ['write', { path: 'a.ts', content: 'x' }], ['edit', 'a.ts'], 'refuses'],
+    ['a directory for an unlisted command', ['Bash(git:*)'], ['shell', { command: 'ls /srv/shared' }], ['external_directory', '/srv/shared/*'], 'refuses'],
+    ['a directory without a known call', ['Read'], null, ['external_directory', '/srv/shared/*'], 'refuses'],
+    ['a listed Write under a Role that keeps files unchanged', ['Write'], ['write', { path: 'a.ts', content: 'x' }], ['edit', 'a.ts'], 'refuses', 'deny'],
+  ] as const)('with a chosen tool list, answers %s', async (_case, allowedTools, call, [action, resource], outcome, workspaceWrites: 'allow' | 'deny' = 'allow') => {
+    const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-tool-list');
+    const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-tool-list', overrides: {
+      rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
+      getMetadataSnapshot: () => ({ allowedTools: [...allowedTools], unlistedTools: 'deny' }) as unknown as ReturnType<ApiSessionClient['getMetadataSnapshot']>,
+    } });
+    const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[OpenCode tool list]', getWorkspaceWrites: () => workspaceWrites });
+    const lifetime = new AbortController();
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.opencode', contributionId: 'opencode', runtimeId: 'opencode/runtime',
+      sessionId: session.sessionId, occurrenceId: 'opencode-tool-list', signal: lifetime.signal, isCurrent: () => true });
+    const { ctx } = createContextFixture();
+    ctx.sessions.current.permissions.requestDecision = services.interactions.requestApproval;
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, dialect: 'v2',
+      toolPolicy: { allowedTools: [...allowedTools], unlistedTools: 'deny', workspaceWrites } });
+    const send = (type: string, data: Record<string, unknown>) => {
+      const event = normalizeOpenCodeV2Event(type, { sessionID: 'ses-1', ...data });
+      return runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
+    };
+    try {
+      if (call) {
+        await send('session.tool.input.started', { assistantMessageID: 'msg-1', id: 'call-1', name: call[0] });
+        await send('session.tool.called', { assistantMessageID: 'msg-1', id: 'call-1', input: call[1], executed: false });
+      }
+      const pending = send('permission.asked', { id: 'per-1', action, resources: [resource], save: [resource],
+        source: { type: 'tool', messageID: 'msg-1', id: 'call-1' } });
+      if (outcome === 'asks') {
+        await vi.waitFor(() => expect(Object.keys(session.__getAgentState().requests ?? {})).toHaveLength(1));
+        const [requestId, request] = Object.entries(session.__getAgentState().requests ?? {})[0]!;
+        // The person sees the call, and the directory it needs.
+        expect(request.arguments).toMatchObject({ ...call?.[1], ...(action === 'external_directory' ? { patterns: [resource] } : {}) });
+        await rpc.handlers.get('session.permission.respond')!({ id: requestId, nativeChoice: { requirementId: 'per-1', choiceId: 'allow' } });
+      }
+      await pending;
+      expect(session.__getAgentState().requests ?? {}).toEqual({});
+      expect(client.permissionReply).toHaveBeenLastCalledWith(expect.objectContaining({ requestId: 'per-1', reply: outcome === 'asks' ? 'once' : 'reject' }));
     } finally {
       lifetime.abort();
       await handler.abortPendingRequestsAndFlush('test cleanup');

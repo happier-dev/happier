@@ -1,4 +1,5 @@
-import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 import {
   AgentRuntimeJsonValueSchema,
@@ -9,6 +10,7 @@ import {
   type InteractionTransientApprovalResultV1,
 } from '@happier-dev/plugin-sdk/interactions';
 
+import { resolveListedOpenCodeToolName, type OpenCodeToolPolicy } from '../../permissions/policy.js';
 import type { OpenCodeServerDialect } from './dialect.js';
 import type { OpenCodeServerPermissionReply } from './openCodeServerClient.js';
 import { asRecord, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
@@ -29,6 +31,8 @@ export type OpenCodePermissionAsk = Readonly<{
   toolInput?: Readonly<Record<string, unknown>>;
   /** The request is about that call itself, not about something else it needs first, such as directory access. */
   asksForCall?: true;
+  /** The call that needs this other permission first. */
+  neededBy?: Readonly<{ tool: string; input?: Readonly<Record<string, unknown>> }>;
 }>;
 
 /** Tools that change files and ask for it as `edit`. Others that ask for `edit` do so besides a request of their own. */
@@ -144,6 +148,12 @@ function nonEmpty(value: Readonly<Record<string, unknown>> | undefined): Readonl
   return value && Object.keys(value).length > 0 ? value : undefined;
 }
 
+/** The file a read opens. OpenCode 2 reads a leading `~` as the home folder; version 1 takes it as a name. */
+function resolveOpenCodeReadPath(directory: string, path: string, dialect: OpenCodeServerDialect): string {
+  const inHome = path === '~' || path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
+  return resolve(directory, dialect === 'v2' && inHome ? join(homedir(), path.slice(1)) : path);
+}
+
 /** OpenCode's own pattern match: `*` is any text, `?` one character, and a final ` *` may be missing. */
 function coversOpenCodeResource(pattern: string, resource: string): boolean {
   const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.').replace(/ \.\*$/, '( .*)?');
@@ -157,21 +167,27 @@ export function buildOpenCodePermissionApprovalRequest(
   policy?: AgentSessionOpenRequest['mcpToolPolicy'],
   resolvedToolName?: string,
   dialect: OpenCodeServerDialect = 'v1',
+  toolPolicy?: OpenCodeToolPolicy,
 ): InteractionTransientApprovalAuthorRequestV1 {
-  const toolName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
+  // A tool list names tools, not the directories they reach, so under one the call that needs the directory is asked for.
+  const directoryCall = toolPolicy?.unlistedTools === 'deny' && ask.permission === 'external_directory' ? ask.neededBy : undefined;
+  const nativeName = resolvedToolName ?? (mcpProjection ? canonicalizeOpenCodeProjectedMcpToolName(ask.permission, mcpProjection, policy) : ask.permission);
+  const toolName = resolveListedOpenCodeToolName(directoryCall?.tool ?? nativeName, toolPolicy);
+  const toolInput = directoryCall?.input ?? ask.toolInput;
   // An MCP tool is its own extent. Otherwise it is what OpenCode would keep, when that covers this very request;
   // OpenCode asks again for anything its patterns miss. Its patterns count from the working folder, and a Run of
   // the same Session may work in another one.
   const kept = ask.sessionPatterns ?? [];
   // The host decides a folder scope from the full path of the file this version will open.
-  const readPath = ask.permission === 'read' ? ask.toolInput?.[dialect === 'v1' ? 'filePath' : 'path'] : undefined;
+  const readPath = (directoryCall?.tool ?? ask.permission) === 'read' ? toolInput?.[dialect === 'v1' ? 'filePath' : 'path'] : undefined;
   const sessionExtent = toolName.startsWith('mcp__') ? [toolName]
     : kept.length > 0 && ask.patterns.every((resource) => kept.some((pattern) => coversOpenCodeResource(pattern, resource)))
-      ? kept.map((pattern) => `${toolName}(${pattern}) in ${directory}`) : undefined;
+      ? kept.map((pattern) => `${directoryCall ? nativeName : toolName}(${pattern}) in ${directory}`) : undefined;
   return {
     kind: 'approval',
     title: `Allow OpenCode to use ${toolName}?`,
-    description: `OpenCode requested permission to use ${toolName}.`,
+    description: directoryCall ? `OpenCode needs access to ${ask.patterns.join(', ')} to use ${toolName}.`
+      : `OpenCode requested permission to use ${toolName}.`,
     subject: {
       kind: 'tool',
       name: toolName,
@@ -183,11 +199,12 @@ export function buildOpenCodePermissionApprovalRequest(
       // The call's own input is what will run. A shell request's resources are its parsed subcommands, and
       // V2 sends no metadata for them, so neither alone shows the command the person is approving.
       input: AgentRuntimeJsonValueSchema.parse({
-        ...(nonEmpty(ask.toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+        ...(nonEmpty(toolInput) ?? nonEmpty(ask.metadata) ?? { patterns: ask.patterns }),
+        ...(directoryCall ? { patterns: ask.patterns } : {}),
         // Written last: OpenCode ignores an input field it does not know, so such a field must not name the file.
         // The resources of a file change are the files, so the question and its row can name them.
         ...(ask.permission === 'edit' && ask.patterns.length > 0 ? { file_path: ask.patterns.join(', ') } : {}),
-        ...(typeof readPath === 'string' ? { file_path: resolve(directory, readPath) } : {}),
+        ...(typeof readPath === 'string' ? { file_path: resolveOpenCodeReadPath(directory, readPath, dialect) } : {}),
       }),
     },
     allowSessionPersistence: true,

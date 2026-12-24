@@ -51,6 +51,16 @@ function restrictToListedTools(
   return listed;
 }
 
+/** The person's own name for a tool in an exclusive list, so the host finds it there; otherwise OpenCode's name. */
+export function resolveListedOpenCodeToolName(tool: string, toolPolicy: OpenCodeToolPolicy | undefined): string {
+  if (toolPolicy?.unlistedTools !== 'deny') return tool;
+  const allowed = toolPolicy.allowedTools ?? [];
+  if (allowed.some(identifier => identifier.toLowerCase() === tool)) return tool;
+  const permissions = NATIVE_PERMISSIONS.get(tool) ?? [tool];
+  return allowed.find(identifier => NATIVE_PERMISSIONS.get(identifier.toLowerCase())
+    ?.some(permission => permissions.includes(permission))) ?? tool;
+}
+
 export function readOpenCodePermissionIntentChangeRefusal(
   launchMode: string | null | undefined,
   requestedIntent: AgentPermissionIntent | null,

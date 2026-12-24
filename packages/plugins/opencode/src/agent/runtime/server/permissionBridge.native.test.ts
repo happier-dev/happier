@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type {
   InteractionTransientApprovalAuthorRequestV1,
@@ -39,6 +41,11 @@ describe('OpenCode native tool approval bridge', () => {
   ] as const)('names the file a %s read will open from %o', (dialect, toolInput) => {
     expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: 'read', patterns: ['a.md'], metadata: {}, toolInput },
       '/work/a', undefined, undefined, undefined, dialect).subject).toMatchObject({ name: 'read', input: { file_path: '/work/a/notes/a.md' } });
+  });
+  it.each([['v2', join(homedir(), 'shared/a.md')], ['v1', '/work/a/~/shared/a.md']] as const)('expands the home folder as a %s read does', (dialect, file_path) => {
+    expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: 'read', patterns: ['a.md'], metadata: {},
+      toolInput: { [dialect === 'v1' ? 'filePath' : 'path']: '~/shared/a.md' } },
+      '/work/a', undefined, undefined, undefined, dialect).subject).toMatchObject({ input: { file_path } });
   });
   it('names the files of a change from its own request, not from an extra input field', () => {
     expect(buildOpenCodePermissionApprovalRequest({ ...ASK, permission: 'edit', patterns: ['src/a.ts'], metadata: {},

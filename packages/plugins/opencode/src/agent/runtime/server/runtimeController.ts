@@ -1705,7 +1705,8 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     const ownCall = parsedAsk && sourcePart && isOpenCodePermissionOfTool(parsedAsk.permission, sourcePart.tool) ? sourcePart : null;
     const toolInput = asRecord(ownCall?.state.input);
     const ask = parsedAsk && ownCall
-      ? { ...parsedAsk, asksForCall: true as const, ...(toolInput ? { toolInput } : {}) } : parsedAsk;
+      ? { ...parsedAsk, asksForCall: true as const, ...(toolInput ? { toolInput } : {}) }
+      : parsedAsk && sourcePart ? { ...parsedAsk, neededBy: { tool: sourcePart.tool, input: asRecord(sourcePart.state.input) ?? undefined } } : parsedAsk;
     if (!ask) {
       const requestId = readOpenCodePermissionRequestId(properties);
       if (!requestId || !rememberPermissionRequest(requestId)) return;
@@ -1763,7 +1764,7 @@ export function createOpenCodeServerRuntimeController(params: Readonly<{
     try {
       try {
         const approvalRequest = buildOpenCodePermissionApprovalRequest(ask, params.directory, params.mcpProjection, params.mcpToolPolicy,
-          await resolveOpenCodeProjectedMcpToolName(ask.permission, params.mcpProjection, params.mcpToolPolicy), dialect);
+          await resolveOpenCodeProjectedMcpToolName(ask.permission, params.mcpProjection, params.mcpToolPolicy), dialect, params.toolPolicy);
         const decision = await params.ctx.sessions.current.permissions.requestDecision(
           approvalRequest,
           {

@@ -5158,9 +5158,9 @@ catch-all, the listed native tools and the host-selected MCP tools. A listed
 shell does not open its program runner, any listed file-changing tool opens all
 of them because OpenCode has one permission for them, and a scoped rule asks the
 host for each call. A V1 child Agent inherits only denials, so under a list it
-has no tools. Known fault: outside full access, a listed `Write` or `Task` is
-refused although the person allowed it, because OpenCode asks for it under
-another name; so is a listed read outside the working folder. OpenCode over ACP
+has no tools. Where OpenCode asks under another name, its question carries the
+listed one; a directory outside the working folder is asked for as the listed call
+that needs it. OpenCode over ACP
 refuses a confined launch, except Read only with an empty list. Happier's own
 text tasks run that way, and a person's same choice behaves alike: OpenCode's
 read tools stay available there.
