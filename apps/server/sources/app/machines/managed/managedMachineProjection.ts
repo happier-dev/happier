@@ -329,3 +329,9 @@ export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, ad
 export function projectManagedMachine(row: StoredManagedMachine): ManagedMachineV1 {
     return isStoredOpaquePresetMachine(row) ? projectManagedMachineOpaque(row) : projectManagedMachineFull(row);
 }
+
+/** The computer signed in, but its Happier never told this Home anything. */
+export const NEVER_REPORTED_MACHINE = { daemonStateVersion: 0, active: false } as const;
+export function isNeverReportedMachine(machine: Readonly<{ daemonStateVersion: number; active: boolean }>): boolean {
+    return machine.daemonStateVersion === NEVER_REPORTED_MACHINE.daemonStateVersion && !machine.active;
+}

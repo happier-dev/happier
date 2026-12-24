@@ -69,7 +69,7 @@ async function orderComputer({ owner, web }: Awaited<ReturnType<typeof openHome>
     expect(saved.status, saved.text).toBe(200);
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const onError = vi.fn();
-    const worker = startHostedPresetWorker({ redisEnabled: false, fetch, onError });
+    const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch, onError });
     onTestFinished(() => worker.stop());
     const requestId = randomUUID();
     const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
@@ -222,3 +222,21 @@ it('keeps the key while a start is open whose answer got lost, because another a
     expect(await home.owner.post('/v1/home/compute/providers/key/replace', { expectedRevision: revision, providerId: providers[0]!.entry.id, key: 'e2b_other_account' }))
         .toMatchObject({ status: 409, body: { error: 'home_compute_provider_has_machines' } });
 }, 60_000);
+
+it('keeps a computer in the list whose provider has not deleted it yet', async () => {
+    const home = await openHome();
+    await home.connect();
+    const { managedId, isAt } = await openComputer(home);
+    const control = async (action: string, input: object) => await home.owner.post('/v1/machines/managed/controller/admit-control', { action: `machines.managed.${action}`,
+        requestId: randomUUID(), input: { homeId, managedId, when: 'now', expectedRevision: (await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } })).intentRevision, ...input } });
+    const listed = async () => HomeComputeMachinesListResultV1Schema.parse((await home.owner.post('/v1/home/compute/machines/list', {})).body).items;
+    await control('power.set', { intent: 'stop' });
+    await isAt('hibernated');
+    expect(await listed()).toEqual([]);
+    home.web.state.failsWhileDeleting = true;
+    expect(await control('delete', { intent: 'delete', reviewedDependencies: true })).toMatchObject({ status: 200 });
+    expect(await listed()).toMatchObject([{ managedId, accountId: home.owner.id, status: 'stopping' }]);
+    home.web.state.failsWhileDeleting = false;
+    await isAt('settled');
+    expect(await listed()).toEqual([]);
+}, 90_000);

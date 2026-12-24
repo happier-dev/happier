@@ -14,6 +14,7 @@ import { ACCOUNT_DISPLAY_PROFILE_SELECT, projectAccountDisplayProfileV1 } from '
 import { isServerFeatureEnabledForHome, isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { authorizeHomeGovernanceMutationInTx } from '@/app/home/governance/homeCapabilities';
 import { COMPUTE_ROUTED_SETTING_KEYS, HomeSettingsMutationAbortError, setHomeSettingsInTx } from '@/app/home/settings/homeSettings';
+import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
@@ -222,7 +223,7 @@ export async function removeHomeComputeProvider(input: Write<Readonly<{ expected
     } });
 }
 
-/** The computers this Home pays for that are on or starting. */
+/** The computers this Home pays for that are on or starting, or that it still has to get deleted. */
 export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: string; cursor?: string | null; limit?: number }>):
     Promise<Outcome<HomeComputeMachinesListResultV1>> {
     const limit = input.limit ?? HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
@@ -231,7 +232,10 @@ export async function listHomeComputeMachines(input: Readonly<{ actorAccountId: 
     if (input.cursor && !before) return refuse('invalid_home_cursor');
     return await inReadSnapshot(async (tx): Promise<Outcome<HomeComputeMachinesListResultV1>> => {
         if (!await mayManageInTx(tx, input.actorAccountId)) return refuse('home_governance_forbidden');
-        const rows = await tx.hostedSandboxLease.findMany({ where: { status: { in: ['reserved', 'running'] }, ...(before ? { id: { lt: before } } : {}) },
+        const deleting = await tx.managedMachine.findMany({ where: { desired: 'delete', desiredWhen: 'now', allocation: 'bound', archivedAt: null,
+            launch: jsonPathEquals(['content', 'v', 'funding', 'kind'], 'home') }, select: { id: true } });
+        const rows = await tx.hostedSandboxLease.findMany({ where: { OR: [{ status: { in: ['reserved', 'running'] } },
+            { status: 'hibernated', managedMachineId: { in: deleting.map(row => row.id) } }], ...(before ? { id: { lt: before } } : {}) },
             orderBy: { id: 'desc' }, take: limit + 1, select: { id: true, managedMachineId: true, accountId: true, provider: true, resourceTier: true,
                 status: true, startedAt: true, createdAt: true, account: { select: ACCOUNT_DISPLAY_PROFILE_SELECT } } });
         const page = rows.slice(0, limit);

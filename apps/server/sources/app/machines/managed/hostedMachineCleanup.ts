@@ -25,7 +25,7 @@ import { createHostedMachineMaterializer, hostedMachineProvisionerTargets, readH
 import { decryptBytes, encryptBytes } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import { inTx, type Tx } from '@/storage/inTx';
-import { readHostedCredentialRef } from './managedMachineProjection';
+import { isHomeProvidedMachine, isNeverReportedMachine, readHostedCredentialRef } from './managedMachineProjection';
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from '@/utils/logging/log';
@@ -154,7 +154,10 @@ export async function settleActiveHostedSandboxLeaseForMachineInTx(
             leaseId: lease.id, fenceToken: lease.fenceToken, providerResourceId, resource: input.confirmedProviderResource,
         });
     }
+    const enrolled = lease.status === 'running' ? (await tx.managedMachine.findUnique({ where: { id: input.managedMachineId },
+        select: { enrolledMachine: { select: { daemonStateVersion: true, active: true } } } }))?.enrolledMachine : undefined;
     await settleLoadedHostedSandboxLeaseInTx(tx, { ...lease, providerResourceId }, {
+        unusable: enrolled ? isNeverReportedMachine(enrolled) : false,
         fenceToken: lease.fenceToken,
         endedAt: input.endedAt,
         status: lease.status === 'running' ? input.activeStatus : 'failed',
@@ -214,7 +217,8 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
     const nowMs = endedAt().getTime();
     const deleteDeadlineMs = admitted.hostedLifecycle?.deleteAt
         ?? (row.desired === 'delete' ? row.createdAt.getTime() + HOSTED_SANDBOX_DELETE_AFTER_MS : null);
-    const cleanupTerminalDue = !io.accountErasure && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
+    // The Home pays for the one it provides until it is gone, so nobody else takes that over.
+    const cleanupTerminalDue = !io.accountErasure && !(isHomeProvidedMachine(row) && row.enrolledMachineId !== null) && deleteDeadlineMs !== null && nowMs >= deleteDeadlineMs;
     const retireUnreachableCleanup = async (expectedIntentRevision: number): Promise<boolean> => {
         await admitManagedControl({
             actorAccountId: row.custodianAccountId,

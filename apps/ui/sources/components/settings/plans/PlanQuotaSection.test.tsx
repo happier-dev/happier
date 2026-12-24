@@ -66,7 +66,7 @@ describe('PlanQuotaSection', () => {
     expect(text(screen, 'plan-quota-month')).toContain('Resets Jan 1');
   });
 
-  it('reads the live counts against their limits, the Vault as its measured day, and the cloud computer hours used', async () => {
+  it('reads the live counts against their limits, the Vault as its measured day, and the cloud computer hours left', async () => {
     const data = pro({
       period: '2026-12', expiresAt: '2027-01-01T00:00:00.000Z',
       live: {
@@ -85,7 +85,7 @@ describe('PlanQuotaSection', () => {
     expect(text(screen, 'plan-quota-row-voiceAtOnce')).toContain('0 of 1');
     expect(text(screen, 'plan-quota-row-backupVault:sub')).toContain('Dec 5');
     expect(text(screen, 'plan-quota-row-extraManagedServers:sub')).toBe('Beyond the 3 in your plan');
-    expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('5.5 of 30 h/mo');
+    expect(text(screen, 'plan-quota-row-cloudComputerHours')).toContain('24.5 h left');
     expect(text(screen, 'plan-quota-row-cloudComputerHours:sub')).toBe('Preview, may change');
     expect(screen.getTextContent()).toContain('Storage and add-ons');
     // Nothing is held, so no row offers a reset and no balance is listed.

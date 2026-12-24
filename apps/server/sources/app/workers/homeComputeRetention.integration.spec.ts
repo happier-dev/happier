@@ -35,7 +35,8 @@ async function openHome(entries: readonly HomeComputeProviderV1[], access?: obje
     return await openHomeWith(entries, () => createE2bWeb(homeId), access);
 }
 async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(entries: readonly HomeComputeProviderV1[],
-    openWeb: (now: () => number) => Web, access?: object) {
+    openWeb: (now: () => number) => Web, access?: object,
+    /** 'all' also looks by itself, as a Home does. */ serverRole?: 'all') {
     const configure = (next: readonly HomeComputeProviderV1[]) => { process.env.HAPPIER_COMPUTE_PROVIDERS = JSON.stringify(next); };
     configure(entries);
     process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify(Object.fromEntries(entries.map(({ id }) => [id, `key-of-${id}`])));
@@ -59,8 +60,15 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
     const { revision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
     const onError = vi.fn();
     const clock = { ahead: 0 };
+    /** The way to the provider: `before` holds a request back, `answer` replaces what comes back. */
+    const net: { before?: (path: string, init?: RequestInit) => Promise<void> | void; answer?: (path: string, init?: RequestInit) => Response | undefined } = {};
     const web = openWeb(() => Date.now() + clock.ahead);
-    worker = startHostedPresetWorker({ redisEnabled: false, fetch: web.request, onError, now: () => new Date(Date.now() + clock.ahead) });
+    worker = startHostedPresetWorker({ redisEnabled: false, serverRole, fetch: async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        await net.before?.(path, init);
+        const answer = await web.request(url, init);
+        return net.answer?.(path, init) ?? answer;
+    }, onError, now: () => new Date(Date.now() + clock.ahead) });
     const press = async () => {
         const requestId = randomUUID();
         const input = { selection: { kind: 'preset', homeId, id: presetId, revision } };
@@ -81,7 +89,7 @@ async function openHomeWith<Web extends Readonly<{ request: typeof fetch }>>(ent
         emitHostedPresetWake({ kind: 'machine', machineId: (await row(managedId)).enrolledMachineId! });
         await worker.settled();
     };
-    return { account, configure, web, clock, press, post, row, lease, signedIn, power, control, look, onError };
+    return { account, configure, web, net, clock, press, post, row, lease, signedIn, power, control, look, onError };
 }
 
 const day = 24 * 60 * 60_000;
@@ -144,3 +152,80 @@ it('keeps them as long at a provider that deletes a stopped computer earlier, at
     await vi.waitFor(async () => { await look(id); expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' }); }, { timeout: 20_000 });
     expect(web.sandboxes.size).toBe(0);
 }, 90_000);
+
+it('keeps the files of a computer that went quiet by itself, with no wake but its own', async () => {
+    const boat = { pluginId: 'happier.machine.boat', localId: 'boat' };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+    try {
+        const { web, press, lease, signedIn, row, onError } = await openHomeWith([entry('first', { provider: boat })], now => createBoatWeb(homeId, now), undefined, 'all');
+        const { body: { machine: { id } } } = await press();
+        await signedIn(id);
+        await worker.settled();
+        // Its Happier died, so nothing is heard from it any more, not even that it goes off.
+        const [sandbox] = [...web.sandboxes.values()];
+        Object.assign(sandbox!.guest, { registration: () => undefined });
+        await db.machine.update({ where: { id: (await row(id)).enrolledMachineId! }, data: { active: false } });
+        const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await worker.settled(); };
+        const said = () => onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n');
+        for (let minutes = 0; minutes < 180 && (await lease(id)).status !== 'hibernated'; minutes++) await pass(60_000);
+        expect(await lease(id), said()).toMatchObject({ status: 'hibernated' });
+        const held = await lease(id);
+        const charged = await db.sandboxCreditEntry.count();
+        const { deleteAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+        expect(Math.round((deleteAt - Date.now()) / day)).toBe(30);
+
+        const resumes = () => web.calls.filter(call => call.endsWith('/resume')).length;
+        const before = resumes();
+        for (let hours = 0; hours < 31 * 24 && web.sandboxes.size === 1; hours++) {
+            if (Date.now() < deleteAt) {
+                expect(await lease(id)).toEqual(held);
+                expect(await db.sandboxCreditEntry.count()).toBe(charged);
+                expect(readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle).toMatchObject({ state: 'stopped', deleteAt });
+            }
+            await pass(60 * 60_000);
+        }
+        expect(web.sandboxes.size).toBe(0);
+        expect(Date.now(), said()).toBeGreaterThanOrEqual(deleteAt);
+        expect(resumes() - before).toBeGreaterThanOrEqual(2);
+        expect(web.calls.filter(call => call.startsWith('DELETE '))).toHaveLength(1);
+    } finally { vi.useRealTimers(); }
+}, 120_000);
+
+it.each(['answers 503', 'says it is still there'])('goes on deleting a computer whose provider %s on the day its files go, less and less often', async problem => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], shouldAdvanceTime: true });
+    try {
+        const { web, net, press, lease, signedIn, power, row, onError } = await openHomeWith([entry('first')], () => createE2bWeb(homeId), undefined, 'all');
+        const { body: { machine: { id } } } = await press();
+        await signedIn(id);
+        await power(id, 'stop');
+        await vi.waitFor(async () => { expect(await lease(id)).toMatchObject({ status: 'hibernated' }); }, { timeout: 20_000 });
+        await worker.settled();
+        const { deleteAt } = readManagedAdmissionState((await row(id)).admittedInput).hostedLifecycle!;
+        const [kept] = [...web.sandboxes];
+        const asked: number[] = [];
+        net.answer = (_path, init) => {
+            if (init?.method !== 'DELETE') return undefined;
+            asked.push(Date.now());
+            web.sandboxes.set(...kept!);
+            return new Response(null, { status: problem === 'answers 503' ? 503 : 204 });
+        };
+        const pass = async (ms: number) => { await vi.advanceTimersByTimeAsync(ms); await worker.settled(); };
+        const said = () => onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n');
+        while (Date.now() < deleteAt - 60 * 60_000) await pass(60 * 60_000);
+        await pass(deleteAt - Date.now() - 10_000);
+        for (let steps = 0; steps < 200 && asked.length < 7; steps++) await pass(5_000);
+        expect(asked, said()).toHaveLength(7);
+        expect(asked[0]).toBeGreaterThanOrEqual(deleteAt);
+        expect(asked[6]! - asked[5]!).toBeGreaterThan(1.5 * (asked[5]! - asked[4]!));
+        while (Date.now() < deleteAt + 30 * day) await pass(60 * 60_000);
+        expect(asked.length).toBeLessThan(30);
+        // It stays known for as long as it is there, and its own next try deletes it once the provider does.
+        expect(await row(id)).toMatchObject({ desired: 'delete', allocation: 'bound', archivedAt: null });
+        expect(await lease(id)).toMatchObject({ status: 'hibernated' });
+        net.answer = undefined;
+        for (let hours = 0; hours < 35 * 24 && (await row(id)).allocation === 'bound'; hours++) await pass(60 * 60_000);
+        expect(await row(id)).toMatchObject({ allocation: 'confirmed-absent' });
+        expect(await lease(id)).toMatchObject({ status: 'settled' });
+        expect(web.sandboxes.size).toBe(0);
+    } finally { vi.useRealTimers(); }
+}, 120_000);

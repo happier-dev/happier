@@ -9,9 +9,12 @@ import {
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
+import { findAndClaimStoppedHostedPresetMachineInTx } from '@/app/machines/managed/hostedPresetController';
 import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import { readAccountPlanEntitlementInTx, readAccountPlanLapseStateInTx } from '@/app/plans/accountPlanEntitlement';
+import { reopenHomeComputerInTx } from '@/app/sandboxes/homeComputeProviders';
 import { recordSandboxCreditEntryInTx } from '@/app/sandboxes/sandboxLedger';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
@@ -900,4 +903,75 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await worker.stop();
         }
     });
+
+    it.each(['the Home went down before it started the computer', 'the sweep looks at the computer meanwhile'])('charges a Run\'s start of a stopped computer once when %s', async trouble => {
+        let ahead = 0;
+        const now = () => new Date(Date.now() + ahead);
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await inTx(tx => recordSandboxCreditEntryInTx(tx, { key: `grant:${account.id}`, accountId: account.id, kind: 'purchased', credits: 5_000 }));
+        const presetId = randomUUID();
+        await createHomePreset({ accountId: account.id, presetId });
+        const web = createE2bWeb(homeId);
+        let onConnect: (() => Promise<void>) | undefined;
+        const onError = vi.fn();
+        const open = () => startHostedPresetWorker({ redisEnabled: false, now, onError, fetch: async (url, init) => {
+            if (String(url).endsWith('/connect')) await onConnect?.();
+            return await web.request(url, init);
+        } });
+        const said = () => onError.mock.calls.map(([error]) => `${error?.code} ${error?.stack}`).join('\n');
+        const lease = () => db.hostedSandboxLease.findFirstOrThrow({ where: { accountId: account.id } });
+        const machine = () => db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        const debits = async () => (await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' } })).map(({ credits }) => credits);
+        const finish = async (runId: string) => {
+            await vi.waitFor(async () => {
+                expect((await db.automationRun.findUniqueOrThrow({ where: { id: runId }, include: { assignments: true } })).assignments, said()).toHaveLength(1);
+            }, { timeout: 20_000 });
+            await worker.settled();
+            expect(await lease(), said()).toMatchObject({ status: 'running' });
+            expect([...web.sandboxes.values()].map(({ state }) => state)).toEqual(['running']);
+            await db.automationRun.update({ where: { id: runId }, data: { state: 'succeeded', finishedAt: new Date() } });
+            ahead += 10 * 60_000;
+            await db.managedMachine.update({ where: { id: (await machine()).id }, data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } } });
+            worker.wake();
+            await worker.settled();
+            expect(await lease(), said()).toMatchObject({ status: 'hibernated' });
+        };
+        let worker = open();
+        try {
+            const first = await admitRunForPreset(account.id, presetId);
+            worker.wake();
+            await finish(first.run.id);
+            expect(await debits()).toHaveLength(1);
+
+            const { id: managedId, enrolledMachineId } = await machine();
+            if (trouble.startsWith('the Home')) {
+                await worker.stop();
+                const { run } = await admitRunForPreset(account.id, presetId);
+                // What the Home had committed for this Run when it went down.
+                await inTx(async tx => {
+                    const held = await reopenHomeComputerInTx(tx, { accountId: account.id, managedMachineId: managedId, now: now() });
+                    expect(await findAndClaimStoppedHostedPresetMachineInTx(tx, { homeId, requesterAccountId: account.id, presetId, runId: run.id, managedId,
+                        fundedLease: { leaseId: held.id, fenceToken: held.fenceToken } })).toMatchObject({ managedId });
+                });
+                worker = open();
+                await finish(run.id);
+            } else {
+                let connects = 0;
+                onConnect = async () => {
+                    if (connects++ > 0) return;
+                    emitHostedPresetWake({ kind: 'machine', machineId: enrolledMachineId! });
+                    await new Promise(resolve => setTimeout(resolve, 500));
+                };
+                const { run } = await admitRunForPreset(account.id, presetId);
+                worker.wake();
+                await finish(run.id);
+            }
+            const [once, again, ...more] = await debits();
+            expect(more).toEqual([]);
+            for (const credits of [once!, again!]) { expect(credits).toBeLessThanOrEqual(-83); expect(credits).toBeGreaterThan(-100); }
+            expect((await db.managedMachine.findMany({ where: { presetId } }))).toHaveLength(1);
+        } finally {
+            await worker.stop();
+        }
+    }, 90_000);
 });

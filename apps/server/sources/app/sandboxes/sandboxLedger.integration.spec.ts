@@ -5,6 +5,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
     beginHostedSandboxLeaseInTx,
+    extendHostedSandboxLeaseInTx,
     recordSandboxCreditEntryInTx,
     recordHostedSandboxResourceInTx,
     readSandboxWalletInTx,
@@ -199,4 +200,25 @@ it('gives the included hours again each month and counts what a running computer
         endedAt: new Date('2029-03-10T09:00:00Z'), status: 'settled' }));
     await expect(reserve(new Date('2029-03-31T23:00:00Z'))).rejects.toMatchObject({ code: 'insufficient_credits' });
     await expect(reserve(new Date('2029-04-01T00:00:00Z'))).resolves.toMatchObject({ status: 'reserved' });
+});
+
+it('counts a stay over the end of a month in each month for what was used in it', async () => {
+    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const env = { ...process.env, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'everyone', standardHoursPerPersonPerMonth: 10 }) };
+    const allowance = { kind: 'limited', value: 10 } as const;
+    const left = async (at: string) => (await inTx(tx => readSandboxWalletInTx(tx, { accountId: account.id, teamId: null }, allowance, new Date(at)))).availableIncluded;
+    const startedAt = new Date('2029-05-31T23:30:00Z');
+    const lease = await inTx(tx => reserveHostedSandboxLeaseInTx(tx, { accountId: account.id, managedMachineId: randomUUID(),
+        provider: 'first', resourceTier: 'large_4vcpu_8gb', now: startedAt, env }));
+    await inTx(tx => beginHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        providerResourceId: 'one', resource: { machineId: 'one' }, startedAt }));
+    expect(await left('2029-05-31T23:59:00Z')).toBe(9_000);
+    await inTx(tx => extendHostedSandboxLeaseInTx(tx, { managedMachineId: lease.managedMachineId, now: new Date('2029-06-01T00:30:00Z'), env }));
+    // One and a half of the two held hours are in June.
+    expect(await left('2029-06-01T00:30:00Z')).toBe(8_500);
+    await inTx(tx => settleHostedSandboxLeaseInTx(tx, { leaseId: lease.id, fenceToken: lease.fenceToken,
+        endedAt: new Date('2029-06-01T01:00:00Z'), status: 'hibernated' }));
+    expect(await left('2029-06-01T01:00:00Z')).toBe(9_000);
+    const debits = await db.sandboxCreditEntry.findMany({ where: { accountId: account.id, kind: 'adjustment' }, orderBy: { createdAt: 'asc' } });
+    expect(debits.map(({ credits, createdAt }) => [createdAt.toISOString().slice(0, 7), credits])).toEqual([['2029-05', -500], ['2029-06', -1_000]]);
 });

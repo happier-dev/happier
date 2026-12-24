@@ -91,7 +91,15 @@ function nextUtcDay(date: Date): Date {
 }
 
 type SandboxWalletEntryRow = Readonly<{ bucket: string; credits: number; createdAt: Date }>;
-type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; createdAt: Date }>;
+const activeHoldSelect = { reservedCredits: true, includedReservedCredits: true, createdAt: true, startedAt: true, resourceTier: true } as const;
+type ActiveSandboxLeaseHoldRow = Readonly<{ reservedCredits: number; includedReservedCredits: number; createdAt: Date; startedAt: Date | null; resourceTier: string }>;
+
+/** What a stay used of its hold until then. */
+function usedOfHold(lease: Pick<ActiveSandboxLeaseHoldRow, 'startedAt' | 'resourceTier' | 'reservedCredits'>, until: Date): number {
+    const seconds = lease.startedAt ? Math.ceil(Math.max(0, until.getTime() - lease.startedAt.getTime()) / 1000) : 0;
+    return Math.min(sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier), lease.reservedCredits);
+}
+
 function computeSandboxWallet(
     entries: readonly SandboxWalletEntryRow[],
     active: readonly ActiveSandboxLeaseHoldRow[],
@@ -110,7 +118,9 @@ function computeSandboxWallet(
             createdAt: lease.createdAt })),
     ], now);
     const availableIncluded = allowance.kind === 'unlimited' ? Infinity
-        : included - active.reduce((sum, lease) => sum + lease.includedReservedCredits, 0);
+        : included - active.reduce((sum, lease) =>
+            // What a stay used before this month counts there.
+            sum + Math.min(lease.includedReservedCredits, lease.reservedCredits - usedOfHold(lease, monthStart)), 0);
     const availablePurchased = purchased.balance;
     return { availableIncluded, availablePurchased };
 }
@@ -124,7 +134,7 @@ export async function readSandboxWalletInTx(tx: Tx, owner: Readonly<{ accountId:
     });
     const active = await tx.hostedSandboxLease.findMany({
         where: { accountId, teamId, status: { in: [...activeStatuses] } },
-        select: { reservedCredits: true, includedReservedCredits: true, createdAt: true },
+        select: activeHoldSelect,
     });
     return computeSandboxWallet(entries, active, now, allowance);
 }
@@ -337,6 +347,8 @@ export async function settleLoadedHostedSandboxLeaseInTx(
         fenceToken: string;
         endedAt: Date;
         status: 'settled' | 'hibernated' | 'failed';
+        /** The computer never became usable: the operator pays for that time. */
+        unusable?: boolean;
     }>,
     options?: Readonly<{
         skipReadback?: boolean;
@@ -357,7 +369,7 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     }
     const seconds = lease.startedAt ? Math.ceil(Math.max(0, input.endedAt.getTime() - lease.startedAt.getTime()) / 1000) : 0;
     // A provider resource that never reached a usable sandbox is an operator loss.
-    const sessionCredits = input.status === 'failed' ? 0
+    const sessionCredits = input.status === 'failed' || input.unusable ? 0
         : sandboxCreditsForAwakeSeconds(seconds, lease.resourceTier);
     // The operator owns time beyond the authorized hold. Keep it in measured usage
     // without borrowing credits reserved for another lease or purchased later.
@@ -382,9 +394,18 @@ export async function settleLoadedHostedSandboxLeaseInTx(
     }
     // Breaker accounting for these intervals comes from measured spend. The customer debit is capped independently.
     const keyBase = `sandbox:customer-debit:${lease.id}:${lease.fenceToken}`;
-    if (includedDebit > 0) {
-        entries.push({ key: `${keyBase}:included`, accountId: lease.accountId, teamId: lease.teamId, kind: 'adjustment',
-            bucket: 'included', credits: -includedDebit, createdAt: lease.createdAt });
+    // Each UTC month counts what was used in it, the latest first: its hours were still there when it began.
+    let includedLeft = includedDebit;
+    for (let until = debit, month = utcMonthStart(input.endedAt); includedLeft > 0; month = utcMonthStart(new Date(month.getTime() - 1))) {
+        const isFirst = month <= (lease.startedAt ?? lease.createdAt);
+        const usedBefore = isFirst ? 0 : Math.min(until, usedOfHold(lease, month));
+        const credits = Math.min(includedLeft, until - usedBefore);
+        if (credits > 0) entries.push({ key: isFirst ? `${keyBase}:included` : `${keyBase}:included:${month.toISOString().slice(0, 7)}`,
+            accountId: lease.accountId, teamId: lease.teamId, kind: 'adjustment', bucket: 'included', credits: -credits,
+            createdAt: isFirst ? lease.startedAt ?? lease.createdAt : month });
+        includedLeft -= credits;
+        until = usedBefore;
+        if (isFirst) break;
     }
     if (purchasedDebit > 0) {
         entries.push({ key: `${keyBase}:purchased`, accountId: lease.accountId, teamId: lease.teamId, kind: 'adjustment',

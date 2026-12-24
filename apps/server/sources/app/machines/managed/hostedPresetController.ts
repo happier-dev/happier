@@ -46,7 +46,8 @@ import { admitManagedAcquire } from './managedAcquire';
 import { issueHostedRestrictedEnrollmentInTx, readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { issueHostedRestrictedInstallationBindingInTx, openHostedArmedWorkflowPresetCopyInTx, readArmedWorkflowStartForRunInTx, readCurrentHostedArmedWorkflowGrantInTx } from '@/app/automations/automationArmingGrant';
 import { resolveMachinePresetForAcquireInTx } from './machinePresetService';
-import { readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import { isNeverReportedMachine, NEVER_REPORTED_MACHINE, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+export { isNeverReportedMachine, NEVER_REPORTED_MACHINE };
 import { readPrivateProvisionBrokerReceiptInTx } from './readPrivateProvisionBrokerReceipt';
 import {
     ManagedMachineError,
@@ -229,12 +230,6 @@ export async function readHostedPresetAutomationRunJobsInTx(tx: Tx, input: Reado
     });
     const last = rows.length === hostedPresetPageSize ? rows.at(-1) : undefined;
     return { jobs, next: last && { dueAt: last.dueAt, id: last.id } };
-}
-
-/** The computer signed in, but its Happier never told this Home anything. */
-export const NEVER_REPORTED_MACHINE = { daemonStateVersion: 0, active: false } as const;
-export function isNeverReportedMachine(machine: Readonly<{ daemonStateVersion: number; active: boolean }>): boolean {
-    return machine.daemonStateVersion === NEVER_REPORTED_MACHINE.daemonStateVersion && !machine.active;
 }
 
 /** Computers a person's own press waits for, until their Happier has reported once. */

@@ -311,20 +311,19 @@ export function buildQuotaMonthRows(
 }
 
 /**
- * This month's cloud computer hours, read as the other month meters: used of what the plan includes. Hours that a plan
- * doesn't include but were credited say only what is left. `null` where the Home doesn't count them, or there are none.
+ * The cloud computer hours a person has left: what the plan still includes this month and what was credited on top, which
+ * the Home reports as one number. `null` where the Home doesn't count them, or there are none.
  */
-function cloudComputerHoursRow(available: number | null | undefined, includedHours: number, locale: string): PlanLimitRowModel | null {
+function cloudComputerHoursRow(available: number | null | undefined, includedHours: number): PlanLimitRowModel | null {
   if (available == null || (includedHours <= 0 && available <= 0)) return null;
   const left = formatCloudComputerHours(available);
-  const row = { id: 'cloudComputerHours', label: t('cloudComputers.titlePlural'), sub: t('cloudComputers.preview') };
-  if (includedHours <= 0) return { ...row, value: t('cloudComputers.hoursLeft', { hours: left }), tail: '', fillPct: 0, state: 'ok' };
+  const row = { id: 'cloudComputerHours', label: t('cloudComputers.titlePlural'), sub: t('cloudComputers.preview'),
+    value: t('cloudComputers.hoursLeft', { hours: left }), tail: '' };
+  if (includedHours <= 0) return { ...row, fillPct: 0, state: 'ok' };
   const included = includedHours * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
   const used = Math.max(0, included - available);
   const state = resolvePlanLimitState(used, included, 'near');
-  return { ...row, value: formatCloudComputerHours(used),
-    tail: ` ${t('planSurface.quota.of', { limit: t('cloudComputers.planHours', { hours: formatWithCachedNumberFormatter(includedHours, locale) }) })}`,
-    fillPct: share(used, included), state, ...(used >= included ? { note: t('planSurface.quota.atLimit') } : {}) };
+  return { ...row, fillPct: share(used, included), state, ...(used >= included ? { note: t('planSurface.quota.atLimit') } : {}) };
 }
 
 /** The Backup Vault's last measured size: an estimate, never a live balance. */
@@ -607,7 +606,7 @@ export function buildPlanQuotaGroups(
       ),
     }));
   });
-  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0, locale);
+  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0);
   if (cloudHours) month.push(cloudHours);
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {

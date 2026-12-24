@@ -115,7 +115,7 @@ export async function readAccountQuotaSnapshotInTx(tx: Tx, input: Readonly<{
         live: { connectedMachines, concurrentAgents, workflowRuns, activeVoiceSessions: voice.activeSessions,
             ...(input.extraAlwaysOnServers !== undefined && { extraAlwaysOnServers: input.extraAlwaysOnServers }),
             sandboxAvailableMillicredits: Number.isFinite(wallet.availableIncluded)
-                ? Math.max(0, wallet.availableIncluded + wallet.availablePurchased) : null,
+                ? Math.max(0, wallet.availableIncluded) + Math.max(0, wallet.availablePurchased) : null,
             // Daily estimates have no generation. The retirement day can include the prior repository.
             ...(vault && (!vaultGenerationStart || vault.dayKey > vaultGenerationStart.slice(0, 10))
                 && (vault.measuredMask & measuredVaultBytes) !== 0

@@ -642,6 +642,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 // Nothing to stop yet: the Run that claimed this stopped computer is starting it. It can report in before that
                 // start is recorded, and how long it was idle before says nothing about this Run.
                 if (startingRunIds.has(row.admittedActionRequestId)
+                    || (row.desired === 'start' && isHomeProvidedMachine(row) && isManagedMachineObservedAsleep(row)
+                        && input.activeRunIds?.has(row.admittedActionRequestId))
                     || (row.desired === 'start' && admission.homeCreation?.pending && isNeverReportedMachine(machine) && isManagedMachineObservedAsleep(row))) continue;
                 const activity = machine.managedActivityKind === 'idle' && machine.managedActivityIdleSince
                     ? { kind: 'idle' as const, since: machine.managedActivityIdleSince.getTime() }
@@ -674,8 +676,10 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         }
                     }
                 } else if (row.desired === 'stop' && row.desiredWhen === 'now'
-                    && (row.observation as { power?: unknown } | null)?.power === 'running') {
-                    decision = { kind: 'stop', ...(isFunded ? { deleteAt: leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS } : {}) };
+                    && ((row.observation as { power?: unknown } | null)?.power === 'running'
+                        // A Start whose answer never came still holds hours, and the computer may be on.
+                        || (isFunded && lease?.status === 'reserved'))) {
+                    decision = { kind: 'stop', ...(isFunded ? { deleteAt: hostedLifecycle?.deleteAt ?? leaseNow + HOSTED_SANDBOX_DELETE_AFTER_MS } : {}) };
                 } else if (isFunded && (row.desired === 'stop' || lapseState?.lapsed)) {
                     const lapsedAt = lapseState?.lapsed ? hostedLifecycle?.lapsedAt ?? lapseState.lapsedAt.getTime() : undefined;
                     const observedAt = (row.observation as { observedAt?: unknown } | null)?.observedAt;
@@ -852,14 +856,14 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     return;
                 }
                 const endedAt = stopOptions.endedAt ?? (input.now ?? (() => new Date()))();
-                await reportManagedStoppedObservationInTx(tx, current, { observedAt: endedAt.getTime() }, {
-                    hostedRetentionStop: true, ...(startNext ? { startNext } : {}),
-                    ...(stopOptions.buildHostedLifecycle ? { hostedLifecycle: stopOptions.buildHostedLifecycle(endedAt.getTime()) } : {}),
-                });
                 await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
                     managedMachineId: current.id,
                     endedAt,
                     activeStatus: 'hibernated',
+                });
+                await reportManagedStoppedObservationInTx(tx, current, { observedAt: endedAt.getTime() }, {
+                    hostedRetentionStop: true, ...(startNext ? { startNext } : {}),
+                    ...(stopOptions.buildHostedLifecycle ? { hostedLifecycle: stopOptions.buildHostedLifecycle(endedAt.getTime()) } : {}),
                 });
                 await failQueuedRunInTx(tx, endedAt);
             });
@@ -887,8 +891,19 @@ async function runHostedLifecycleSweep(input: Readonly<{
             });
             return stoppedAt;
         };
+        /** The next thing to do for the files of a computer that is off: keep them at its provider, or delete them. */
+        const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
+            const nextAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt) ?? deleteAt;
+            consider(Date.now() + Math.max(0, nextAt - (input.now ?? (() => new Date()))().getTime()));
+        };
         await Promise.all(plans.map(async ({ row, isFunded, decision, leaseWakeAt, privateExpiresAt }) => {
             if (input.signal.aborted) return;
+            const considerRetry = () => {
+                // Past the day its files go, a provider that still refuses is asked again after as long as it has refused already.
+                const deleteFrom = decision.kind === 'delete' && isHomeProvidedMachine(row)
+                    ? readManagedAdmissionState(row.admittedInput).hostedLifecycle?.deleteAt ?? leaseByManagedId?.get(row.id)?.expiresAt.getTime() : undefined;
+                consider(Date.now() + Math.max(input.retryDelayMs, deleteFrom === undefined ? 0 : leaseNow - deleteFrom));
+            };
             try {
                 // A Start or Delete asked for while it is being stopped doesn't wait for a system that ignores its shutdown.
                 // The Stop is still watched: when the computer does go off, the Start comes next.
@@ -925,16 +940,17 @@ async function runHostedLifecycleSweep(input: Readonly<{
                                     now: endedAt,
                                 });
                             });
+                        } else if (privateExpiresAt !== undefined && privateExpiresAt > leaseNow + input.retryDelayMs) {
+                            consider(now + privateExpiresAt - leaseNow);
                         } else {
-                            consider(now + Math.max(input.retryDelayMs, (privateExpiresAt ?? leaseNow) - leaseNow));
+                            considerRetry();
                         }
                     }
                     input.nextRenewAt.delete(row.id);
                     return;
                 }
                 if (decision.kind === 'renew-storage') {
-                    const stoppedAt = await renewStoppedStorage(row);
-                    consider(now + Math.max(0, (await readStoppedStorageRenewalAt(row, stoppedAt, decision.deleteAt) ?? decision.deleteAt) - leaseNow));
+                    await considerStoppedStorage(row, await renewStoppedStorage(row), decision.deleteAt);
                     return;
                 }
                 if (decision.kind === 'start' && !('deadline' in decision)) {
@@ -984,7 +1000,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         return;
                     }
                     await stop();
-                    consider(now + (stopDeleteAt === undefined ? HOSTED_SANDBOX_DELETE_AFTER_MS : Math.max(0, stopDeleteAt - leaseNow)));
+                    const stoppedAt = (input.now ?? (() => new Date()))().getTime();
+                    await considerStoppedStorage(row, stoppedAt, stopDeleteAt ?? stoppedAt + HOSTED_SANDBOX_DELETE_AFTER_MS);
                     return;
                 }
                 if (row.desired === 'start' && row.presetId && queuedUnassignedRunIds?.has(row.admittedActionRequestId)) {
@@ -1019,7 +1036,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
             } catch (error) {
                 input.onError(error);
                 if (await input.settleIfGone(error)) return;
-                consider(Date.now() + input.retryDelayMs);
+                considerRetry();
             }
         }));
         after = page.length === hostedLifecyclePageSize ? page.at(-1)?.id : undefined;
@@ -1685,27 +1702,24 @@ export function startHostedPresetWorker(options: Readonly<{
             }
             if (reusableCandidate) {
                 if (reusableCandidate.fundingSource === 'home_provider') {
-                    const lease = await inTx(tx => reopenHomeComputerInTx(tx, { accountId: job.requesterAccountId,
-                        managedMachineId: reusableCandidate.managedId, now: clockNow() }), sandboxReserveTx);
-                    if (signal.aborted) {
-                        await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
-                            leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
-                        }));
-                        return;
-                    }
-                    const reused = await inTx(tx => findAndClaimStoppedHostedPresetMachineInTx(tx, {
-                        homeId,
-                        requesterAccountId: candidate.requesterAccountId,
-                        presetId: candidate.presetId,
-                        runId: candidate.runId,
-                        managedId: reusableCandidate.managedId,
-                        fundedLease: { leaseId: lease.id, fenceToken: lease.fenceToken },
-                    }));
-                    if (!reused) {
-                        await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
-                            leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: clockNow(), status: 'failed',
-                        }));
-                    } else {
+                    // Together: a hold on a computer that is to be off means a Start whose answer got lost.
+                    const { lease, reused } = await inTx(async tx => {
+                        const held = await reopenHomeComputerInTx(tx, { accountId: job.requesterAccountId,
+                            managedMachineId: reusableCandidate.managedId, now: clockNow() });
+                        const claim = await findAndClaimStoppedHostedPresetMachineInTx(tx, {
+                            homeId,
+                            requesterAccountId: candidate.requesterAccountId,
+                            presetId: candidate.presetId,
+                            runId: candidate.runId,
+                            managedId: reusableCandidate.managedId,
+                            fundedLease: { leaseId: held.id, fenceToken: held.fenceToken },
+                        });
+                        if (!claim) await settleHostedSandboxLeaseInTx(tx, {
+                            leaseId: held.id, fenceToken: held.fenceToken, endedAt: clockNow(), status: 'failed',
+                        });
+                        return { lease: held, reused: claim };
+                    }, sandboxReserveTx);
+                    if (reused) {
                         managedId = reused.managedId;
                         let leaseBegun = false;
                         try {
@@ -1848,7 +1862,11 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (existingLease && !isHostedSandboxLeaseUsable(existingLease, clockNow().getTime())) {
                     throw new SandboxCreditError('lease_unavailable');
                 }
-                await startClaimedMachine({ homeId, managedId: admitted.machine.id, enrolledMachineId: admitted.machine.enrolledMachineId, signal }).catch(async (error: unknown) => {
+                // This Run's claim held hours already; they start to count with the computer.
+                if (existingLease?.status === 'reserved') {
+                    await startFundedHostedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } }),
+                        { signal, fetch: options.fetch ?? fetch, now: clockNow, onError });
+                } else await startClaimedMachine({ homeId, managedId: admitted.machine.id, enrolledMachineId: admitted.machine.enrolledMachineId, signal }).catch(async (error: unknown) => {
                     if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine, error);
                     throw error;
                 });
