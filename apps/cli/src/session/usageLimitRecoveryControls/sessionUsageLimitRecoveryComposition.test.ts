@@ -71,6 +71,35 @@ describe('native usage-limit recovery composition', () => {
     } finally { recovery.dispose(); rpc.clearHandlers(); vi.useRealTimers(); }
   });
 
+  it('leaves a wait the daemon took over untouched when its own earlier timer fires', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000);
+    const sessionId = 'daemon-took-the-wait';
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
+      code: 'usage_limit', agentId: 'claude', occurredAt: 1_000,
+      usageLimit: { v: 1, resetAtMs: 60_000, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
+    let metadata = createTestMetadata({ flavor: 'claude', machineId: 'machine-local' });
+    const rawSession = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain',
+      latestTurnStatus: 'failed', latestTurnId: 'quota-turn', lastRuntimeIssue: issue });
+    const recovery = createSessionUsageLimitRecoveryRuntime({ sessionId, currentMachineId: 'machine-local',
+      getMetadata: () => metadata, updateMetadata: async update => { metadata = update(metadata); },
+      readContext: async () => ({ credentials: { token: 'daemon-wait-test', encryption: null }, rawSession, metadata, mode: 'plain', ctx: null }),
+      runRequest: async operation => await operation(), isFeatureEnabled: async () => true,
+      getAccountSettings: () => accountSettingsParse({ usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } }),
+    });
+    try {
+      await recovery.observeFailure(issue);
+      const armed = metadata.sessionUsageLimitRecoveryV1;
+      expect(armed).toMatchObject({ status: 'waiting', nextCheckAtMs: 60_000 });
+      if (!armed) throw new Error('Expected an armed wait');
+      // The failure also reaches the daemon, whose own attempt then keeps the same wait.
+      const daemonWait = { ...armed, runtimeAuthRecoveryAttemptId: 'daemon-attempt' };
+      metadata = { ...metadata, sessionUsageLimitRecoveryV1: daemonWait };
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(metadata.sessionUsageLimitRecoveryV1).toEqual(daemonWait);
+    } finally { recovery.dispose(); vi.useRealTimers(); }
+  });
+
   it.each(['publication', 'restore'] as const)('retains an admitted wait without polling and wakes on %s', async edge => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000);

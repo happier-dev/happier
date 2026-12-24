@@ -65,6 +65,11 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     const parsed = storedUsageLimitRecoverySchema.safeParse(deps.getMetadata()?.[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
     return parsed.success ? parsed.data : null;
   };
+  /** Once the daemon's attempt keeps the wait, a timer this Session set earlier has nothing left to settle. */
+  const readOwn = (): SessionUsageLimitRecoveryV1 | null => {
+    const intent = read();
+    return intent?.runtimeAuthRecoveryAttemptId ? null : intent;
+  };
   const persist = async (intent: SessionUsageLimitRecoveryV1, expectedCurrent?: SessionUsageLimitRecoveryV1 | null) => {
     await deps.updateMetadata((metadata) => {
       return mergeUsageLimitRecoveryFieldIntoMetadata({ latestMetadata: metadata,
@@ -74,17 +79,17 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
   };
   const scheduler = new UsageLimitRecoveryScheduler({ nowMs,
     store: {
-      read,
-      readAuthoritative: read,
+      read: readOwn,
+      readAuthoritative: readOwn,
       write: async (_sessionId, intent, expectedCurrent) => await persist(intent, expectedCurrent),
     },
     recover: async (intent) => {
-      if (disposed || intent.runtimeAuthRecoveryAttemptId) return { status: 'superseded' };
+      if (disposed) return { status: 'superseded' };
       const context = await readContext();
       if (!context) return { status: 'wait', nextCheckAtMs: null,
         lastProbeError: 'usage_limit_recovery_session_unavailable' };
       const latest = readLatestUsageLimitFailureIssue(context.rawSession);
-      const current = read();
+      const current = readOwn();
       if (!current || !isPendingUsageLimitRecoveryStatus(current.status) || !hasSameUsageLimitRecoveryIdentity(current, intent)) return { status: 'superseded' };
       if (!latest || !isSessionUsageLimitRecoveryForIssue(latest, intent)) {
         const awaitingAcceptedFailure = acceptedFailure && isSessionUsageLimitRecoveryForIssue(acceptedFailure, intent)
@@ -126,9 +131,9 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
             ...(deps.machineAdmissionTransport ? { machineAdmissionTransport: deps.machineAdmissionTransport } : {}),
             nowMs: nowMs(), customResumePrompt: deps.getAccountSettings()?.usageLimitRecoverySettingsV1?.customResumePrompt,
             isCurrent: () => {
-              const fresh = read();
+              const fresh = readOwn();
               return !disposed && Boolean(fresh && fresh.status !== 'cancelled' && fresh.status !== 'exhausted'
-                && hasSameUsageLimitRecoveryIdentity(fresh, intent) && !fresh.runtimeAuthRecoveryAttemptId);
+                && hasSameUsageLimitRecoveryIdentity(fresh, intent));
             },
           });
           return continued;
@@ -220,9 +225,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
     controls,
     restore: async () => {
       if (deps.daemonOwner?.keepsWait()) return;
-      const intent = read();
-      if (!intent || intent.runtimeAuthRecoveryAttemptId
-        || !isPendingUsageLimitRecoveryStatus(intent.status)) return;
+      const intent = readOwn();
+      if (!intent || !isPendingUsageLimitRecoveryStatus(intent.status)) return;
       if (disposed) return;
       await scheduler.upsertScheduled({ sessionId: deps.sessionId, intent });
       if (intent.nextCheckAtMs === null) await scheduler.checkNow({ sessionId: deps.sessionId });
@@ -269,8 +273,8 @@ export function createSessionUsageLimitRecoveryRuntime(deps: Readonly<{
         }
         return;
       }
-      const intent = read();
-      if (intent && !intent.runtimeAuthRecoveryAttemptId) await scheduler.cancelExact({ sessionId: deps.sessionId,
+      const intent = readOwn();
+      if (intent) await scheduler.cancelExact({ sessionId: deps.sessionId,
         issueFingerprint: intent.issueFingerprint, armedAtMs: intent.armedAtMs });
     },
     dispose: () => { disposed = true; scheduler.dispose(); },
