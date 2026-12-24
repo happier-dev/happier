@@ -12543,7 +12543,10 @@ Supported stop requires exactly one registered action and accepts only the expec
 action for that task or the exact legacy PowerShell action; additional actions are refused. A task still registered with the legacy
 action keeps working for start, stop and restart, and service status reports it as a launcher
 upgrade (`windowsLauncherUpgradeNeeded`), which doctor and background-service repair treat as needing
-a reinstall. Only `install` rewrites the action and verifies it afterwards; start/restart drift
+a reinstall. When uninstall or repair removes a Windows task, the shared CLI installer first
+drains tracked Sessions through the authenticated control endpoint of its exact published daemon.
+If the drain cannot be confirmed, the installer preserves the task for retry. Only `install` rewrites
+the action and verifies it afterwards; start/restart drift
 refresh rewrites the wrapper but never the task action. CLI self-update repairs a discovered legacy
 user task through that installer before its version-proven restart. It preserves the definition's
 autostart and Desktop ownership, and preserves an external CLI command. A custom command prefix

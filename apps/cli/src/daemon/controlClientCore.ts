@@ -243,12 +243,16 @@ export async function stopDaemonHttp(params: DaemonStopRequest = {}): Promise<vo
 /** Removing a service requires its exact daemon to acknowledge physical Session cleanup. */
 export async function stopPublishedDaemonWithSessions(
   target: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>,
+  lockFile: string,
   signal?: AbortSignal,
 ): Promise<void> {
   signal?.throwIfAborted();
-  const { configuration } = await import('@/configuration');
-  const observation = createPublishedDaemonOwnerObservation(target, configuration.daemonLockFile);
-  if (!target.controlToken || !await observation.isPresent()) {
+  const observation = createPublishedDaemonOwnerObservation(target, lockFile);
+  if (!await observation.isPresent()) {
+    await observation.reclaimIfDead();
+    return;
+  }
+  if (!target.controlToken) {
     throw new DaemonStopIncompleteError({ reason: 'graceful_stop_unconfirmed', pid: target.pid });
   }
 

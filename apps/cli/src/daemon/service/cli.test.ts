@@ -2133,7 +2133,13 @@ describe('runDaemonServiceCliCommand', () => {
     });
   });
 
-  it.each(['drained', 'incomplete'] as const)('Windows uninstall waits for the tracked Session drain: %s', async (drain) => {
+  it.each([
+    ['uninstall', 'drained'],
+    ['uninstall', 'incomplete'],
+    ['repair', 'drained'],
+    ['repair', 'incomplete'],
+    ['uninstall-all', 'drained'],
+  ] as const)('Windows %s waits for the tracked Session drain: %s', async (action, drain) => {
     const homeUrl = 'https://localhost:61991';
     await withConfiguredDaemonTestHome({
       prefix: 'happier-service-uninstall-win32-',
@@ -2168,6 +2174,8 @@ describe('runDaemonServiceCliCommand', () => {
         const events: string[] = [];
         const runnerExited = () => runner.exitCode !== null || runner.signalCode !== null;
         let installedPath = '';
+        let taskName = '';
+        let nativePaths: WindowsNativeTaskPaths | undefined;
         vi.doMock('node:child_process', async (importOriginal) => {
           const actual = await importOriginal<typeof import('node:child_process')>();
           return {
@@ -2176,14 +2184,22 @@ describe('runDaemonServiceCliCommand', () => {
               if (command !== 'schtasks' && command !== 'powershell.exe') {
                 return Reflect.apply(actual.spawnSync, actual, [command, args, options]);
               }
-              const xml = command === 'schtasks' && args.includes('/XML')
-                ? `<Task><Actions><Exec><Arguments>-File &quot;${installedPath}&quot;</Arguments></Exec></Actions></Task>` : '';
+              let stdout = '';
+              if (isHappierTaskFolderListing(command, args)) {
+                stdout = JSON.stringify([`\\${taskName}`]);
+              } else if (isWindowsScheduledTaskStatusRead(command, args) && nativePaths) {
+                stdout = windowsNativeLauncherTaskStatusStdout(nativePaths).toString('utf8');
+              } else if (command === 'schtasks' && args.includes('/XML')) {
+                stdout = `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File &quot;${installedPath}&quot;</Arguments></Exec></Actions></Task>`;
+              } else if (command === 'schtasks' && args[0]?.toLowerCase() === '/query') {
+                stdout = 'Status: Running\nScheduled Task State: Enabled\n';
+              }
               if ((command === 'schtasks' && args[0]?.toLowerCase() === '/delete')
                 || (command === 'powershell.exe' && args.some((arg) => arg.includes('Unregister-ScheduledTask')))) {
                 events.push(runnerExited() ? 'unregistered after runner exit' : 'unregistered with live runner');
               }
               const encode = (value: string) => options?.encoding && options.encoding !== 'buffer' ? value : Buffer.from(value);
-              return { status: 0, stdout: encode(xml), stderr: encode('') };
+              return { status: 0, stdout: encode(stdout), stderr: encode('') };
             },
           };
         });
@@ -2238,28 +2254,82 @@ describe('runDaemonServiceCliCommand', () => {
         closeControl = () => app.close();
         const address = await app.listen({ port: 0, host: '127.0.0.1' });
         const { runDaemonServiceCliCommand, resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServicePaths } = await loadCliModule();
-        const paths = resolveDaemonServicePaths(resolveDaemonServiceCliRuntimeFromEnv({ targetMode: 'default-following' }));
+        const runtime = resolveDaemonServiceCliRuntimeFromEnv({ targetMode: 'default-following' });
+        const targetMode = action === 'uninstall' ? 'default-following' : 'pinned';
+        const instanceId = action === 'uninstall-all' ? 'other-home' : runtime.instanceId;
+        const paths = resolveDaemonServicePaths({ ...runtime, targetMode, instanceId });
         mkdirSync(dirname(paths.installedPath), { recursive: true });
-        writeValidInstalledWindowsDaemonServiceFile(paths.installedPath);
+        const installation = planDaemonServiceInstall({
+          ...runtime, targetMode, instanceId, mode: 'user', uid: runtime.uid ?? undefined, activeServerId: instanceId,
+        });
+        expect(installation.files[0]?.path).toBe(paths.installedPath);
+        writeFileSync(paths.installedPath, installation.files[0]!.content);
+        const removeByRepair = async () => {
+          const { applyBackgroundServiceRepairPlan, buildBackgroundServiceRepairPlan } = await import('@/diagnostics/backgroundServiceRepair');
+          const defaultPaths = resolveDaemonServicePaths(runtime);
+          writeValidInstalledWindowsDaemonServiceFile(defaultPaths.installedPath);
+          const serviceFacts = {
+            platform: 'win32',
+            mode: 'user',
+            verification: 'verified',
+            installed: true,
+            happierHomeDir: runtime.happierHomeDir,
+            releaseChannel: runtime.channel,
+          } as const;
+          const plan = buildBackgroundServiceRepairPlan({
+            currentReleaseChannel: runtime.channel,
+            currentServerId: runtime.instanceId,
+            currentHappierHomeDir: runtime.happierHomeDir,
+            preferredMode: 'user',
+            services: [
+              { ...serviceFacts, serverId: 'default', name: 'Default', targetMode: 'default-following',
+                label: defaultPaths.taskName, path: defaultPaths.installedPath },
+              { ...serviceFacts, serverId: runtime.instanceId, name: 'Pinned', targetMode: 'pinned',
+                label: paths.taskName, path: paths.installedPath },
+            ],
+          });
+          expect(plan.actions).toEqual([
+            expect.objectContaining({ kind: 'remove-service', service: expect.objectContaining({ installedPath: paths.installedPath }) }),
+          ]);
+          const result = await applyBackgroundServiceRepairPlan(plan, { ...runtime, systemUser: '' });
+          expect(result.executedActions).toEqual([`remove:${paths.taskName}`]);
+          expect(existsSync(defaultPaths.installedPath)).toBe(true);
+        };
+        const remove = () => action === 'repair'
+          ? removeByRepair()
+          : runDaemonServiceCliCommand({ argv: ['uninstall', '--json', ...(action === 'uninstall-all' ? ['--all', '--yes'] : [])] });
         installedPath = paths.installedPath;
-        writeDaemonState({
+        taskName = paths.taskName;
+        nativePaths = paths;
+        const publishedState: DaemonLocallyPersistedState = {
           pid: daemonOwner.pid, httpPort: Number(new URL(address).port), startedAt: Date.now(),
           startedWithCliVersion: configuration.currentCliVersion, startupSource: 'background-service',
           serviceLabel: paths.label, controlToken: token,
-        });
+        };
+        if (action === 'uninstall-all') {
+          const { resolveDaemonStateCandidatePaths } = await import('@/daemon/ownership/daemonOwnershipPaths');
+          const ownerDirectory = join(configuration.serversDir, instanceId);
+          const [statePath] = resolveDaemonStateCandidatePaths({ serverDir: ownerDirectory });
+          mkdirSync(ownerDirectory, { recursive: true });
+          writeFileSync(statePath!, JSON.stringify(publishedState));
+        } else {
+          writeDaemonState(publishedState);
+        }
 
         const output = captureStdoutJsonOutput<{ ok: boolean }>();
         try {
           if (drain === 'drained') {
-            await runDaemonServiceCliCommand({ argv: ['uninstall', '--json'] });
+            await remove();
+            if (action === 'uninstall-all') expect(output.json()).toMatchObject({ ok: true, removed: 1 });
+            expect(existsSync(paths.installedPath)).toBe(false);
             expect(events[0]).toBe('graceful daemon stop');
             expect(events.slice(1).length).toBeGreaterThan(0);
             expect(new Set(events.slice(1))).toEqual(new Set(['unregistered after runner exit']));
             expect(await daemonExit).toBe(true);
-            expect(output.json()).toMatchObject({ ok: true });
-            expect(existsSync(paths.installedPath)).toBe(false);
+            if (action === 'uninstall') expect(output.json()).toMatchObject({ ok: true });
           } else {
-            await expect(runDaemonServiceCliCommand({ argv: ['uninstall'] })).rejects.toThrow(/tracked Sessions did not stop/i);
+            const failure = action === 'repair' ? remove() : runDaemonServiceCliCommand({ argv: ['uninstall'] });
+            await expect(failure).rejects.toThrow(/tracked Sessions did not stop/i);
             expect(events).toEqual([]);
             expect(runnerExited()).toBe(false);
             expect(existsSync(paths.installedPath)).toBe(true);

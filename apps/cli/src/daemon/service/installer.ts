@@ -3,6 +3,7 @@ import { withDesktopResourceOwnership, resolveDesktopResourceOwnershipPath } fro
 import { homedir } from 'node:os';
 
 import { prepareServicePlanCopies } from '@happier-dev/cli-common/service';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 
 import { configuration } from '@/configuration';
 import {
@@ -27,7 +28,13 @@ import {
 } from './daemonInstallConflict';
 import { assertDaemonServiceModeSupported } from './assertDaemonServiceModeSupported';
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
-import { planDaemonServiceInstall, planDaemonServiceUninstall, type DaemonServiceManagedBy } from './plan';
+import {
+  planDaemonServiceInstall,
+  planDaemonServiceUninstall,
+  resolveDaemonServiceLaunchdLabel,
+  resolveWindowsDaemonWrapperPath,
+  type DaemonServiceManagedBy,
+} from './plan';
 import type { DaemonServiceInstallEnablement, DaemonServiceMode, DaemonServiceTargetMode } from './plan';
 import { resolveDaemonServiceInstallRuntimeTarget } from './resolveDaemonServiceInstallRuntimeTarget';
 import { resolveDaemonServiceDiscoveryTargets } from './resolveDaemonServiceDiscoveryTargets';
@@ -35,7 +42,7 @@ import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRi
 import { doesInstalledDaemonServiceDefinitionMatchExpected } from './doesInstalledDaemonServiceDefinitionMatchExpected';
 import { resolveDaemonServiceIrohRelayConfig } from './resolveDaemonServiceIrohRelayConfig';
 import { resolveDaemonServiceHomeCarrierPolicy } from './resolveDaemonServiceHomeCarrierPolicy';
-import { readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceManagedBy } from './discoverInstalledDaemonServiceEntries';
+import { readInstalledDaemonServiceEnvValue, readInstalledDaemonServiceInstallOptions, readInstalledDaemonServiceManagedBy } from './discoverInstalledDaemonServiceEntries';
 import type { DaemonServiceAutostartMode } from './plan';
 import type { IrohRelayEnvConfig } from '@happier-dev/iroh-native/node';
 import type { HomeApplicationCarrierEligibility } from '@happier-dev/cli-common/homeEnrollment';
@@ -482,6 +489,43 @@ function createDaemonServiceConflictError(message: string, conflicts: readonly u
   return error;
 }
 
+async function drainWindowsServiceOwnerBeforeUninstall(params: Readonly<{
+  happierHomeDir: string;
+  wrapperPaths: readonly string[];
+  canonicalWrapper: Readonly<{ path: string; label: string }>;
+  deadlineMs?: number;
+}>): Promise<void> {
+  const serviceLabels = new Set(params.wrapperPaths.flatMap((path) => {
+    // The task name differs from the daemon's published service label.
+    const label = readInstalledDaemonServiceEnvValue({ platform: 'win32', path, key: 'HAPPIER_DAEMON_SERVICE_LABEL' })
+      ?? (path === params.canonicalWrapper.path ? params.canonicalWrapper.label : null);
+    return label ? [label] : [];
+  }));
+  if (serviceLabels.size === 0) return;
+
+  const [{ stopPublishedServicesWithSessions }, { isDaemonStopIncompleteError }] = await Promise.all([
+    import('@/daemon/multiDaemon'), import('@/daemon/controlClient'),
+  ]);
+  const deadline = new AbortController();
+  const cancelDeadline = params.deadlineMs === undefined ? undefined : armDeadlineTimer(
+    params.deadlineMs, () => deadline.abort(new Error('Timed out waiting for the background service and its Sessions to stop')),
+    { unref: true },
+  );
+  try {
+    await stopPublishedServicesWithSessions({
+      happierHomeDir: params.happierHomeDir, labels: serviceLabels, signal: deadline.signal,
+    });
+  } catch (error) {
+    if (isDaemonStopIncompleteError(error) && error.reason === 'session_cleanup_incomplete') {
+      throw new Error('The background service’s tracked Sessions did not stop. Stop the blocking Sessions, then retry.', { cause: error });
+    }
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to stop the current background service owner before uninstalling the background service.\n${detail}`, { cause: error });
+  } finally {
+    cancelDeadline?.();
+  }
+}
+
 export async function uninstallDaemonService(options: Readonly<{
   platform?: SupportedPlatform;
   uid?: number;
@@ -524,6 +568,17 @@ export async function uninstallDaemonService(options: Readonly<{
     happierHomeDir,
     installedPath: options.installedPath,
   });
+  if (platform === 'win32' && options.runCommands !== false) {
+    await drainWindowsServiceOwnerBeforeUninstall({
+      happierHomeDir,
+      wrapperPaths: plan.filesToRemove,
+      canonicalWrapper: {
+        path: resolveWindowsDaemonWrapperPath({ happierHomeDir, instanceId, channel, targetMode }),
+        label: resolveDaemonServiceLaunchdLabel(instanceId, channel, targetMode),
+      },
+      deadlineMs: options.deadlineMs,
+    });
+  }
   await applyDaemonServiceUninstallPlan(plan, {
     runCommands: options.runCommands,
     commandFailureMode: options.commandFailureMode,

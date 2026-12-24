@@ -9,6 +9,7 @@ import type {
   MachineRegistrationState,
 } from '@/auth/resolveActiveServerAuthReadiness';
 import { configuration } from '@/configuration';
+import { resolveCliHomeStoragePaths } from '@/configuration/homeStoragePaths';
 import { resolveDaemonStartupSourceServiceManagedState } from '@/daemon/ownership/daemonOwnershipMetadata';
 import { DaemonLocallyPersistedStateSchema, inspectDaemonLockOwner, readSettings, reclaimDeadDaemonPublication } from '@/persistence';
 import { logger } from '@/ui/logger';
@@ -191,15 +192,18 @@ export async function resolveLiveDaemonControlTargetForServer(serverId: string):
  * live daemon, and each release-ring basename is independently reachable
  * until its owner retires it.
  */
-async function listPublishedDaemonStatePaths({ includeStartupLocks = false }: Readonly<{ includeStartupLocks?: boolean }> = {}): Promise<readonly string[]> {
+async function listPublishedDaemonStatePaths({
+  includeStartupLocks = false,
+  serversDir = configuration.serversDir,
+}: Readonly<{ includeStartupLocks?: boolean; serversDir?: string }> = {}): Promise<readonly string[]> {
   try {
-    const entries = await readdir(configuration.serversDir, { withFileTypes: true });
+    const entries = await readdir(serversDir, { withFileTypes: true });
     const candidatePaths = entries
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
       .sort()
       .flatMap((serverId) => resolveDaemonStateCandidatePaths({
-        serverDir: join(configuration.serversDir, serverId),
+        serverDir: join(serversDir, serverId),
         preferredRing: configuration.publicReleaseRing,
       }));
     const present = await Promise.all(
@@ -213,6 +217,24 @@ async function listPublishedDaemonStatePaths({ includeStartupLocks = false }: Re
   } catch (error) {
     if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return [];
     throw error;
+  }
+}
+
+export async function stopPublishedServicesWithSessions(params: Readonly<{
+  happierHomeDir: string;
+  labels: ReadonlySet<string>;
+  signal?: AbortSignal;
+}>): Promise<void> {
+  params.signal?.throwIfAborted();
+  const { stopPublishedDaemonWithSessions } = await import('@/daemon/controlClient');
+  const { serversDir } = resolveCliHomeStoragePaths(params.happierHomeDir);
+  for (const statePath of await listPublishedDaemonStatePaths({ serversDir })) {
+    params.signal?.throwIfAborted();
+    const state = await readDaemonStateFromPath(statePath);
+    if (state?.serviceLabel && params.labels.has(state.serviceLabel)
+      && resolveDaemonStartupSourceServiceManagedState(state.startupSource, state.serviceLabel) === true) {
+      await stopPublishedDaemonWithSessions(state, `${statePath}.lock`, params.signal);
+    }
   }
 }
 

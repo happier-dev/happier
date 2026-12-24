@@ -72,7 +72,6 @@ import {
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { resolveInvokerName } from '@/cli/runtime/resolveInvokerName';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
-import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { readGuestServiceErrorCode } from '@happier-dev/protocol/ssh/commandFailure';
 
 import { discoverInstalledDaemonServiceEntries } from './discoverInstalledDaemonServiceEntries';
@@ -448,7 +447,7 @@ function shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params: Reado
   platform: SupportedPlatform;
   ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
-  action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
+  action: 'install' | 'start' | 'stop' | 'restart';
 }>): boolean {
   if (params.platform !== 'win32') {
     return false;
@@ -461,27 +460,11 @@ function shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params: Reado
   return isRunningDaemonOwnedByService(params);
 }
 
-function describeDaemonServiceLifecycleAction(action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart'): string {
-  switch (action) {
-    case 'install':
-      return 'install';
-    case 'uninstall':
-      return 'uninstall';
-    case 'start':
-      return 'start';
-    case 'stop':
-      return 'stop';
-    case 'restart':
-      return 'restart';
-  }
-}
-
 async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
   platform: SupportedPlatform;
   ownership: DaemonOwnerEvaluation;
   expectedServiceLabel: string;
-  action: 'install' | 'uninstall' | 'start' | 'stop' | 'restart';
-  deadlineMs?: number;
+  action: 'install' | 'start' | 'stop' | 'restart';
 }>): Promise<void> {
   if (!shouldStopCurrentWindowsServiceOwnerBeforeLifecycleAction(params)) {
     return;
@@ -489,29 +472,11 @@ async function stopCurrentWindowsServiceOwnerIfNeeded(params: Readonly<{
 
   const control = await import('@/daemon/controlClient');
   try {
-    if (params.action === 'uninstall' && params.ownership.kind !== 'none') {
-      const deadline = new AbortController();
-      const cancelDeadline = params.deadlineMs === undefined ? undefined : armDeadlineTimer(
-        params.deadlineMs, () => deadline.abort(new Error('Timed out waiting for the background service and its Sessions to stop')),
-        { unref: true },
-      );
-      try {
-        await control.stopPublishedDaemonWithSessions(params.ownership.owner.state, deadline.signal);
-      } finally {
-        cancelDeadline?.();
-      }
-    } else {
-      await control.stopDaemon();
-    }
+    await control.stopDaemon();
   } catch (error) {
-    if (params.action === 'uninstall' && control.isDaemonStopIncompleteError(error)
-      && error.reason === 'session_cleanup_incomplete') {
-      throw new Error('The background service’s tracked Sessions did not stop. Stop the blocking Sessions, then retry uninstall.', { cause: error });
-    }
-    const actionText = describeDaemonServiceLifecycleAction(params.action);
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(
-      `Failed to stop the current background service owner before ${actionText}ing the background service.\n${detail}`,
+      `Failed to stop the current background service owner before ${params.action}ing the background service.\n${detail}`,
       { cause: error },
     );
   }
@@ -2108,13 +2073,6 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
         };
         const remove = async () => {
           failurePhase = 'command';
-          await stopCurrentWindowsServiceOwnerIfNeeded({
-            platform: runtime.platform,
-            ownership: await evaluateCurrentDaemonOwner(),
-            expectedServiceLabel: entry.label,
-            action: 'uninstall',
-            deadlineMs: ownershipDeadlineMs,
-          });
           await (await import('./installer')).uninstallDaemonService({
             deadlineMs: ownershipDeadlineMs,
             platform: runtime.platform,
@@ -2166,13 +2124,6 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
     }
 
     failurePhase = 'command';
-    await stopCurrentWindowsServiceOwnerIfNeeded({
-      platform: runtime.platform,
-      ownership: await evaluateCurrentDaemonOwner(),
-      expectedServiceLabel: paths.label,
-      action: 'uninstall',
-      deadlineMs: ownershipDeadlineMs,
-    });
     await (await import('./installer')).uninstallDaemonService({
       deadlineMs: ownershipDeadlineMs,
       platform: runtime.platform,
