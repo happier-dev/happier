@@ -1,6 +1,7 @@
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { type ProviderBrokerOpenRequestV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/credentials/sourceBindingV1';
 
 /**
@@ -28,6 +29,7 @@ export type TeamCredentialPoolSourceEligibilityReader = (input: Readonly<{
         sourceRevision?: string;
     }
     | { scope: "source_any" }
+    | { scope: "action_purpose"; purpose: QualifiedConnectedAccountPurposeV1 }
 )>) => Promise<Readonly<{
     eligibleMachineIds: ReadonlySet<string>;
     reasons: ReadonlyMap<string, string>;
@@ -58,7 +60,7 @@ export function createTeamCredentialPoolSourceEligibilityReader(
                     expectedResourceRevision: input.resourceRevision,
                     source: input.source,
                     ...("scope" in input
-                        ? { scope: input.scope }
+                        ? input.scope === "action_purpose" ? { scope: input.scope, purpose: input.purpose } : { scope: input.scope }
                         : {
                             application: input.application,
                             modelId: input.modelId,
