@@ -1,6 +1,5 @@
-import { isIP } from 'node:net';
 import proxyAddr from '@fastify/proxy-addr';
-import { readHomeTrustedProxies, readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
+import { isDedicatedCertificateGatewayList, readHomeTrustedProxies, readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { API_RATE_LIMIT_GLOBAL_SERVER_CONFIG } from './apiRateLimitDefaults';
 
@@ -10,13 +9,7 @@ function readProxySelection(env: NodeJS.ProcessEnv): string | undefined {
 
 /** Accept only individually named gateway peers. The generic proxy setting also accepts networks. */
 export function hasDedicatedCertificateGateways(env: NodeJS.ProcessEnv): boolean {
-    const selection = readHomeTrustedProxies(readProxySelection(env));
-    return selection.kind === 'list' && selection.addresses.every((entry) => {
-        const [address, prefix, extra] = entry.split('/');
-        const family = isIP(address);
-        return family !== 0 && extra === undefined
-            && (prefix === undefined || prefix === (family === 4 ? '32' : '128'));
-    });
+    return isDedicatedCertificateGatewayList(readHomeTrustedProxies(readProxySelection(env)));
 }
 
 export type ApiProxyTrust = boolean | ((address: string, hop: number) => boolean);

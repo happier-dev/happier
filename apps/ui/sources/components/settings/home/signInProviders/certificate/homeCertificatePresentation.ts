@@ -6,6 +6,7 @@ import {
     HOME_CERTIFICATE_IDENTITY_SOURCES_BY_FORWARDED_FORMAT,
     type HomeCertificateForwardedFormat,
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
+import { isDedicatedCertificateGatewayList } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { t } from '@/text';
 
@@ -174,7 +175,7 @@ function sectionValue(section: HomeCertificateSectionId, facts: HomeCertificateS
     const { entries, draft, projection } = facts;
     switch (section) {
         case 'gateway':
-            return draftedTrustedProxies(entries, draft).kind === 'list' && draftedValue(entries.trustForwardedHeaders, draft) === true
+            return isDedicatedCertificateGatewayList(draftedTrustedProxies(entries, draft)) && draftedValue(entries.trustForwardedHeaders, draft) === true
                 ? homeCertificateForwardedFormatTitle(readHomeCertificateForwardedFormat(entries, draft))
                 : t('homeGovernance.certificate.needsSetup');
         case 'recognise': {

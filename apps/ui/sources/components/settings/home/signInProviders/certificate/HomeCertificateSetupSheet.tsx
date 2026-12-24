@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
+import { isDedicatedCertificateGatewayList } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -50,14 +51,15 @@ function heading(step: SheetStep, restart: boolean): Readonly<{ title: string; s
 }
 
 /**
- * What still stops the gateway step: the gateway's own addresses (an empty list or "every address" is not a gateway),
+ * What still stops the gateway step: the gateway's own addresses (an empty list, a range or "every address" is not a gateway),
  * then forwarded certificates turned on, which a deployment that fixes them off never allows. Null when it can go on.
  */
 function gatewayBlocker(entries: HomeCertificateEntries, values: HomeCertificateEditor['values']): string | null {
     const trust = entries.trustForwardedHeaders;
     if (trust?.fixed === true && trust.value !== true) return t('homeGovernance.certificate.setupTrustFixedOff');
     const proxies = draftedTrustedProxies(entries, values);
-    if (proxies.kind !== 'list' || proxies.addresses.length === 0) return t('homeGovernance.certificate.setupTrustNeedsAddress');
+    if (proxies.kind !== 'list') return t('homeGovernance.certificate.setupTrustNeedsAddress');
+    if (!isDedicatedCertificateGatewayList(proxies)) return t('homeGovernance.certificate.setupTrustNeedsSingleAddress');
     if (trust && draftedValue(trust, values) !== true) return t('homeGovernance.certificate.setupTrustNeedsForwarded');
     return null;
 }

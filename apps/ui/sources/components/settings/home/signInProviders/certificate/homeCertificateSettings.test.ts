@@ -76,6 +76,14 @@ describe('Certificate state line', () => {
         expect(homeCertificateStateLine(resolveHomeCertificateState(trustsAll.entries, method))).toBe('homeGovernance.certificate.stateTrustsEveryAddress');
         const none = certificateSettings({ [`${MTLS}IDENTITY_SOURCE`]: { value: 'san_email', source: 'home' } });
         expect(homeCertificateStateLine(resolveHomeCertificateState(none.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        // A network range is a proxy list the server refuses for certificates: "off, turn it on" would never work.
+        const range = certificateSettings({
+            [`${MTLS}TRUST_FORWARDED_HEADERS`]: { value: true, source: 'home' },
+            HAPPIER_SERVER_TRUST_PROXY: { value: '10.20.0.0/16', source: 'home', applied: { value: '10.20.0.0/16', pending: false } },
+        });
+        expect(homeCertificateStateLine(resolveHomeCertificateState(range.entries, method))).toBe('homeGovernance.certificate.stateNeedsAddress');
+        expect(homeCertificateSectionValue('gateway', { entries: range.entries, draft: {}, projection: projectionWithMethod(), dirty: false }))
+            .toBe('homeGovernance.certificate.needsSetup');
     });
 
     it('says a saved proxy list waits for a restart before it says on or off', () => {

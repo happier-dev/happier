@@ -10,6 +10,7 @@ import {
   HOME_TRUSTED_PROXIES_KEY,
 } from '@happier-dev/protocol/serverConfig/homeSettingsOwnership';
 import {
+  isDedicatedCertificateGatewayList,
   joinHomeCertificateIssuers,
   joinHomeTrustedProxies,
   readHomeTrustedProxies,
@@ -194,15 +195,9 @@ export function resolveHomeCertificateState(
   const configured = isHomeCertificateConfigured(entries) || method.on;
   if (!configured) return { kind: 'not_set_up' };
   if (proxies.kind === 'all') return { kind: 'trusts_every_address' };
-  if (proxies.kind !== 'list') return { kind: 'needs_address' };
+  if (!isDedicatedCertificateGatewayList(proxies)) return { kind: 'needs_address' };
   if (entries.trustedProxies?.applied?.pending === true) return { kind: 'restart_needed' };
   return method.on ? { kind: 'on' } : { kind: 'off' };
-}
-
-/** Whether every input the gateway section needs is saved and running (Test hides otherwise). */
-export function isHomeCertificateGatewayReady(entries: HomeCertificateEntries): boolean {
-  const proxies = readHomeTrustedProxies(text(entries.trustedProxies?.value));
-  return proxies.kind === 'list' && entries.trustedProxies?.applied?.pending !== true && entries.trustForwardedHeaders?.value === true;
 }
 
 /** Which section each staged key belongs to, for the "Not saved" subtitle on its row. */

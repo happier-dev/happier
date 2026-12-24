@@ -111,6 +111,10 @@ describe('Certificate first setup', () => {
         expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
         expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsAddress');
         await screen.pressByTestIdAsync(`${SHEET}.trust.proxies.add`);
+        // A network range is what the server refuses for certificates: the setup says what to enter instead.
+        await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.0/16'); });
+        expect(screen.findByTestId(`${SHEET}.continue`)?.props.disabled).toBe(true);
+        expect(screen.getTextContent()).toContain('homeGovernance.certificate.setupTrustNeedsSingleAddress');
         await act(async () => { screen.changeTextByTestId(`${SHEET}.trust.proxies.item.0`, '10.20.0.4'); });
         const trust = screen.findByTestId(`${SHEET}.trust.forwarded-trust`);
         expect(trust?.props.value).toBe(false);

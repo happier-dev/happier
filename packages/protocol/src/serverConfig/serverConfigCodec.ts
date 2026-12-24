@@ -1,3 +1,4 @@
+import { isValidIpv4Address, isValidIpv6Address } from '../connectivity/ipAddressLiteral.js';
 import { parseOptionalBooleanEnv } from '../env/parseBooleanEnv.js';
 import type { ServerConfigEntry, ServerConfigEntryInput, ServerConfigJsonValue, ServerConfigValueType } from './serverConfigEntry.js';
 
@@ -340,6 +341,21 @@ export function readHomeTrustedProxies(raw: string | null | undefined): HomeTrus
     if (TRUST_NONE.has(keyword)) return { kind: 'none' };
     const addresses = value.split(',').map((address) => address.trim()).filter(Boolean);
     return addresses.length > 0 ? { kind: 'list', addresses } : { kind: 'unset' };
+}
+
+/**
+ * Whether certificates may come from this proxy list: every gateway is named by its own IP address. The list itself
+ * may also hold networks, which serve the other forwarded headers but never a certificate. The server admits
+ * certificates by this rule and the certificate setup asks for an address by it.
+ */
+export function isDedicatedCertificateGatewayList(proxies: HomeTrustedProxies): boolean {
+    return proxies.kind === 'list' && proxies.addresses.every((entry) => {
+        const [address = '', prefix, extra] = entry.split('/');
+        if (extra !== undefined) return false;
+        if (isValidIpv4Address(address)) return prefix === undefined || prefix === '32';
+        // A link-local gateway may name its interface (`fe80::1%eth0`).
+        return isValidIpv6Address(address.replace(/%[0-9A-Za-z.:-]+$/u, '')) && (prefix === undefined || prefix === '128');
+    });
 }
 
 export function joinHomeTrustedProxies(addresses: readonly string[]): string {

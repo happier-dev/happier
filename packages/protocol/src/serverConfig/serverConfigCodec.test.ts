@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     joinHomeCertificateIssuers,
+    isDedicatedCertificateGatewayList,
     joinHomeTrustedProxies,
     parseServerConfigRaw,
     readHomeTrustedProxies,
@@ -262,5 +263,24 @@ describe('certificate list settings', () => {
         expect(readHomeTrustedProxies(' ')).toEqual({ kind: 'unset' });
         expect(readHomeTrustedProxies('off')).toEqual({ kind: 'none' });
         expect(readHomeTrustedProxies(joinHomeTrustedProxies(['10.20.0.4', ' 10.0.0.0/8 ', '10.20.0.4']))).toEqual({ kind: 'list', addresses: ['10.20.0.4', '10.0.0.0/8'] });
+    });
+
+    it.each([
+        ['10.20.0.4', true],
+        ['10.20.0.4, 10.20.0.5/32', true],
+        ['fd00::4, ::ffff:10.0.0.4, fd00::5/128, fe80::1%eth0', true],
+        ['10.20.0.0/16', false],
+        ['10.20.0.4, 10.20.0.0/24', false],
+        ['fd00::/8', false],
+        ['fd00::4/32', false],
+        ['10.20.0.4/32/32', false],
+        ['010.20.0.4', false],
+        ['gateway.internal', false],
+        ['loopback', false],
+        ['true', false],
+        ['off', false],
+        ['', false],
+    ])('admits certificates only from gateways named one by one (%s)', (list, dedicated) => {
+        expect(isDedicatedCertificateGatewayList(readHomeTrustedProxies(list))).toBe(dedicated);
     });
 });
