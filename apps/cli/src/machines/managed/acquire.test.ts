@@ -2245,6 +2245,74 @@ describe('opaque managed preset admission', () => {
             presetPolicy: { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }, originalActionEnvelope }]);
         expect(native.effects()).toBe(0);
     });
+    it.each([
+        ['ready', { enrolledMachineId: 'guest', allocation: 'bound' as const, homeCreation: {} }, undefined],
+        ['refused by the provider', { homeCreation: { errorCode: 'credential_unavailable' } }, 'credential_unavailable'],
+        ['deleted meanwhile', { desired: 'delete' as const, homeCreation: { pending: true as const } }, 'enrollment_retired'],
+    ] as const)('starts the work of its own Agent only on a computer the Home made ready (%s)', async (_name, outcome, refusal) => {
+        const homeId = 'home-made-home';
+        const requestId = 'home-made-request';
+        const presetId = 'home-made-preset';
+        const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Home computer', choices: {} };
+        const presetContent = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: { v: 1, name: launch.name, launch } });
+        const selection = { kind: 'preset' as const, homeId, id: presetId, revision: 2 };
+        const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1 as const, requestId, target: { kind: 'machine' as const, machineId: controller.machineId },
+            input: { executionTarget: { serverId: homeId, machineId: controller.machineId }, directory: { kind: 'managed' },
+                sessionPlacement: { kind: 'preset', homeId, presetId } } });
+        const wire = originAuthorization(homeId, requestId);
+        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ ...wire, binding: { ...wire.binding,
+            actionId: 'session.spawn_new', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+            sessionPresetAcquisition: { selection, madeBy: 'home', admission: { preset: { id: presetId, homeId, revision: 2,
+                owner: { kind: 'account', accountId: 'owner' }, contentEncryptionMode: 'plain', retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+                presetContent, delegated: false } } } });
+        // The daemon attaches this private projection after the Home signed; it is not part of the wire form.
+        Object.defineProperty(authorization, 'requesterHttpProjection', { value: { accountId: 'owner', serverId: 'home', serverIdentityId: homeId,
+            serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true, createRequestHeaders: async () => ({ 'x-test-root': 'signed' }) } });
+        let row = ManagedOpaquePresetMachineV1Schema.parse({ id: 'managed', homeId, custodianAccountId: 'owner',
+            preset: { id: presetId, revision: 2, contentEncryptionMode: 'plain' }, allocation: 'unsubmitted', creationState: 'active',
+            desired: 'start', desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            homeCreation: { pending: true } });
+        const admitted: unknown[] = [];
+        let reads = 0;
+        vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1, settingsVersion: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+            if (String(url).endsWith('/controller/admit')) {
+                admitted.push(body);
+                return { status: 200, data: { machine: row, presetContent, replayed: false } };
+            }
+            if (String(url).endsWith('/actions/get')) {
+                reads++;
+                return { status: 200, data: { machine: row, presetContent: projectManagedMachinePresetForRecipientV1({
+                    content: presetContent.content, recipients: presetContent.recipients, recipientAccountId: 'owner' }) } };
+            }
+            throw new Error(`Unexpected Home POST ${String(url)}`);
+        });
+        const native = nativeFixture({ credentialPurposes: [] });
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const driver = createManagedMachineAcquisitionDriver({ ...accountInputs, serverUrl: 'https://home.example', homeId, controller,
+            token, credentials: { token, encryption: null }, runtimeRegistry: native.runtimeRegistry });
+        const events: string[] = [];
+        let changed: (() => void) | undefined;
+        const observed = driver.execute('machines.managed.acquire', { selection }, { requestId,
+            context: { surface: 'agent', originalActionEnvelope, externalActionExecutionAuthorization: authorization,
+                externalActionTarget: authorization.binding.target,
+                operationAcceptance: { operationId: 'home-made-operation', accept(value) { events.push(`accepted ${JSON.stringify(value)}`); } } },
+            // Genuine external Account socket boundary; the notification grants no row authority.
+            subscribeEnvironmentSetupChanges: async callbacks => { changed = callbacks.onChange; return { dispose() { events.push('stopped listening'); } }; },
+            runCreationContinuation: async ({ machine: made }) => { events.push(`started on ${made.enrolledMachineId}`); },
+        }).then(value => ({ value }), (error: { code?: string }) => ({ code: error.code }));
+        await Promise.race([expect.poll(() => reads).toBe(1), observed.then(early => { throw new Error(`Settled early: ${JSON.stringify(early)}`); })]);
+        const accepted = { managedId: 'managed', operation: { operationId: 'home-made-operation' } };
+        expect(events).toEqual([`accepted ${JSON.stringify(accepted)}`]);
+        row = ManagedOpaquePresetMachineV1Schema.parse({ ...row, ...outcome });
+        changed!();
+        expect(await observed).toEqual(refusal ? { code: refusal } : { value: accepted });
+        expect(events.slice(1)).toEqual(['stopped listening', ...(refusal ? [] : ['started on guest'])]);
+        expect(admitted).toEqual([expect.objectContaining({ input: expect.not.objectContaining({ agentStart: expect.anything() }), requestId, originalActionEnvelope })]);
+        // The Home asks the provider; this computer never does.
+        expect(native.effects()).toBe(0);
+    });
     it.each(['unchanged', 'renamed', 'reconfigured'] as const)('hydrates the Home-retained replay snapshot only for the admitted configuration (%s)', async change => {
         const homeId = 'native-replay-home';
         const carrier = await createTeamMemberE2eePresetCarrier({ homeId, machineId: 'native-replay-machine',

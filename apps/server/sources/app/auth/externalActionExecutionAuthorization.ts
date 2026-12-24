@@ -5,7 +5,7 @@ import {
 import { ARTIFACT_SHARED_FOLDER_ACTION_OPERATIONS_V1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
 import { readExternalSessionCloudActionScopeV1, createDeploymentEnvironmentContentArtifactIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { ACCOUNT_UPGRADE_REQUIRED_REASON, PRESET_NEEDS_MANAGING_COMPUTER_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, createAccountUpgradeRequiredFailure, createPqAccountForeignMachineFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { manifest as klipyManifest } from '@happier-dev/plugins-klipy';
 import { readKlipyHomeMediaRequestV1 } from '@happier-dev/protocol/plugins/contributions/media-source';
 import type { ArtifactContentReadAdmission, ArtifactFullReadResult } from '@/app/artifacts/artifactAccessService';
@@ -186,7 +186,7 @@ import { SOCKET_RPC_EVENTS, resolveSocketRpcSessionAuthorization, WorkspaceSyncS
 import { OpenProjectInputV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readSignedSessionRpcActionIdV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
-import { projectApiTokenSessionSpawnAdmissionV1, type ApiTokenSessionSpawnAdmissionV1, type ApiTokenGrantDenialReasonV1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenGrantWithinV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { projectApiTokenSessionSpawnAdmissionV1, readSessionPresetControllerV1, type ApiTokenSessionSpawnAdmissionV1, type ApiTokenGrantDenialReasonV1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenUsageAppCallsScopeV1, isApiTokenGrantWithinV1, isApiTokenGrantTargetMemberV1, isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { resolveCredentialActionAdmissionV1, computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { MachineSetupResolveInputV1Schema,
     MachineSetupReportInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -600,6 +600,8 @@ export function projectExternalActionMachineAdmissionRefusalCause(
     denial: Extract<MachineAdmission, { kind: 'denied' }> | InvalidExternalActionMachineEnvelope,
 ): ActionFailureCauseV1 | undefined {
     if (denial.code === 'invalid_envelope') return denial.failureCause;
+    if ('presetNeedsManagingComputer' in denial && denial.presetNeedsManagingComputer) return { phase: 'execution_authorization',
+        errorClass: 'Error', httpStatus: null, errorCode: denial.code, nativeErrorReason: PRESET_NEEDS_MANAGING_COMPUTER_REASON };
     if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
         errorCode: denial.requiredRole === 'manage' ? MACHINE_MANAGE_REQUIRED : denial.code,
@@ -808,12 +810,13 @@ async function resolveExternalActionExecutionMachineAccessInTx(
             : (await readAdmittedManagedCreationChildInTx(reader, native))?.machineAdmission;
         return admitted ?? { kind: 'denied', code: 'machine_unavailable' };
     }
+    const nativePresetController = readSessionPresetControllerV1(native?.sessionPresetAcquisition);
     if (native?.sessionPresetAcquisition && native.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
         && input.actionId === native.actionId && input.actorAccountId === native.accountId && input.machineId === native.machineId
         && native.target.kind === 'machine' && native.target.machineId === native.machineId
         && native.sessionPresetAcquisition.selection.homeId === native.serverIdentityId
-        && native.sessionPresetAcquisition.controller.machineId === native.machineId
-        && native.sessionPresetAcquisition.controller.installationId === native.installationId) {
+        && (nativePresetController ? nativePresetController.machineId === native.machineId
+            && nativePresetController.installationId === native.installationId : native.accountId === native.custodianAccountId)) {
         // The root already admitted this preset carrier; grants are checked at the next root.
         const admitted = await readAdmittedExternalActionMachineInTx(reader, native, native.machineId, native.installationId);
         return admitted ? { ...admitted, role: native.admittedMachineRole ?? admitted.role,
@@ -2220,16 +2223,19 @@ async function isReviewedManagedAcquirePurpose(binding: ExternalActionExecutionA
     const parsed = ManagedAdmissionInputV1Schema.safeParse(proof.body);
     if (!parsed.success) return false;
     const { input, originalActionEnvelope: root } = parsed.data;
+    const selectedPreset = session ? binding.sessionPresetAcquisition : undefined;
+    const presetController = readSessionPresetControllerV1(selectedPreset);
+    // Signed without a controller, the Home makes this one computer itself; nothing else may leave the controller out.
+    const madeByHome = selectedPreset !== undefined && !presetController;
     if (!isManagedPresetAcquireInputV1(input) || input.selection.homeId !== binding.serverIdentityId
-        || !input.controller || input.controller.machineId !== binding.machineId || input.controller.installationId !== binding.installationId
+        || (madeByHome ? input.controller !== undefined || parsed.data.acquisitionMode !== undefined
+            : input.controller?.machineId !== binding.machineId || input.controller.installationId !== binding.installationId)
         || root === undefined
         || !isExternalActionAuthorizationBoundToEnvelope(binding, { actionId: binding.actionId, machineId: binding.machineId, envelope: root })
         || proof.reviewedChild.inputDigest !== computeActionInputApprovalDigestV1(MANAGED_ACQUIRE_ACTION_ID_V1, input)) return false;
     if (session) {
-        const selectedPreset = binding.sessionPresetAcquisition;
-        const exactPreset = selectedPreset !== undefined && sameManagedInput({
-            selection: selectedPreset.selection, controller: selectedPreset.controller,
-        }, { selection: input.selection, controller: input.controller });
+        const exactPreset = selectedPreset !== undefined && sameManagedInput(selectedPreset.selection, input.selection)
+            && sameManagedInput(presetController, input.controller);
         if (parsed.data.acquisitionMode === 'resource-bound') {
             return !parsed.data.continuationPresent && (selectedPreset === undefined || exactPreset);
         }

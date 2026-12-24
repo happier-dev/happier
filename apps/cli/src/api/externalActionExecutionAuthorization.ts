@@ -58,7 +58,7 @@ import axios from '@/api/client/credentialAxios';
 import { MachineAdminAccessSetInputV1Schema } from '@happier-dev/protocol/actions/specs/machine/adminAccess';
 import { MachineAgentIsolationPreviewInputV1Schema, MachineAgentIsolationSetInputV1Schema, type MachineAgentIsolationPreviewInputV1, type MachineAgentIsolationSetInputV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { MachineSetupApplyInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MachineSetupApplyInputV1Schema, managedMachineActionEndpointPathV1, type ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { ManagedPresetAcquireOriginV1 } from '@happier-dev/cli-common/machines/managed';
 import { prepareOriginalAccountManagedPresetAcquire, prepareOriginalAccountWorkflowPlacement } from './managedPresetOrigination';
@@ -126,7 +126,7 @@ import { isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/proto
 import { ProjectServiceRelocateInputV1Schema, isAdmittedProjectServiceMoveChildInputV1, readProjectServiceMoveChildEffectV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
-import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isSessionPresetMadeByHomeV1, projectApiTokenSessionSpawnAdmissionV1, readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { isSessionProjectFilesSourceOpenChildInputV1, readManagedWorkflowProjectFilesPlacementV1, readSessionProjectFilesSourceOpenChildRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewTargetedAuthoringInputV2Schema, SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, admitSessionSpawnNewTargetedAuthoringInputV2,
@@ -1588,13 +1588,14 @@ async function prepareOriginalAccountAction(
         ? { managedPresetAcquisition: sessionCreationDefaults.managedPresetAcquisition } : undefined)
     : undefined;
   const sessionPresetAcquisition = sessionSpawnAdmission?.managedPresetAcquisition;
-  if (sessionPresetAcquisition && sessionCreationDefaults?.managedPresetControllerAccess) {
+  const presetController = readSessionPresetControllerV1(sessionPresetAcquisition);
+  if (sessionPresetAcquisition && presetController && sessionCreationDefaults?.managedPresetControllerAccess) {
     if (sessionPresetAcquisition.selection.homeId !== input.serverIdentityId) return fail('server_target_mismatch');
-    if (input.target.kind !== 'machine' || sessionPresetAcquisition.controller.machineId !== input.target.machineId)
+    if (input.target.kind !== 'machine' || presetController.machineId !== input.target.machineId)
       return fail('controller_retired');
     // Preset routing supplies only this carrier's key. Home still admits the
     // exact preset-backed Session; this does not create direct Machine access.
-    scopedController = { ...sessionPresetAcquisition.controller, ...sessionCreationDefaults.managedPresetControllerAccess };
+    scopedController = { ...presetController, ...sessionCreationDefaults.managedPresetControllerAccess };
   }
   if (managedAdmission && managedAdmission.actionId !== 'machines.managed.power.set'
     && accountId && input.serverIdentityId && input.target.kind === 'machine' && !workflow) {
@@ -3243,6 +3244,8 @@ export async function prepareExternalActionRequesterAccountAuthorizationResult(i
   /** Per-invocation envelope codec, never Account material. */
   controllerCodecMaterial?: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }>;
   machineSetupAppBlockIds?: readonly string[];
+  /** An Agent's Session start on its own computer: the preset it was prepared for, signed with the start. */
+  managedPresetAcquisition?: ManagedAcquireInputV1;
   /** Exact incumbent Session host, independently of the destination Machine. */
   sourceMachineId?: string;
   /** Accepted managed Session work rechecks current origin policy, not an ended turn. */
@@ -3340,6 +3343,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
     if (isSessionDeploymentTelemetryReadAdmissionV1(telemetry)) telemetryRead = telemetry;
     const telemetryMaterial = telemetryRead ? { type: 'dataKey' as const, machineKey: randomBytes(32) } : undefined;
     const invocationMaterial = telemetryMaterial ?? reviewMaterial;
+    const presetStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && input.managedPresetAcquisition !== undefined;
+    const projectSpawnAdmission = () => projectApiTokenSessionSpawnAdmissionV1(
+      admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input.input)),
+      presetStart ? { managedPresetAcquisition: input.managedPresetAcquisition } : undefined);
     const actionCrypto = invocationMaterial ? { material: invocationMaterial, writePolicy: 'invocation' as const } : input.actionCrypto;
     if (input.accountEncryptionMode === 'e2ee' || telemetryMaterial) {
       if (!actionCrypto) return refused('preparation', 'account_encryption_material');
@@ -3352,10 +3359,10 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
         input: input.input, ...actionCrypto, randomBytes,
         // Setup-bearing Session authoring also binds the public setup presence;
         // ordinary Session authoring still inherits launch choices at agent start.
-        ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin
+        ...(actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && (!sessionActionOrigin || presetStart
           || input.input !== null && typeof input.input === 'object' && 'machineSetupPlanInput' in input.input
             && input.input.machineSetupPlanInput !== undefined)
-          ? { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewMachineActionInputV2Schema.parse(input.input))) }
+          ? { sessionSpawnAdmission: projectSpawnAdmission() }
           : {}),
       });
       if (telemetryMaterial) {
@@ -3367,6 +3374,7 @@ Promise<Readonly<{ authorization: ExternalActionExecutionAuthorizationV1; envelo
       envelope = ExternalActionRequestEnvelopeSchema.parse({
         v: 1, requestId: input.requestId, target: input.target, input: input.input,
         ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        ...(presetStart ? { sessionSpawnAdmission: projectSpawnAdmission() } : {}),
       });
     }
     if (input.pluginInvocation) {
@@ -3847,7 +3855,8 @@ async function dispatchManagedChild(params: Omit<ManagedChildDispatchParams, 'in
     const path = '/v1/machines/managed/controller/context';
     const body = { homeId: root.serverIdentityId, managedId: params.continuation.managedId,
       expectedIntentRevision: params.continuation.expectedIntentRevision,
-      controller: { machineId: root.machineId, installationId: root.installationId }, includeEnrollmentInstallation: true as const };
+      ...(isSessionPresetMadeByHomeV1(root.sessionPresetAcquisition) ? { requestId: root.requestId }
+        : { controller: { machineId: root.machineId, installationId: root.installationId } }), includeEnrollmentInstallation: true as const };
     // Session and Workflow placement both read the enrollment through their
     // reviewed acquire. The following guest dispatch still spends the root.
     const reviewedChild = reviewedAcquireRoot ? readHostAdmittedReviewedChildHttpProofV1(params.context) : undefined;

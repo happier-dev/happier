@@ -112,6 +112,21 @@ describe('API token grant admission', () => {
       expect(() => projectApiTokenSessionSpawnAdmissionV1({ ...authored, ...patch }, { managedPresetAcquisition: acquisition })).toThrow();
     }
   });
+  it('names a preset nobody manages as one the Home makes itself, in its own form', () => {
+    const acquisition = { selection: { kind: 'preset' as const, homeId: 'home', id: 'preset', revision: 3 }, requestId: 'acquire' };
+    const authored = { ...spawn, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } };
+    const projected = projectApiTokenSessionSpawnAdmissionV1(authored, { managedPresetAcquisition: acquisition });
+    // The calling computer is the execution target; it is not presented as the preset's controller.
+    expect(projected.managedPresetAcquisition).toEqual({ selection: acquisition.selection, madeBy: 'home' });
+    expect(ApiTokenSessionSpawnAdmissionV1Schema.parse(projected)).toEqual(projected);
+    const { managedPresetAcquisition: _acquisition, ...rest } = projected;
+    for (const mixed of [{ selection: acquisition.selection },
+      { selection: acquisition.selection, madeBy: 'home', controller: { machineId: 'm1', installationId: 'install' } }]) {
+      expect(ApiTokenSessionSpawnAdmissionV1Schema.safeParse({ ...rest, managedPresetAcquisition: mixed }).success).toBe(false);
+    }
+    expect(() => projectApiTokenSessionSpawnAdmissionV1({ ...authored, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'other' } },
+      { managedPresetAcquisition: acquisition })).toThrow();
+  });
   it('admits Automatic only for one Environment deploy grant and never amplifies the saved consent', () => {
     const automatic = { ...full,
       actions: { families: [], ids: ['deployments.deploy', 'action.operations.get'] },

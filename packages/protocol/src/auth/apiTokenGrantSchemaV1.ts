@@ -18,12 +18,37 @@ import { SessionOrganizationPlacementV1Schema } from '../sessions/creation/sessi
 import { API_TOKEN_ENVIRONMENT_ACTION_IDS_V1 } from './apiTokenActionIdsV1.js';
 import { CallerInputConstraintsV1Schema } from './callerInputConstraintsV1.js';
 
-/** Exact non-content preset route captured by Session root admission. */
-export const ApiTokenSessionPresetAcquisitionV1Schema = lazyZodSchema(() => z.strictObject({
+/** The preset's own computer makes the new one. */
+export const SessionPresetControllerAcquisitionV1Schema = lazyZodSchema(() => z.strictObject({
   selection: ManagedPresetSelectionV1Schema,
   controller: ManagedControllerV1Schema,
 }));
+/** No computer manages the preset: the Home makes the new one, and the calling computer starts the Session in it. */
+export const SessionPresetHomeAcquisitionV1Schema = lazyZodSchema(() => z.strictObject({
+  selection: ManagedPresetSelectionV1Schema,
+  madeBy: z.literal('home'),
+}));
+/** Exact non-content preset route captured by Session root admission. */
+export const ApiTokenSessionPresetAcquisitionV1Schema = lazyZodSchema(() => z.union([
+  SessionPresetControllerAcquisitionV1Schema, SessionPresetHomeAcquisitionV1Schema,
+]));
 export type ApiTokenSessionPresetAcquisitionV1 = z.infer<typeof ApiTokenSessionPresetAcquisitionV1Schema>;
+
+/** The route alone, as the request carries it; the signed copy adds what admission read. */
+export function readSessionPresetAcquisitionRouteV1(acquisition: ApiTokenSessionPresetAcquisitionV1): ApiTokenSessionPresetAcquisitionV1 {
+  return 'controller' in acquisition ? { selection: acquisition.selection, controller: acquisition.controller }
+    : { selection: acquisition.selection, madeBy: acquisition.madeBy };
+}
+
+/** The computer the preset names, or nothing when the Home makes the new one itself. */
+export function readSessionPresetControllerV1(acquisition: ApiTokenSessionPresetAcquisitionV1 | undefined) {
+  return acquisition && 'controller' in acquisition ? acquisition.controller : undefined;
+}
+
+/** The Home makes this start's computer itself; the computer that asked starts the Session on it. */
+export function isSessionPresetMadeByHomeV1(acquisition: ApiTokenSessionPresetAcquisitionV1 | undefined): boolean {
+  return acquisition !== undefined && 'madeBy' in acquisition;
+}
 
 /** Prompt-free admission projection; ordinary Session input retains private custody. */
 export const ApiTokenSessionSpawnAdmissionV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.pick(SessionSpawnNewInputV2BaseSchema, {

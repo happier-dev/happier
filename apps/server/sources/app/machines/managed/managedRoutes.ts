@@ -6,6 +6,7 @@ import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationInputV1Schema, Manage
 import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { isMachineCliSignIn } from '@/app/auth/accountSignIns';
+import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, SESSION_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRetainedWorkflowRootV1Schema, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ManagedControllerResizeReportV1Schema, ManagedGetBatchInputV1Schema, ManagedGetBatchOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -81,6 +82,13 @@ function managedRequestAuthority(request: FastifyRequest): 'creation' | 'intent'
     return request.externalActionEffectActionId === 'machines.managed.acquire' || request.externalActionEffectActionId === 'machines.managed.bootstrap.retry'
         ? 'creation' : 'intent';
 }
+/** The verified root starts one Session in a computer the Home makes itself; its signature names the preset and the calling computer. */
+function readsHomeMadeSessionPreset(request: FastifyRequest): boolean {
+    const binding = request.externalActionExecutionAuthorizationBinding;
+    const acquisition = isSessionSpawnNewActionIdV1(binding?.actionId ?? '') ? binding?.sessionPresetAcquisition : undefined;
+    return acquisition !== undefined && !readSessionPresetControllerV1(acquisition)
+        && request.externalActionReviewedChildAdmission?.actionId === MANAGED_ACQUIRE_ACTION_ID_V1;
+}
 /** A computer's own CLI sign-in needs its controller's signed request here, as a terminal does. */
 function requireManagedPresentUser(request: FastifyRequest): void {
     if (!isNonMachinePresentUserSignIn(request)) throw new ManagedMachineError('permission_denied');
@@ -121,7 +129,9 @@ async function requireManagedOperationRequest(request: FastifyRequest, input: Re
             const ownerControlWithoutController = row.controllerMachineId === null && request.userId === row.custodianAccountId
                 && ((stopAdmission || ownerDelete)
                     || options.controllerDestination != null
-                        && options.controllerDestination.machineId === request.externalActionExecutionMachineId);
+                        && options.controllerDestination.machineId === request.externalActionExecutionMachineId
+                    || options.retainedContext && readsHomeMadeSessionPreset(request)
+                        && request.externalActionExecutionAuthorizationBinding?.requestId === row.admittedActionRequestId);
             // Reviewed deployment retention runs on the enrolled guest, not its provisioner controller.
             const retentionGuest = options.admission
                 && request.externalActionReviewedChildAdmission?.actionId === 'machines.managed.retention.update'
@@ -648,6 +658,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const controller = resolveManagedAcquireReviewV1(request.body.input).controller;
         let authority: Readonly<{ requestId: string; custodianAccountId: string }>;
         let ownPress = false;
+        // An Agent on the person's own computer, also a shared one: its signature already admitted this one creation.
+        const homeMadeSession = readsHomeMadeSessionPreset(request);
         if (controller) authority = requireManagedControllerProof(request, controller.machineId, MANAGED_HTTP_EFFECT_ACTION_IDS_V1.acquire);
         else if (request.externalActionExecutionAuthorized === true) {
             const machine = await inReadSnapshot(async tx => {
@@ -655,7 +667,8 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
                     where: { id: request.externalActionExecutionMachineId },
                     select: { id: true, accountId: true, kind: true, managedResource: { select: { id: true } } },
                 }) : null;
-                const executor = await resolveSignedManagedAccountExecutorInTx(tx, candidate, { custodianAccountId: request.userId });
+                const executor = await resolveSignedManagedAccountExecutorInTx(tx, candidate, { custodianAccountId: request.userId,
+                    ownerControlProof: homeMadeSession });
                 if (!executor) throw new ManagedMachineError('permission_denied');
                 return executor;
             });
@@ -706,7 +719,7 @@ export function registerManagedMachineRoutes(app: Fastify, options: Readonly<{
         const pressed = ownPress && !request.body.presetPolicy && request.body.originalActionEnvelope?.v === 1
             ? ManagedAcquireInputV1Schema.parse(request.body.originalActionEnvelope.input) : undefined;
         return await admitManagedAcquire({ custodianAccountId, requesterAccountId: request.userId,
-            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : {}),
+            ...(pressed ? { homeCreation: pressed.agentStart ? { agentStart: pressed.agentStart } : {} } : homeMadeSession ? { homeCreation: {} } : {}),
             ...(reviewedSessionAcquire
                 ? rootBinding?.sessionPresetAcquisition ? { sessionPresetAcquisition: rootBinding.sessionPresetAcquisition }
                     : { machinePolicySandbox: true } : {}),

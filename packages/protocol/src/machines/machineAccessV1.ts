@@ -212,7 +212,9 @@ export type MachineAdmission =
       /** Internal admission evidence; public transports project it into their existing refusal envelope. */
       requiredRole?: 'manage';
       /** Internal evidence too: the encrypted Account hasn't upgraded, which is the person's next step. */
-      accountUpgradeRequired?: true }>;
+      accountUpgradeRequired?: true;
+      /** Internal evidence too: no computer manages the preset, and the Home can't make its computer for this start. */
+      presetNeedsManagingComputer?: true }>;
 
 export const MachineRecipientKeyEnvelopeInputV1Schema = lazyZodSchema(() => z.strictObject({
   recipientAccountId: z.string().check(z.minLength(1)), encryptedDataKey: SessionDataKeyEnvelopeBytesV1Schema,

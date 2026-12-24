@@ -2041,6 +2041,13 @@ the admitted creation retains its revision and policy through first allocation.
 Capacity is measured by the allocation owner. Direct controller launches keep
 their existing Machine authority requirement.
 
+A preset that names no controller takes the second form, `madeBy: 'home'`, in place
+of `controller`. The Home signs it only for a Session on its owner's own Machine,
+with that person's plain preset. The Home makes the Machine; the Machine that asked
+waits for it and starts the Session there under the same root and request id. The
+acquire route accepts that root for its own preset and revision only, and a repeated
+request id joins the same Machine.
+
 Matching development Protocol, Home, CLI and UI readers must reload together;
 older strict readers reject these optional fields when present. No migration,
 new grant, proof format or route is introduced. Composed validation is pending.

@@ -92,6 +92,18 @@ describe('a computer the person\'s Home makes', () => {
         expect(home.reads).toBe(settled + 1);
     });
 
+    it('keeps waiting when one provider made nothing and the Home goes on with the next', async () => {
+        const home = await openHome();
+        const { result, progress } = press(home);
+        await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+        const settled = home.reads;
+        await home.change({ allocation: 'confirmed-absent' });
+        await vi.waitFor(() => expect(home.reads).toBe(settled + 1));
+        home.session = 'started';
+        await home.change({ allocation: 'bound', enrolledMachineId: 'guest', homeCreation: {} });
+        await expect(result).resolves.toMatchObject({ kind: 'enrolled', childSessionId: 'started' });
+    });
+
     it('still cancels the computer the Home is making when the person says so', async () => {
         const home = await openHome();
         const cancel = new AbortController();

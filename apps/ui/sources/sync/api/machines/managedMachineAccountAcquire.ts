@@ -6,8 +6,7 @@ import { executeManagedMachineAcquire, reconcileManagedMachine, createManagedNat
 import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
-import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
-import { isHomeManagedPreset } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';

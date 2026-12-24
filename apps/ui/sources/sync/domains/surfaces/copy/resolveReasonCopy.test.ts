@@ -7,7 +7,7 @@ import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfa
 import { refuseTeamPresetWithoutOwnComputerV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
-import { createTeamPresetEncryptedAccountFailure } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { createTeamPresetEncryptedAccountFailure, PRESET_NEEDS_MANAGING_COMPUTER_REASON } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { resolveSessionSpawnNewActionFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { preloadTranslations, setPreferredLanguageFromSettings, SUPPORTED_LANGUAGE_CODES, t } from '@/text';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -34,13 +34,16 @@ describe('a Machine waiting for its encryption change to be confirmed', () => {
   });
 });
 
-describe('a Team Preset a person cannot start', () => {
+describe('a preset a person cannot start', () => {
   it.each([
     ['from an encrypted Account', createTeamPresetEncryptedAccountFailure(), 'errors.teamPresetEncryptedAccount'],
     ["on a computer that isn't shared with them", refuseTeamPresetWithoutOwnComputerV1(), 'errors.teamPresetWithoutOwnComputer'],
     ['when no cloud account is connected', new ManagedMachineControllerError('credential_unavailable', undefined, undefined, {
       phase: 'machines.managed.acquire', errorClass: 'ManagedMachineControllerError', errorCode: 'credential_unavailable',
       nativeErrorReason: CLOUD_ACCOUNT_NOT_CONNECTED, httpStatus: null }).toActionFailure('session.spawn_new'), 'errors.presetCloudAccountMissing'],
+    ['when no computer manages it', { ok: false as const, errorCode: 'access_denied', error: 'access_denied',
+      failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'access_denied',
+        nativeErrorReason: PRESET_NEEDS_MANAGING_COMPUTER_REASON, httpStatus: null } }, 'errors.presetNeedsManagingComputer'],
   ] as const)('says what to choose instead %s', (_case, failure, key) => {
     expect(resolveSessionSpawnNewActionFailureMessage(failure, 'details')).toBe(t(key));
     expect(t(key)).not.toBe(key);

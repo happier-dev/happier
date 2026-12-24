@@ -90,6 +90,9 @@ import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/pro
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
 import { installManagedNativePayload } from './enrollmentPayload';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionPresetMadeByHomeV1, readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { readManagedMachine } from './readManagedMachine';
 import { posix } from 'node:path';
 import type { MachineSetupReportInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
@@ -181,7 +184,7 @@ async function withManagedPresetDefinition<T>(input: ManagedMachineAcquisitionDr
     const scoped = admittedRoot?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 ? admittedRoot.sessionPresetAcquisition : undefined;
     const snapshot = scoped?.admission;
     if (scoped?.admission && (!isDeepStrictEqual(scoped.selection, acquisition.selection)
-        || !isDeepStrictEqual(scoped.controller, acquisition.controller))) throw new ManagedMachineControllerError('request_conflict');
+        || !isDeepStrictEqual(readSessionPresetControllerV1(scoped), acquisition.controller))) throw new ManagedMachineControllerError('request_conflict');
     const preset = snapshot ? { ...snapshot.preset, ...snapshot.presetContent }
         : configuredPreset ?? await readManagedAcquirePreset(input, acquisition.selection, signal);
     if (preset.id !== acquisition.selection.id || preset.homeId !== acquisition.selection.homeId
@@ -308,12 +311,44 @@ export type ManagedMachineExecutionOptions = Readonly<{
     /** Ordinary fresh Session admission retained only by its initiating host. */
     runAgentStart?: (input: Readonly<{ machine: ManagedMachineFullV1; projectFiles?: SessionProjectFilesV1 }>) => Promise<void>;
     /** Original admitted Workflow continuation on its ordinary enrolled Machine. */
-    runCreationContinuation?: (input: Readonly<{ machine: ManagedMachineFullV1; projectFiles?: SessionProjectFilesV1 }>) => Promise<void>;
+    runCreationContinuation?: (input: Readonly<{ machine: ManagedMachineV1; projectFiles?: SessionProjectFilesV1 }>) => Promise<void>;
     sessionPresetPlacement?: ActionExecutorContext['sessionCreationPresetPlacement'];
     runEnvironmentSetup?: (input: Readonly<{ machine: ManagedMachineFullV1; isCurrent(): Promise<boolean> }>) => Promise<ManagedMachineV1>;
     /** Content-free installed Account socket; every wake re-reads the signed row. */
     subscribeEnvironmentSetupChanges?: (callbacks: Readonly<{ onChange(): void; onError(error: unknown): void }>) => Promise<{ dispose(): void | Promise<void> }>;
 }>;
+
+/** Reads again after every change of the Account until `read` has its answer. */
+async function readAfterAccountChanges<T>(options: ManagedMachineExecutionOptions, read: () => Promise<T | undefined>): Promise<T> {
+    if (!options.subscribeEnvironmentSetupChanges) throw new ManagedMachineControllerError('machine_setup_observation_failed');
+    let dirty = true;
+    let failed = false;
+    let wake: (() => void) | undefined;
+    const invalidate = () => { dirty = true; wake?.(); };
+    const abort = () => wake?.();
+    options.signal?.addEventListener('abort', abort);
+    let subscription: Awaited<ReturnType<NonNullable<ManagedMachineExecutionOptions['subscribeEnvironmentSetupChanges']>>> | undefined;
+    try {
+        subscription = await options.subscribeEnvironmentSetupChanges({ onChange: invalidate,
+            onError() { failed = true; invalidate(); } });
+        for (;;) {
+            if (options.signal?.aborted) throw new ManagedMachineControllerError('cancelled');
+            if (failed) throw new ManagedMachineControllerError('machine_setup_observation_failed');
+            dirty = false;
+            const answer = await read();
+            if (answer !== undefined) return answer;
+            if (dirty) continue;
+            await new Promise<void>(resolve => {
+                wake = resolve;
+                if (dirty || failed || options.signal?.aborted) resolve();
+            });
+            wake = undefined;
+        }
+    } finally {
+        options.signal?.removeEventListener('abort', abort);
+        await subscription?.dispose();
+    }
+}
 
 type ManagedResponseSchema<T> = core.$ZodType<T> & { parse(data: unknown): T };
 
@@ -1333,6 +1368,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
             if (binding.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1 || !binding.sessionPresetAcquisition?.admission) {
                 throw new ManagedMachineControllerError('admission_unavailable');
             }
+            if (isSessionPresetMadeByHomeV1(binding.sessionPresetAcquisition)) return { placement: { kind: 'remote' } };
             return withManagedPresetDefinition(input, acquisition, createManagedPresetHydrator(input), async (_preset, opened) => {
                 if (!opened.launch) throw new ManagedMachineControllerError('credential_unavailable');
                 const provisioner = await qualifyManagedPresetAcquire(input, { launch: opened.launch });
@@ -1772,6 +1808,32 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 const operationId = options.context?.operationAcceptance?.operationId;
                 if (!operationId || (acquisition.agentStart && !options.runAgentStart)) throw new ManagedMachineControllerError('admission_unavailable');
                 const { agentStart: _agentStart, ...computeInput } = acquisition;
+                const root = options.context?.externalActionExecutionAuthorization?.binding;
+                if (isSessionPresetMadeByHomeV1(root?.sessionPresetAcquisition)) {
+                    if (!isManagedPresetAcquireInputV1(acquisition) || agentStart || !options.runCreationContinuation || !options.context?.originalActionEnvelope) {
+                        throw new ManagedMachineControllerError('admission_unavailable');
+                    }
+                    const projectFiles = await withManagedPresetDefinition(input, acquisition, hydrator, async (_preset, opened) => opened.projectFiles,
+                        options.signal, root, undefined, options.context.authority === 'account_automation');
+                    const { machine: { id: managedId } } = await client.post('/v1/machines/managed/controller/admit', ManagedAdmissionInputV1Schema.parse({
+                        input: computeInput, requestId: options.requestId, continuationPresent: true,
+                        originalActionEnvelope: options.context.originalActionEnvelope }), ManagedAdmissionOutputV1Schema);
+                    const accepted: ManagedAcceptedV1 = { managedId, operation: { operationId } };
+                    options.context.operationOwnerUpdate?.update({ domainRef: { kind: 'managedMachine', id: managedId } });
+                    options.context.operationAcceptance?.accept(accepted);
+                    // The computer prepares itself; once it is ready, or can't be, the Home says so on its row.
+                    const machine = await readAfterAccountChanges(options, async () => {
+                        const current = await readManagedMachine({ credentials: input.credentials, serverHttpBaseUrl: input.serverUrl,
+                            homeId: input.homeId, managedId, ...(options.signal ? { signal: options.signal } : {}) });
+                        return current.homeCreation?.pending && !isManagedMachineCreationEnded(current) ? undefined : current;
+                    });
+                    const errorCode = machine.homeCreation?.errorCode;
+                    if (errorCode || !machine.enrolledMachineId || isManagedMachineCreationEnded(machine)) {
+                        throw new ManagedMachineControllerError(errorCode ?? 'enrollment_retired');
+                    }
+                    await options.runCreationContinuation({ machine, projectFiles });
+                    return accepted;
+                }
                 const hasCreationContinuation = Boolean(agentStart || options.runCreationContinuation);
                 const runCreationContinuation = options.runCreationContinuation ?? (agentStart ? options.runAgentStart : undefined);
                 let admittedExecutionOptions = options;
@@ -1851,35 +1913,11 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                     if (!enrolled.machineSetup || !['succeeded', 'skipped'].includes(enrolled.machineSetup.state)) {
                         if (!hasCreationContinuation || !options.subscribeEnvironmentSetupChanges) throw new ManagedMachineControllerError('machine_setup_setup_failed');
                         options.context?.operationProgress?.update({ phase: 'machineSetup', label: 'Waiting for environment setup recovery' });
-                        let dirty = true;
-                        let failed = false;
-                        let wake: (() => void) | undefined;
-                        const invalidate = () => { dirty = true; wake?.(); };
-                        const abort = () => wake?.();
-                        options.signal?.addEventListener('abort', abort);
-                        let subscription: Awaited<ReturnType<NonNullable<ManagedMachineExecutionOptions['subscribeEnvironmentSetupChanges']>>> | undefined;
-                        try {
-                            subscription = await options.subscribeEnvironmentSetupChanges({ onChange: invalidate,
-                                onError() { failed = true; invalidate(); } });
-                            for (;;) {
-                                if (options.signal?.aborted) throw new ManagedMachineControllerError('cancelled');
-                                if (failed) throw new ManagedMachineControllerError('machine_setup_observation_failed');
-                                dirty = false;
-                                const current = await client.readCurrent(joined);
-                                if (!current) throw new ManagedMachineControllerError('intent_changed');
-                                enrolled = current;
-                                if (current.machineSetup && ['succeeded', 'skipped'].includes(current.machineSetup.state)) break;
-                                if (dirty) continue;
-                                await new Promise<void>(resolve => {
-                                    wake = resolve;
-                                    if (dirty || failed || options.signal?.aborted) resolve();
-                                });
-                                wake = undefined;
-                            }
-                        } finally {
-                            options.signal?.removeEventListener('abort', abort);
-                            await subscription?.dispose();
-                        }
+                        enrolled = await readAfterAccountChanges(options, async () => {
+                            const current = await client.readCurrent(joined);
+                            if (!current) throw new ManagedMachineControllerError('intent_changed');
+                            return current.machineSetup && ['succeeded', 'skipped'].includes(current.machineSetup.state) ? current : undefined;
+                        });
                     }
                     if (runCreationContinuation) {
                         // Environment Setup can change enrollment while awaiting its effects.

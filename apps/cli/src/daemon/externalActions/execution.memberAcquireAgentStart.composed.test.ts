@@ -190,6 +190,8 @@ type AcquireCase = Readonly<{
   /** Start under the same installed Session dispatcher using an Account-private Preset. */
   startPreset?: 'requester-preset' | 'custodian-preset';
   startApprovalProfileId?: null;
+  /** Start under the same dispatcher with the member's own cloud preset, which no computer manages. */
+  homeMadePreset?: true;
   sessionHomeUrl?: string;
 }>;
 
@@ -210,7 +212,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     credentialProvenance: 'stored_session' as const,
   };
   const ownerCredentials = { token: accountToken('owner'), encryption: null };
-  const actionId = acquire.startPreset ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
+  const actionId = acquire.startPreset || acquire.homeMadePreset ? SESSION_SPAWN_NEW_ACTION_ID_V1 : 'machines.managed.acquire';
   if (acquire.guestEnrollment) {
     const payload = await createCliPayloadFixture();
     vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload.payloadRoot);
@@ -290,7 +292,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
       }),
       accountActionCredentials: credentials,
       requesterCredentials: credentials,
-      ...(acquire.startPreset ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
+      ...(acquire.startPreset || acquire.homeMadePreset ? { resolveSessionSpawnDirectTargetTransport: () => spawnTransport } : {}),
+      ...(acquire.homeMadePreset ? { managedProviderOperationAuthority: createControllerProviderAuthority() } : {}),
       homeServerIdentityId: homeId,
       ...(acquire.sessionHomeUrl ? { serverUrl: acquire.sessionHomeUrl } : {}),
       accountSettings: { actionsSettingsV1: policyFor(acquire.memberPolicy) },
@@ -354,6 +357,8 @@ async function runMemberAcquire(acquire: AcquireCase) {
   });
   const paths: string[] = [];
   /** Roots the member's daemon handed to Home's admitted-root relay. */
+  const guestStarts: unknown[] = [];
+  const enrollmentReads: unknown[] = [];
   const homeRelayed: ReturnType<typeof ExternalActionExecutionAuthorizationRequestV1Schema.parse>[] = [];
   const homeRelayResults: unknown[] = [];
   /** The owner's controller steps on Home's managed row, and its native reports. */
@@ -369,6 +374,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
   const delegatedPresetContent = sealManagedMachinePresetContentV1({ presetId: 'team-preset', mode: 'plain', content: { v: 1, name: 'Guest',
     launch: { provider: { pluginId: 'acme.project-launch', localId: delegatedComputePlugin().provisionerId },
       schemaVersion: 1, name: 'guest', choices: {} } } });
+  const homeMadeContent = { content: delegatedPresetContent.content, recipients: [] };
+  const homeMade = { id: 'team-preset', homeId, revision: 1, owner: { kind: 'account' as const, accountId: 'requester' },
+    contentEncryptionMode: 'plain' as const, retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false, ...homeMadeContent };
   let managed: ReturnType<typeof ManagedMachineV1Schema.parse> | undefined;
   let retainedPresetContent: ReturnType<typeof sealManagedMachinePresetContentV1>['content'] | undefined;
   let receiverManager: Awaited<ReturnType<typeof createReceivingControllerDaemon>>['manager'] | undefined;
@@ -502,6 +510,27 @@ async function runMemberAcquire(acquire: AcquireCase) {
     // The receiving controller's Home Machine admission check.
     if (path === `/v1/machines/${OWNER_MACHINE_ID}/admission/verify`)
       return { status: 200, data: { v: 1, ok: true } };
+    // The Home makes the computer: the admit answers at once, the row says when it's ready.
+    if (acquire.homeMadePreset) {
+      const row = (ready: boolean) => ManagedMachineV1Schema.parse({ id: 'home-made', homeId, custodianAccountId: 'requester',
+        preset: { id: 'team-preset', revision: 1, contentEncryptionMode: 'plain' }, creationState: 'active', desired: 'start',
+        desiredWhen: 'now', intentRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        ...(ready ? { allocation: 'bound', enrolledMachineId: 'guest', homeCreation: {} } : { allocation: 'unsubmitted', homeCreation: { pending: true } }) });
+      if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: homeMade } };
+      if (path === '/v1/machines/managed/controller/admit') return { status: 200, data: { machine: row(false), presetContent: homeMadeContent, replayed: false } };
+      if (path === managedMachineActionEndpointPathV1('machines.managed.get')) return { status: 200, data: ManagedGetOutputV1Schema.parse({ machine: row(true),
+        presetContent: projectManagedMachinePresetForRecipientV1({ ...homeMadeContent, recipientAccountId: 'requester' }) }) };
+      if (path === '/v1/machines/managed/controller/context') {
+        enrollmentReads.push(args[1]);
+        return { status: 200, data: { machine: row(true), requestId: mints.at(-1)?.envelope.requestId, presetContent: homeMadeContent,
+          enrollmentInstallation: { machineId: 'guest', installationId: 'guest-installation', installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
+      }
+      if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
+      if (path === '/v1/actions/session.spawn_new') {
+        guestStarts.push(args[1]);
+        return { status: 503, data: { error: 'fixture_guest_unavailable' } };
+      }
+    }
     // The Team preset names its controller Machine.
     if (path === '/v1/machines/presets/get')
       return { status: 200, data: { kind: 'found', preset: { id: 'team-preset', homeId, revision: 1,
@@ -650,6 +679,9 @@ async function runMemberAcquire(acquire: AcquireCase) {
           sessionActionSource: request.sessionActionSource,
           // Home signs the preset owner's reviewed delegation; callers cannot supply it.
           ...(acquire.delegated ? { managedAcquireDelegation: true } : {}),
+          ...(request.envelope.sessionSpawnAdmission?.managedPresetAcquisition ? { sessionPresetAcquisition: {
+            ...request.envelope.sessionSpawnAdmission.managedPresetAcquisition, admission: { delegated: false,
+              preset: (({ content: _content, recipients: _recipients, ...preset }) => preset)(homeMade), presetContent: homeMadeContent } } } : {}),
         },
       }),
     };
@@ -701,13 +733,19 @@ async function runMemberAcquire(acquire: AcquireCase) {
       return result;
     };
   }
+  // The daemon listens for Account changes while the computer is being made.
+  if (acquire.homeMadePreset) boundary.relay = async () => { throw new Error('No Machine is called over the relay'); };
   const outcome = await h.dispatch({
     kind: 'action.execute',
     surface: 'agent',
     actionId,
     requestId: h.operationBase().requestId,
     toolCallId: 'tool-acquire',
-    input: acquire.startPreset ? {
+    input: acquire.homeMadePreset ? {
+      creationKey: 'agent-home-made-start', directory: { kind: 'managed' },
+      sessionPlacement: { kind: 'preset', homeId, presetId: 'team-preset', projectFiles: { kind: 'none' } },
+      agentTarget: { kind: 'agent', identity: { pluginId: 'acme.project-launch', localId: 'agent' } },
+    } : acquire.startPreset ? {
       creationKey: 'agent-preset-start',
       executionTarget: { serverId: h.requester.bootstrap.attribution.serverId, machineId: 'machine' },
       directory: { kind: 'managed' },
@@ -838,7 +876,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
   };
   return { h, credentials, controller, outcome, paths, homeRequests, mints, relayed, delivered, atDelivery, homeRelayed, homeRelayResults, controllerSteps, controllerReports, approve, receiverManager,
     approvals, readApproval, controllerRequests, requesterOccurrences, retry, installationAnswers, pairingApprovals, controllerReceived,
-    spawned, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
+    spawned, guestStarts, enrollmentReads, decideGuestPreset, editPreset: () => { titleUpdates = 'initial'; presetRevision += 1; } };
 }
 
 // Ruling O-MACH 2026-11-24 13:42Z (S-IDENTITY step 5a) moves the requester's
@@ -1364,6 +1402,22 @@ it("a Use guest's Session on another person's Machine acquires an owner's delega
     'requester POST /v1/actions/machines.managed.acquire']));
   expect(run.homeRelayed.map(body => body.executionAuthorization?.binding)).toEqual([expect.objectContaining({
     accountId: 'requester', custodianAccountId: 'owner', machineId: OWNER_MACHINE_ID, managedAcquireDelegation: true })]);
+}, 180_000);
+
+it("a Session agent starts a Session with a cloud preset no computer manages: the Home makes the computer and the agent's own computer starts the Session on it", async () => {
+  const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy: 'allow', homeMadePreset: true });
+  const seen = JSON.stringify({ outcome: run.outcome, requests: run.homeRequests.slice(-25) });
+  // The Home signs the preset with the start; the same request makes the computer and names it afterwards.
+  expect(run.mints.map(mint => mint.envelope.sessionSpawnAdmission?.managedPresetAcquisition), seen).toEqual([
+    { selection: { kind: 'preset', homeId, id: 'team-preset', revision: 1 }, madeBy: 'home' }]);
+  expect(run.homeRequests.filter(request => request.endsWith('/controller/admit')), seen).toHaveLength(1);
+  expect(run.enrollmentReads, seen).toEqual([expect.objectContaining({ requestId: run.mints[0]!.envelope.requestId })]);
+  expect(run.enrollmentReads[0]).not.toHaveProperty('controller');
+  expect(run.guestStarts, seen).toEqual([expect.objectContaining({ envelope: expect.objectContaining({
+    target: { kind: 'machine', machineId: 'guest' }, input: expect.objectContaining({ creationKey: 'agent-home-made-start' }) }),
+    managedContinuation: expect.objectContaining({ managedId: 'home-made' }) })]);
+  // Nothing starts on the agent's own computer.
+  expect(run.spawned).toEqual([]);
 }, 180_000);
 
 it.each(['requester-preset', 'custodian-preset'] as const)(

@@ -9,7 +9,9 @@ import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MAN
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { ApiTokenSessionPresetAcquisitionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { readSessionPresetControllerV1, type ApiTokenSessionPresetAcquisitionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
 import { resolveMachinePresetForAcquireInTx } from '@/app/machines/managed/machinePresetService';
@@ -149,7 +151,9 @@ export async function resolveSessionPresetActionMachineAdmissionInTx(reader: Tx,
     }>): Promise<MachineAdmission & ManagedActionMachineAdmissionFacts> {
     const denied = { kind: 'denied', code: 'access_denied' } as const;
     try {
-        const { selection, controller } = input.acquisition;
+        const { selection } = input.acquisition;
+        const controller = readSessionPresetControllerV1(input.acquisition);
+        if (!controller) return await resolveHomeMadeSessionPresetAdmissionInTx(reader, input);
         if (controller.machineId !== input.machineId) return denied;
         const selected = await resolveMachinePresetForAcquireInTx(reader, {
             accountId: input.actorAccountId, authentication: input.authentication, ...selection,
@@ -170,6 +174,31 @@ export async function resolveSessionPresetActionMachineAdmissionInTx(reader: Tx,
         if (error instanceof ManagedMachineError) return denied;
         throw error;
     }
+}
+
+/**
+ * No computer manages the preset, so the Home makes the new one for this start. Decided once, here, before it signs:
+ * only for a person's own plain preset, asked for from a computer of their own, whoever else may use that computer.
+ */
+async function resolveHomeMadeSessionPresetAdmissionInTx(reader: Tx,
+    input: Parameters<typeof resolveSessionPresetActionMachineAdmissionInTx>[1]): Promise<MachineAdmission & ManagedActionMachineAdmissionFacts> {
+    const { ordinaryAdmission: ordinary, actorAccountId, acquisition } = input;
+    const needsComputer = { kind: 'denied', code: 'access_denied', presetNeedsManagingComputer: true } as const;
+    const caller = await reader.machine.findUnique({ where: { id: input.machineId },
+        select: { id: true, accountId: true, kind: true, managedResource: { select: { id: true } } } });
+    if (!await resolveSignedManagedAccountExecutorInTx(reader, caller, { custodianAccountId: actorAccountId, ownerControlProof: true })) return needsComputer;
+    const account = await reader.account.findUnique({ where: { id: actorAccountId }, select: { encryptionMode: true } });
+    if (account?.encryptionMode !== 'plain') return needsComputer;
+    if (!ordinary) return { kind: 'denied', code: 'access_denied' };
+    const selected = await resolveMachinePresetForAcquireInTx(reader, {
+        accountId: actorAccountId, authentication: input.authentication, ...acquisition.selection, checkCapacity: false });
+    if (selected.kind !== 'ready') return { kind: 'denied', code: 'access_denied' };
+    const { content, recipients, ...preset } = selected.preset;
+    if (!isHomeManagedPreset(selected.preset)) return needsComputer;
+    const stored = ManagedMachinePresetStoredContentV1Schema.parse(content);
+    if (stored.t !== 'plain' || !canHomeCreateFromPresetContentV1(stored.v)) return needsComputer;
+    return { ...ordinary, sessionPresetAcquisition: { ...acquisition,
+        admission: { preset, presetContent: { content, recipients }, delegated: false } } };
 }
 
 /** Home reads the same closed control projection for plain and encrypted roots. */

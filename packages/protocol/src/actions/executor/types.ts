@@ -1393,7 +1393,8 @@ export type ActionExecutorContext = Readonly<{
   sessionCreationPreparedTarget?: Extract<import('../../sessions/creation/sessionCreationTargetPreparationV1.js').SessionCreationTargetPreparationResultV1, { ok: true }>;
   /** Qualified receiving-host preset placement, held only for this Action. */
   sessionCreationPresetPlacement?: Readonly<{
-    provisioner: import('../../plugins/contributions/machineProvisioners.js').MachineProvisionerContributionV1;
+    /** Absent when the Home makes the computer: nothing here creates it. */
+    provisioner?: import('../../plugins/contributions/machineProvisioners.js').MachineProvisionerContributionV1;
     placement: NonNullable<import('../../plugins/contributions/machineProvisioners.js').MachineProvisionerContributionV1['sessionPlacement']>;
   }>;
   /** The original Session's tag on an admitted installation-sealed continuation. */

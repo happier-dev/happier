@@ -11,7 +11,8 @@ import { ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/mana
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest/v2';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { isManagedMachineCreationEnded, readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
+import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { readManagedMachineCreation } from '@/components/settings/machines/managed/managedMachineCreation';
 import type { UiActionSentRequest } from '@/sync/api/externalActionAccountTransport';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../../server/sources/testkit/lightSqliteHarness';

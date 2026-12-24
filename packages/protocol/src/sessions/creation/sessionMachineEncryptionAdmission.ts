@@ -110,6 +110,10 @@ export function createTeamPresetEncryptedAccountFailure() {
     failureCause: { ...failure.failureCause!, nativeErrorReason: TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } };
 }
 
+export const PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE = "No computer manages this preset, so it can’t be started from here. Choose one of your own computers to manage it.";
+/** The Home makes a preset's computer for an Agent only from the person's own plain preset, on their own computer. */
+export const PRESET_NEEDS_MANAGING_COMPUTER_REASON = 'preset_needs_managing_computer';
+
 export const OWN_MACHINE_ACCOUNT_KEYS_PHASE = 'requester.own_machine_keys';
 export const OWN_MACHINE_ACCOUNT_KEYS_MESSAGE = "This Machine doesn’t have your Account’s current encryption key. To continue, pair this Machine again.";
 

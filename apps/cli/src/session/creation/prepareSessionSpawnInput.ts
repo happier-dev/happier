@@ -140,10 +140,12 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         requestId: context.actionRequestId ?? input.creationKey ?? '', credentials: presetCustody.credentials,
         serverHttpBaseUrl: requesterServerHttpBaseUrl, ...(context.signal ? { signal: context.signal } : {}) });
       if (!bound || bound.kind === 'refused') return unavailable(bound?.code ?? 'controller_unavailable');
-      if (!isManagedPresetAcquireInputV1(bound.input) || !bound.input.controller) return unavailable('controller_unavailable');
+      if (!isManagedPresetAcquireInputV1(bound.input)) return unavailable('controller_unavailable');
       managedPresetAcquisition = bound.input;
       managedPresetControllerAccess = bound.controllerAccess;
-      executionTarget = { serverId: placement.homeId, machineId: bound.input.controller.machineId };
+      // Without a managing computer the Home makes the new one, or says why not. This caller's own computer asks for it.
+      executionTarget = bound.input.controller
+        ? { serverId: placement.homeId, machineId: bound.input.controller.machineId } : undefined;
     }
     if (!executionTarget) {
       let machineId = params.explicitMachineId ?? params.sessionSpawnDirectTargetTransport?.machineId
@@ -166,7 +168,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         machineId = selection.target.machineId;
       }
       if (!machineId) return unavailable('machine_target_unavailable');
-      executionTarget = { serverId: home.serverId, machineId };
+      // A signed preset is one of this Home, by the Home's own id and not this computer's name for it.
+      executionTarget = { serverId: managedPresetAcquisition?.selection.homeId ?? home.serverId, machineId };
     }
     // When multi-provider pool cannot apply, remote Machine agent projection does
     // not depend on memberSnapshot; overlap it with the Account settings fetch.

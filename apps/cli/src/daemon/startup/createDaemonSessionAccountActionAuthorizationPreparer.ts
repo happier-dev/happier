@@ -267,6 +267,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
         token: credentials.token,
         credentials,
         ...(actionCrypto ? { actionCrypto } : {}),
+        // Another receiving computer prepares the preset again by itself.
+        ...(selectedMachineId === params.machineId && admittedSessionBirth?.sessionCreationDefaults?.managedPresetAcquisition
+          ? { managedPresetAcquisition: admittedSessionBirth.sessionCreationDefaults.managedPresetAcquisition } : {}),
         serverId: params.serverId,
         serverIdentityId: origin.serverIdentityId,
         serverHttpBaseUrl,

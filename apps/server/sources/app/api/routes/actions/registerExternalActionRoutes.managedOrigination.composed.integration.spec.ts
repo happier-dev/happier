@@ -46,7 +46,7 @@ import { deriveSessionCreationTagV1, SessionCreationKeyV1Schema } from '@happier
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { computeMachineOwnerEnvelopeFingerprintV1 } from '@happier-dev/protocol/machines/machineOwnerEnvelopeFingerprintV1';
-import { ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerSubmitOutputV1Schema, managedMachineActionEndpointPathV1, managedWorkspaceAttachmentIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { type ManagedAcquireInputV1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedAdmissionOutputV1Schema, ManagedControlAdmissionInputV1Schema, ManagedControllerSubmitOutputV1Schema, managedMachineActionEndpointPathV1, managedWorkspaceAttachmentIdV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedMachineEnrollmentAgentIsolationV1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import type { ExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
@@ -120,6 +120,7 @@ import { registerAutomationActionIndexRoutes } from '../automations/registerAuto
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { ArtifactBodyEnvelopeV1StoredSchema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { initEncrypt } from '@/modules/encrypt';
+import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
 import { dispatchOriginalAccountAction, dispatchLocalManagedMachineAgentIsolation, verifyExternalActionExecutionAuthorizationCurrent, createExternalActionAuthorizedRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1754,6 +1755,203 @@ describe('composed CLI managed Action origination', () => {
             })).toMatchObject({ kind: 'admitted', installationId: selected.controller.installationId });
             const withdrawn = await issue(spawn, projection);
             expect(withdrawn.response.statusCode).toBe(mutation === 'none' ? 200 : 409);
+        } finally { await instance.close(); }
+    });
+
+    /** An Agent on `caller`'s computer starts a Session on a preset no computer manages. */
+    async function homeMadeStart(instance: AppFastify, caller: Awaited<ReturnType<typeof fixture>>, presetId: string,
+        requester: Pick<Awaited<ReturnType<typeof fixture>>, 'account' | 'token'> = caller) {
+        const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const acquisition = { selection: { kind: 'preset', homeId, id: presetId, revision: 0 } } as const;
+        const spawn = { agentTarget, executionTarget: { serverId: homeId, machineId: caller.controller.machineId },
+            directory: { kind: 'managed' }, sessionPlacement: { kind: 'preset', homeId, presetId } } as const;
+        const target = { kind: 'machine' as const, machineId: caller.controller.machineId };
+        // The Agent's own Session, on the computer that asks.
+        const session = await db.session.create({ data: { accountId: requester.account.id, tag: crypto.randomUUID(),
+            metadata: JSON.stringify({ t: 'plain', v: {} }), encryptionMode: requester.account.encryptionMode } });
+        await db.accessKey.create({ data: { accountId: requester.account.id, machineId: target.machineId, sessionId: session.id, data: 'opaque-session-key' } });
+        // Socket ownership is the external boundary; the Session's admission stays real.
+        instance.resolveCurrentSessionMachine = async () => target.machineId;
+        const issue = async (changes: Readonly<{ requestId?: string; revision?: number }> = {}) => {
+            const requestId = changes.requestId ?? crypto.randomUUID();
+            const sessionSpawnAdmission = projectApiTokenSessionSpawnAdmissionV1(spawn, { managedPresetAcquisition: {
+                selection: { ...acquisition.selection, revision: changes.revision ?? 0 } } });
+            const binding = { serverIdentityId: homeId, accountId: requester.account.id,
+                authentication: { kind: 'account' as const, tokenEpoch: requester.account.tokenEpoch }, actionId, requestId, target };
+            const envelope = { ...(requester.account.encryptionMode === 'plain' ? { v: 1 as const, requestId, target, input: spawn }
+                : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, input: spawn,
+                    material: { type: 'dataKey', machineKey: tweetnacl.randomBytes(32) }, randomBytes: tweetnacl.randomBytes })),
+                sessionSpawnAdmission };
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1,
+                caller: { kind: 'session', sessionId: session.id, starterDepth: 1, turnDepth: 2 },
+                sourceTurnId: 'home-made-turn', callerPermissionMode: 'default', requestId,
+                causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } });
+            const response = await instance.inject({ method: 'POST', url: `/v1/actions/${actionId}/execution-authorization`,
+                headers: { authorization: `Bearer ${requester.token}` }, payload: { v: 1, machineId: target.machineId, envelope,
+                    sessionActionOrigin: origin, sessionActionSource: caller.controller,
+                    installationProof: signMachineInstallationProof({ privateKey: caller.keys.secretKey,
+                        payload: { version: 1, accountId: requester.account.id, ...caller.controller,
+                            externalActionOrigin: { homeId, actionId, requestId,
+                                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } }) } });
+            return { response, envelope };
+        };
+        /** The computer's signed call to the Home for the one computer its root was admitted for. */
+        const acquire = async (issued: Awaited<ReturnType<typeof issue>>, changes: Readonly<{ input?: ManagedAcquireInputV1; requestId?: string;
+            signer?: Awaited<ReturnType<typeof fixture>> }> = {}) => {
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.response.json());
+            const input = changes.input ?? ManagedAcquireInputV1Schema.parse(acquisition);
+            const signer = changes.signer ?? caller;
+            const path = '/v1/machines/managed/controller/admit';
+            const body = { requestId: changes.requestId ?? authorization.binding.requestId, input, continuationPresent: true,
+                originalActionEnvelope: issued.envelope };
+            return await instance.inject({ method: 'POST', url: path, payload: body, headers: createExternalActionAuthorizedRequestHeaders({
+                authorization, effectActionId: 'machines.managed.acquire', target: authorization.binding.target,
+                installationId: signer.controller.installationId, privateKey: signer.keys.secretKey, method: 'POST', path, body,
+                reviewedChild: { actionId: 'machines.managed.acquire', role: 'acquire-session-sandbox',
+                    inputDigest: computeActionInputApprovalDigestV1('machines.managed.acquire', input) } }) });
+        };
+        return { actionId, agentTarget, acquisition, spawn, target, issue, acquire };
+    }
+
+    it('makes one computer at the Home for an Agent on its own person\'s shared computer, and starts its Session there', async () => {
+        const owner = await fixture(true);
+        const coworker = await fixture(true);
+        const guest = await fixture(true);
+        await db.machine.update({ where: { id: guest.controller.machineId }, data: { accountId: owner.account.id } });
+        // Whoever else may use the calling computer changes nothing for the person's own Session.
+        await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
+            principalKind: 'account', accountId: coworker.account.id, accessLevel: 'view' } });
+        const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key',
+            retention: { kind: 'until-delete' }, accountId: owner.account.id });
+        const rows = () => db.managedMachine.findMany({ where: { presetId } });
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        try {
+            const start = await homeMadeStart(instance, owner, presetId);
+            const issued = await start.issue();
+            expect(issued.response.statusCode, issued.response.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(issued.response.json());
+            expect(authorization.binding).toMatchObject({ accountId: owner.account.id, custodianAccountId: owner.account.id,
+                ...owner.controller, sessionPresetAcquisition: { ...start.acquisition, madeBy: 'home', admission: { delegated: false } },
+                sessionActionOrigin: { caller: { kind: 'session' } } });
+            const made = await start.acquire(issued);
+            expect(made.statusCode, made.body).toBe(200);
+            const { machine } = ManagedAdmissionOutputV1Schema.parse(made.json());
+            // The Home makes it, and keeps no Start that would run later as the person's own automation.
+            expect(machine).toMatchObject({ homeCreation: { pending: true } });
+            const [row] = await rows();
+            expect(row).toMatchObject({ id: machine.id, controllerMachineId: null, custodianAccountId: owner.account.id });
+            expect(JSON.stringify(row!.admittedInput)).not.toContain('agentStart');
+            const again = await start.acquire(issued);
+            expect(again.json()).toMatchObject({ replayed: true, machine: { id: machine.id } });
+            expect(await rows()).toHaveLength(1);
+
+            const signed = (path: string, body: unknown, effectActionId: 'machines.managed.acquire' | typeof SESSION_SPAWN_NEW_ACTION_ID_V1) =>
+                instance.inject({ method: 'POST', url: path, payload: JSON.stringify(body), headers: { 'content-type': 'application/json',
+                    ...createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId, target: authorization.binding.target,
+                        installationId: owner.controller.installationId, privateKey: owner.keys.secretKey, method: 'POST', path, body,
+                        ...(effectActionId === 'machines.managed.acquire' ? { reviewedChild: { actionId: effectActionId, role: 'acquire-session-sandbox',
+                            inputDigest: computeActionInputApprovalDigestV1(effectActionId, ManagedAcquireInputV1Schema.parse(start.acquisition)) } } : {}) }) } });
+            const correlation = { homeId, managedId: machine.id, expectedIntentRevision: machine.intentRevision, requestId: authorization.binding.requestId };
+            // The Home alone makes it: the start's signature does not act as its provisioner.
+            const submitted = await signed('/v1/machines/managed/controller/submit', correlation, 'machines.managed.acquire');
+            expect(submitted.statusCode, submitted.body).toBe(403);
+            expect((await rows())[0]).toMatchObject({ id: machine.id, allocation: row!.allocation });
+
+            // The Home's worker made it and it signed in; the calling computer now starts the Session itself.
+            await db.managedMachine.update({ where: { id: machine.id }, data: { allocation: 'bound', enrolledMachineId: guest.controller.machineId } });
+            const context = await signed('/v1/machines/managed/controller/context', { ...correlation, includeEnrollmentInstallation: true }, 'machines.managed.acquire');
+            expect(context.statusCode, context.body).toBe(200);
+            expect(context.json()).toMatchObject({ enrollmentInstallation: guest.controller });
+            const continuation = { managedId: machine.id, creationRequestId: authorization.binding.requestId, expectedIntentRevision: machine.intentRevision };
+            const guestInput = { agentTarget: start.agentTarget, executionTarget: { serverId: homeId, machineId: guest.controller.machineId }, directory: { kind: 'managed' } } as const;
+            const guestEnvelope = sealManagedCreationActionCodecV1({ authorization, actionId: start.actionId, continuation,
+                envelope: { v: 1, requestId: authorization.binding.requestId, target: { kind: 'machine', machineId: guest.controller.machineId },
+                    input: guestInput, sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(guestInput) },
+                recipient: { ...guest.controller, installationPublicKey: Buffer.from(guest.keys.publicKey).toString('base64url') },
+                sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: SessionCreationKeyV1Schema.parse('home-made') }),
+                randomBytes: tweetnacl.randomBytes });
+            const session = await signed(bindExternalActionExecutionAuthorizationHttpPathV1(start.actionId),
+                { v: 1, machineId: guest.controller.machineId, envelope: guestEnvelope, managedContinuation: continuation }, start.actionId);
+            expect(session.statusCode, session.body).toBe(200);
+            expect(ExternalActionExecutionAuthorizationV1Schema.parse(session.json()).binding).toMatchObject({ accountId: owner.account.id,
+                machineId: guest.controller.machineId, managedContinuation: { ...continuation, acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
+        } finally { await instance.close(); }
+    });
+
+    it.each(['canceled', 'deleted'] as const)('makes no second computer for the same start after the first was %s', async ended => {
+        const owner = await fixture(true);
+        const { presetId } = await createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' }, accountId: owner.account.id });
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        try {
+            const start = await homeMadeStart(instance, owner, presetId);
+            const requestId = crypto.randomUUID();
+            const issued = await start.issue({ requestId });
+            const { machine } = ManagedAdmissionOutputV1Schema.parse((await start.acquire(issued)).json());
+            await db.managedMachine.update({ where: { id: machine.id }, data: { archivedAt: new Date(), allocation: 'confirmed-absent',
+                ...(ended === 'canceled' ? { creationState: 'canceled' } : { creationState: 'active', desired: 'delete' }) } });
+            await start.acquire(issued);
+            // The same start asked for again, with a fresh signature.
+            const repeated = await start.issue({ requestId });
+            if (repeated.response.statusCode === 200) await start.acquire(repeated);
+            expect((await db.managedMachine.findMany({ where: { presetId }, select: { id: true } }))).toEqual([{ id: machine.id }]);
+        } finally { await instance.close(); }
+    });
+
+    it('refuses everything else before a computer is made', async () => {
+        const owner = await fixture(true);
+        const other = await fixture(true);
+        await db.machine.update({ where: { id: other.controller.machineId }, data: { accountId: owner.account.id } });
+        const preset = (accountId: string) => createCloudRunPreset(homeId, 'hetzner', { token: 'provider-key', retention: { kind: 'until-delete' }, accountId });
+        const { presetId } = await preset(owner.account.id);
+        const { presetId: secondPresetId } = await preset(owner.account.id);
+        const instance = await app(async () => { throw new Error('Guest delivery is not exercised'); }, () => {}, []);
+        const needsComputer = { code: 'target_unavailable', failureCause: { nativeErrorReason: 'preset_needs_managing_computer' } };
+        try {
+            const start = await homeMadeStart(instance, owner, presetId);
+            const issued = await start.issue();
+            expect(issued.response.statusCode, issued.response.body).toBe(200);
+            const selection = start.acquisition.selection;
+            for (const [what, changes] of [
+                ['another preset', { input: ManagedAcquireInputV1Schema.parse({ selection: { ...selection, id: secondPresetId } }) }],
+                ['another revision', { input: ManagedAcquireInputV1Schema.parse({ selection: { ...selection, revision: 1 } }) }],
+                ['a controller', { input: ManagedAcquireInputV1Schema.parse({ selection, controller: owner.controller }) }],
+                ['another request', { requestId: crypto.randomUUID() }],
+                ['another computer', { signer: other }],
+                ['another installation key', { signer: { ...owner, keys: other.keys } }],
+            ] as const) expect((await start.acquire(issued, changes)).statusCode, what).toBe(401);
+            expect((await start.issue({ revision: 1 })).response.statusCode).toBe(409);
+
+            // A signed root of another Action, and a Session start that names no preset, lead to no computer.
+            const statusId = PROJECT_WORKER_STATUS_ACTION_ID_V1;
+            const direct = { agentTarget: start.agentTarget, executionTarget: start.spawn.executionTarget, directory: start.spawn.directory };
+            for (const [actionId, input, admission] of [
+                [statusId, { workspace: { serverId: homeId, refId: 'workspace' }, destination: start.target, purpose: 'finite' }, {}],
+                [start.actionId, direct, { sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(direct) }],
+            ] as const) {
+                const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target: start.target, input, ...admission };
+                const response = await instance.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                    headers: { authorization: `Bearer ${owner.token}` }, payload: { v: 1, machineId: start.target.machineId, envelope } });
+                expect(response.statusCode, response.body).toBe(200);
+                expect((await start.acquire({ response, envelope: envelope as unknown as typeof issued.envelope })).statusCode, actionId).toBe(401);
+            }
+
+            // A guest's own Session on somebody else's computer, with the guest's own preset.
+            const guest = await fixture(true);
+            await db.machineGrant.create({ data: { machineId: owner.controller.machineId, createdByAccountId: owner.account.id,
+                principalKind: 'account', accountId: guest.account.id, accessLevel: 'view' } });
+            const guestPreset = await preset(guest.account.id);
+            const asGuest = await (await homeMadeStart(instance, owner, guestPreset.presetId, guest)).issue();
+            expect(asGuest.response.statusCode, asGuest.response.body).toBe(409);
+            expect(asGuest.response.json()).toMatchObject(needsComputer);
+
+            // An encrypted Account: the Home can't read what it would make, whatever its preset says.
+            const encrypted = await fixture(true, 'e2ee');
+            const asEncrypted = await (await homeMadeStart(instance, encrypted, crypto.randomUUID())).issue();
+            expect(asEncrypted.response.statusCode, asEncrypted.response.body).toBe(409);
+            expect(asEncrypted.response.json()).toMatchObject(needsComputer);
+            expect(await db.managedMachine.count({ where: { presetId: { in: [presetId, secondPresetId, guestPreset.presetId] } } })).toBe(0);
         } finally { await instance.close(); }
     });
 

@@ -57,6 +57,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1,
   type ExternalActionTargetV1, type ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { readSessionPresetAcquisitionRouteV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 export { readExternalActionBindingAuthority } from './externalActionBindingAuthority.js';
 export type { ExternalActionBindingAuthorityProjectionV1 } from './externalActionBindingAuthority.js';
@@ -98,8 +99,8 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       || boundSync.relationshipId !== (sync.relationshipId ?? deriveWorkspaceSyncRelationshipId(binding.requestId))
       : boundSync !== undefined) return false;
     if (binding.sessionPresetAcquisition !== undefined && input.actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1
-      || !sameStrictJsonValue(binding.sessionPresetAcquisition ? { selection: binding.sessionPresetAcquisition.selection,
-        controller: binding.sessionPresetAcquisition.controller } : undefined, input.envelope.sessionSpawnAdmission?.managedPresetAcquisition)) return false;
+      || !sameStrictJsonValue(binding.sessionPresetAcquisition ? readSessionPresetAcquisitionRouteV1(binding.sessionPresetAcquisition)
+        : undefined, input.envelope.sessionSpawnAdmission?.managedPresetAcquisition)) return false;
     const discussion = projectExternalActionDiscussionEnvelopeOperandsV1(input);
     const sessionBatch = projectExternalActionSessionBatchEnvelopeOperandsV1(input);
     const contributedAction = projectExternalActionContributedActionEnvelopeV1(input);

@@ -23,7 +23,7 @@ import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { accountApiTokenLabelBindingV1, type AccountApiTokenLabelSourceV1, parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessSchema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccess, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
-import { applyApiTokenApprovalProfileUpdateV1, ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { applyApiTokenApprovalProfileUpdateV1, ApiTokenGrantV1Schema, StoredApiTokenGrantV1Schema, API_TOKEN_FULL_GRANT_V1, API_TOKEN_ENVIRONMENT_ACTION_IDS_V1, evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenGrantRestrictedV1, isApiTokenGrantWithinV1, readApiTokenGrantAvailabilityV1, readSessionPresetControllerV1, type ApiTokenGrantDenialReasonV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { projectDeploymentNativeAdmissionV1,
     isDeploymentDomainNativeAdmissionV1, isDeploymentDomainDnsNativeAdmissionV1, isDeploymentEnvironmentUpdateNativeAdmissionV1, isDeploymentBackupConfigureNativeAdmissionV1, isDeploymentTelemetryNativeAdmissionV1,
     createDeploymentCandidatePublicationV1, projectExternalActionDeploymentMetadataEnvironmentIdV1,
@@ -1263,11 +1263,12 @@ class AuthModule {
         if (input.managedAcquireDelegation !== undefined) throw refuse('managed_acquire_delegation_supplied');
         const managedAcquireDelegation = context.managedMachineAdmission?.managedAcquireDelegation;
         const sessionPresetAcquisition = context.managedMachineAdmission?.sessionPresetAcquisition;
+        const presetController = readSessionPresetControllerV1(sessionPresetAcquisition);
         if (!sameStrictJsonValue(input.sessionPresetAcquisition, sessionPresetAcquisition)
             || sessionPresetAcquisition && (input.actionId !== 'session.spawn_new'
                 || sessionPresetAcquisition.selection.homeId !== input.serverIdentityId
-                || sessionPresetAcquisition.controller.machineId !== input.machineId
-                || sessionPresetAcquisition.controller.installationId !== machine.installationId)) {
+                || (presetController ? presetController.machineId !== input.machineId || presetController.installationId !== machine.installationId
+                    : input.accountId !== machine.accountId))) {
             throw refuse('session_preset_acquisition');
         }
         let managedAccountExecutor: ExternalActionExecutionAuthorizationBindingV1['managedAccountExecutor'];

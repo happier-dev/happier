@@ -3,6 +3,8 @@ import * as z from '../../zodRuntimePolicy.js';
 import { SessionProjectFilesV1Schema } from '../machineIsolationV1.js';
 import { ManagedAcquireAgentStartV1Schema } from './agentStartV1.js';
 import type { ManagedMachinePresetContentV1 } from './managedMachinePresetContentV1.js';
+import type { ManagedMachinePresetV1 } from './managedMachinePresetV1.js';
+import type { ManagedMachineReadSnapshotV1 } from './managedMachineV1.js';
 
 const id = () => z.string().check(z.trim(), z.minLength(1));
 
@@ -10,6 +12,21 @@ const id = () => z.string().check(z.trim(), z.minLength(1));
 export function canHomeCreateFromPresetContentV1(content: Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>): boolean {
   return content.funding?.kind === 'home'
     || content.launch !== undefined && content.hostedProviderSecretRef !== undefined;
+}
+
+/** A personal Preset that names no computer is created by the Home; the Home reads only plain content. */
+export function isHomeManagedPreset(preset: Pick<ManagedMachinePresetV1, 'owner' | 'contentEncryptionMode' | 'controller' | 'controllerPoolId'>): boolean {
+  return preset.owner.kind === 'account' && preset.contentEncryptionMode === 'plain' && !preset.controller && !preset.controllerPoolId;
+}
+
+/**
+ * Its creation was cancelled or its Delete accepted: nothing continues it, and Home spends its request with it.
+ * While the Home still works on it, a provider that made nothing hands over to the next one, so that isn't the end.
+ */
+export function isManagedMachineCreationEnded(machine: Pick<ManagedMachineReadSnapshotV1,
+  'creationState' | 'allocation' | 'desired' | 'desiredWhen' | 'homeCreation'>): boolean {
+  return machine.creationState !== 'active' || machine.allocation === 'confirmed-absent' && !machine.homeCreation?.pending
+    || machine.desired === 'delete' && machine.desiredWhen === 'now';
 }
 
 /** The computer's own question after it signed in: what does the press that made it still owe? */

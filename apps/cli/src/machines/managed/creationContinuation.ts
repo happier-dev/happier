@@ -20,6 +20,11 @@ export type ManagedCreationAcquisitionContext = ActionExecutorContext & Readonly
   }>;
 }>;
 
+/** The acquire a Session's own creation asks for: its caller is that creation, never a tool. */
+export function isManagedCreationAcquisition(context: ActionExecutorContext): boolean {
+  return (context as ManagedCreationAcquisitionContext)[managedCreationAcquisition] !== undefined;
+}
+
 export function readManagedCreationContinuationResultPort(context: ActionExecutorContext):
   ManagedCreationContinuationResultPort | undefined {
   return (context as ManagedCreationAcquisitionContext)[managedCreationAcquisition]?.creationContinuationResult;

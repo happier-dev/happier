@@ -10,6 +10,7 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { isSessionPresetMadeByHomeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { openManagedMachineRead, readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
@@ -102,7 +103,7 @@ type ManagedMachineActionAdapterParams = Readonly<{
     executeSessionStart?: (input: SessionSpawnNewTargetedAuthoringInputV2, context: ActionExecutorContext, machine: ManagedMachineV1,
         creationTag?: import('@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1').SessionCreationTagV1) => Promise<ActionExecuteResult>;
     executeWorkflowStart?: (input: WorkflowRunStartRequestV1, project: WorkflowProjectTargetV1,
-        context: ActionExecutorContext, machine: ManagedMachineFullV1) => Promise<ActionExecuteResult>;
+        context: ActionExecutorContext, machine: ManagedMachineV1) => Promise<ActionExecuteResult>;
     executeEnvironmentSetup?: (machine: ManagedMachineFullV1, context: ActionExecutorContext, isCurrent: () => Promise<boolean>) => Promise<ActionExecuteResult>;
     subscribeEnvironmentSetupChanges?: (context: ActionExecutorContext, callbacks: Readonly<{ onChange(): void; onError(error: unknown): void }>) => Promise<{ dispose(): void | Promise<void> }>;
     observeRecordedApprovalExecution?: (args: RecordedApprovalExecutionObservationArgs) => Promise<ActionExecuteResult>;
@@ -414,8 +415,10 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             }
             // Preparation selected the carrier. This receiving owner consumes it;
             // it never chooses another Pool member or a different Home.
+            const madeByHome = isSessionPresetMadeByHomeV1(request.context.externalActionExecutionAuthorization?.binding.sessionPresetAcquisition);
             if (!isManagedPresetAcquireInputV1(acquisition) || acquisition.selection.homeId !== homeId
-                || !sameStrictJsonValue(acquisition.controller, controller)) {
+                || (madeByHome ? acquisition.controller !== undefined || !('enrolledSession' in request && request.enrolledSession)
+                    : !sameStrictJsonValue(acquisition.controller, controller))) {
                 throw new ManagedMachineControllerError('controller_unavailable');
             }
             let sandboxTypeSupportsNativeSandbox = false;

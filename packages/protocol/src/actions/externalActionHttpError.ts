@@ -1,6 +1,6 @@
 import { ExternalActionAuthorizationRefusalPhaseSchema } from './externalActionAuthorizationRefusalPhase.js';
 import { ACCOUNT_UPGRADE_REQUIRED_MESSAGE, ACCOUNT_UPGRADE_REQUIRED_REASON, PQ_ACCOUNT_FOREIGN_MACHINE, PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
-  TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
+  PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE, PRESET_NEEDS_MANAGING_COMPUTER_REASON, TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE, TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
@@ -212,7 +212,8 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   const nativeErrorReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
-    : { ok: false, errorCode: code, error: code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
+    : { ok: false, errorCode: code, error: code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE
+          : nativeErrorReason === PRESET_NEEDS_MANAGING_COMPUTER_REASON ? PRESET_NEEDS_MANAGING_COMPUTER_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
           : nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE
               : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,

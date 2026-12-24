@@ -15,7 +15,7 @@ import { retainRequesterTokenAccountProjection } from "@/daemon/sessionEncryptio
 import { createActionOperationRpcHandlers, resolveActionOperationScope, type ActionOperationRpcContext, type ActionOperationRpcHandlers } from './actionOperationRpcHandlers';
 import { createActionOperationRunner, type ActionOperationRunner } from './actionOperationRunner';
 import { createActionOperationStore, type ActionOperationStore, type DeploymentBackupOperation, type DeploymentBackupOperationTarget } from './actionOperationStore';
-import { readManagedCreationContinuationResultPort, type ManagedCreationContinuationResultPort } from '@/machines/managed/creationContinuation';
+import { isManagedCreationAcquisition, readManagedCreationContinuationResultPort, type ManagedCreationContinuationResultPort } from '@/machines/managed/creationContinuation';
 import { isReviewedManagedExecWake } from '@/machines/managed/managedExecWake';
 import { readDeploymentTokenOperationOrigin } from './deploymentTokenOrigin';
 import type { ActionOperationCancellation, ActionOperationDomainOwner, ActionOperationProgressUpdate, ActionOperationQueryScope, HostActionOperationExecute } from './actionOperationTypes';
@@ -734,7 +734,7 @@ export async function runHostActionOperation(
   // Spawn's declared receipt carries the child or the owner's refusal. The
   // runner already handles terminal and committed-Session observation for it.
   const toolOperationReceipt = (context.surface === 'agent' || context.surface === 'mcp')
-    && !workflowCaller && !isSessionSpawnNewActionIdV1(request.actionId);
+    && !workflowCaller && !isSessionSpawnNewActionIdV1(request.actionId) && !isManagedCreationAcquisition(context);
   const creationContinuationResult = readManagedCreationContinuationResultPort(context);
   const observesExecWake = isReviewedManagedExecWake(request.actionId, request.input, context);
   const binding = context.externalActionExecutionAuthorization?.binding;

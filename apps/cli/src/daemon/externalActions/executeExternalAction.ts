@@ -60,7 +60,7 @@ import type { HostReviewedParentV1 } from '@happier-dev/protocol/actions/actionE
 import { completeActionResult, completeSpawnActionResult, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { invokeAdmittedReviewedChild } from './managedReviewedChild';
-import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { isApiTokenActionEffectWithinTargetV1, isApiTokenGrantRestrictedV1, projectApiTokenSessionSpawnAdmissionV1, readSessionPresetAcquisitionRouteV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectPresentSessionSpawnFirstInputCreationTagV1, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 
 import { reconcileExternalActionTarget } from './reconcileExternalActionTarget';
@@ -962,7 +962,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           ? { managedPresetAcquisition: defaults.managedPresetAcquisition } : undefined) : undefined;
       if (!projectedSpawn || !sameStrictJsonValue(projectedSpawn, envelope.data.sessionSpawnAdmission)
         || !sameStrictJsonValue(projectedSpawn.managedPresetAcquisition, sessionPresetAcquisition
-          ? { selection: sessionPresetAcquisition.selection, controller: sessionPresetAcquisition.controller } : undefined))
+          ? readSessionPresetAcquisitionRouteV1(sessionPresetAcquisition) : undefined))
         throw new TypeError('Session admission input mismatch');
     }
   } catch (error) {

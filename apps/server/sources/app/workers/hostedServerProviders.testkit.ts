@@ -15,8 +15,10 @@ import { hostedServerProviders, type HostedServerProviderName } from './hostedSe
 export async function createCloudRunPreset(homeId: string, name: HostedServerProviderName, options: Readonly<{
     token: string; retention: Readonly<{ kind: 'until-delete' }> | Readonly<{ kind: 'unused'; afterMs: number; effect: 'stop' | 'delete' }>;
     setup?: MachineSetupV1;
+    accountId?: string;
 }>) {
-    const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+    const account = options.accountId ? await db.account.findUniqueOrThrow({ where: { id: options.accountId } })
+        : await db.account.create({ data: { encryptionMode: 'plain' } });
     const resourceId = randomUUID();
     const presetId = randomUUID();
     await db.savedSecretResource.create({ data: {

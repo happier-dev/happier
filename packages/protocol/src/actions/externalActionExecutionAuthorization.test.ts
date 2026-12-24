@@ -616,6 +616,34 @@ it('binds a Session preset carrier only to the exact projected preset and contro
   expect(isExternalActionAuthorizationBoundToEnvelope(foreign, { ...input, actionId: foreign.actionId })).toBe(false);
 });
 
+it('binds a Session start the Home makes the computer for to its preset, request and calling computer', () => {
+  const target = { kind: 'machine', machineId: 'agent-computer' } as const;
+  const selection = { kind: 'preset', homeId: 'home', id: 'preset', revision: 2 } as const;
+  const acquisition = { selection, madeBy: 'home' } as const;
+  const envelope = { v: 1, requestId: 'preset-session', target, input: {}, sessionSpawnAdmission: {
+    executionTarget: { serverId: 'home', machineId: target.machineId }, directory: { kind: 'managed' },
+    managedPresetAcquisition: acquisition } } as const;
+  const binding = { serverIdentityId: 'home', accountId: 'owner', custodianAccountId: 'owner',
+    machineId: target.machineId, installationId: 'installation', actionId: 'session.spawn_new', requestId: envelope.requestId,
+    target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    authentication: { kind: 'account', tokenEpoch: 0 }, sessionPresetAcquisition: { ...acquisition,
+      admission: { preset: { id: selection.id, homeId: selection.homeId, revision: selection.revision, owner: { kind: 'account', accountId: 'owner' },
+        contentEncryptionMode: 'plain', configurationRevision: 0, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        presetContent: { content: { t: 'plain', v: {} }, recipients: [] }, delegated: false } }
+  } satisfies ExternalActionExecutionAuthorizationBindingV1;
+  const input = { actionId: binding.actionId, machineId: target.machineId, envelope };
+  expect(isExternalActionAuthorizationBoundToEnvelope(binding, input)).toBe(true);
+  for (const changed of [{ selection: { ...selection, id: 'other' }, madeBy: 'home' as const },
+    { selection: { ...selection, revision: 3 }, madeBy: 'home' as const },
+    { selection, controller: { machineId: target.machineId, installationId: 'installation' } }]) {
+    expect(isExternalActionAuthorizationBoundToEnvelope({ ...binding, sessionPresetAcquisition: changed }, input)).toBe(false);
+  }
+  expect(isExternalActionAuthorizationBoundToEnvelope({ ...binding, requestId: 'another' }, input)).toBe(false);
+  expect(isExternalActionAuthorizationBoundToEnvelope({ ...binding, machineId: 'other-computer' }, input)).toBe(false);
+  const foreign = { ...binding, actionId: 'session.fork' };
+  expect(isExternalActionAuthorizationBoundToEnvelope(foreign, { ...input, actionId: foreign.actionId })).toBe(false);
+});
+
 it.each(['machine', 'session'] as const)('binds an original %s-targeted envelope to its exact root and execution Machine', kind => {
   const target: ExternalActionTargetV1 = kind === 'session'
     ? { kind, sessionId: 'session' } : { kind, machineId: 'machine' };

@@ -21,7 +21,7 @@ import {
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { canHomeCreateFromPresetContentV1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { ManagedMachinePresetAcquireOriginV1, ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 
 /**
@@ -44,11 +44,6 @@ export type ManagedMachinePresetAcquireOriginDraft = z.infer<typeof ManagedMachi
 
 type OriginPreset = ManagedMachinePresetAcquireOriginV1 & Pick<ManagedMachinePresetV1, 'owner' | 'contentEncryptionMode'>
     & Pick<ManagedMachinePresetContentV1, 'launch' | 'hostedProviderSecretRef' | 'funding'>;
-
-/** A personal Preset that names no computer is created by the Home; the Home reads only plain content. */
-export function isHomeManagedPreset(preset: Pick<OriginPreset, 'owner' | 'contentEncryptionMode' | 'controller' | 'controllerPoolId'>): boolean {
-    return preset.owner.kind === 'account' && preset.contentEncryptionMode === 'plain' && !preset.controller && !preset.controllerPoolId;
-}
 
 /** What the start of a computer keeps from the Preset it was opened from. */
 export function managedMachinePresetOrigin(preset: OriginPreset): ManagedMachinePresetAcquireOriginDraft {

@@ -7565,6 +7565,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         apiTokenEncryptedContentRefusal: "此 API 權杖無法讀取加密內容，請在已登入的 Happier 應用程式中開啟。",
         accountUpgradeRequired: "請先完成帳戶加密升級，再在他人的機器上開始工作。",
         teamPresetEncryptedAccount: "目前還不能從加密帳戶啟動此團隊的雲端電腦。請選擇你自己的電腦，或他人分享給你的電腦。",
+        presetNeedsManagingComputer: "沒有電腦管理此預設組合，因此無法從這裡啟動。請選擇一台你自己的電腦來管理它。",
         teamPresetWithoutOwnComputer: "此預設組合在一台未與你分享的電腦上執行。請選擇自帶雲端電腦的預設組合，或申請存取那台電腦。",
         presetCloudAccountMissing: "此預設組合未連接雲端帳戶，因此無法建立電腦。請在預設組合中連接一個帳戶，或聯絡管理該預設組合的人。",
         ownMachineKeysOutdated: "這台機器沒有你帳戶目前的加密金鑰。請重新配對這台機器以繼續。",

@@ -103,6 +103,7 @@ import { createMachineSharedProviderGatewayResolver } from "@/providers/lifecycl
 import type { QualifiedConnectedAccountV4Support } from "@/daemon/connectedServices/qualifiedConnectedAccountV4Support";
 import { readHeldWorkflowStepInteraction } from '@/daemon/workflows/heldStepInteraction';
 import { acquireWorkflowApprovalRequester, createWorkflowRequesterCustody } from '@/daemon/workflows/requesterCustody';
+import { isSessionPresetMadeByHomeV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { deliverAdmittedExternalActionRoot, projectSessionActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
 import { OpenedTargetActionAskV1Schema } from '@happier-dev/protocol/approvals/openedTargetActionAskV1';
 import { isAxiosError } from 'axios';
@@ -1224,10 +1225,10 @@ resolveServerFeaturesSnapshot?: () =>
               if (
                 !externalActionInstallationIdentity ||
                 machine.homeId !== authorization.binding.serverIdentityId ||
-                machine.controller?.machineId !==
-                  authorization.binding.machineId ||
-                machine.controller?.installationId !==
-                  authorization.binding.installationId ||
+                (isSessionPresetMadeByHomeV1(authorization.binding.sessionPresetAcquisition)
+                  ? machine.controller !== undefined
+                  : machine.controller?.machineId !== authorization.binding.machineId ||
+                    machine.controller?.installationId !== authorization.binding.installationId) ||
                 machine.enrolledMachineId !== input.executionTarget.machineId
               ) {
                 return {

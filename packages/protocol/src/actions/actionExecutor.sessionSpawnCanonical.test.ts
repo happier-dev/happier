@@ -599,6 +599,42 @@ describe('session.spawn_new canonical execution', () => {
     expect(inventoryLeaf).toMatchObject({ actionId: 'machines.agents.list', role: 'session_agent_inventory' });
   });
 
+  it("installs a missing Agent on the computer an Agent's signed Start reached without another review", async () => {
+    const target = { kind: 'machine' as const, machineId: 'machine-1' };
+    let installed = 0;
+    let readinessResult: unknown;
+    const executor = createActionExecutor({
+      sessionSpawnNew: async args => {
+        if (!args.invokeAgentReadinessAction) throw new Error('Missing readiness callback');
+        readinessResult = await args.invokeAgentReadinessAction('machines.agents.install', {
+          machineId: target.machineId, agentId: 'codex', intent: 'install',
+        });
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      },
+      // The Machine install RPC is the effect boundary.
+      machineAgentInstallStart: async () => { installed++; return { ok: true, jobId: 'agent-install' }; },
+    });
+    const result = await executor.execute('session.spawn_new', canonicalInput, {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1', serverIdentityId: 'stable-home',
+      runtimeAccountId: 'account-1', actionRequestId: 'agent-start', actionCaller: agentStartContext.caller,
+      callerPermissionMode: 'default', externalActionTarget: target, approvalProfileId: null,
+      externalRequesterPolicy: { actionId: 'session.spawn_new', requestId: 'agent-start', approvalRequired: false },
+      actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+      externalActionExecutionAuthorization: { v: 1, token: 'agent-start-root', binding: {
+        serverIdentityId: 'stable-home', accountId: 'account-1', custodianAccountId: 'account-1',
+        authentication: { kind: 'terminal', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+        machineId: target.machineId, installationId: 'installation-1', actionId: 'session.spawn_new',
+        requestId: 'agent-start', requestEnvelopeDigest: 'a'.repeat(43), target,
+        sessionActionOrigin: { v: 1, caller: agentStartContext.caller, sourceTurnId: 'parent-turn', requestId: 'agent-start',
+          callerPermissionMode: 'default', agentStartAdmission: { workDepth: 1 } },
+        sessionActionSource: { machineId: 'starting-machine', installationId: 'starting-installation' },
+      } },
+    });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(readinessResult, JSON.stringify(readinessResult)).toMatchObject({ ok: true });
+    expect(installed).toBe(1);
+  });
+
   it('rejects a padded Provider model id from the public flat spawn Action before preparation', async () => {
     const prepareSessionSpawnNewInput = vi.fn<NonNullable<ActionExecutorDeps['prepareSessionSpawnNewInput']>>(async () => {
       throw new Error('Rejected input reached preparation');

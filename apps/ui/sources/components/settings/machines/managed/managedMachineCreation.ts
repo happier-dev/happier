@@ -7,6 +7,7 @@ import {
     type ManagedMachineActionIdV1,
     type ManagedMachineActionInputV1,
 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedMachineCreationEnded } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -133,12 +134,6 @@ export function isManagedMachineEnrollmentRequester(
     accountId: string | undefined,
 ): boolean {
     return accountId !== undefined && machine.enrollmentAccountId === accountId && machine.custodianAccountId !== accountId;
-}
-
-/** Its creation was cancelled or its Delete accepted: nothing continues it, and Home spends its request with it. */
-export function isManagedMachineCreationEnded(machine: ManagedMachineReadSnapshotV1): boolean {
-    return machine.creationState !== 'active' || machine.allocation === 'confirmed-absent'
-        || machine.desired === 'delete' && machine.desiredWhen === 'now';
 }
 
 type ManagedMachineReadContext = NonNullable<Parameters<FrontDoorActionExecute>[2]> & Readonly<{ serverId: string; expectedAccountId: string }>;

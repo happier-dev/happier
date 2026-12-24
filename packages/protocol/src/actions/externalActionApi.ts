@@ -13,7 +13,7 @@ import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 }
 import { ResourceCurrentAccountRecipientV1Schema, ResourceTeamShareScopeV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ManagedAdmissionPresetContentV1Schema } from '../machines/managed/managedMachinePresetContentCarrierV1.js';
 import { ManagedMachinePresetV1BaseSchema } from '../machines/managed/managedMachinePresetStructureV1.js';
-import { ApiTokenSessionPresetAcquisitionV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
+import { SessionPresetControllerAcquisitionV1Schema, SessionPresetHomeAcquisitionV1Schema } from '../auth/apiTokenGrantSchemaV1.js';
 import { ManagedMachinePresetPrepareInputV1Schema, ManagedMachinePresetRevisionInputV1Schema } from '../machines/managed/managedMachinePresetRevisionV1.js';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1, MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '../machines/managed/machinePresetActionIdsV1.js';
 import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema, ExternalActionTargetRefusalCodeSchema, ExternalActionTargetRefusalPhaseSchema } from './externalActionHttpError.js';
@@ -1790,13 +1790,15 @@ const ExternalActionSessionSourceV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 
 /** Same admitted preset, authenticated by the existing root signature. */
-export const ExternalActionSessionPresetAcquisitionV1Schema = lazyZodSchema(() => z.extend(ApiTokenSessionPresetAcquisitionV1Schema, {
-  admission: z.optional(z.strictObject({
-    preset: z.omit(ManagedMachinePresetV1BaseSchema, { content: true, recipients: true }),
-    presetContent: ManagedAdmissionPresetContentV1Schema,
-    delegated: z.boolean(),
-  })),
-}).check(z.refine(value => !value.admission || value.admission.preset.id === value.selection.id
+const sessionPresetAdmission = () => z.optional(z.strictObject({
+  preset: z.omit(ManagedMachinePresetV1BaseSchema, { content: true, recipients: true }),
+  presetContent: ManagedAdmissionPresetContentV1Schema,
+  delegated: z.boolean(),
+}));
+export const ExternalActionSessionPresetAcquisitionV1Schema = lazyZodSchema(() => z.union([
+  z.extend(SessionPresetControllerAcquisitionV1Schema, { admission: sessionPresetAdmission() }),
+  z.extend(SessionPresetHomeAcquisitionV1Schema, { admission: sessionPresetAdmission() }),
+]).check(z.refine(value => !value.admission || value.admission.preset.id === value.selection.id
   && value.admission.preset.homeId === value.selection.homeId && value.admission.preset.revision === value.selection.revision
   && (value.admission.preset.contentEncryptionMode === 'plain') === (value.admission.presetContent.content.t === 'plain'),
   { message: 'Admitted preset snapshot must match its selection and mode' })));

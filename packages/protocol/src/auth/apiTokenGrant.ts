@@ -45,13 +45,14 @@ export function projectApiTokenSessionSpawnAdmissionV1(input: unknown,
   options: Readonly<{ managedPresetAcquisition?: ManagedAcquireInputV1 }> = {}): ApiTokenSessionSpawnAdmissionV1 {
   const canonical = SessionSpawnNewTargetedAuthoringInputV2Schema.parse(input);
   const captured = options.managedPresetAcquisition;
+  const controller = captured && 'controller' in captured ? captured.controller : undefined;
   const acquisition = captured ? ApiTokenSessionPresetAcquisitionV1Schema.parse({ selection: captured.selection,
-    controller: 'controller' in captured ? captured.controller : undefined }) : undefined;
+    ...(controller ? { controller } : { madeBy: 'home' }) }) : undefined;
   if (acquisition && (canonical.sessionPlacement?.kind !== 'preset'
     || canonical.sessionPlacement.homeId !== acquisition.selection.homeId
     || canonical.sessionPlacement.presetId !== acquisition.selection.id
     || canonical.executionTarget.serverId !== acquisition.selection.homeId
-    || canonical.executionTarget.machineId !== acquisition.controller.machineId)) {
+    || controller && canonical.executionTarget.machineId !== controller.machineId)) {
     throw new Error('Session preset acquisition does not match its placement and execution target');
   }
   return ApiTokenSessionSpawnAdmissionV1Schema.parse({

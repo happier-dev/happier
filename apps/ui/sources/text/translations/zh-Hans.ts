@@ -8479,6 +8479,7 @@ export const zhHans: TranslationStructure = {
     apiTokenEncryptedContentRefusal: "此 API 令牌无法读取加密内容，请在已登录的 Happier 应用中打开。",
     accountUpgradeRequired: "请先完成账户加密升级，再在他人的机器上开始工作。",
     teamPresetEncryptedAccount: "目前还不能从加密账户启动此团队的云端电脑。请选择你自己的电脑，或他人共享给你的电脑。",
+    presetNeedsManagingComputer: "没有电脑管理此预设，因此无法从这里启动。请选择一台你自己的电脑来管理它。",
     teamPresetWithoutOwnComputer: "此预设在一台未与你共享的电脑上运行。请选择自带云端电脑的预设，或申请访问那台电脑。",
     presetCloudAccountMissing: "此预设未连接云账户，因此无法创建电脑。请在预设中连接一个账户，或联系管理该预设的人。",
     ownMachineKeysOutdated: "这台机器没有你账户当前的加密密钥。请重新配对这台机器以继续。",

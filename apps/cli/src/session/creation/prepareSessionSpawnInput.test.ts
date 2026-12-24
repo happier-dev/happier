@@ -67,27 +67,29 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
   expect(readDefaults).toHaveBeenCalled();
 });
 
-it('asks for the new computer in the name of the Machine Pool that chose the preset', async () => {
+it.each([
+  { managedBy: 'another computer', managing: { machineId: 'machine', installationId: 'installation' }, asks: 'machine' },
+  { managedBy: 'no computer', managing: undefined, asks: 'own-machine' },
+] as const)('asks for the new computer in the name of the Machine Pool that chose the preset (managed by $managedBy)', async ({ managing: controller, asks }) => {
   const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
     isCurrent: async () => true, snapshot: { settings: accountSettingsParse({}), settingsVersion: 0,
       loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
       scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
-  const controller = { machineId: 'machine', installationId: 'installation' };
   const controllerAccess = { custodian: { accountId: 'owner' },
     installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64url') };
   vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
   vi.spyOn(axios, 'post').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset: {
-      id: 'preset', homeId: 'home', revision: 4, owner: { kind: 'account', accountId: 'owner' }, controller,
+      id: 'preset', homeId: 'home', revision: 4, owner: { kind: 'account', accountId: 'owner' }, ...(controller ? { controller } : {}),
       contentEncryptionMode: 'plain', content: { t: 'plain', v: {} }, recipients: [] } } };
-    if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return { status: 200, data: { kind: 'resolved', controller, controllerAccess } };
+    if (controller && path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) return { status: 200, data: { kind: 'resolved', controller, controllerAccess } };
     throw new Error(`Unexpected Home request ${path}`);
   });
   const prepare = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain',
-    sessionId: '', ctx: null, ...home, savedSecretOperationContext: operation }, home, {
+    sessionId: '', ctx: null, ...home, savedSecretOperationContext: operation, explicitMachineId: 'own-machine' }, home, {
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
   const prepared = await prepare({ creationKey: 'pool-start', directory: { kind: 'path', path: '/repo' },
@@ -97,6 +99,8 @@ it('asks for the new computer in the name of the Machine Pool that chose the pre
   // Without the Pool, the Home would start the computer and not count it toward the Pool's "At most".
   expect(prepared.defaults.managedPresetAcquisition?.selection)
     .toEqual({ kind: 'preset', homeId: 'home', id: 'preset', revision: 4, poolId: 'pool' });
+  expect(prepared.defaults.managedPresetAcquisition?.controller).toEqual(controller);
+  expect(prepared.input.executionTarget).toEqual({ serverId: 'home', machineId: asks });
 });
 
 it('starts a Crew row that names no Agent on the lead\'s Agent and Provider model', async () => {

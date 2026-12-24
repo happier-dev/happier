@@ -3,6 +3,7 @@ import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import { openHostedArmedWorkflowPresetCopyInTx } from '@/app/automations/automationArmingGrant';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readSessionPresetControllerV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ExternalActionSessionPresetAcquisitionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { canHomeStartManagedMachine, isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
@@ -155,7 +156,7 @@ export async function admitManagedAcquire(params: Readonly<{
     requestEnvelopeDigest: string;
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
-    /** The person's own App asked: Home makes the computer itself where it can read and pay for the Preset, and keeps the Start. */
+    /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself. */
     homeCreation?: Readonly<{ agentStart?: ManagedAcquireAgentStartV1 }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
     | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
@@ -166,8 +167,8 @@ Promise<ManagedAcquireAdmissionResult> {
         const review = params.hostedPreset ? { homeId: params.input.input.selection.homeId, controller: undefined,
             retention: undefined, wakeOnAcceptedMessage: undefined } : resolveManagedAcquireReviewV1(params.input.input);
         const admittedSessionPreset = params.sessionPresetAcquisition !== undefined
-            && sameManagedInput({ selection: params.sessionPresetAcquisition.selection, controller: params.sessionPresetAcquisition.controller },
-                { selection: request.input.selection, controller: review.controller });
+            && sameManagedInput(params.sessionPresetAcquisition.selection, request.input.selection)
+            && sameManagedInput(readSessionPresetControllerV1(params.sessionPresetAcquisition), review.controller);
         const crossAccount = params.custodianAccountId !== params.requesterAccountId;
         const attaching = request.input.selection.kind === 'one-off' && request.input.selection.attachWorkspace === true;
         const prepared = request.preparedAttachment;
@@ -311,6 +312,8 @@ Promise<ManagedAcquireAdmissionResult> {
                 const homeCreation = !params.hostedPreset && params.homeCreation && !controller && requester?.encryptionMode === 'plain'
                     && plainContent?.t === 'plain' && canHomeCreateFromPresetContentV1(plainContent.v)
                     ? { pending: true as const, ...params.homeCreation } : undefined;
+                // An Agent's start waits for this computer, so one that nobody would make is refused instead of kept.
+                if (snapshot && !controller && !homeCreation) throw new ManagedMachineError('controller_unavailable');
                 if (reuse) {
                     // Only the Home's own computers are shared this way.
                     if (!homeCreation) throw new ManagedMachineError('invalid_request');
