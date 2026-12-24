@@ -569,6 +569,11 @@ describe('app-shell transient interaction presenter', () => {
         expect(untitled.props.description).toBe('Creates an agent.');
     });
 
+    it('scrolls a question longer than the window so its answers stay reachable', () => {
+        expect(presentConfirmation({ ...confirmationRequest(), message: 'One more line.\n'.repeat(200) }).chrome)
+            .toMatchObject({ bodyScroll: 'auto', dimensions: { maxHeightRatio: 0.7 } });
+    });
+
     it('answers a confirmation the person started with Cancel and an approval with the decline', () => {
         expect(presentConfirmation(confirmationRequest()).props.negative).toBe('cancel');
         expect(presentConfirmation(approvalRequest()).props.negative).toBe('decline');

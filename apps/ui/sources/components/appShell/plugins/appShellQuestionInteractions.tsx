@@ -237,6 +237,8 @@ export async function presentAppShellTransientInteraction(input: Readonly<{
                     testID: 'app-shell-transient-interaction-dialog',
                     // The same presentation as the native Action confirmation: a bottom sheet on a phone.
                     phonePresentation: 'sheet',
+                    // A long question scrolls in the body; its answers stay in view.
+                    bodyScroll: 'auto',
                     dimensions: { width: HAPPIER_PAGE_METRICS.dialogWidthPx.default, maxHeightRatio: 0.7, size: 'dialog' },
                 },
                 closeOnBackdrop: true,

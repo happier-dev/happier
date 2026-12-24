@@ -1,5 +1,7 @@
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { stripMarkdown } from '@happier-dev/protocol/messages/markdownPlainText';
+import { ReviewCommentPublicationPlanV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type {
     InteractionTransientRequesterV1} from '@happier-dev/protocol/plugins/interactions/transientV1';
@@ -147,10 +149,27 @@ function readConfirmationOperand(row: ConfirmationOperandRow): string {
     return members?.length ? members.join(', ') : readConfirmationMember(row);
 }
 
+/**
+ * A review publication in the dialog its composer opened: the comments by their count and the summary as plain text.
+ * They were read in full in the form; a spoken read-back and a retained approval show them whole.
+ */
+function shortenComposedReviewPublication(input: unknown): (row: ConfirmationOperandRow) => string | undefined {
+    const plan = ReviewCommentPublicationPlanV1Schema.safeParse(
+        input && typeof input === 'object' && 'publicationPlan' in input ? input.publicationPlan : undefined).data;
+    return row => {
+        if (!plan) return undefined;
+        if (row.path === 'input.publicationPlan.entries.[].body') return String(plan.entries.length);
+        if (row.path !== 'input.publicationPlan.verdict.body' || !plan.verdict) return undefined;
+        return plan.verdict.body.split(/\n{2,}/).map(paragraph => stripMarkdown(paragraph)).filter(Boolean).join('\n');
+    };
+}
+
 /** One localized disclosure for tap and spoken read-back, from the prepared operands. */
 export async function preparePluginActionConfirmation(input: Readonly<{
     pluginUiProjection?: PluginUiProjectionModel | null;
     isCurrent: () => boolean;
+    /** The person asked for this from the form that showed the full content. */
+    composedByPerson?: boolean;
 }>, request: Pick<PluginActionCurrentIntentRequest<PluginProjectedActionV2>, 'action' | 'input' | 'signal'>) {
     const projection = input.pluginUiProjection;
     const owner = readCurrentAppShellPluginUiTranslationRuntime(projection);
@@ -184,9 +203,10 @@ export async function preparePluginActionConfirmation(input: Readonly<{
     const body = declaredPresentation ? declaredPresentation.body ? readConfirmationText(declaredPresentation.body) : null
         : presentPluginActionApprovalDescription(request.action.description ? readConfirmationText(request.action.description) : null);
     const fields = 'inputFields' in confirmation ? confirmation.inputFields ?? [] : [];
+    const shorten = input.composedByPerson ? shortenComposedReviewPublication(reviewedInput?.input) : undefined;
     const operands = reviewedInput
         ? projectTargetActionApprovalOperandRows(reviewedInput, fields, readConfirmationText)
-            .map(row => `${row.title}: ${readConfirmationOperand(row)}`)
+            .map(row => `${row.title}: ${shorten?.(row) ?? readConfirmationOperand(row)}`)
         : [];
     // A title-only confirmation is not repeated above its reviewed fields; with neither, the
     // app-shell confirmation drops a body equal to its title.
@@ -205,6 +225,8 @@ export function createPluginActionCurrentIntentHandler(input: Readonly<{
      * shown; every caller that owns a projection must supply it.
      */
     pluginUiProjection?: PluginUiProjectionModel | null;
+    /** The mounted surface that asks showed the person the full content. */
+    composedByPerson?: boolean;
 }>): (
     request: PluginActionCurrentIntentRequest<PluginProjectedActionV2>,
 ) => Promise<PluginActionCurrentIntentResult> {
@@ -356,6 +378,7 @@ export function createPluginSurfaceFeedbackHandlers(
             signal: retirement.signal,
             isCurrent,
             pluginUiProjection: input.pluginUiProjection,
+            composedByPerson: true,
         })
         : undefined;
 

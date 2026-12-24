@@ -843,6 +843,58 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         }
     });
 
+    it('asks about a review the person just composed by its count and plain summary, and reads it back in full elsewhere', async () => {
+        const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
+            action => action.id === 'github/pull-request/submit-review',
+        ));
+        const { host, adapter } = createMountedSurface(undefined, declaration.dangerLevel, declaration.id, undefined, {
+            confirmation: declaration.confirmation,
+        });
+        const instance = createTriageSourceV1Fixture().configuredInstance;
+        const localRef = { kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' };
+        const comment = (id: string) => ({ happierCommentId: id, expectedServerRevision: 1,
+            anchor: { kind: 'line', filePath: 'src/a.ts', line: 3, side: 'after' },
+            snapshot: { kind: 'text', selectedLines: ['a'], beforeContext: [], afterContext: [], selectedLinesHash: 'selected',
+                contextWindowHash: 'context', capturedAt: 1, fileLength: 20, source: 'committed', isUncommitted: false, isUntracked: false,
+                truncated: false, hasBidiControls: false, likelyMinified: false,
+                diffContext: { side: 'after', baseSha: 'b'.repeat(40), headSha: 'a'.repeat(40) } },
+            body: `**High · Problem ${id}**\n\n<details>\n\n\`\`\`diff\n+fix\n\`\`\`\n\n</details>` });
+        const input = PluginJsonValueV2Schema.parse({
+            v: 1, instance, localRef, routingToken: 'example/project',
+            publicationPlan: {
+                target: { providerId: 'github', configuredAccountId: 'account-1', subtarget: null,
+                    entryRef: { sourceId: 'happier.scm.github/github-forge', ...localRef } },
+                baseRevision: 'b'.repeat(40), headRevision: 'a'.repeat(40),
+                entries: [comment('one'), comment('two')],
+                verdict: { kind: 'comment', body: '## Review\n\nTwo **problems** remain.' },
+            },
+        });
+        try {
+            const pending = adapter.api.admitAction(declaration.id, input);
+            await openedDialog(undefined);
+            const asked = modalHarness.readConfig();
+            expect(asked.props.description?.split('\n')).toEqual(expect.arrayContaining([
+                'Repository: example/project', `Reviewed head: ${'a'.repeat(40)}`, 'Comments: 2', 'Verdict: comment',
+                'Review summary: Review', 'Two problems remain.',
+            ]));
+            expect(asked.props.description).not.toContain('Problem one');
+            asked.props.onCancel();
+            await expect(pending).resolves.toBe(false);
+        } finally {
+            adapter.dispose();
+            host.dispose?.();
+        }
+        // A spoken question reaches someone who did not see the form.
+        const action = PluginProjectedActionV2Schema.parse({
+            pluginId: 'happier.scm.github', id: declaration.id, occurrenceId: 'occurrence-1', title: 'Submit review',
+            dangerLevel: declaration.dangerLevel, scopes: ['global'], surfaces: ['ui'], execution: { target: 'daemon' },
+            available: true, confirmation: declaration.confirmation,
+        });
+        const spoken = await preparePluginActionConfirmation({ isCurrent: () => true }, { action, input });
+        expect(spoken?.message).toContain('Problem one');
+        expect(spoken?.message).toContain('Problem two');
+    });
+
     it('presents the declared GitHub fork contributor, commit and exact run in one confirmation per invocation', async () => {
         const declaration = PluginActionContributionV2Schema.parse(githubManifest.contributes.actions?.find(
             action => action.id === 'github/actions/fork-run-approve',
