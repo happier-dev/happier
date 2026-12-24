@@ -66,6 +66,8 @@ export type ManagedMachineCreationProgress =
         stateUnread?: true;
         /** The person stopped this start and kept its computer. */
         stoppedByPerson?: true;
+        /** Its Delete was accepted, but the computer is still there. */
+        removalFailed?: true;
         operationObservation?: ActionOperationObservation; retryInstallationAvailable?: boolean;
         machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean;
         /** Only an optional setup stage failed: the joined machine is usable without it. */
@@ -336,7 +338,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     let childSessionId: string | undefined;
     let setupMachine: ManagedMachineReadSnapshotV1 | undefined;
     const fail = (code: string, retryInstallationAvailable?: boolean, diagnosticDetail?: string, failure?: ActionExecuteFailure,
-        fact?: 'stateUnread' | 'stoppedByPerson'): ManagedMachineCreationResult => {
+        fact?: 'stateUnread' | 'stoppedByPerson' | 'removalFailed'): ManagedMachineCreationResult => {
         const error = failure ?? (observedOperation?.error?.errorCode === code ? observedOperation.error : undefined);
         diagnosticDetail ??= error ? describeManagedActionFailureDiagnostic(code, error.details, error.requestId, error.failureCause) : undefined;
         const setup = setupMachine ? managedCreationSetup(setupMachine) : null;
@@ -690,9 +692,9 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
         if (!current()) return fail('continuation_retired');
         if (!left) return unread(readFailureCode, readFailure);
         if (isManagedMachineGone(left)) return alreadyDeleted(machine.id);
-        if (waitFailure) return fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(waitFailure)), undefined, undefined, waitFailure);
+        if (waitFailure) return fail(homeDomainFailureCode(homeDomainFailureFromActionFailure(waitFailure)), undefined, undefined, waitFailure, 'removalFailed');
         return fail(observedOperation?.error?.errorCode
-            ?? (left.cleanup?.disposition === 'unavailable' ? left.cleanup.reason : 'native_intent_unconfirmed'));
+            ?? (left.cleanup?.disposition === 'unavailable' ? left.cleanup.reason : 'native_intent_unconfirmed'), undefined, undefined, undefined, 'removalFailed');
     }
     const operationFailure = observedOperation?.state === 'failed' ? operationError?.errorCode ?? 'installation_failed'
         // A kept computer that joined before its creation was cancelled is ready for a Session the app starts itself.

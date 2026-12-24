@@ -337,6 +337,21 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
       expect(presentNewSessionManagedRun(draft({ cancel: vi.fn(), retryCreation: 'send', progress, retainedMachine: deleted }))).toBeNull();
   });
 
+  it('keeps the card of a Delete that failed: it names what failed and Retry deletes again', () => {
+    const cancel = vi.fn();
+    const run = presentNewSessionManagedRun(draft({ cancel, retryCreation: 'send',
+      progress: { kind: 'failed', code: 'native_intent_unconfirmed', managedId: row.id, removalFailed: true },
+      retainedMachine: { machine: { ...row, enrolledMachineId: 'guest', desired: 'delete' } } }));
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.title).toBe(t('managedMachines.creation.removalFailedTitle', { name: 'vercel-1' }));
+    // Nothing says that the start itself failed, and Send would start on a computer that is going away.
+    expect(stepStates(run)?.some(([, state]) => state === 'failed')).toBe(false);
+    expect(run).not.toHaveProperty('retrySends');
+    run.onRetry?.();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(run.onCancel).toBeUndefined();
+  });
+
   it.each(['cancelled', 'failed'] as const)('still says that it is stopping once its work ended as %s, until the person answered', (state) => {
     const operation: ActionOperationSnapshotV1 = { version: 1, operationId: 'creation', revision: 2, actionId: 'machines.managed.acquire', state,
       scope: { accountId: 'owner', machineId: 'controller' }, title: 'Create Guest', createdAt: 1, cancellation: 'supported',

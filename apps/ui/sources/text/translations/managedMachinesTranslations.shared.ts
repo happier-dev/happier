@@ -462,6 +462,7 @@ export const managedMachinesEn = {
             earlierNotEnded: "The earlier try couldn’t be ended, so nothing new was sent. Try again.",
             stillBeingMade: "This computer is still being made. Try again in a moment to go on with it.",
             fullAccessRequired: "New cloud computers get restricted access to your Account, and a restricted one can’t do this work. Set “Account access for new cloud Machines” to Full, then try again.",
+            removalFailedTitle: ({ name }: { name: string }) => `Couldn’t delete ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `You stopped starting ${name}`,
             stoppedCause: "The computer still exists.",
             interruptedTitle: "Setup interrupted",

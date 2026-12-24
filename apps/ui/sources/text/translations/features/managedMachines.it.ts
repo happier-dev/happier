@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Non è stato possibile chiudere il tentativo precedente, quindi non è stato inviato nulla di nuovo. Riprova.",
             stillBeingMade: "Questa macchina è ancora in fase di creazione. Riprova tra un momento per continuare con lei.",
             fullAccessRequired: "Le nuove macchine cloud ricevono un accesso limitato al tuo account, e una limitata non può svolgere questo lavoro. Imposta “Accesso all’account per le nuove macchine cloud” su Completo, poi riprova.",
+            removalFailedTitle: ({ name }: { name: string }) => `Impossibile eliminare ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Hai interrotto l’avvio di ${name}`,
             stoppedCause: "Il computer esiste ancora.",
             interruptedTitle: "Configurazione interrotta",

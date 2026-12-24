@@ -181,7 +181,7 @@ function draftCreationSteps(
         : progress.kind === 'failed' && progress.retryInstallationAvailable
           || phaseStage === null && operation?.domainRef?.kind === 'managedMachine' && operation.domainRef.resource ? 'install'
           : localStages && localStages.create === 'done' ? 'install' : 'create';
-  const currentState: ManagedCreationProgressStep['state'] = progress.kind === 'failed' && (progress.stateUnread || progress.stoppedByPerson) ? 'upcoming' : setupState
+  const currentState: ManagedCreationProgressStep['state'] = progress.kind === 'failed' && (progress.stateUnread || progress.stoppedByPerson || progress.removalFailed) ? 'upcoming' : setupState
     ?? (failed ? 'failed' : progress.kind === 'enrollment_pending' ? 'running'
       : localStages ? localStages[current === 'install' ? 'install' : 'create']
         : described.observedStatus && described.observedStatus.tone !== 'active' ? 'upcoming' : 'running');
@@ -225,10 +225,12 @@ export function presentManagedCreationRun(
   const currentIndex = runSteps.findIndex(step => step.state === 'running' || step.state === 'failed');
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
   const setupFailed = described.failed && described.setup !== undefined;
-  // Neither is a failure of the start: its state could not be read, or the person stopped it.
+  // None is a failure of the start: its state could not be read, the person stopped it, or its Delete failed.
   const settled = progress.kind !== 'failed' ? null
     : progress.stateUnread ? { title: t('managedMachines.creation.unreadTitle', { name: machineName }), cause: t('managedMachines.creation.unreadCause') }
       : progress.stoppedByPerson ? { title: t('managedMachines.creation.stoppedTitle', { name: machineName }), cause: t('managedMachines.creation.stoppedCause') }
+        : progress.removalFailed ? { title: t('managedMachines.creation.removalFailedTitle', { name: machineName }),
+          cause: described.failureMessage ?? t('managedMachines.creation.stoppedCause') }
         : null;
   const cause = settled ? settled.cause : setupFailed ? t('managedMachines.creation.setupFailedCause')
     : described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);

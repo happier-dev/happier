@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Não foi possível encerrar a tentativa anterior, então nada novo foi enviado. Tente novamente.",
             stillBeingMade: "Esta máquina ainda está sendo criada. Tente novamente em instantes para continuar com ela.",
             fullAccessRequired: "As novas máquinas na nuvem recebem acesso restrito à sua conta, e uma máquina restrita não pode fazer este trabalho. Defina “Acesso à conta para novas máquinas na nuvem” como Completo e tente novamente.",
+            removalFailedTitle: ({ name }: { name: string }) => `Não foi possível excluir ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Você interrompeu o início de ${name}`,
             stoppedCause: "O computador ainda existe.",
             interruptedTitle: "Configuração interrompida",

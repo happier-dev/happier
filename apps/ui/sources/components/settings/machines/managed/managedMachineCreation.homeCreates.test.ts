@@ -132,6 +132,7 @@ describe('a computer the person\'s Home makes', () => {
             : { cleanup: { disposition: 'unavailable', reason: 'resource_absent_under_current_key' } });
         await expect(result).resolves.toMatchObject(ends === 'removed' ? { kind: 'delete_requested', managedId: row.id }
             : { kind: 'failed', code: 'resource_absent_under_current_key' });
+        if (ends === 'refused') expect(progress.at(-1)).toMatchObject({ kind: 'failed', removalFailed: true });
     });
 
     it('says why the Home refused, and hands a Start the computer refused back to this app', async () => {

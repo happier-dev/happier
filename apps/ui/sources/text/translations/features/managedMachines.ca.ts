@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "No s’ha pogut acabar l’intent anterior, així que no s’ha enviat res de nou. Torna-ho a provar.",
             stillBeingMade: "Aquesta màquina encara s’està creant. Torna-ho a provar d’aquí a un moment per continuar amb ella.",
             fullAccessRequired: "Les màquines noves al núvol reben accés restringit al teu compte, i una de restringida no pot fer aquesta feina. Posa «Accés al compte per a màquines noves al núvol» a Complet i torna-ho a provar.",
+            removalFailedTitle: ({ name }: { name: string }) => `No s’ha pogut eliminar ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Has aturat l’inici de ${name}`,
             stoppedCause: "L’ordinador encara existeix.",
             interruptedTitle: "Configuració interrompuda",

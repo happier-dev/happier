@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "前回の試行を終了できなかったため、新しい送信は行われていません。もう一度お試しください。",
             stillBeingMade: "このマシンはまだ作成中です。しばらくしてからもう一度試すと、このマシンで続行します。",
             fullAccessRequired: "新しいクラウドマシンにはアカウントへの制限付きアクセスが与えられ、制限付きのマシンではこの作業を実行できません。「新しいクラウドマシンのアカウントアクセス」をフルアクセスにしてから、もう一度お試しください。",
+            removalFailedTitle: ({ name }: { name: string }) => `${name} を削除できませんでした`,
             stoppedTitle: ({ name }: { name: string }) => `${name} の起動を停止しました`,
             stoppedCause: "コンピューターはまだ存在しています。",
             interruptedTitle: "セットアップが中断されました",

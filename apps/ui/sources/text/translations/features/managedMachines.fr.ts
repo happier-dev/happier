@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "L’essai précédent n’a pas pu être arrêté, donc rien de nouveau n’a été envoyé. Réessaie.",
             stillBeingMade: "Cette machine est encore en cours de création. Réessaie dans un instant pour continuer avec elle.",
             fullAccessRequired: "Les nouvelles machines cloud reçoivent un accès restreint à ton compte, et une machine restreinte ne peut pas faire ce travail. Règle « Accès au compte pour les nouvelles machines cloud » sur Complet, puis réessaie.",
+            removalFailedTitle: ({ name }: { name: string }) => `Impossible de supprimer ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `Tu as arrêté le démarrage de ${name}`,
             stoppedCause: "L’ordinateur existe toujours.",
             interruptedTitle: "Configuration interrompue",

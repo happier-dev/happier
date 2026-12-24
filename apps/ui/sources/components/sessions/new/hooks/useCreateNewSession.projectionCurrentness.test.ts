@@ -2314,6 +2314,28 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         }
     });
 
+    it('shows a computer that is ready as ready when its draft is opened again', async () => {
+        const selection = await createManagedDraft();
+        managedMachine = { id: 'joined', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
+            launch: selection.receipt.launch, controller: selection.receipt.controller, allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } },
+            bootstrapInstalled: true, enrolledMachineId: 'm1', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+        const hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection,
+            managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'joined', operation: { operationId: 'bot-install' } },
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {} });
+        try {
+            await act(async () => { actionOperationStore.mergeSnapshots({ serverId: runtime.serverId, snapshots: [{
+                version: 1, operationId: 'bot-install', revision: 2, actionId: 'machines.managed.acquire', state: 'succeeded',
+                scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install', createdAt: 1, startedAt: 1, settledAt: 2,
+                cancellation: 'supported',
+            }] }); });
+            await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                .toEqual({ kind: 'ready', managedId: 'joined', machineId: 'm1' }));
+        } finally { await hook.unmount(); }
+    });
+
     // Every state a Retry can meet on a computer that joined, through the real settle, run and start. The states before
     // it joined are 'sends ... for an earlier try', 'sends no second request beside' and the two tests around this one.
     const over = { settledAt: 2 };
@@ -2326,13 +2348,14 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { left: 'the answer to its start was lost', operation: failedStart('outcome_unknown', guestRefusal), expected: 'sameKey' },
         { left: 'its controller no longer knows the creation', operation: { kind: 'not_found' }, expected: 'sameKey' },
         { left: 'its creation succeeded without a Session', operation: { ...over, state: 'succeeded' }, expected: 'sameKey' },
+        { left: 'the computer refused its Session after that', operation: { ...over, state: 'succeeded' }, letGo: true, expected: 'newKey' },
         { left: 'its creation succeeded with a Session', operation: { ...over, state: 'succeeded' }, child: true, expected: 'opens' },
         { left: 'the answer was lost and its Session exists', operation: failedStart('outcome_unknown'), session: true, expected: 'opens' },
         { left: 'its controller forgot it and its Session exists', operation: { kind: 'not_found' }, session: true, expected: 'opens' },
         { left: 'it was put to sleep since', operation: failedStart('plugin_action_execution_failed'), asleep: true, expected: 'sameKey' },
         { left: 'its creation still runs', operation: { state: 'running' }, expected: 'waits' },
         { left: 'its controller does not answer', operation: null, expected: 'waits' },
-    ])('goes on with a joined computer after a reload when $left: $expected', async ({ operation, expected, child, session, asleep }) => {
+    ])('goes on with a joined computer after a reload when $left: $expected', async ({ operation, expected, child, session, asleep, letGo }) => {
         const selection = await createManagedDraft();
         const resource = { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: { nativeId: 'retained-native' } };
         managedMachine = { id: 'joined', homeId: runtime.serverIdentityId, custodianAccountId: 'account-a',
@@ -2359,6 +2382,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const afterCreated = vi.fn();
         const hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection,
             managedMachineAcquisition: { requestId: 'first-send', selection: selection.selection, managedId: 'joined', operation: { operationId: 'bot-install' } },
+            // The draft keeps the attempt it sent until that one ended without a Session.
+            launchUserAttemptId: letGo ? null : 'first-send',
             // An Agent with its own installer, which only a start may ask about.
             ...(expected === 'opens' ? { agentType: 'claude', staticAgentId: 'claude', runtimeCarrierAgentId: 'claude',
                 backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } as const : {}),
@@ -2556,10 +2581,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 state: 'succeeded', scope: { accountId: 'account-a', machineId: 'controller' }, title: 'Install',
                 createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported',
             }] }));
-            // Historical success is not proof that the current managed row remains enrolled.
-            expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({
-                kind: 'acquiring', operation: { state: 'succeeded' },
-            });
+            // Historical success is not proof that the current managed row remains enrolled, and nothing works on it anymore.
+            expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
             await hook.rerender({ ...hook.params, draftScope: { serverId: runtime.serverId, accountId: 'replacement-account' } });
             expect(hook.getCurrent().managedMachineCreationProgress).toEqual({ kind: 'idle' });
         } finally {

@@ -223,6 +223,7 @@ import type { ManagedMachineSelectionDraft, ManagedMachineAcquisitionDraft } fro
 import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, readManagedMachineSelectionName, managedMachineCreationIntent } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getSessionDraftSnapshot } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import type { NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
+import { isManagedMachineGone } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierManagedCreation, type ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
@@ -1190,8 +1191,11 @@ export function useCreateNewSession(params: Readonly<{
                 };
                 managedAcquisitionRef.current = acquisition;
                 current.onManagedMachineAcquisitionChange(acquisition);
-                // The computer keeps a start it refused under its key, so the next one there is a new attempt.
-                if (startsOnly?.refused) {
+                // The computer keeps a start it refused under its key, so the next one there is a new attempt. The draft
+                // lets go of an attempt that ended without a Session, also one the computer refused after it was ready.
+                const letGo = acquisition === retained && retained.managedId !== undefined && !warmed
+                    && current.launchUserAttemptId?.trim() !== retained.requestId;
+                if (startsOnly?.refused || letGo) {
                     if (launchUserAttemptIdForCurrentIntentRef.current === acquisition.requestId) {
                         invalidatedLaunchUserAttemptIdRef.current = acquisition.requestId;
                         launchUserAttemptIdForCurrentIntentRef.current = null;
@@ -3612,7 +3616,7 @@ export function useCreateNewSession(params: Readonly<{
         || (managedProgress.value.kind === 'ready' || managedProgress.value.kind === 'failed' && managedProgress.value.stoppedByPerson)
             && managedProgress.value.managedId === retainedManagedId
         ? managedProgress.value : { kind: 'idle' };
-    const recoveredManagedProgress: ManagedMachineCreationProgress = visibleManagedProgress.kind === 'idle' && retainedManagedId && managedOperation
+    const recoveredManagedProgress: ManagedMachineCreationProgress = visibleManagedProgress.kind === 'idle' && retainedManagedId && managedOperation && managedOperation.snapshot.state !== 'succeeded'
         ? managedOperation.snapshot.state === 'failed' || managedOperation.snapshot.state === 'cancelled'
             ? { kind: 'failed', managedId: retainedManagedId, operation: managedOperation.snapshot,
                 operationObservation: managedOperation.observation,
@@ -3628,7 +3632,7 @@ export function useCreateNewSession(params: Readonly<{
     // (the Account recipe this device runs, or one whose app was closed; 58B-U1), whether it was interrupted, and
     // whether a failed one left a computer.
     const readsRetainedRow = observedManagedProgress.kind === 'failed'
-        || !managedOperation && (observedManagedProgress.kind === 'idle' || observedManagedProgress.kind === 'acquiring');
+        || observedManagedProgress.kind === 'idle' || !managedOperation && observedManagedProgress.kind === 'acquiring';
     const retainedRowId = readsRetainedRow && managedAcquisitionMatchesSelection
         ? (observedManagedProgress.kind === 'acquiring' || observedManagedProgress.kind === 'failed' ? observedManagedProgress.managedId : undefined) ?? retainedManagedId
         : undefined;
@@ -3638,8 +3642,11 @@ export function useCreateNewSession(params: Readonly<{
         ? retainedInventory.machinesByServerId[managedOperationServerId]?.find(machine => machine.id === retainedRowId) : undefined;
     const retainedManagedMachine = React.useMemo(() => retainedRow && managedOperationServerId
         ? { machine: retainedRow, serverId: managedOperationServerId } : null, [retainedRow, managedOperationServerId]);
-    const managedMachineCreationProgress = observedManagedProgress;
-    managedProgressRef.current = managedMachineCreationProgress;
+    managedProgressRef.current = observedManagedProgress;
+    // A draft opened again after its creation succeeded: the row says whether its computer is still there.
+    const managedMachineCreationProgress: ManagedMachineCreationProgress = observedManagedProgress.kind === 'idle' && managedOperation
+        && retainedRow?.enrolledMachineId && retainedRow.desired !== 'delete' && !isManagedMachineGone(retainedRow)
+        ? { kind: 'ready', managedId: retainedRow.id, machineId: retainedRow.enrolledMachineId } : observedManagedProgress;
     const configuredNewSessionAfterSend = useSetting('newSessionAfterSendV1');
     const newSessionAfterSendBackgroundable = isNewSessionLaunchBackgroundable(params, embeddedHost, hostSpawnExecutor);
     const newSessionAfterSendMode = newSessionAfterSendBackgroundable ? resolveNewSessionAfterSend({

@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "无法结束之前的尝试，因此没有发送新的请求。请重试。",
             stillBeingMade: "这台机器仍在创建中。请稍后重试，以继续使用它。",
             fullAccessRequired: "新云机器对你的账户只有受限访问权限，而受限的机器无法执行此工作。请将“新云机器的账户访问权限”设为完全访问，然后重试。",
+            removalFailedTitle: ({ name }: { name: string }) => `无法删除 ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `你已停止启动 ${name}`,
             stoppedCause: "这台电脑仍然存在。",
             interruptedTitle: "设置已中断",

@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "Der vorige Versuch ließ sich nicht beenden, deshalb wurde nichts Neues gesendet. Versuch es erneut.",
             stillBeingMade: "Dieser Rechner wird noch erstellt. Versuche es gleich noch einmal, um mit ihm weiterzumachen.",
             fullAccessRequired: "Neue Cloud-Rechner bekommen eingeschränkten Zugriff auf dein Konto, und ein eingeschränkter kann diese Arbeit nicht übernehmen. Stell „Kontozugriff für neue Cloud-Rechner“ auf Vollständig und versuche es noch einmal.",
+            removalFailedTitle: ({ name }: { name: string }) => `${name} konnte nicht gelöscht werden`,
             stoppedTitle: ({ name }: { name: string }) => `Du hast den Start von ${name} gestoppt`,
             stoppedCause: "Der Computer existiert noch.",
             interruptedTitle: "Einrichtung unterbrochen",

@@ -447,6 +447,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             earlierNotEnded: "無法結束先前的嘗試，因此沒有傳送新的請求。請再試一次。",
             stillBeingMade: "這台機器仍在建立中。請稍後再試，以繼續使用它。",
             fullAccessRequired: "新雲端機器對你的帳戶只有受限的存取權限，而受限的機器無法執行此工作。請將「新雲端機器的帳戶存取權限」設為完整存取，然後再試一次。",
+            removalFailedTitle: ({ name }: { name: string }) => `無法刪除 ${name}`,
             stoppedTitle: ({ name }: { name: string }) => `你已停止啟動 ${name}`,
             stoppedCause: "這台電腦仍然存在。",
             interruptedTitle: "設定已中斷",

@@ -81,8 +81,9 @@ export function presentNewSessionManagedRun(
   const selection = draft?.selection;
   if (!draft || !selection) return null;
   const { progress } = draft;
+  const removalFailed = progress.kind === 'failed' && progress.removalFailed === true;
   // The person deleted it, maybe from a composer that is gone: nothing is left to retry or cancel.
-  if ((progress.kind === 'idle' || progress.kind === 'failed') && draft.retainedMachine?.machine.desired === 'delete') return null;
+  if ((progress.kind === 'idle' || progress.kind === 'failed' && !removalFailed) && draft.retainedMachine?.machine.desired === 'delete') return null;
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
@@ -178,7 +179,7 @@ export function presentNewSessionManagedRun(
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
       : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
-    const cause = left ? [...(stoppedByPerson ? [] : [run.failure.cause]), left].join(' ') : run.failure.cause;
+    const cause = left ? [...new Set([...(stoppedByPerson ? [] : [run.failure.cause]), left])].join(' ') : run.failure.cause;
     return {
       kind: 'run',
       title: run.title,
@@ -188,9 +189,12 @@ export function presentNewSessionManagedRun(
       failure: { cause, ...(details ? { details } : {}) },
       ...note,
       busy: false,
-      ...retryOf(retry),
-      ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
-      ...forward,
+      // What failed is the Delete, so that is what Retry repeats.
+      ...(removalFailed ? { onRetry: draft.cancel, onChooseAnother: draft.changeMachine } : {
+        ...retryOf(retry),
+        ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
+        ...forward,
+      }),
     };
   }
   // Every stage is done and the Session has not opened yet: the run collapses to its one-line result (lab t-ready).
