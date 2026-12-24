@@ -2270,8 +2270,8 @@ jobs:
       - name: Install dependencies
         env:
           npm_config_production: "false"
-          # The test launcher prepares its own sources and generated clients, so
-          # building every workspace package here only delays the tests.
+          # The tests run from source. The steps below generate the few files they
+          # import, so building every workspace package here only delays them.
           HAPPIER_INSTALL_SCOPE: none
         uses: ./.github/actions/install-pnpm-dependencies
         with:
@@ -2279,6 +2279,11 @@ jobs:
 
       - name: Generate the Protocol source the tests import
         run: node packages/protocol/scripts/generate-embedded-feature-policies.mjs
+
+      - name: Generate the public page renderers and database clients
+        run: |
+          pnpm --dir apps/server run test:prepare
+          pnpm --dir apps/server run generate:providers
 
       - name: Run unit tests
         # One process for all unit files lost its hosted machine after an hour.
