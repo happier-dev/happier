@@ -75,7 +75,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
   if systemctl --user show-environment >/dev/null 2>&1; then
-    set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" --slice=happier-jobs.slice \
+    set -- systemd-run --user --scope --quiet --collect --expand-environment=no "--unit=$unit" "--slice=${slice:-happier-jobs.slice}" \
       --nice=10 -p CPUWeight=100 -p "MemoryMax=$limit" -p MemorySwapMax=0 -p TimeoutStopSec=5 -- "$@"
     stop="systemctl --user stop $unit.scope"
   else
@@ -162,12 +162,16 @@ lock() {
 
 free_disk_mb() { df -Pk "$1" | awk 'NR == 2 { print int($4 / 1000) }'; }
 
-# Prints the memory in GB when this worker can take a run now: a place, 12 GB of memory, 20 GB of disk.
+memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
+
+# How many runs a worker takes: one per 32 GB. A run may use 16 GB, so other work keeps at least half of the machine.
+default_places() { places=$(memory_gb MemTotal); places=$((${places:-0} / 32)); [ "$places" -ge 1 ] || places=1; echo "$places"; }
+
+# Prints the memory in GB when this worker can take a run now: a place, the 16 GB of a run and 8 more, 20 GB of disk.
 probe_worker() { # caller places
   [ "$1" != "$(hostname)" ] && command -v pnpm >/dev/null && command -v rsync >/dev/null && [ "$(free_disk_mb "$HOME")" -ge 20000 ] && mkdir -p "$HOME/.happier-stack/run/places" || return
-  memory=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo) && [ "$memory" -ge 12 ] || return
-  total=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
-  for place in $(seq "${2:-$((total / 12 > 0 ? total / 12 : 1))}"); do
+  memory=$(memory_gb MemAvailable); [ "${memory:-0}" -ge 24 ] || return
+  for place in $(seq "${2:-$(default_places)}"); do
     if (lock -n 5) 5>"$HOME/.happier-stack/run/places/$place"; then echo "$memory"; return; fi
   done
 }
@@ -193,14 +197,15 @@ serve() { # checkout-id folder wait places command...
     (lock -n 6 && rm -rf "${old%/used}") 6>"${old%/used}/lock"
   done
   if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  if [ -z "$places" ]; then
-    places=$(awk '/^MemTotal:/ { print int($2 / 1048576 / 12) }' /proc/meminfo 2>/dev/null); [ "${places:-0}" -ge 1 ] || places=1
-  fi
+  places=${places:-$(default_places)}
   said=''
   while :; do
-    for place in $(seq "$places"); do exec 5>"places/$place"; lock -n 5 && break 2; done
+    memory=$(memory_gb MemAvailable)
+    if [ "${memory:-24}" -ge 24 ]; then
+      for place in $(seq "$places"); do exec 5>"places/$place"; lock -n 5 && break 2; done
+    fi
     if [ "$wait" = 0 ]; then echo full; exit 0; fi
-    [ -n "$said" ] || say "all $places places are taken; waiting"
+    [ -n "$said" ] || say "all $places places are taken or less than 24 GB of memory is free; waiting"
     said=1; read -r -t 3 _; [ $? -gt 128 ] || exit 1
   done
   exec 6>"$mirror/lock"; lock 6
@@ -262,6 +267,9 @@ serve() { # checkout-id folder wait places command...
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
   trap 'exit 143' TERM
+  # All runs together end at half of the memory, whatever the callers do.
+  slice=happier-jobs-worker.slice
+  [ -z "$(memory_gb MemTotal)" ] || systemctl --user set-property --runtime "$slice" "MemoryMax=$(($(memory_gb MemTotal) / 2))G" MemorySwapMax=0 2>/dev/null
   run_scoped 16G "$run
 $temporary" "$@" </dev/null
   status=$?
@@ -279,7 +287,7 @@ run_there() {
   node -e 'for (const t of JSON.parse(require("fs").readFileSync(process.argv[1])).targets ?? []) if (t.platform !== "windows")
     console.log([t.name, t.ssh, t.sshConfigFile || "/dev/null", t.places ?? "-", (t.remotePath ?? []).join(":") || "-"].join("\t"))' "$config" >"$own/workers"
   id=${root##*/}-$(printf %s "$(hostname):$root" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard lock free_disk_mb probe_worker list_files cut_fields run_scoped build_native serve)
+  functions=$(declare -f say discard lock free_disk_mb memory_gb default_places probe_worker list_files cut_fields run_scoped build_native serve)
   while :; do
     name=$target
     if [ -z "$name" ]; then

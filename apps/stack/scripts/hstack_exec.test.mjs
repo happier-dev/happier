@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { tmpdir, totalmem } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test } from 'node:test';
@@ -158,4 +158,12 @@ test('a lost connection is not reported as the result of the command', { skip },
   const result = run('--target=w', '--', 'sh', '-c', 'touch "$HOME/lost"');
   assert.equal(result.status, 75, result.stderr);
   assert.match(result.stderr, /lost the connection to w/);
+});
+
+test('all runs on a worker together get at most half of its memory', { skip: skip || !existsSync('/sys/fs/cgroup/cgroup.controllers') }, t => {
+  const { run } = checkout(t);
+  const result = run('--target=w', '--', 'sh', '-c', 'folder=/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup); cat "$folder/memory.max" "$(dirname "$folder")/memory.max"');
+  const [one, all] = result.stdout.trim().split('\n').map(Number);
+  assert.equal(one, 16 * 2 ** 30, result.stderr);
+  assert.ok(all <= totalmem() / 2, `${all} of ${totalmem()}`);
 });
