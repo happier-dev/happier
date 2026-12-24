@@ -294,7 +294,9 @@ describe('CLI Profile entity Action front door', () => {
       if (!body || typeof body !== 'object' || !('id' in body)) throw new Error('invalid_artifact_create_fixture');
       if (refuse) return { status: 403, data: { error: 'artifact_access_forbidden' } };
       created.push(body);
-      return { status: 200, data: { id: body.id, headerVersion: 1, bodyVersion: 1, owner, access: 'admin', canManageGrants: true, canDelete: true } };
+      // Home answers a create with the row it stored.
+      return { status: 200, data: { ...body, encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        owner, access: 'admin', canManageGrants: true, canDelete: true } };
     });
     // Each CLI command opens its own Account settings, so each gets its own executor.
     const executor = () => createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: null },

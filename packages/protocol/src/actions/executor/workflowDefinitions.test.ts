@@ -642,7 +642,9 @@ describe('shared workflow definition create', () => {
     let artifact: Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>> = null;
     const store: WorkflowDefinitionArtifactOperations = {
       read: async () => artifact,
-      create: async ({ savedBy, ...input }) => { artifact = { ...input, ...(savedBy ? { provenance: { savedBy } } : {}), ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } }; },
+      // Home answers a repeated id with the row it already holds and writes nothing.
+      create: async ({ savedBy, ...input }) => ({ acknowledged: artifact ??= { artifactId: input.artifactId, header: input.header, body: input.body,
+        ...(savedBy ? { provenance: { savedBy } } : {}), ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 } } }),
       update: async ({ savedBy, ...input }) => {
         const revision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
         artifact = { ...input, ...(savedBy ? { provenance: { savedBy } } : {}), ownerAccountId: 'owner', access: 'owner', revision };
@@ -667,6 +669,10 @@ describe('shared workflow definition create', () => {
     expect((await store.read(definitionId))?.header).not.toHaveProperty('savedBy');
     await expect(actions.create(input, undefined, { ...workflowDefinitionAgentCaller(definition), runtimeAccountId: 'account-agent' }))
       .resolves.toMatchObject({ savedBy: { kind: 'person', accountId: 'account-person' } });
+    // Another Workflow under the used id was not saved, so the answer may not claim it was.
+    await expect(actions.create({ ...input, metadata: { title: 'Another Workflow' } }, undefined, person))
+      .rejects.toMatchObject({ code: 'currentness_conflict' });
+    expect((await store.read(definitionId))?.header).toMatchObject({ metadata: { title: 'Review' } });
     const revised = { ...definition, blocks: [{ kind: 'step' as const, id: 'review',
       document: { text: 'Revised review', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } }] };
     await expect(actions.update({ ...input, definition: revised, expectedRevision: created.revision }, undefined,
@@ -869,7 +875,11 @@ describe('shared workflow definition create', () => {
       read: async () => ({ artifactId: definitionId, ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
         header: { kind: 'workflow-definition.v1', definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Review' } },
         body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) }),
-      create: async row => { created.push(row.owner); if (stored === 'ignores_owner') throw lost; },
+      create: async ({ savedBy: _savedBy, ...row }) => {
+        created.push(row.owner);
+        if (stored === 'ignores_owner') throw lost;
+        return { acknowledged: { ...row, access: 'admin', revision: { headerVersion: 1, bodyVersion: 1 } } };
+      },
       list: async () => ({ items: [] }),
       update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
       delete: async () => ({ ok: true }),
@@ -923,6 +933,7 @@ describe('shared workflow definition create', () => {
           ...input, ...(savedBy ? { provenance: { savedBy } } : {}),
           ownerAccountId: 'owner', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
         };
+        return { acknowledged: artifact };
       },
       update: async () => ({ ok: false, errorCode: 'not_found', error: 'not_found' }),
       list: async () => ({ items: [] }),

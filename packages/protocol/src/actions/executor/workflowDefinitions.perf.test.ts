@@ -17,7 +17,7 @@ describe('workflowDefinitions perf contracts (W2-09)', () => {
     const create = vi.fn(async (input: { artifactId: string; header: Record<string, unknown>; body: string }) => {
       if (store.has(input.artifactId)) throw Object.assign(new Error('conflict'), { code: 'conflict' });
       store.set(input.artifactId, { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' });
-      return { ok: true as const };
+      return { acknowledged: store.get(input.artifactId)! };
     });
 
     const actions = createWorkflowDefinitionActions({
@@ -47,7 +47,7 @@ describe('workflowDefinitions perf contracts (W2-09)', () => {
     const create = vi.fn(async (input: { artifactId: string; header: Record<string, unknown>; body: string }) => {
       if (store.has(input.artifactId)) throw Object.assign(new Error('conflict'), { code: 'conflict' });
       store.set(input.artifactId, { ...input, revision: { headerVersion: 1, bodyVersion: 1 }, access: 'owner' });
-      return { ok: true as const };
+      return { acknowledged: store.get(input.artifactId)! };
     });
 
     const actions = createWorkflowDefinitionActions({

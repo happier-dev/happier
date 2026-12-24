@@ -6,6 +6,7 @@ import {
   WorkflowDefinitionV1Schema,
   workflowDefinitionPreviewStepsV1,
 } from '@happier-dev/protocol';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { describe, expect, it, vi } from 'vitest';
 
 import { encodeAccountArtifactListCursor, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -122,7 +123,7 @@ describe('workflow definition Actions', () => {
       v: 1, ref: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: null, modelId: 'model-1' }, updatedAt: 1,
     } };
     const create = vi.fn(async (_input: ArtifactCreateInput) => ({ artifactId: 'definition-1', revision: { headerVersion: 1, bodyVersion: 1 } }));
-    const read = vi.fn().mockResolvedValueOnce(null).mockImplementation(async () => {
+    const read = vi.fn().mockImplementation(async () => {
       const request = create.mock.calls[0]![0];
       return { artifactId: 'definition-1', header: request.header, body: request.body,
         revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -155,11 +156,11 @@ describe('workflow definition Actions', () => {
 
   it('admits an authored workflow role through its frozen selection without a Settings role entry', async () => {
     const definition = { ...JSON.parse(definitionBody).definition, defaults: { roleId: 'workflow_reviewer' },
-      roles: [{ roleId: 'workflow_reviewer', name: 'Reviewer', instructions: 'Review only',
+      roles: [{ roleId: 'workflow_reviewer', name: 'Reviewer', instructions: roleInstructionsFromTextV1('Review only'),
         runsAs: { kind: 'session' }, engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } }],
     };
     const create = vi.fn(async (_input: ArtifactCreateInput) => ({ artifactId: 'definition-1', revision: { headerVersion: 1, bodyVersion: 1 } }));
-    const read = vi.fn().mockResolvedValueOnce(null).mockImplementation(async () => {
+    const read = vi.fn().mockImplementation(async () => {
       const request = create.mock.calls[0]![0];
       return { artifactId: 'definition-1', header: request.header, body: request.body,
         revision: { headerVersion: 1, bodyVersion: 1 }, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -173,7 +174,7 @@ describe('workflow definition Actions', () => {
   });
 
   it('checks a nested definition’s same-id role against its own frozen engine before any write', async () => {
-    const role = { roleId: 'scoped', name: 'Scoped', instructions: 'Review', runsAs: { kind: 'session' },
+    const role = { roleId: 'scoped', name: 'Scoped', instructions: roleInstructionsFromTextV1('Review'), runsAs: { kind: 'session' },
       engine: { agentTargetKey: 'agent:happier.agent.claude/claude' } };
     const step = { kind: 'step', id: 'same', document: { text: 'Review', references: [], attachments: [] }, input: [], result: { kind: 'text' } };
     const definition = { version: 1 as const, defaults: { roleId: 'scoped' }, roles: [role],
@@ -198,7 +199,6 @@ describe('workflow definition Actions', () => {
   it('normalizes through the canonical workflow validator before Artifact create', async () => {
     const create = vi.fn(async (_input: ArtifactCreateInput) => ({ artifactId: 'definition-1', revision: { headerVersion: 1, bodyVersion: 1 } }));
     const read = vi.fn()
-      .mockResolvedValueOnce(null)
       .mockImplementation(async () => {
         const request = create.mock.calls[0]![0];
         return { artifactId: 'definition-1', header: request.header, body: request.body,

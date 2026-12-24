@@ -31,8 +31,9 @@ import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bri
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 // HTTP is the system boundary; codecs, Artifact CAS, policy and both executors stay real.
-const http = vi.hoisted(() => ({ defaults: {}, get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
-vi.mock('axios', () => ({ default: http }));
+const http = vi.hoisted(() => ({ defaults: {}, interceptors: { request: { use: vi.fn() } }, get: vi.fn(), post: vi.fn(), delete: vi.fn() }));
+vi.mock('axios', async original => ({ default: Object.assign(http,
+  { getUri: (await original<typeof import('axios')>()).default.getUri }) }));
 
 const definitionId = '11111111-1111-4111-8111-111111111111';
 const expectedRevision = { headerVersion: 2, bodyVersion: 3 };
@@ -234,7 +235,6 @@ describe('workflow.definition.edit through the real Action and Artifact owners',
 
   it('saves an authored block name through the edit Action and clears it without changing the prompt', async () => {
     const { executor, definitions, saved } = harness();
-    http.get.mockResolvedValueOnce({ status: 404 });
     const initial = { ...definition, blocks: definition.blocks.map((block, index) => ({ ...block, name: index === 1 ? '  ' : '  From create  ' })) };
     await expect(executor.execute('workflow.definition.create', { definitionId, metadata, definition: initial }, human))
       .resolves.toMatchObject({ ok: true });

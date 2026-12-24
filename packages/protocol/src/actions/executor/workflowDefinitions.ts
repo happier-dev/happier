@@ -90,7 +90,9 @@ export type WorkflowDefinitionArtifactOperations = Readonly<{
     coverage?: 'complete' | 'partial';
     kindCoverage?: ArtifactKindCoverageV1;
   }>>;
-  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<unknown>;
+  create: (input: Readonly<{ artifactId: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; includeAcknowledgedContent?: boolean }>) =>
+    /** `acknowledged` is the row Home holds under this id: the new one, or the one a repeated create found. */
+    Promise<Readonly<{ acknowledged?: WorkflowDefinitionArtifactReadResult }> | void>;
   update: (input: Readonly<{ artifactId: string; expectedRevision: WorkflowArtifactRevisionV1; header: Readonly<Record<string, unknown>>; body: string; savedBy?: ArtifactSavedByV1 | null; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal }>) => Promise<
     Readonly<{ ok: true; revision: WorkflowArtifactRevisionV1 }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
   delete: (artifactId: string, options?: Readonly<{ expectedRevision?: WorkflowArtifactRevisionV1; signal?: AbortSignal; onTransportIssued?: () => void }>) => Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; errorCode: string; error: string }>>;
@@ -585,42 +587,33 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       const definition = await normalizeForSave(input, context);
       await assertWriteAllowed(definition, context, caller);
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
-      const actor = savedBy(caller);
-      let accepted;
+      const conflict = () => Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
+      let failure: { error: unknown } | undefined;
+      let committed: WorkflowDefinitionArtifactReadResult | null | undefined;
       try {
-        await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
+        committed = (await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
           header: header(input.definitionId, initialRevision, input.metadata, definition),
-          body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: actor });
-        accepted = receipt({
-          definitionId: input.definitionId,
-          revision: initialRevision,
-          definition,
-          metadata: input.metadata,
-          access: input.owner?.kind === 'team' ? 'admin' : 'owner',
-          ...(actor ? { savedBy: actor } : {}),
-        });
+          body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller),
+          includeAcknowledgedContent: true }))?.acknowledged;
       } catch (error) {
         if (isActionExecuteFailure(error) && error.effectAttempted === false) throw error;
-        // A lost response or same-id race may have committed the Artifact.
-        // Rejoin only its exact normalized semantic content; an absent row
-        // leaves the original transport failure intact.
-        const committed = await params.artifactStore.read(input.definitionId);
-        if (!committed) {
-          if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'conflict') {
-            throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
-          }
-          throw error;
-        }
-        // The same content under another owner is not what was asked for.
-        const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
-        if (teamId(committed.owner) !== teamId(input.owner)) throw error;
-        const existing = parseReadArtifact(input.definitionId, committed);
-        if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
-          || !sameStrictJsonValue(existing.metadata, input.metadata)) {
-          throw Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
-        }
-        accepted = receipt(existing);
+        failure = { error };
       }
+      // Home answers a used id with the row it already holds, and a lost answer or
+      // same-id race may have committed one. Only exactly this Workflow counts as saved;
+      // an absent row leaves the original transport failure intact.
+      committed ??= await params.artifactStore.read(input.definitionId);
+      if (!committed) {
+        if (failure && !(failure.error && typeof failure.error === 'object' && (failure.error as { code?: unknown }).code === 'conflict')) throw failure.error;
+        throw conflict();
+      }
+      // The same content under another owner is not what was asked for.
+      const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
+      if (teamId(committed.owner) !== teamId(input.owner)) throw failure ? failure.error : conflict();
+      const existing = parseReadArtifact(input.definitionId, committed);
+      if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
+        || !sameStrictJsonValue(existing.metadata, input.metadata)) throw conflict();
+      const accepted = receipt(existing);
       if (input.schedule) {
         try {
           await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
