@@ -1,4 +1,4 @@
-import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentResumeStateMissingDiagnostic, createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpConversationLaunch, AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentRuntimeContext, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -14,17 +14,27 @@ import { FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudId
 import { prepareOpenedDroidTranscriptSource } from '../externalSessions/source.js';
 export { droidExternalSessionsContribution } from '../externalSessions/contribution.js';
 
-function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
-  const args: string[] = [...DROID_ACP_COMMAND.args];
-  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = {
+/** Droid's own refusal of session/load for a conversation it doesn't have, for example one that never got a message. Observed on 1.40.0. */
+const MISSING_SESSION_REQUEST_ERROR = Object.freeze({ code: -32602, message: 'Invalid params: Unknown session identifier' });
+
+export function createDroidAcpDefinition() {
+  return {
     modelConfigOptionId: 'model',
     mcp: { policy: 'pass_through' },
     history: DROID_ACP_HISTORY,
     managedHookFiles: DROID_ACP_MANAGED_HOOK_FILES,
     sessionUpdates: {
       ...createDroidChildTaskUpdates(),
+      projectTerminalEvidence: evidence => evidence.kind === 'request_error' && evidence.code === MISSING_SESSION_REQUEST_ERROR.code
+        && evidence.message === MISSING_SESSION_REQUEST_ERROR.message
+        ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: evidence.code }) : null,
     },
-  };
+  } satisfies NonNullable<AgentAcpRuntimeOptions['definition']>;
+}
+
+function launch<TRequest extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest>(request: TRequest, customModel?: DroidConnectedAccountLaunch<TRequest>['customModel']) {
+  const args: string[] = [...DROID_ACP_COMMAND.args];
+  const definition: NonNullable<AgentAcpRuntimeOptions['definition']> = createDroidAcpDefinition();
   const options = {
     transport: { kind: 'stdio', executable: { kind: 'systemTool', id: DROID_ACP_COMMAND.toolId }, args },
     prepareExternalTranscriptSource: ({ environment }) => prepareOpenedDroidTranscriptSource(environment),

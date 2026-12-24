@@ -17,6 +17,7 @@ import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOption
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { GEMINI_ACP_RUNTIME_DEFINITION } from '../../../../../../../packages/plugins/gemini/src/agent/acp/definition';
 import { resolveAntigravityLaunch } from '../../../../../../../packages/plugins/antigravity/src/agent/runtime/factory';
+import { createDroidAcpDefinition } from '../../../../../../../packages/plugins/droid/src/agent/runtime/factory';
 
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 
@@ -52,6 +53,13 @@ function fixture(dir: string, scenario: string) {
         }
         else if (scenario === 'agy-missing-session' && r.method === 'session/load') {
           error = { code: -32002, message: 'Session not found: ' + r.params.sessionId };
+        }
+        // Droid 1.40.0's own answer to session/load for an unknown id, and a constructed other refusal.
+        else if (scenario === 'droid-missing-session' && r.method === 'session/load') {
+          error = { code: -32602, message: 'Invalid params: Unknown session identifier', data: { sessionId: r.params.sessionId } };
+        }
+        else if (scenario === 'droid-invalid-params' && r.method === 'session/load') {
+          error = { code: -32602, message: 'Invalid params' };
         }
         else if (scenario === 'gemini-internal-error' && r.method === 'session/load') {
           error = { code: -32603, message: 'Internal error', data: { details: 'An unrelated internal error' } };
@@ -114,12 +122,15 @@ describe('public ACP startup recovery', () => {
     ['gemini-missing-journal', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
     ['gemini-internal-error', 'acp_session_start_failed'],
     ['agy-missing-session', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
+    ['droid-missing-session', 'AGENT_RESUME_PROVIDER_STATE_MISSING'],
+    ['droid-invalid-params', 'acp_session_start_failed'],
   ])('publishes the startup issue for %s without creating a replacement native session', async (scenario, code) => {
     await withTempDir('happier-gemini-acp-resume-', async dir => {
       const f = fixture(dir, scenario);
       try {
         const error: unknown = await createPublicAcpSession({ kind: 'resume', sessionId: 'host-session', cwd: dir,
-          providerSessionId: 'native-session' }, { ...options, definition: scenario.startsWith('agy-') ? AGY_ACP_RUNTIME_DEFINITION : GEMINI_ACP_RUNTIME_DEFINITION }, f.dependencies)
+          providerSessionId: 'native-session' }, { ...options, definition: scenario.startsWith('agy-') ? AGY_ACP_RUNTIME_DEFINITION
+            : scenario.startsWith('droid-') ? createDroidAcpDefinition() : GEMINI_ACP_RUNTIME_DEFINITION }, f.dependencies)
           .then(async session => { await session.dispose(); throw new Error('Unrecoverable native session unexpectedly opened'); }, error => error);
         const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
           error: sanitizeNativeAgentSessionBoundaryError(error, true) });
