@@ -7726,7 +7726,16 @@ export class ApiMachineClient {
                     // This authenticated publication can arrive while Machine feed catch-up is still pending.
                     const lifetime = new AbortController();
                     let enrolled = false;
+                    let lastMode: 'plain' | 'e2ee' | undefined;
                     observation.subscribeWitness(witness => {
+                        // The mode decides whether a record of Team shares applies. The first one counts: the record may have been read before it.
+                        const modeChanged = witness !== null && witness.mode !== lastMode;
+                        lastMode = witness?.mode ?? lastMode;
+                        if (modeChanged) void this.notifyManagedProviderRetainedCurrentnessInvalidation({
+                            source: 'changes', signal: lifetime.signal, facts: ['team-credential-shares'],
+                        }).catch(error => logger.warn('[API MACHINE] Account mode change listener failed', {
+                            message: error instanceof Error ? error.message : String(error),
+                        }));
                         const nextEnrolled = witness?.mode === 'e2ee' && witness.pqEnrollmentAvailable === true;
                         const becameEnrolled = nextEnrolled && !enrolled;
                         enrolled = nextEnrolled;
@@ -8575,9 +8584,7 @@ export class ApiMachineClient {
                 // its snapshot subscription, while retained checks consume `all`.
                 if (hasTeamChange || connectedServicesChanges.some(change => change.sharedSource === true)) facts.push('teams');
                 if (hasTeamCredentialMaterialChange) facts.push('team-credential-material');
-                // The Account's own row reports its mode, which decides whether a record of Team shares applies.
                 if (changes.some(change => {
-                    if (change.kind === 'account' && change.entityId === 'self') return true;
                     const hint = change.kind === 'kv' ? AccountKvChangeHintV1Schema.safeParse(change.hint) : null;
                     return hint !== null && (!hint.success || 'full' in hint.data || hint.data.keys.includes(TEAM_CREDENTIAL_SHARES_KV_KEY_V1));
                 })) facts.push('team-credential-shares');
