@@ -210,15 +210,14 @@ it('shows zero scored coverage for a partial round and one line when it found no
   }
 });
 
-it('lets a failed round\'s verdict own its outcome, with no "no findings" line beneath it (J5 P3)', async () => {
+it('says in one line that a failed round has no findings, under the verdict that it failed', async () => {
   const screen = await renderReview({ reviewId: 'failed-nothing-found', state: 'failed', comments: [] });
   const { t } = await import('@/text');
   try {
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.glanceFailed')));
-    // Once the round's findings have loaded (empty), the failed verdict stays the only word on the outcome.
-    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:loading')).toBeNull());
-    expect(screen.findHostByTestId('review-detail:findings-empty')).toBeNull();
-    expect(screen.getTextContent()).not.toContain(t('reviewWalkthrough.detail.findingsEmpty'));
+    // An empty Findings tab says so; it never stands blank under the verdict.
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:findings-empty')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.detail.findingsEmpty'));
   } finally {
     await screen.unmount();
   }

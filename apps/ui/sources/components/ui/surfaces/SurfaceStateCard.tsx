@@ -149,6 +149,8 @@ type SurfaceStateCardProps = Readonly<{
     size?: SurfaceStateSize;
     /** Existing inline anatomy for a state inside a sheet; whole-pane states stay centered. */
     layout?: 'centered' | 'inline';
+    /** `start`: under a page's own header and tabs a whole state stands at the top, never in the middle of a tall panel. */
+    placement?: 'center' | 'start';
     /** `menu`: a line state among a transient menu's rows (a picker's empty or failed list) sits on their label edge. */
     lineDensity?: 'menu' | 'catalog';
     /**
@@ -390,6 +392,7 @@ export function SurfaceStateCard(input: SurfaceStateCardProps): React.ReactEleme
             {...shared}
             size={size}
             layout={props.layout}
+            placement={props.placement}
             glyph={glyph}
             live={live}
             body={props.body}

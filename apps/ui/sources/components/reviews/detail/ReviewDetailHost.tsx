@@ -1017,9 +1017,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               selection={listSelection}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
-            // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says nothing here: its
-            // verdict owns the outcome, and "no findings" beside it would read as a clean pass (J5 P3).
-            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor && round?.state !== 'failed'
+            // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it
+            // too, under the verdict that says it failed, so the tab never stands blank.
+            : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
               ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
                   title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
         {findings.unavailableFindings.map(comment => {

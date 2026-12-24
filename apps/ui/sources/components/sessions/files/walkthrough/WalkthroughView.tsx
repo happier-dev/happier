@@ -539,10 +539,13 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   });
 
   if (reading.phase === 'none') {
+    // On a page with its own header above the panel, the state stands at the top, so its way on is in view.
+    const placement = props.hosted ? 'start' as const : undefined;
     if (props.restoreState === 'restoring') {
       return (
         <SurfaceStateCard
           testID="walkthrough-restoring"
+          placement={placement}
           kind="loading"
           title={t('walkthrough.restoring')}
         />
@@ -552,6 +555,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
       return (
         <SurfaceStateCard
           testID="walkthrough-unavailable"
+          placement={placement}
           kind="error"
           title={t('walkthrough.restoreFailedTitle')}
           reason={t('walkthrough.restoreFailedReason')}
@@ -566,6 +570,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
     return (
       <SurfaceStateCard
         testID="walkthrough-none"
+        placement={placement}
         kind="empty"
         iconName="path"
         title={t('walkthrough.none.title')}
