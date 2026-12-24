@@ -29,6 +29,7 @@ import {
 import { shouldSubmitExactTreeService, submitExactTreeService } from './lib/exactTreeService.mjs';
 import { exactMonotonicMs, exactRouteFields, reportExactPreflight, reportFocusedWorktreeCapture } from './lib/exactTreeTelemetry.mjs';
 import { exactTestFailureKey, executedCount, judgeExactRedBaseline, readExactPhaseResult, reportPairVerdict, writeExactPhaseResult } from './lib/exactTreeVerdict.mjs';
+import { namedTestCommand } from './lib/namedTestCommand.mjs';
 import { quickRunModuleCacheEnv } from './lib/quickRunModuleCache.mjs';
 import { CLI_INTEGRATION_RE } from './lib/testFileNames.mjs';
 
@@ -792,6 +793,10 @@ if (process.argv[1] && resolve(process.argv[1]) === entry) {
     const agentService = argv[0] === '--agent-service';
     const separator = argv.indexOf('--');
     const launcherArgs = separator === -1 ? argv : argv.slice(0, separator);
+    const replacement = namedTestCommand(argv, process.cwd());
+    if (replacement) {
+      throw new Error(`Named Vitest files run with hstack-exec now; nothing was started. Use ${replacement.length > 1 ? 'these lines, one after the other' : 'this line'}:\n  ${replacement.join('\n  ')}`);
+    }
     if (!['--worker', '--admitted'].includes(argv[0]) && launcherArgs.includes('--help')) {
       console.log('Usage: node scripts/testing/runExactTree.mjs [--repo <checkout>] --base <revision> --component <path> '
         + '[--red | --red-patch <patch>] [--patch <patch>] [--class <class>] [--expect-red-error <json>] '
