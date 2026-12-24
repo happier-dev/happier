@@ -4935,7 +4935,7 @@ describe('Saved Secret operations through their real Account and Action owners',
         else if (phase === 'explicit-ui') {
             // The real Home catalog publishes the resource mode; old partial
             // material fixtures omit it and decode to an unavailable editor.
-            const summary = (accountId: string) => ({ kind: 'account' as const, accountId, firstName: null, lastName: null, username: null, avatarUrl: null });
+            const summary = (accountId: string) => ({ kind: 'account' as const, accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null });
             owned.entry = { ...owned.entry, encryptionMode: 'e2ee',
                 audience: { accounts: [summary('plain-recipient'), summary('ready-recipient')], teams: [], groups: [] } };
             await refreshSavedSecretCatalog(account.scope);
@@ -5083,7 +5083,7 @@ describe('Saved Secret operations through their real Account and Action owners',
     it('opens who can use a secret when changing it leaves a recipient waiting', async () => {
         const { account, owned } = await openOwedRecipient('plain');
         owned.entry = { ...owned.entry, audience: { accounts: [{ kind: 'account', accountId: 'ready-recipient',
-            firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
+            name: null, firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
         const ref = 'happier:shared-secret:v1:resource-a';
         const { router } = await import('expo-router');
         const { SecretsSettingsScreen } = await import('@/components/settings/secrets/SecretsSettingsScreen');
@@ -5110,7 +5110,7 @@ describe('Saved Secret operations through their real Account and Action owners',
     it('says when Finish sharing cannot save what it shows', async () => {
         const { account, owned, repairs } = await openOwedRecipient('e2ee');
         owned.entry = { ...owned.entry, encryptionMode: 'e2ee', audience: { accounts: [{ kind: 'account', accountId: 'ready-recipient',
-            firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
+            name: null, firstName: null, lastName: null, username: null, avatarUrl: null }], teams: [], groups: [] } };
         await refreshSavedSecretCatalog(account.scope);
         const entry = getSavedSecretCatalogSnapshot(account.scope)?.data?.find(row => row.ref === owned.entry.ref);
         if (!entry) throw new Error('Expected decoded Saved Secret catalog row');
