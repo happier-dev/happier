@@ -14,7 +14,7 @@ import type {
   HostAgentIsolationLaunchContext,
   HostAgentIsolationLaunchSnapshot,
 } from './agentIsolationLaunchPolicy';
-import { createSessionAgentIsolationMemberPreparation } from './sessionPreparation';
+import { createSessionAgentIsolationMemberPreparation, resolveRequesterWorkFolder } from './sessionPreparation';
 
 // The daemon reads the Machine's isolation policy from its registered Machine
 // client. Until registration settles the read is "unread" (metadata_unavailable),
@@ -105,6 +105,32 @@ const settled = <T>(promise: Promise<T>) =>
     (value) => ({ ok: true as const, value }),
     (error: unknown) => ({ ok: false as const, error }),
   );
+
+describe('the folder of a Run without one', () => {
+  const separateUsers = { ...isolationOnNotSetUp, memberProvisioning: 'linuxUsersV1' as const };
+  const folder = (snapshot: HostAgentIsolationLaunchSnapshot, accountId: string, work: 'agent' | 'command', ready = true) =>
+    resolveRequesterWorkFolder({ machineId, custodianAccountId: 'owner',
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: home }),
+      agentIsolation: { read: () => snapshot, prepareMember: async ({ requesterIdentity }) => {
+        if (!ready) throw new PluginError({ code: 'agent_isolation_unavailable', message: 'not ready' });
+        return { identity: { workspaceRoot: `/srv/${requesterIdentity.requester.accountId}` } } as never;
+      } },
+    }, { bootstrap: { attribution: attribution(accountId), homeServerIdentityId: home, savedSecretOperationContext: {} } },
+    work, new AbortController().signal);
+
+  it.runIf(process.platform === 'linux')('is the one of the user its work runs as', async () => {
+    await expect(folder(separateUsers, 'owner', 'agent')).resolves.toBe('/srv/owner');
+    await expect(folder(separateUsers, 'guest', 'agent')).resolves.toBe('/srv/guest');
+    await expect(folder(separateUsers, 'guest', 'command')).resolves.toBe('/srv/guest');
+    await expect(folder(separateUsers, 'guest', 'agent', false)).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
+  });
+
+  it('stays the home of the computer for the owner\'s own command and without separate users', async () => {
+    await expect(folder(separateUsers, 'owner', 'command', false)).resolves.toBeUndefined();
+    await expect(folder(isolationOnNotSetUp, 'guest', 'agent', false)).resolves.toBeUndefined();
+    await expect(folder(isolationOff, 'owner', 'agent', false)).resolves.toBeUndefined();
+  });
+});
 
 describe('Session isolation preparation during daemon startup', () => {
   it('starts the custodian Session once Machine registration settles on isolation off', async () => {

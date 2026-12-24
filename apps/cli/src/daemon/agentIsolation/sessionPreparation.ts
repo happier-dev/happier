@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { readMachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
+import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -91,6 +92,25 @@ export type SessionAgentIsolationAccountSource = Readonly<{
   origin: CurrentMachineExecutionOriginContext;
 } & ({ kind: 'freshAccount'; hostAccountAgent: NonNullable<HostRequesterExecutionIdentityInput['hostAccountAgent']> }
   | { kind: 'ordinarySession'; custody: RequesterAccountActionCustody })>;
+
+/**
+ * The folder a Run without a chosen one works in, when its work runs as the requester's own user here: the place
+ * where that user's Sessions without a folder get theirs. Undefined: the work runs in this computer's own home.
+ */
+export async function resolveRequesterWorkFolder(options: Parameters<typeof createSessionAgentIsolationMemberPreparation>[0],
+  requester: NonNullable<Parameters<ReturnType<typeof createSessionAgentIsolationMemberPreparation>>[0]>,
+  work: 'agent' | 'command', lifetimeSignal: AbortSignal, signal?: AbortSignal): Promise<string | undefined> {
+  // The computer owner's own command runs as the computer's user.
+  if (work === 'command' && requester.bootstrap.attribution.accountId === options.custodianAccountId) return undefined;
+  const { agentIsolation } = options;
+  const policy = await readSettledMachineIsolationPolicy({ read: () => agentIsolation?.read(),
+    isUnread: isHostAgentIsolationPolicyUnread, awaitReadable: agentIsolation?.awaitReadable, signal });
+  // A policy that can't be read is refused by the preparation below, as a Session is.
+  if (!policy || !isHostAgentIsolationPolicyUnread(policy) && resolveMachineAgentExecutionPlacementV1({ policy,
+    platform: process.platform }) !== 'member') return undefined;
+  const prepared = await createSessionAgentIsolationMemberPreparation(options)(requester, lifetimeSignal)({ signal });
+  return prepared?.kind === 'member' ? prepared.identity.workspaceRoot : undefined;
+}
 
 /** Session birth/recovery selects once; native preparation consumes that exact
  * requester through the existing Machine setup owner. */

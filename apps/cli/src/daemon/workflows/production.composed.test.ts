@@ -4867,6 +4867,40 @@ describe('production workflow coordinator', () => {
     expect(pathIsDirectory).toHaveBeenCalledExactlyOnceWith('/actor-home');
   });
 
+  it.each([
+    { name: 'its folder', reason: 'workspace_unavailable', looked: ['/srv/agent-user'] },
+    { name: 'the reason when that user is not ready', reason: 'agent_isolation_unavailable', looked: [] },
+  ])('gives a scheduled Run without a folder the one of the Agent user: $name', async ({ reason, looked }) => {
+    const pathIsDirectory = vi.fn(async () => false);
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      execution: productionExecution(),
+      resolveRequesterFolder: async () => {
+        if (reason === 'workspace_unavailable') return '/srv/agent-user';
+        throw Object.assign(new Error(reason), { code: reason });
+      },
+      prepareAcceptedWorkspaceTarget: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
+        env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory }),
+      onCommittedTransition: vi.fn(),
+      storage: { observeChanges: quietStorageChanges, execute: vi.fn() },
+    });
+    await expect(coordinate({
+      runId, attempt: 0, expectedRevision: 0,
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+      automationId: 'automation-1', automationCause: { kind: 'manual', invokedAt: 1 }, causeWorkDepth: 0,
+      definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks: [onlyStep] },
+        workspace: { directory: '~', sessionPlacement: { kind: 'preset', homeId: 'srv_home', presetId: 'cloud' } },
+        executionTarget: { kind: 'session' },
+      } }),
+      automationEvidenceEnvelope: null,
+    })).resolves.toMatchObject({ state: 'failed', reason });
+    expect(pathIsDirectory.mock.calls).toEqual(looked.map(path => [path]));
+  });
+
   it('resolves an Automation workspace reference from current settings at claim admission', async () => {
     const oldRef: import('@happier-dev/protocol').WorkspaceRefV1 = {
       id: 'workspace-1', serverId: 'server-1', machineId,

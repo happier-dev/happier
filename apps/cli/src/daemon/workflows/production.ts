@@ -2178,6 +2178,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   }>>;
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
+  resolveRequesterFolder?: Parameters<typeof prepareWorkflowAcceptedWorkspaceTarget>[0]['resolveRequesterFolder'];
   /**
    * The SCM/worktree boundary reached through the daemon-applied plugin
    * runtime. Production omits it and uses the canonical owners; composed tests
@@ -2643,7 +2644,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
-        return (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
+        const prepared = (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
           projectTarget: { machineId: params.machineId, ...claimWorkspace },
           executionTargetKind: storedDefinition.data.executionTarget.kind,
           definition: source.definition,
@@ -2651,7 +2652,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           accountId: params.accountId,
           restoreManagedWorkspaceSource: restricted ? undefined : params.restoreManagedWorkspaceSource,
           signal: claim.signal,
+          ...(params.resolveRequesterFolder ? { resolveRequesterFolder: params.resolveRequesterFolder } : {}),
           resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(workspaceRefs, workspaceRefId, workspaceServerId),
+        });
+        return await prepared.catch((error: unknown) => {
+          claim.signal?.throwIfAborted();
+          if (!(error instanceof Error && 'code' in error && error.code === 'agent_isolation_unavailable')) throw error;
+          return { ok: false, code: 'agent_isolation_unavailable' } as const;
         });
       };
       // The signed project may use a home alias. Fingerprint the same canonical

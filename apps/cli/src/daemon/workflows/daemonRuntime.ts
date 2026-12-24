@@ -356,6 +356,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       resolveActionRequesterContext?: ReturnType<typeof import('./workflowMachineTransport').createWorkflowRunMachineTransport>['resolveActionRequesterContext'];
       managedMachineAction?: import('@happier-dev/protocol').ActionExecutorDeps['managedMachineAction'];
       openManagedProjectWorkspace?: Parameters<typeof ensureAcceptedManagedWorkspaceTarget>[0]['openTarget'];
+      resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
       sessionActionRpcTransport?: import('@/session/actions/createCliActionDeps').SessionActionRpcTransport;
       installationIdentity?: Readonly<{ installationId: string; privateKey: import('@/api/externalActionExecutionAuthorization').ExternalActionMachineRequestSigningKey }>;
       serverIdentityId?: string;
@@ -527,6 +528,7 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
           return { ...context, paidAutomaticWorkV1: preference ?? { mode: 'manual' } };
         },
         resolveMaterializationHost,
+        ...(input.resolveRequesterFolder ? { resolveRequesterFolder: input.resolveRequesterFolder } : {}),
         ...(openTarget ? { restoreManagedWorkspaceSource: (workspace, signal) =>
           ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: params.accountId, openTarget, signal }) } : {}),
         resolveDeploymentPreviewWorkflow: async ({ templateRef, expectedOwner, event, sourceEnrollment, expectedHeadSha, runId, signal }) => {

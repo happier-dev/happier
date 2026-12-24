@@ -385,6 +385,39 @@ describe('resolveWorkflowWorkspace', () => {
     if (prepared.ok) expect(WorkflowAcceptedWorkspaceTargetV1Schema.parse(prepared.workspaceTarget)).toEqual(prepared.workspaceTarget);
   });
 
+  it.each([
+    { name: 'an Agent without a folder', block: 'agent', expected: '/srv/requester' },
+    { name: 'an Agent where nobody has their own user', block: 'agent', shared: true, expected: '/home/daemon' },
+    { name: 'an Agent in a folder of the computer', block: 'agent', directory: '~/web', expected: '/home/daemon/web' },
+    { name: 'an Agent in the home, chosen by path', block: 'agent', directory: '/home/daemon', expected: '/home/daemon' },
+    { name: 'a command without a folder', block: 'command', expected: '/srv/requester' },
+    { name: 'a message, which needs no user', block: 'message', expected: '/home/daemon' },
+  ] as const)('works where the requester can work: $name', async row => {
+    const asked: string[] = [];
+    const blocks = { agent: [{ kind: 'step', id: 'work' }], command: [{ kind: 'action', id: 'work', actionId: 'machines.command.run', input: {} }],
+      message: [{ kind: 'action', id: 'work', actionId: 'session.message.send', input: {} }] }[row.block] as unknown as WorkflowBlock[];
+    await expect(prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: { machineId: 'machine-1', directory: 'directory' in row ? row.directory : '~' },
+      definition: { version: 1, inputs: [], defaults: {}, blocks },
+      env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory: async () => true, inspectLocation: async () => null,
+      resolveRequesterFolder: async work => { asked.push(work); return 'shared' in row ? undefined : '/srv/requester'; },
+    })).resolves.toMatchObject({ ok: true, workspaceTarget: { project: { directory: row.expected, checkoutRootPath: row.expected } } });
+    expect(asked).toEqual('directory' in row || row.block === 'message' ? [] : [row.block]);
+  });
+
+  it('brings no repository to the requester\'s folder when nobody chose one', async () => {
+    const prepare = (projectFiles: Record<string, unknown>) => prepareWorkflowAcceptedWorkspaceTarget({
+      projectTarget: { machineId: 'machine-1', directory: '~',
+        sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'cloud', projectFiles } as never },
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'step', id: 'work' }] as unknown as WorkflowBlock[] },
+      env: { HOME: '/home/daemon' }, platform: 'linux', pathIsDirectory: async () => true, inspectLocation: async () => null,
+      resolveRequesterFolder: async () => '/srv/requester',
+    });
+    await expect(prepare({ kind: 'git_clone' })).resolves.toMatchObject({ ok: true, workspaceTarget: { projectFiles: { kind: 'none' } } });
+    const chosen = { kind: 'git_clone', source: { chosen: true }, branch: 'main' };
+    await expect(prepare(chosen)).resolves.toMatchObject({ ok: true, workspaceTarget: { projectFiles: chosen } });
+  });
+
   it.each(['missing', 'admission_unavailable', 'managed_target_access_unavailable'] as const)(
     'refuses an admitted in-place address when guest custody is %s before reading files', async denial => {
     const workspace = {

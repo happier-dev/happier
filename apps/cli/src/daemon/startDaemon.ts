@@ -318,7 +318,7 @@ import { createMachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEv
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
 import { createAgentIsolationNativeReadinessQualification } from './agentIsolation/agentIsolationReadiness';
 import { isHostAgentIsolationPolicyUnread } from './agentIsolation/agentIsolationLaunchPolicy';
-import { createMachineIsolationReadinessSignal } from './agentIsolation/sessionPreparation';
+import { createMachineIsolationReadinessSignal, resolveRequesterWorkFolder } from './agentIsolation/sessionPreparation';
 import { createDaemonAgentIsolationEffects } from './agentIsolation/createDaemonAgentIsolationEffects';
 import { resolveAgentIsolationSharedLaunchCli } from './agentIsolation/memberCliRuntime';
 import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/daemon/developmentReviewApproval';
@@ -5087,6 +5087,14 @@ export async function startDaemon(
                 const installation = readInstallationIdentityIfExistsSync();
                 const workflowServerIdentityId = resolveWorkflowHomeServerIdentityId();
                 return runtime.createCoordinatorForMachine({ ...input, managedMachineAction: managedMachinePolicyAdapter, openManagedProjectWorkspace,
+                  resolveRequesterFolder: async (work, signal) => {
+                    const attribution = input.requesterWorkAttributionV1;
+                    return attribution && workflowServerIdentityId ? await resolveRequesterWorkFolder({ machineId: input.machineId,
+                      custodianAccountId: externalActionAccountId, agentIsolation, resolveCurrentMachineExecutionOriginContext }, {
+                      bootstrap: { attribution, homeServerIdentityId: workflowServerIdentityId,
+                        savedSecretOperationContext: input.savedSecretOperationContext ?? {} },
+                    }, work, homeTransportCancellation.signal, signal) : undefined;
+                  },
                   postWorkflowMessage,
                   sessionStartup: input.sessionStartup ?? (async request => {
                     const client = apiMachineForSessions;
