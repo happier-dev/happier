@@ -1,5 +1,5 @@
 import { projectNativePendingPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
-import { admitSessionPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
+import { admitSessionPermissionMode, resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { coerceSessionUserPromptV1 } from '@happier-dev/protocol/sessions/messages/coerceSessionUserPromptV1';
 import {
@@ -58,7 +58,8 @@ export function prepareProtectedHomeCloudPendingTurn(
     if (request.v !== 1) return { kind: 'reject', code: 'session_input_unauthorized' };
     let authority: SessionInputAuthority;
     try {
-        authority = settledAuthority ?? settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt: receipt });
+        authority = settledAuthority ?? settleSessionInputRequest({ request, inputAdmissionReceipt: receipt,
+            currentSessionPermissionCeiling: resolveSenderPermissionMode(currentSessionPermissionCeiling, receipt) });
     } catch {
         return { kind: 'reject', code: 'session_input_permission_ceiling_rejected' };
     }

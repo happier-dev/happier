@@ -37,7 +37,9 @@ import { isNonSteerablePromptPayload, parseSpecialCommand } from '@/cli/parsers/
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 
 import { readSessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
+import { resolveSenderPermissionMode } from '@happier-dev/agent-session-host/sessionInputPermission';
 import { normalizePermissionModeToIntent } from './modeCanonical';
+import { narrowWorkAuthority } from '../bridges/executionRun/takeExecutionRunInput';
 import { resolvePermissionModeForQueueingUserMessage } from './modeFromUserMessage';
 import type {
   PermissionModeQueuedPrompt,
@@ -273,12 +275,18 @@ export function registerPermissionModeMessageQueueBinding(opts: {
         reason,
       });
     };
-    const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
+    const storedAuthority = readSessionInputCausalPermissionAuthorityV1(message.meta, 'stored',
       receipt.success ? receipt.data : undefined);
+    // Work this turn starts goes on under this ceiling, so it holds the sender's highest mode too.
+    const senderCeiling = storedAuthority
+      && resolveSenderPermissionMode(storedAuthority.admittedPermissionCeiling, receipt.success ? receipt.data : undefined);
+    const causalPermissionAuthority = storedAuthority && senderCeiling && senderCeiling !== storedAuthority.admittedPermissionCeiling
+      ? narrowWorkAuthority(storedAuthority, senderCeiling) : storedAuthority;
     const resolvedMode = resolvePermissionModeForQueueingUserMessage({
       currentPermissionMode: opts.getCurrentPermissionMode(),
       messagePermissionModeRaw: message.meta?.permissionMode,
       callerInputConstraints: message.callerInputConstraints,
+      ...(receipt.success ? { inputAdmissionReceipt: receipt.data } : {}),
       ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
     });
 

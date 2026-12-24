@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
+import {
+    buildProtectedSessionInputTextRecordV1,
+    buildTrustedHostSessionInputAdmissionV1,
+    SessionInputAdmissionReceiptV1Schema,
+} from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+
+import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
+
+import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
+
+type Claim = Parameters<typeof prepareProtectedHomeCloudPendingTurn>[0];
+
+function claimFrom(sessionRelationship: 'owner' | 'sharedEditor', permissionModes: typeof NON_BYPASSING_SESSION_PERMISSION_MODES | null): Claim {
+    return {
+        ok: true, didMaterialize: true,
+        [homeCloudPendingRequester]: { accountId: 'sender', requestId: 'request', authentication: { authority: 'present_user', env: {} } },
+        message: {
+            localId: 'input', messageRole: 'user',
+            content: { t: 'plain', v: buildProtectedSessionInputTextRecordV1({
+                text: 'hello', meta: {}, admission: buildTrustedHostSessionInputAdmissionV1('cli') }) },
+            inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+                v: 1, issuer: 'authenticatedAccount', actorAccountId: 'sender', sessionRelationship,
+                ...(permissionModes ? { callerInputConstraints: { models: null, permissionModes: [...permissionModes] } } : {}),
+            }),
+        },
+    // Only the fields this projection reads; the claim itself comes from the Pending owner.
+    } as unknown as Claim;
+}
+
+describe('a message in a cloud Session that runs in yolo', () => {
+    it('runs a guest in the highest mode sharing allows, and the owner in yolo', () => {
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('sharedEditor', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo'))
+            .toMatchObject({ kind: 'admit', causalPermissionAuthority: { admittedPermissionCeiling: 'safe-yolo' } });
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', null), 'yolo'))
+            .toMatchObject({ kind: 'admit', causalPermissionAuthority: { admittedPermissionCeiling: 'yolo' } });
+    });
+
+    it('still refuses a limited token of the owner', () => {
+        expect(prepareProtectedHomeCloudPendingTurn(claimFrom('owner', NON_BYPASSING_SESSION_PERMISSION_MODES), 'yolo'))
+            .toEqual({ kind: 'reject', code: 'permission_mode_not_granted' });
+    });
+});

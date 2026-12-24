@@ -17,6 +17,7 @@ import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1
 import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { buildSessionReactionWakeMessageV1, SESSION_REACTION_WAKE_LOCAL_ID_PREFIX_V1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { formatFileReviewNoteV1 } from '@happier-dev/protocol/messages/structured/fileReviewNoteV1';
+import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import {
   ProviderConnectionIdSchema,
@@ -434,6 +435,68 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       meta: { permissionMode: 'bypassPermissions' },
     });
     expect((await queue.waitForMessagesAndGetAsString())?.mode.permissionMode).toBe('yolo');
+  });
+
+  it.each([
+    { sent: 'the Session mode the App sends along', permissionMode: 'yolo' },
+    { sent: 'no mode', permissionMode: undefined },
+  ])('runs a guest message with $sent in a yolo Session in the highest mode sharing allows, and the owner in yolo again', async ({ permissionMode }) => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    const harness = createSessionHarness();
+    let current: PermissionMode | undefined = 'yolo';
+    const rejected = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session,
+      queue,
+      getCurrentPermissionMode: () => current,
+      setCurrentPermissionMode: (mode) => { current = mode; },
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: rejected },
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'editor', sessionRelationship: 'sharedEditor',
+      callerInputConstraints: { models: null, permissionModes: [...NON_BYPASSING_SESSION_PERMISSION_MODES] },
+    });
+    // The Session's mode settles what the work may do at most; background work the turn starts goes on under it.
+    const settledIn = (receipt: typeof inputAdmissionReceipt, meta: Record<string, unknown>) => withSessionInputAuthorityV1(meta,
+      settleSessionInputRequestV1({ request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+        currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt: receipt }));
+    harness.emit({ role: 'user', content: { type: 'text', text: 'from a guest' }, localId: 'guest',
+      meta: settledIn(inputAdmissionReceipt, { permissionMode }), inputAdmissionReceipt,
+      callerInputConstraints: inputAdmissionReceipt.callerInputConstraints,
+    });
+    expect(rejected).not.toHaveBeenCalled();
+    const guestTurn = await queue.waitForMessagesAndGetAsString();
+    expect(guestTurn?.message.text).toBe('from a guest');
+    expect(guestTurn?.mode).toMatchObject({ permissionMode: 'safe-yolo', causalPermissionAuthority: { admittedPermissionCeiling: 'safe-yolo' } });
+    expect(guestTurn?.message.causalPermissionAuthority).toMatchObject({ admittedPermissionCeiling: 'safe-yolo' });
+    expect(current).toBe('yolo');
+
+    const ownerReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' });
+    harness.emit({ role: 'user', content: { type: 'text', text: 'from the owner' }, localId: 'owner',
+      meta: settledIn(ownerReceipt, {}), inputAdmissionReceipt: ownerReceipt });
+    expect((await queue.waitForMessagesAndGetAsString())?.mode)
+      .toMatchObject({ permissionMode: 'yolo', causalPermissionAuthority: { admittedPermissionCeiling: 'yolo' } });
+  });
+
+  it('still refuses a yolo message sent with a limited token of the owner', () => {
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>((mode) => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    const harness = createSessionHarness();
+    const rejected = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session: harness.session, queue, getCurrentPermissionMode: () => 'yolo', setCurrentPermissionMode: () => {},
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
+        steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: rejected },
+    });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({
+      v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner',
+      callerInputConstraints: { models: null, permissionModes: [...NON_BYPASSING_SESSION_PERMISSION_MODES] },
+    });
+    harness.emit({ role: 'user', content: { type: 'text', text: 'limited' }, localId: 'limited', meta: { permissionMode: 'yolo' },
+      inputAdmissionReceipt, callerInputConstraints: inputAdmissionReceipt.callerInputConstraints });
+    expect(queue.size()).toBe(0);
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['limited'], reason: 'permission_mode_not_granted' }));
   });
 
   it('rechecks the effective model before in-flight steer and does not constrain the next caller', async () => {

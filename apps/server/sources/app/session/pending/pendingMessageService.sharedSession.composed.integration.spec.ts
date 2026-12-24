@@ -949,8 +949,8 @@ describe("pendingMessageService (shared sessions)", () => {
             registerAccountEncryptionRoutes(app);
             registerAccountProfileRoute(app);
         }, async app => {
-            const refusedPermission = refusal === 'permission_mode_not_granted' ? 'yolo' : 'default';
-            for (const [localId, permissionMode] of [[refused, refusedPermission], [allowed, 'default']] as const) {
+            // The second one carries the mode of a yolo Session along, as the App does.
+            for (const [localId, permissionMode] of [[refused, 'default'], [allowed, 'yolo']] as const) {
                 const original = buildTrustedHostSessionInputAdmissionV1('cli');
                 const replyIntent = { mode: 'wait' } as const;
                 const record = buildProtectedSessionInputTextRecordV1({ text: localId, meta: { permissionMode },
@@ -960,13 +960,21 @@ describe("pendingMessageService (shared sessions)", () => {
                         messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, reply: replyIntent } });
                 expect(response.statusCode, response.body).toBe(200);
             }
+            if (refusal === 'permission_mode_not_granted') {
+                // As if sent with the editor's own token, limited to Read only.
+                const where = { sessionId_localId: { sessionId: session.id, localId: refused } };
+                const row = await db.sessionPendingMessage.findUniqueOrThrow({ where, select: { inputAdmissionReceipt: true } });
+                await db.sessionPendingMessage.update({ where, data: { inputAdmissionReceipt: SessionInputAdmissionReceiptV1Schema.parse({
+                    ...SessionInputAdmissionReceiptV1Schema.parse(row.inputAdmissionReceipt),
+                    callerInputConstraints: { models: null, permissionModes: ['read-only'] } }) } });
+            }
             vi.stubGlobal('fetch', async () => Response.json(FeaturesResponseSchema.parse({ features: {}, capabilities: {
                 encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' },
                 session: { pendingInput: { protocolVersion: 5 }, runtimeActivity: { protocolVersion: 2 }, publisherAuthority: { protocolVersion: 1 } },
             } })));
             const token = `header.${Buffer.from(JSON.stringify({ sub: owner.id })).toString('base64url')}.signature`;
             const client = new ApiSessionClient(token, { ...createPlainSessionFixture({ id: session.id,
-                pendingCount: 2, pendingVersion: 2, metadata: createTestMetadata({ machineId: publisher.machineId }) }),
+                pendingCount: 2, pendingVersion: 2, metadata: createTestMetadata({ machineId: publisher.machineId, permissionMode: 'yolo', permissionModeUpdatedAt: 1 }) }),
                 encryptionMode: 'e2ee', encryptionKey, encryptionVariant: 'dataKey',
             }, { localMachineId: publisher.machineId, durableMutationDeliveryInitiallyActive: false,
                 metadataAuthority: { kind: 'owner', credentials: { token, encryption: null } },
@@ -982,7 +990,7 @@ describe("pendingMessageService (shared sessions)", () => {
                     queueBinding.releaseRejectedBeforeProviderPromptIdentity(client, { text: '', ...identity }),
             });
             const queueBinding = registerPermissionModeMessageQueueBinding({ session: client, queue,
-                getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+                getCurrentPermissionMode: () => 'yolo', setCurrentPermissionMode: () => {},
                 inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
                     registerProviderAcceptedEffect: () => {}, steerText: async () => {},
                     rejectPromptBeforeProvider: info => outcomes.observeProviderInputOutcome({ type: 'rejected_before_write', ...info }) },
@@ -1103,7 +1111,8 @@ describe("pendingMessageService (shared sessions)", () => {
                 }
                 await expect(client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ localId: allowed });
                 expect(queue.size()).toBe(1);
-                expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: { text: allowed, localId: allowed } });
+                expect(await queue.waitForMessagesAndGetAsString()).toMatchObject({ message: { text: allowed, localId: allowed }, mode: {
+                    permissionMode: 'safe-yolo', causalPermissionAuthority: { admittedPermissionCeiling: 'safe-yolo' } } });
                 expect(queue.size()).toBe(0);
             } finally {
                 observationSocket.mockRestore();
@@ -3582,7 +3591,9 @@ describe("pendingMessageService (shared sessions)", () => {
         } finally { await runtime?.close(); await fixture.dispose(); }
     });
 
-    it.each(['everything', 'important'] as const)('checks in after five native starts in a mutual %s Follow exchange', async preset => {
+    // A choice the receiver's computer can't read never holds a message; the exchange then counts to the setting's default.
+    it.each([['everything', 'read'], ['important', 'read'], ['everything', 'unreadable']] as const)(
+        'checks in after five native starts in a mutual %s Follow exchange (receiver choice %s)', async (preset, choice) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: 'true' });
         const owner = await createAccount('follow-exchange');
         const a = await createSession(owner.id);
@@ -3639,7 +3650,7 @@ describe("pendingMessageService (shared sessions)", () => {
             return settlePendingInputAdmission({ ...actor, ...receiver, localId,
                 decision: { kind: 'admit', finalContent: { t: 'encrypted', c: 'admitted-input' },
                     // Actual Follow requests send a protected Follow receipt, without direct-send sourceSession validation.
-                    validation: { autonomousCheckIn: defaultCheckIn } } });
+                    ...(choice === 'read' ? { validation: { autonomousCheckIn: defaultCheckIn } } : {}) } });
         };
         const person = async (receiver: typeof first, finish = true) => {
             const localId = randomUUID();

@@ -2,7 +2,7 @@ import { parsePermissionIntentAlias as normalizePermissionModeToIntent } from '@
 import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { evaluateOrganizationPolicyPermissionCeiling, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import type { SessionInputAdmissionReceiptV1, SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { SESSION_PERMISSION_MODES } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 
 type PermissionMode = (typeof SESSION_PERMISSION_MODES)[number];
@@ -10,6 +10,19 @@ type PermissionMode = (typeof SESSION_PERMISSION_MODES)[number];
 export type SessionPermissionModeRefusal =
   | Readonly<{ ok: false; reason: 'permission_mode_not_granted' }>
   | Readonly<{ ok: false; reason: 'permission_exceeds_ceiling' | 'policy_denied_field'; field: string }>;
+
+/**
+ * The mode a message runs in for its sender. A message in a shared Session never fails because the Session
+ * itself runs higher: it runs in the highest mode sharing allows. The sender's own limits still count.
+ */
+export function resolveSenderPermissionMode<Mode extends PermissionMode>(
+  mode: Mode,
+  receipt: Pick<SessionInputAdmissionReceiptV1, 'callerInputConstraints' | 'sessionRelationship'> | undefined,
+): Mode | 'safe-yolo' {
+  const shared = receipt?.sessionRelationship === 'sharedEditor' || receipt?.sessionRelationship === 'sharedAdmin';
+  return shared && mode === 'yolo' && receipt.callerInputConstraints
+    && !isPermissionModeGrantedV1(receipt.callerInputConstraints, mode) ? 'safe-yolo' : mode;
+}
 
 /** Admit a normalized mode before saving a Session baseline or delivering a turn. */
 export function admitSessionPermissionMode(params: Readonly<{
@@ -42,6 +55,7 @@ export function resolvePermissionModeForQueueingUserMessage(opts: {
   currentPermissionMode: PermissionMode | undefined;
   messagePermissionModeRaw: unknown;
   callerInputConstraints?: CallerInputConstraintsV1;
+  inputAdmissionReceipt?: SessionInputAdmissionReceiptV1;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   organizationPolicy: OrganizationPolicyLoadResult;
 }): { ok: true; currentPermissionMode: PermissionMode | undefined; queuePermissionMode: PermissionMode; didChange: boolean }
@@ -53,7 +67,7 @@ export function resolvePermissionModeForQueueingUserMessage(opts: {
   // Resolve once at queue admission, before choosing new-turn or steer delivery.
   // Runtime configuration and replacement consume this admitted effective mode.
   const admitted = admitSessionPermissionMode({
-    mode: requestedMode,
+    mode: resolveSenderPermissionMode(requestedMode, opts.inputAdmissionReceipt),
     callerInputConstraints: opts.callerInputConstraints,
     causalPermissionAuthority: opts.causalPermissionAuthority,
     organizationPolicy: opts.organizationPolicy,

@@ -198,8 +198,10 @@ type into that terminal, for example with `tmux send-keys`, and already works th
 Home records the permission ceiling for shared editors without permission-approval
 delegation in the Pending admission receipt. In 0.3 source, the Session runner opens
 the input and compares its requested or inherited permission mode to that ceiling.
-If the mode exceeds it, the current publisher settles the original Pending input as
-`permission_mode_not_granted` before provider dispatch. The discard advances the
+If the mode exceeds it, the turn runs in the highest mode sharing allows
+(`resolveSenderPermissionMode`); the Session's own mode stays as it is. A limited
+token or an Embed that doesn't include the mode is still refused: the current publisher
+settles the original Pending input as `permission_mode_not_granted` before provider dispatch. The discard advances the
 queue and remains the delivery outcome for the original in the CLI reply wait and
 app transcript.
 
