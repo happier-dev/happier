@@ -4515,6 +4515,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(callback).toHaveBeenCalledWith({
             ok: false,
             error: "Forbidden",
+            errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
         expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_1:execution.run.stream.start", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
@@ -4567,6 +4568,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(callback).toHaveBeenCalledWith({
             ok: false,
             error: "Forbidden",
+            errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
         expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_1:execution.run.stream.start", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
@@ -4614,6 +4616,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(callback).toHaveBeenCalledWith({
             ok: false,
             error: "Forbidden",
+            errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
         expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("sess_2:execution.run.stream.start", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({
@@ -4656,6 +4659,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(callback).toHaveBeenCalledWith({
             ok: false,
             error: "Forbidden",
+            errorCode: RPC_ERROR_CODES.FORBIDDEN,
         });
         expect(rpcMetricsMocks.recordRpcCallFailure).toHaveBeenCalledWith("agent.run", "forbidden");
         expect(rpcMetricsMocks.observeRpcCall).toHaveBeenCalledWith(expect.objectContaining({

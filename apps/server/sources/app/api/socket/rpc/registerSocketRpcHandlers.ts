@@ -1955,10 +1955,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     durationMs: Date.now() - startedAt,
                     result: "error",
                 });
-                callback?.({
-                    ok: false,
-                    error: "Forbidden",
-                });
+                callback?.(buildForbiddenRpcResponse());
                 return;
             }
 
