@@ -49,6 +49,7 @@ export function createGuardSessionRunnerStop(input: Readonly<{
       expectedTrackedRunner: { tracked, sessionRunnerPid: tracked.sessionRunnerPid,
         processStartTimeMs: tracked.processStartTimeMs, processCommandHash: tracked.processCommandHash },
       beforeSignalExactTrackedRunner: () => !signal.aborted,
+      keepsAutomaticRecovery: true,
     }));
     if (!stopped) return false;
     // The stop stands either way; without this ask the message stays visibly queued.

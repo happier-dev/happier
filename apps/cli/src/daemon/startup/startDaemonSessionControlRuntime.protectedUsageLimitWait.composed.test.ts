@@ -32,6 +32,7 @@ import { ApiSessionClient } from '@/api/session/sessionClient';
 import { reloadConfiguration } from '@/configuration';
 import { createInactiveUsageLimitRecoveryCheckOwner } from '@/daemon/connectedServices/usageLimitRecovery/inactiveUsageLimitRecoveryCheckOwner';
 import type { startDaemonControlServer } from '@/daemon/controlServer';
+import { createGuardSessionRunnerStop } from '@/daemon/guard/actuators/sessionRunnerStop';
 import { createFirstConversationAgentFixture } from '@/daemon/testkit/firstConversationAgent.testkit';
 import { runInstalledFirstConversationRuntime } from '@/daemon/testkit/firstConversationRuntime.testkit';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
@@ -470,6 +471,24 @@ it("ends a protected Session's wait with its own Account when it is stopped on a
   await expect.poll(readRecovery).toMatchObject({ status: 'cancelled', nextCheckAtMs: null });
   expect(readWait()).toMatchObject({ status: 'cleared', dueAtMs: null });
   expect(reads.includes(`Bearer ${custodianToken}`)).toBe(false);
+}, 30_000);
+
+it('keeps a wait when the computer itself stops the Session', async () => {
+  const home = await createProtectedRecoveryHome();
+  const { h, writes, readRecovery, readWait, seedLinkedWaitOnPredecessor, row } = home;
+  const now = Date.now();
+  seedLinkedWaitOnPredecessor({ v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:idle',
+    armedAtMs: now, resetAtMs: now + 60_000, nextCheckAtMs: now + 60_000, attemptCount: 0, maxAttempts: 0,
+    lastProbeError: null, selectedAuth: { kind: 'native' } });
+  row.machineId = 'machine';
+  // The operating system's signal is the boundary; this process stands in for the runner.
+  vi.spyOn(process, 'kill').mockReturnValue(true);
+  const stop = createGuardSessionRunnerStop({ stopSession: h.daemon.stopSession, withAccess: async () => undefined as never });
+  await stop(h.sessionId, h.tracked, h.signal);
+  expect(h.tracked.stopRequestedAtMs).toBeTypeOf('number');
+  expect(readRecovery()).toMatchObject({ status: 'waiting', nextCheckAtMs: now + 60_000 });
+  expect(readWait()).toMatchObject({ status: 'armed', dueAtMs: now + 60_000 });
+  expect(writes).toEqual([]);
 }, 30_000);
 
 it("turns a running protected Session's wait on and off through its daemon, refuses a stranger, and ends a wait whose recovery is lost", async () => {

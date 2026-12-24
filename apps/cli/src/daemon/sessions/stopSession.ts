@@ -82,6 +82,8 @@ export type StopSessionOptions = SessionStopRequestDiagnostics & Readonly<{
     'credentials' | 'currentness' | 'resolveAuthorizationHeaders'>;
   expectedTrackedRunner?: ExactTrackedRunnerStopWitness;
   beforeSignalExactTrackedRunner?: (tracked: TrackedSession) => void | boolean | Promise<void | boolean>;
+  /** Nobody asked for this Stop, so what the Session waits for, such as a usage-limit reset, still continues it. */
+  keepsAutomaticRecovery?: true;
 }>;
 
 function isExactTrackedRunner(

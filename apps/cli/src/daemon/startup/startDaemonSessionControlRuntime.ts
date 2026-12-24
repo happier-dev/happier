@@ -8783,54 +8783,56 @@ export async function startDaemonSessionControlRuntime(
         }
         const stopStartedAtMs = Date.now();
         if (!options?.expectedTrackedRunner && resumeAdmission) resumeAdmission.retireIncumbent(request);
-        const automaticRecoveryOwners = [
-          'inactive_usage_limit',
-          'runtime_auth',
-          'temporary_throttle',
-        ] as const;
-        const automaticRecoveryCancellations = await Promise.allSettled([
-          params.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?.({
-            sessionId,
-          }) ?? Promise.resolve(null),
-          runtimeAuthRecoveryScheduler.cancel({ sessionId }),
-          temporaryThrottleScheduler.cancel({ sessionId }),
-        ].map((cancellation, index) => cancellation.finally(() => {
-          logger.infoFile('[DAEMON STOP] Automatic recovery owner cancellation completed', {
-            sessionId, owner: automaticRecoveryOwners[index], elapsedMs: Date.now() - stopStartedAtMs,
+        if (!options?.keepsAutomaticRecovery) {
+          const automaticRecoveryOwners = [
+            'inactive_usage_limit',
+            'runtime_auth',
+            'temporary_throttle',
+          ] as const;
+          const automaticRecoveryCancellations = await Promise.allSettled([
+            params.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?.({
+              sessionId,
+            }) ?? Promise.resolve(null),
+            runtimeAuthRecoveryScheduler.cancel({ sessionId }),
+            temporaryThrottleScheduler.cancel({ sessionId }),
+          ].map((cancellation, index) => cancellation.finally(() => {
+            logger.infoFile('[DAEMON STOP] Automatic recovery owner cancellation completed', {
+              sessionId, owner: automaticRecoveryOwners[index], elapsedMs: Date.now() - stopStartedAtMs,
+            });
+          })));
+          automaticRecoveryCancellations.forEach((result, index) => {
+            if (result.status !== 'rejected') return;
+            logger.warn(
+              '[DAEMON RUN] Automatic recovery cancellation failed after explicit Stop',
+              {
+                sessionId,
+                owner: automaticRecoveryOwners[index],
+                error: serializeAxiosErrorForLog(result.reason),
+              },
+            );
           });
-        })));
-        automaticRecoveryCancellations.forEach((result, index) => {
-          if (result.status !== 'rejected') return;
-          logger.warn(
-            '[DAEMON RUN] Automatic recovery cancellation failed after explicit Stop',
-            {
+          temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
+          // Only the Session's own Account can open its wait, whoever's computer runs it.
+          await withSessionAccountContext(sessionId, async (accountContext) => {
+            const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
+            if (!stage) return;
+            await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
+              credentials: accountContext?.bootstrap.credentials ?? stopCredentials,
               sessionId,
-              owner: automaticRecoveryOwners[index],
-              error: serializeAxiosErrorForLog(result.reason),
-            },
-          );
-        });
-        temporaryThrottleResumeSnapshotsBySessionId.delete(sessionId);
-        // Only the Session's own Account can open its wait, whoever's computer runs it.
-        await withSessionAccountContext(sessionId, async (accountContext) => {
-          const stage = (accountContext?.daemonSessionMutationCustody ?? params.daemonSessionMutationCustody).stage;
-          if (!stage) return;
-          await withSessionAccountHome(accountContext, () => cancelStoredSessionUsageLimitWait({
-            credentials: accountContext?.bootstrap.credentials ?? stopCredentials,
-            sessionId,
-            mutationCustody: { stage },
-            ...(!accountContext && options?.metadataContext?.resolveAuthorizationHeaders
-              ? { resolveAuthorizationHeaders: options.metadataContext.resolveAuthorizationHeaders } : {}),
-          }));
-        }).catch((error) => {
-          logger.warn(
-            '[DAEMON RUN] Failed to publish explicit Stop recovery cancellation',
-            {
-              sessionId,
-              error: serializeAxiosErrorForLog(error),
-            },
-          );
-        });
+              mutationCustody: { stage },
+              ...(!accountContext && options?.metadataContext?.resolveAuthorizationHeaders
+                ? { resolveAuthorizationHeaders: options.metadataContext.resolveAuthorizationHeaders } : {}),
+            }));
+          }).catch((error) => {
+            logger.warn(
+              '[DAEMON RUN] Failed to publish explicit Stop recovery cancellation',
+              {
+                sessionId,
+                error: serializeAxiosErrorForLog(error),
+              },
+            );
+          });
+        }
         physicallyRetiredTerminalAttachmentIdBySessionId.delete(sessionId);
         logger.infoFile('[DAEMON STOP] Recovery cancellation completed', {
           sessionId,
