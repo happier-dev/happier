@@ -205,6 +205,8 @@ export function renderSessionInputContextBlockV1(params: Readonly<{
       `request_local_id=${encodeContextIdentifier(obligation.requestLocalId)}`,
       `reply_mode=${encodeContextValue(obligation.mode)}`,
       'reply_fallback="turn_final"');
+    // Without this an agent also files the same answer through the reply Action, which asks the person who just asked.
+    if (params.discussionRequest && obligation.mode === 'return') lines.push('reply_delivery="Your final answer is posted in this Discussion. Write it as your answer; do not call an Action to post it."');
   }
   if (provenance.kind === 'automation') {
     lines.push(`automation_id=${encodeContextIdentifier(provenance.automationId)}`);

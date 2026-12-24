@@ -363,6 +363,9 @@ describe('session input prompt context V1', () => {
     });
     expect(rendered).toContain('reply_action="session.message.reply"');
     expect(rendered).toContain(`reply_mode="${mode}"`);
+    // Only a returned answer is posted in the Discussion by itself.
+    expect(rendered.includes('reply_delivery=')).toBe(mode === 'return');
+    expect(block).not.toContain('reply_delivery=');
   });
 
   it('preserves all escaped Discussion context facts beyond the former block cutoff', () => {
