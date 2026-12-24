@@ -333,6 +333,11 @@ describe('Action failure presentation', () => {
         expect(say({ errorCode: 'runtime_action_disabled', error: 'runtime_action_disabled:browser:browser_future_reason' })).toBe('fallback');
     });
 
+    it('says that Docker refused access when a list of its services could not be read', () => {
+        expect(presentActionExecutionFailure({ ok: false, errorCode: 'deployment_docker_socket_access_denied' }, undefined, { closedCodesOnly: true }).reason)
+            .toBe(t('deploymentRecovery.remedy.deployment_docker_socket_access_denied'));
+    });
+
     it('explains when execution authorization says the selected Machine cannot run an Action', () => {
         const failure = { ok: false as const, error: 'target_unavailable', errorCode: 'target_unavailable',
             failureCause: { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'unsupported_operation', httpStatus: null } };

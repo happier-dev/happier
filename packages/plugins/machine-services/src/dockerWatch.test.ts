@@ -72,3 +72,18 @@ it('discovers and reads a standalone container without duplicating an existing C
         expect(commands.filter(args => args[0] === 'stop')).toHaveLength(1);
     } finally { await testkit.dispose(); }
 });
+
+it('says that Docker refused access instead of that its engine is unknown', async () => {
+    const testkit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+    const context = { services: { exec: { async run() {
+        return { ...output(''), termination: { requestedBy: { kind: 'none' as const }, observed: { kind: 'exit' as const, exitCode: 1 } },
+            stderr: new TextEncoder().encode('permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock') };
+    } } } } as unknown as PluginInvocationContext;
+    try {
+        for (const id of ['compose', 'docker-container']) {
+            expect(await testkit.registration('projectNativeAdapters', id)?.nativeServiceLifecycle?.discover?.(
+                { serverId: 'home', machineId: 'machine' }, undefined, context))
+                .toEqual({ kind: 'unavailable', code: 'deployment_docker_socket_access_denied' });
+        }
+    } finally { await testkit.dispose(); }
+});

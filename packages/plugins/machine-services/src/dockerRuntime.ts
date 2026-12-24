@@ -56,6 +56,8 @@ export async function command(args: readonly string[], context: PluginInvocation
 
 export async function engine(context: PluginInvocationContext, options?: PluginCancellationOptions): Promise<string | null> {
     const result = await command(['info', '--format', '{{json .}}'], context, options);
+    if (!result.successful && /permission denied while trying to connect to the docker/iu.test(result.stderr))
+        throw new PluginError({ code: 'deployment_docker_socket_access_denied', message: 'Docker refused access to its socket' });
     if (!result.complete) return null;
     try {
         const value: unknown = JSON.parse(result.stdout);
