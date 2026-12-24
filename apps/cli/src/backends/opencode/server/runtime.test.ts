@@ -12047,28 +12047,51 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('settles a V1 task promoted to the background on its original child sidechain', async () => {
+  it.each(['live', 'history', 'retained'] as const)('settles a promoted V1 task on its original child sidechain (%s)', async (evidence) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const childId = 'ses_promoted_child';
     const task = { id: 'promoted-part', type: 'tool', sessionID: 'ses_1', messageID: 'parent-task-message', callID: 'promoted-task', tool: 'task' };
-    const emitTask = (status: 'running' | 'completed', metadata: Record<string, unknown>) => client.__emitAndWait({
-      directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: {
-        ...task, state: { status, input: { description: 'Promoted task' }, metadata },
-      } } },
+    const part = (status: 'running' | 'completed', metadata: Record<string, unknown>) => ({
+      ...task, state: { status, input: { description: 'Promoted task' }, metadata },
+    });
+    const emitTask = (toolPart: ReturnType<typeof part>) => client.__emitAndWait({
+      directory: '/tmp', payload: { type: 'message.part.updated', properties: { part: toolPart } },
     });
     try {
-      await emitTask('running', { sessionId: childId });
-      await emitTask('running', { sessionId: childId, background: true });
-      await emitTask('completed', { sessionId: childId, background: true });
-      expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-        expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId: task.callID } }),
+      const background = { sessionId: childId, background: true };
+      if (evidence === 'retained') {
+        await emitTask({ ...part('completed', background), id: 'previous-part', callID: 'previous-task' });
+        await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'previous-child-message', completed: 1, finish: 'stop' });
+        await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ output: { status: 'completed', sidechainId: childId } }),
+        ]));
+      }
+      await emitTask(part('running', { sessionId: childId }));
+      if (evidence === 'history') {
+        const parentSettlement = promptPromise.catch(() => undefined);
+        await runtime.cancel();
+        await parentSettlement;
+        client.sessionMessagesListRaw.mockImplementation(async ({ sessionId }) => sessionId === 'ses_1' ? [{
+          info: { role: 'assistant', id: task.messageID, sessionID: task.sessionID },
+          parts: [part('completed', background)],
+        }] : []);
+        await client.__emitAndWait({ directory: '/tmp', payload: { type: 'session.idle', properties: { sessionID: 'ses_1' } } });
+      } else {
+        await emitTask(part('running', background));
+        await emitTask(part('completed', background));
+      }
+      const sidechainId = evidence === 'retained' ? childId : task.callID;
+      await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
+        expect.objectContaining({ callId: task.callID, output: { status: 'async_launched', sidechainId } }),
       ]));
-      const run = sentAgentMessagesOfType(session, 'tool-call')
-        .find(value => (value as { name?: string }).name === 'SubAgent') as { callId?: string; input?: unknown } | undefined;
-      expect(run?.input).toMatchObject({ sidechainId: task.callID });
+      const runs = sentAgentMessagesOfType(session, 'tool-call') as Array<{ callId: string; name: string; input: unknown }>;
+      const childRuns = runs.filter(value => value.name === 'SubAgent');
+      expect(childRuns).toHaveLength(evidence === 'retained' ? 2 : 1);
+      const run = childRuns.at(-1);
+      expect(run?.input).toMatchObject({ sidechainId });
       await emitAssistantMessageUpdated(client, { sessionId: childId, messageId: 'promoted-child-message', completed: 1, finish: 'stop' });
       await expect.poll(() => sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
-        expect.objectContaining({ callId: run?.callId, output: { status: 'completed', sidechainId: task.callID } }),
+        expect.objectContaining({ callId: run?.callId, output: { status: 'completed', sidechainId } }),
       ]));
     } finally {
       await runtime.reset();
@@ -12076,7 +12099,11 @@ describe('createOpenCodeServerRuntime', () => {
     }
   });
 
-  it('routes a reused V2 child after a missed follow-up start without reopening the finished launch', async () => {
+  it.each([
+    { overlappingProgress: false, firstEvidence: 'attention' },
+    { overlappingProgress: true, firstEvidence: 'attention' },
+    { overlappingProgress: true, firstEvidence: 'text' },
+  ] as const)('routes a reused V2 child on $firstEvidence after a missed start (overlap: $overlappingProgress)', async ({ overlappingProgress, firstEvidence }) => {
     const { client, session, runtime, promptPromise } = await beginOpenCodePromptForTest();
     const child = { sessionID: 'ses_reused_child' };
     const metadata = { ...child, status: 'running' };
@@ -12093,24 +12120,39 @@ describe('createOpenCodeServerRuntime', () => {
       await emit('session.tool.input.started', { ...initial, name: 'subagent' });
       await emit('session.tool.progress', { ...initial, metadata });
       await emit('session.execution.started', child);
-      await emit('session.execution.succeeded', child);
-      await acknowledge(initial);
-      await askPermission('already-finished');
-
-      await emit('session.tool.input.started', { ...followup, name: 'subagent' });
-      await emit('session.tool.called', { ...followup, input: { sessionID: child.sessionID, prompt: 'Follow up' }, executed: true });
-      await emit('session.tool.progress', { ...followup, metadata });
+      const followupProgress = async () => {
+        await emit('session.tool.input.started', { ...followup, name: 'subagent' });
+        await emit('session.tool.called', { ...followup, input: { sessionID: child.sessionID, prompt: 'Follow up' }, executed: true });
+        await emit('session.tool.progress', { ...followup, metadata });
+      };
+      if (overlappingProgress) {
+        await acknowledge(initial);
+        await followupProgress();
+        await emit('session.execution.succeeded', child);
+      } else {
+        await emit('session.execution.succeeded', child);
+        await acknowledge(initial);
+        const permissionReads = client.permissionList.mock.calls.length;
+        await askPermission('already-finished');
+        await expect.poll(() => client.permissionList.mock.calls.length).toBe(permissionReads + 1);
+        await followupProgress();
+      }
       await acknowledge(followup);
       expect(sentAgentMessagesOfType(session, 'tool-result')).toEqual(expect.arrayContaining([
         expect.objectContaining({ callId: followup.id, output: { status: 'async_launched', sidechainId: child.sessionID } }),
       ]));
-      await askPermission('reused-child-request');
-      await expect.poll(() => client.permissionReply.mock.calls).toEqual([
-        [{ requestId: 'reused-child-request', reply: 'once' }],
-      ]);
-      const messageId = 'followup-text';
-      await emitAssistantMessageUpdated(client, { sessionId: child.sessionID, messageId, completed: null });
-      await emit('session.text.delta', { ...child, assistantMessageID: messageId, ordinal: 0, delta: 'Follow-up output' });
+      client.permissionList.mockClear();
+      client.questionList.mockClear();
+      const request = { ...child, id: 'reused-child-request', permission: 'bash', patterns: ['echo child'] };
+      client.permissionList.mockResolvedValue([request]);
+      const emitChildText = () => emit('session.text.delta', { ...child, assistantMessageID: 'followup-text', ordinal: 0, delta: 'Follow-up output' });
+      if (firstEvidence === 'text') await emitChildText();
+      await askPermission(request.id);
+      await expect.poll(() => client.permissionReply.mock.calls).toEqual([[{ requestId: request.id, reply: 'once' }]]);
+      const inventoryReads = overlappingProgress && firstEvidence === 'attention' ? 1 : 0;
+      expect(client.permissionList.mock.calls).toHaveLength(inventoryReads);
+      expect(client.questionList.mock.calls).toHaveLength(inventoryReads);
+      if (firstEvidence === 'attention') await emitChildText();
       await emit('session.execution.succeeded', child);
       expect(getCommittedTranscriptRows(session, { type: 'message', sidechainId: child.sessionID }))
         .toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.objectContaining({ message: 'Follow-up output' }) })]));

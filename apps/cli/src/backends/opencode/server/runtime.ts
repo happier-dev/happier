@@ -1191,7 +1191,7 @@ export function createOpenCodeServerRuntime(params: {
     return readNonBlankOpaqueIdentifier(info.parentID) === turnUserMessageId;
   };
 
-  let scheduleAuthoritativeRequestInventoryRefresh: (discover?: boolean) => void = () => {};
+  let scheduleAuthoritativeRequestInventoryRefresh: (discover?: 'runtime' | 'children') => void = () => {};
 
   const attachSubscriptionIfNeeded = (c: OpenCodeServerRuntimeClient): void => {
     if (subscriptionAbort) return;
@@ -2309,6 +2309,13 @@ export function createOpenCodeServerRuntime(params: {
     return child && activeNativeChildren.has(child) ? child : undefined;
   };
 
+  const observeNativeChildActivity = (remoteSessionId: string): NativeChildSession | undefined => {
+    const child = nativeChildByRemoteSessionId.get(remoteSessionId);
+    if (!child) return;
+    if (child.usesExecutionEvents) activeNativeChildren.add(child);
+    return activeNativeChildren.has(child) ? child : undefined;
+  };
+
   const retireNativeChildAttention = (remoteSessionId: string): void => {
     retireProviderRequests(remoteSessionId);
     // The permission owner already persists the exact native session linkage in request input.
@@ -3363,7 +3370,8 @@ export function createOpenCodeServerRuntime(params: {
       output: normalizeString(part.state.output),
       metadata,
     }) : null;
-    const isBackground = metadata?.background === true || metadata?.status === 'running';
+    const isBackground = metadata?.background === true || metadata?.status === 'running'
+      || (!isTerminalStatus && toolLower === 'task' && asRecord(part.state.input)?.background === true);
     const isBackgroundLaunch = isNativeTask && status === 'completed' && isBackground
       && childRemoteSessionId !== null && childRemoteSessionId !== sessionId;
     let child = nativeTaskChildByCallKey.get(callKey);
@@ -3408,8 +3416,6 @@ export function createOpenCodeServerRuntime(params: {
             };
             nativeChildByRemoteSessionId.set(childRemoteSessionId, child);
           }
-          // OpenCode V1 can promote a live foreground task. Keep its original sidechain.
-          if (isBackground) child.background = true;
           childCall ??= child.calls.get(callKey);
           if (!childCall) {
             // A new background call can reuse a finished child. An acknowledgement for an
@@ -3426,6 +3432,14 @@ export function createOpenCodeServerRuntime(params: {
           pendingTaskChildSessionDiscoveryCallKeys.add(callKey);
         }
         nativeTaskChildByCallKey.set(callKey, child ?? null);
+      }
+    }
+    // A matched history receipt can confirm the same V1 promotion as live progress.
+    // Only live progress can reactivate an inactive registration, without changing its sidechain.
+    if (child && childCall && isBackground) {
+      child.background = true;
+      if (!child.usesExecutionEvents && provenance.source === 'provider-live-subscription' && !isTerminalStatus) {
+        activeNativeChildren.add(child);
       }
     }
 
@@ -3834,8 +3848,18 @@ export function createOpenCodeServerRuntime(params: {
     req: OpenCodePermissionRequest | OpenCodeQuestionRequest,
     requests: Map<string, ProviderRequest>,
     handle: (reply: SubmitProviderRequestReply, isCurrent: () => boolean) => Promise<void>,
+    fromInventory: boolean,
   ): void => {
-    if (req.sessionID !== sessionId && !getActiveNativeChild(req.sessionID)) return;
+    if (req.sessionID !== sessionId && !getActiveNativeChild(req.sessionID)) {
+      if (!nativeChildByRemoteSessionId.get(req.sessionID)?.usesExecutionEvents) return;
+      // A late push could belong to the ended run. The existing inventory proves the
+      // request is still open without inferring which execution received the submission.
+      if (!fromInventory) {
+        scheduleAuthoritativeRequestInventoryRefresh('children');
+        return;
+      }
+      observeNativeChildActivity(req.sessionID);
+    }
     const existing = requests.get(req.id);
     if (existing) {
       if (existing.sessionId === req.sessionID && existing.state === 'reply_unconfirmed' && existing.reply) {
@@ -3863,19 +3887,19 @@ export function createOpenCodeServerRuntime(params: {
     }, isCurrent), true);
   };
 
-  const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest): void => {
-    handleProviderRequestBestEffort(req, questionRequests, (reply, isCurrent) => handleQuestionAsked(req, reply, isCurrent));
+  const handleQuestionAskedBestEffort = (req: OpenCodeQuestionRequest, fromInventory = false): void => {
+    handleProviderRequestBestEffort(req, questionRequests, (reply, isCurrent) => handleQuestionAsked(req, reply, isCurrent), fromInventory);
   };
 
-  const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest): void => {
-    handleProviderRequestBestEffort(req, permissionRequests, (reply, isCurrent) => handlePermissionAsked(req, reply, isCurrent));
+  const handlePermissionAskedBestEffort = (req: OpenCodePermissionRequest, fromInventory = false): void => {
+    handleProviderRequestBestEffort(req, permissionRequests, (reply, isCurrent) => handlePermissionAsked(req, reply, isCurrent), fromInventory);
   };
 
   const reconcileProviderRequestInventory = async <Request extends { id: string; sessionID: string }>(
     requests: Map<string, ProviderRequest>,
     readProviderRequests: (c: OpenCodeServerRuntimeClient) => Promise<unknown[]>,
     parse: (raw: unknown) => Request | null,
-    handle: (request: Request) => void,
+    handle: (request: Request, fromInventory: true) => void,
     discovery: typeof providerRequestDiscovery,
   ): Promise<boolean> => {
     const unconfirmed = [...requests].filter(([, request]) => request.state === 'reply_unconfirmed');
@@ -3905,7 +3929,7 @@ export function createOpenCodeServerRuntime(params: {
           const request = parse(raw);
           if (!request || requests.has(request.id)) continue;
           if (!discovery.includeForeground && request.sessionID === discovery.sessionId) continue;
-          handle(request);
+          handle(request, true);
         }
       }
       syncPendingSteering();
@@ -3935,10 +3959,14 @@ export function createOpenCodeServerRuntime(params: {
 
   let authoritativeRequestInventoryRefreshInFlight = false;
   let authoritativeRequestInventoryRefreshRequested = false;
-  scheduleAuthoritativeRequestInventoryRefresh = (discover = false) => {
+  scheduleAuthoritativeRequestInventoryRefresh = (discover) => {
     clearProviderRequestRetry();
     authoritativeRequestInventoryRefreshRequested = true;
-    if (discover && sessionId) providerRequestDiscovery = { sessionId, includeForeground: supportsInFlightSteer() };
+    if (discover === 'runtime' && sessionId) {
+      providerRequestDiscovery = { sessionId, includeForeground: supportsInFlightSteer() };
+    } else if (discover === 'children' && sessionId && !providerRequestDiscovery) {
+      providerRequestDiscovery = { sessionId, includeForeground: false };
+    }
     if (authoritativeRequestInventoryRefreshInFlight) return;
     authoritativeRequestInventoryRefreshInFlight = true;
     void (async () => {
@@ -4029,11 +4057,10 @@ export function createOpenCodeServerRuntime(params: {
     if (!identity) return false;
     const rec = identity.record;
     const eventSessionId = identity.sessionId;
-    const nativeChildSidechainId = getActiveNativeChild(eventSessionId)?.sidechainId;
-    if (!eventSessionId || (eventSessionId !== sessionId && !nativeChildSidechainId)) return true;
-    if (eventSessionId !== sessionId && !type.startsWith('session.next.tool.')) return true;
+    if (!eventSessionId) return true;
 
     if (type === 'session.next.retried') {
+      if (eventSessionId !== sessionId) return true;
       const errorRecord = asRecord(rec.error);
       const message = normalizeString(rec.message)
         || extractOpenCodeErrorText(rec.error)
@@ -4068,13 +4095,16 @@ export function createOpenCodeServerRuntime(params: {
             output, ...(rec.error ? { error: extractOpenCodeErrorText(rec.error) } : {}) },
         });
         if (part) {
-          void forwardLiveToolPart(part, nativeChildSidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          const sidechainId = eventSessionId === sessionId ? null : observeNativeChildActivity(eventSessionId)?.sidechainId;
+          if (eventSessionId === sessionId || sidechainId) {
+            void forwardLiveToolPart(part, sidechainId ?? null, phase === 'called' && asRecord(rec.input) !== null);
+          }
           return true;
         }
       }
       // Older or incomplete frames can still establish foreground activity by call ID.
       // Their missing tool identity prevents transcript publication.
-      if (nativeChildSidechainId || !turnPromptActive) return true;
+      if (eventSessionId !== sessionId || !turnPromptActive) return true;
       const callId = normalizeString(rec.callID)
         || normalizeString(rec.callId)
         || normalizeString(rec.toolCallID)
@@ -4097,6 +4127,7 @@ export function createOpenCodeServerRuntime(params: {
       return true;
     }
 
+    if (eventSessionId !== sessionId) return true;
     if (
       type.startsWith('session.next.text.')
       || type.startsWith('session.next.reasoning.')
@@ -4147,7 +4178,7 @@ export function createOpenCodeServerRuntime(params: {
 
     if (type === 'server.connected') {
       markServerConnected();
-      if (supportsInFlightSteer() || activeNativeChildren.size > 0) scheduleAuthoritativeRequestInventoryRefresh(true);
+      if (supportsInFlightSteer() || activeNativeChildren.size > 0) scheduleAuthoritativeRequestInventoryRefresh('runtime');
       if (reconcileTranscriptOnConnect) {
         // Origin-agnostic catch-up after reconnect: mirror external (e.g. TUI-authored) turns that
         // landed while disconnected. The initial owned-session attach is already anchored at the
@@ -4243,10 +4274,11 @@ export function createOpenCodeServerRuntime(params: {
       const infoSessionId = identity?.sessionId ?? '';
       if (!infoSessionId) return;
       if (infoSessionId !== sessionId) {
-        const child = getActiveNativeChild(infoSessionId);
+        if (classifyOpenCodeMessageForProjection(info).kind !== 'assistant_transcript') return;
+        const child = asRecord(info.time)?.completed == null
+          ? observeNativeChildActivity(infoSessionId) : getActiveNativeChild(infoSessionId);
         if (!child) return;
         const childMessageId = normalizeString(info.id);
-        if (classifyOpenCodeMessageForProjection(info).kind !== 'assistant_transcript') return;
         if (childMessageId) {
           enableDurableCommitsForLiveMessageProjection(infoSessionId, childMessageId);
           flushPendingInlineSnapshotsForMessage({ remoteSessionId: infoSessionId, messageID: childMessageId });
@@ -4383,12 +4415,12 @@ export function createOpenCodeServerRuntime(params: {
       if (!rec) return;
       const sessionID = identity?.sessionId ?? '';
       if (!sessionID) return;
-      const sidechainId = sessionID === sessionId ? null : resolveSidechainIdForRemoteSession(sessionID);
-      if (sessionID !== sessionId && !sidechainId) return;
       const messageID = normalizeString(rec.messageID);
       const partID = normalizeString(rec.partID);
       const delta = normalizeString(rec.delta);
       if (!messageID || !partID || !delta) return;
+      const sidechainId = sessionID === sessionId ? null : observeNativeChildActivity(sessionID)?.sidechainId ?? null;
+      if (sessionID !== sessionId && !sidechainId) return;
       // A producer that already knows the part kind states it, so a live delta never has to wait
       // for the `*.started` frame that would otherwise register the kind.
       const partType = normalizeString(rec.partType) || partTypeByPartKey.get(`${sessionID}:${partID}`) || '';
