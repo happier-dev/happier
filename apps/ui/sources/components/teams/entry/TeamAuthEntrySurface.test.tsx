@@ -683,7 +683,7 @@ describe('TeamAuthEntrySurface', () => {
         expect(routerReplaceSpy).toHaveBeenCalledWith('/');
     });
 
-    it('offers an already-admitted member continuation instead of another sign-in', async () => {
+    it('takes an already-admitted member straight on, without another sign-in or a second press', async () => {
         const accountScope = Object.freeze({ serverId: homeId, accountId: 'account-1' });
         authorityFetch.mockResolvedValueOnce(new Response(JSON.stringify({
             v: 1,
@@ -706,17 +706,13 @@ describe('TeamAuthEntrySurface', () => {
                 onSelectAction={onSelectAction}
             />,
         );
-        await waitForTestId(screen, 'team-auth-entry-ready');
+        await vi.waitFor(() => expect(onContinue).toHaveBeenCalledTimes(1));
 
         // The projection is asked for as this exact Account, not anonymously.
         expectEntryAccount(accountScope);
         expect(endpointFetch).not.toHaveBeenCalled();
         expect(screen.findAllByTestId('team-auth-entry-action:home-password')).toHaveLength(0);
-        expect(screen.findByTestId('team-auth-entry-account-label')?.props.children)
-            .toBe('Signed in as Alice Chen');
-
-        await screen.pressByTestIdAsync('team-auth-entry-continue');
-        expect(onContinue).toHaveBeenCalledTimes(1);
+        expect(screen.findAllByTestId('team-auth-entry-continue')).toHaveLength(0);
         expect(onSelectAction).not.toHaveBeenCalled();
     });
 

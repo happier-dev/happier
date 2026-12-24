@@ -352,6 +352,9 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
         : null;
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const activeActionIdRef = React.useRef<string | null>(null);
+    // The entry is read once per destination; the way on is whatever the page holds when the answer comes.
+    const continueRef = React.useRef(props.onContinue);
+    continueRef.current = props.onContinue;
     const currentRequestKeyRef = React.useRef(requestKey);
     currentRequestKeyRef.current = requestKey;
 
@@ -468,6 +471,11 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                     && (projection.state === 'admission_required' || projection.state === 'already_member')
                     && (teamId === undefined || projection.team.teamId === teamId)
                 ) {
+                    // A member who came to the Team is let in; only an open invitation has something left to say.
+                    if (projection.state === 'already_member' && continueRef.current) {
+                        void continueRef.current();
+                        return;
+                    }
                     setLoadState({ kind: 'ready', requestKey, projection, refreshing: false });
                     return;
                 }
@@ -844,12 +852,9 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                         primary
                         // The one way on for a member is a centred button, not a choice card.
                         presentation="button"
-                        title={invitation
-                            ? t('teams.join.openTeam', { team: teamName })
-                            : t('common.continue')}
+                        title={t('teams.join.openTeam', { team: teamName })}
                         onPress={async () => {
-                            if (invitation) await props.onAdmissionComplete?.({ outcome: 'already_member', teamId: projection.team.teamId });
-                            else await props.onContinue?.();
+                            await props.onAdmissionComplete?.({ outcome: 'already_member', teamId: projection.team.teamId });
                         }}
                     />
                 ) : invitation && accountScope ? (
