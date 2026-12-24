@@ -86,6 +86,19 @@ describe('sessions domain: modelMode normalization', () => {
         expect(get().sessions.s1.modelModeUpdatedAt).toBe(1000);
     });
 
+    it('keeps the model the Session records when the App stamped the launched one later', () => {
+        const { get, domain } = createHarness();
+        const session = { id: 's1', createdAt: 1, active: false, activeAt: 1,
+            metadata: { flavor: 'gemini', modelOverrideV1: { v: 1, updatedAt: 1000, modelId: 'gemini-2.5-pro' } } } as any;
+
+        domain.applySessions([session]);
+        domain.updateSessionModelMode('s1', 'gemini-2.5-flash');
+        domain.applySessions([session]);
+
+        expect(get().sessions.s1.modelMode).toBe('gemini-2.5-pro');
+        expect(get().sessions.s1.modelModeUpdatedAt).toBe(1000);
+    });
+
     it('reads layout-v1 model intent from the owner view without merging private fields into shared metadata', () => {
         const { get, domain } = createHarness();
 

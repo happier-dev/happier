@@ -159,38 +159,11 @@ describe('getModelOverrideForSpawn', () => {
                 buildSession({
                     modelMode: 'default',
                     modelModeUpdatedAt: 11,
-                    metadata: {
-                        path: '/repo',
-                        host: 'localhost',
-                        modelOverrideV1: { v: 1, updatedAt: 10, modelId: 'o4-mini' },
-                    },
+                    metadata: { path: '/repo', host: 'localhost' },
                 }),
                 'agent:happier.agent.codex/codex',
             ),
         ).toBeNull();
-    });
-
-    it('returns an override when local state is newer than metadata', () => {
-        expect(
-            getModelOverrideForSpawn(
-                buildSession({
-                    modelMode: 'o3',
-                    modelModeUpdatedAt: 11,
-                    metadata: {
-                        path: '/repo',
-                        host: 'localhost',
-                        modelOverrideV1: { v: 1, updatedAt: 10, modelId: 'o4-mini' },
-                    },
-                }),
-                'agent:happier.agent.codex/codex',
-            ),
-        ).toEqual({
-            modelSelection: {
-                v: 1,
-                updatedAt: 11,
-                ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'o3' },
-            },
-        });
     });
 
     it('returns override when metadata override is missing', () => {
@@ -218,11 +191,7 @@ describe('getModelOverrideForSpawn', () => {
                 buildSession({
                     modelMode: '   ' as Session['modelMode'],
                     modelModeUpdatedAt: 11,
-                    metadata: {
-                        path: '/repo',
-                        host: 'localhost',
-                        modelOverrideV1: { v: 1, updatedAt: 10, modelId: 'o4-mini' },
-                    },
+                    metadata: { path: '/repo', host: 'localhost' },
                 }),
                 'agent:happier.agent.codex/codex',
             ),
@@ -348,33 +317,23 @@ describe('getModelOverrideForSpawn', () => {
         });
     });
 
-    it('keeps timestamp arbitration for a newer local presentation over native canonical metadata', () => {
+    it('keeps the model the Session records when the App stamped the launched one later', () => {
+        // Picked while the Session was still starting: creation finishes afterwards and stamps the launch model.
+        const agentTargetKey = 'agent:happier.agent.opencode/opencode';
         expect(getModelOverrideForSpawn(buildSession({
-            modelMode: 'newer-native-model',
+            modelMode: 'launched-model',
             modelModeUpdatedAt: 30,
             metadata: {
                 path: '/repo',
                 host: 'localhost',
                 modelSelectionIntentV1: SessionModelSelectionIntentV1Schema.parse({
-                    v: 1,
-                    updatedAt: 20,
-                    selection: {
-                        agentTargetKey: 'agent:happier.agent.codex/codex',
-                        providerConnectionId: null,
-                        modelId: 'older-native-model',
-                    },
+                    v: 1, updatedAt: 20,
+                    selection: { agentTargetKey, providerConnectionId: null, modelId: 'picked-model' },
                 }),
             },
-        }), 'agent:happier.agent.codex/codex')).toEqual({
-            modelSelection: {
-                v: 1,
-                updatedAt: 30,
-                ref: {
-                    agentTargetKey: 'agent:happier.agent.codex/codex',
-                    providerConnectionId: null,
-                    modelId: 'newer-native-model',
-                },
-            },
+        }), agentTargetKey)).toEqual({
+            modelSelection: { v: 1, updatedAt: 20,
+                ref: { agentTargetKey, providerConnectionId: null, modelId: 'picked-model' } },
         });
     });
 });

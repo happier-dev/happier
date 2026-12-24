@@ -86,11 +86,9 @@ export function resolveSessionInputModes(params: Readonly<{
         null;
 
     if (typeof metadataModelId === 'string' && isModelMode(metadataModelId) && typeof metadataModelUpdatedAt === 'number') {
-        const localUpdatedAt = mergedModelModeUpdatedAt ?? 0;
-        if (metadataModelUpdatedAt > localUpdatedAt) {
-            mergedModelMode = metadataModelId;
-            mergedModelModeUpdatedAt = metadataModelUpdatedAt;
-        }
+        // The Session's record holds every pick; a local value is only the launched model, however late it was stamped.
+        mergedModelMode = metadataModelId;
+        mergedModelModeUpdatedAt = metadataModelUpdatedAt;
     }
 
     // Catalog omission is not rejection of an already admitted or persisted intent.

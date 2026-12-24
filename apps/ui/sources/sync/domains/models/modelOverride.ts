@@ -28,18 +28,15 @@ export function readSessionModelAuthoringChoice(session: Session, agentTargetKey
     const metadataUpdatedAt = metadataSelection?.updatedAt
         ?? readSessionModelSelectionIntentFromMetadata(metadata, agentTargetKey)?.updatedAt;
     const localModelId = typeof session.modelMode === 'string' ? session.modelMode.trim() : '';
-    if (metadataSelection && isSessionModelRefSourceBound(metadataSelection.ref)) {
-        return { modelSelection: metadataSelection, updatedAt: metadataSelection.updatedAt };
+    // Every pick reaches the Session's record. The local value is only the launched model, stamped when
+    // creation finishes, so a later stamp never outranks a recorded choice.
+    if (metadataUpdatedAt !== undefined) {
+        const automatic = metadataSelection && !isSessionModelRefSourceBound(metadataSelection.ref)
+            && isNativeAutomaticModelSelectionInputV1({ modelId: metadataSelection.ref.modelId });
+        return { modelSelection: automatic ? null : metadataSelection, updatedAt: metadataUpdatedAt };
     }
 
-    if (localUpdatedAt === null || localUpdatedAt <= (metadataUpdatedAt ?? 0)) {
-        if (metadataUpdatedAt === undefined) return undefined;
-        const modelSelection = metadataSelection && !isNativeAutomaticModelSelectionInputV1({ modelId: metadataSelection.ref.modelId })
-            ? metadataSelection : null;
-        return { modelSelection, updatedAt: metadataUpdatedAt };
-    }
-
-    if (!localModelId) return undefined;
+    if (localUpdatedAt === null || !localModelId) return undefined;
     if (isNativeAutomaticModelSelectionInputV1({ modelId: localModelId })) {
         return { modelSelection: null, updatedAt: localUpdatedAt };
     }
