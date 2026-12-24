@@ -61,12 +61,17 @@ export function projectHappierReviewGlance(
 ): HappierReviewGlance | null {
   const state = round?.state ?? review?.state;
   if (!state) return null;
+  // A round at work says so; earlier findings can wait for it (lab detail-running). A verdict asked of the reader still
+  // leads. A host whose row says "Running" itself passes no word for it and keeps the count.
+  if (state === 'running' && words.running) return review?.needsYou?.requestedVerdict
+    ? { sentence: words.requestedFromYou, tone: 'attention', facts: [] }
+    : { sentence: words.running, tone: 'quiet', facts: [], live: true };
   const fact = review ? projectHappierReviewFact(review, words) : null;
   const facts = round?.summary ? [round.summary] : [];
   const total = review?.counts.total ?? 0;
   if (fact?.tone === 'attention') return { sentence: fact.label, tone: 'attention',
     facts: [...(words.findingsCount && total > 0 && total !== review?.counts.needsDecision ? [words.findingsCount(total)] : []), ...facts] };
-  if (state === 'running') return { sentence: words.running, tone: 'quiet', facts: [], live: true };
+  if (state === 'running') return null;
   if (state === 'failed') return { sentence: words.failed, tone: 'failed', facts: words.failedCause ? [words.failedCause] : [] };
   if (!review) return round?.summary ? { sentence: round.summary, tone: 'quiet', facts: [] } : null;
   if (!fact) return null;

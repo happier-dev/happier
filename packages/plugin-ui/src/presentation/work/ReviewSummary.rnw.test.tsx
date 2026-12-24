@@ -98,6 +98,20 @@ it('does not call a Review done while a required person still owes an answer', (
   expect(sentence({ state: 'failed' })).toBe(words.failed);
 });
 
+it('says a new round is reviewing, not that the earlier findings wait', () => {
+  const words = { running: 'Reviewing', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
+    partialNoFindings: 'No findings yet', requestedFromYou: 'Review requested from you', toDecide: (count: number) => `${count} to decide` };
+  const review = { state: 'running', counts: { total: 1, needsDecision: 1 }, needsYou: { requestedVerdict: false, pendingDecisions: true } };
+  const running = { state: 'running' };
+  expect(authorBarrel.projectHappierReviewGlance(running, review, words)).toEqual({ sentence: words.running, tone: 'quiet', facts: [], live: true });
+  // A verdict asked of the reader still leads, and an earlier round read meanwhile keeps its own sentence.
+  expect(authorBarrel.projectHappierReviewGlance(running, { ...review, needsYou: { requestedVerdict: true, pendingDecisions: true } }, words))
+    .toMatchObject({ sentence: words.requestedFromYou, tone: 'attention' });
+  expect(authorBarrel.projectHappierReviewGlance({ state: 'completed' }, review, words)).toMatchObject({ sentence: '1 to decide', tone: 'attention' });
+  // A host that says "Running" itself (a list row) passes no word for it and keeps the count.
+  expect(authorBarrel.projectHappierReviewGlance(undefined, review, { ...words, running: '' })).toMatchObject({ sentence: '1 to decide', tone: 'attention' });
+});
+
 it.each(['partial', 'completed'])('describes a finding-free %s Review without implying complete coverage', state => {
   const words = { running: 'Running', failed: 'Failed', noFindings: 'Nothing to fix', allDecided: 'All decided', waitingForRequiredPerson: 'Waiting',
     partialNoFindings: 'Didn’t finish · no findings yet', requestedFromYou: 'Review requested from you',
