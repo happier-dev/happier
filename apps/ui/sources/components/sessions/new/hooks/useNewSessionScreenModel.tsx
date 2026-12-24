@@ -1274,11 +1274,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return [...builtInProfiles, ...profiles];
     }, [favoriteProfileIds, lastUsedProfile, profileEnabledById, profiles, providerSettingsForProfileIntent.migration, secretBindingsByProfileId]);
 
-    // Saved Secret values are opened only when a Preset can ask for one.
+    // Only a list of Presets marks which ones have their secret ready; the chosen Preset reads its own.
     const presetUsesSecret = React.useMemo(() => allProfiles.some((profile) =>
         getSecretSatisfaction({ profile, secrets: [] }).hasSecretRequirements), [allProfiles]);
     const secrets = useSavedSecretCatalogPersonalSecrets({
-        demanded: newSessionRouteIsFocused && newSessionLayoutPresented && presetUsesSecret,
+        demanded: newSessionRouteIsFocused && newSessionLayoutPresented && presetUsesSecret
+            && (startAsOpen || useEnhancedSessionWizard),
     });
 
     const profileMap = useProfileMap(allProfiles);

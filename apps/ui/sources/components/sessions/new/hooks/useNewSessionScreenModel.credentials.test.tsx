@@ -268,6 +268,24 @@ describe('New Session selected credential launch gate', () => {
                     expect(projectionReads() - countBeforeOpen).toBe(0);
                     await paint();
                     await vi.waitFor(() => expect(projectionReads() - countBeforeOpen).toBeGreaterThan(0));
+                    // A Preset nobody chose opens no saved secret; the list that marks which ones are ready does, once.
+                    const materialReadsBeforePreset = secretMaterialReads;
+                    presets.push({ ...createEmptyCustomProfile(), id: 'needs-secret', name: 'Needs a secret',
+                        envVarRequirements: [{ name: 'EXAMPLE_API_KEY', kind: 'secret', required: true }] });
+                    await act(async () => { await refreshProfileCatalog(scope); });
+                    await paint();
+                    await flushHookEffects();
+                    const popover = () => {
+                        const model = hook.getCurrent();
+                        if (model.variant !== 'simple') throw new Error('Expected the compact launcher');
+                        return model.simpleProps.profilePopover;
+                    };
+                    expect(secretMaterialReads - materialReadsBeforePreset).toBe(0);
+                    await act(async () => { popover()?.onRequestOpen?.(); });
+                    await vi.waitFor(() => expect(secretMaterialReads - materialReadsBeforePreset).toBe(1));
+                    await act(async () => { popover()?.onRequestClose?.(); });
+                    await flushHookEffects();
+                    expect(secretMaterialReads - materialReadsBeforePreset).toBe(1);
                 } finally { await hook.unmount(); }
             } finally { vi.unstubAllGlobals(); }
             return;
