@@ -378,6 +378,17 @@ button.dce-title:focus-visible{outline:var(--dce-focus-w) solid var(--dce-sel);o
 .dce-f input{flex:1;min-width:0;border:0;outline:0;background:none;font:inherit;color:inherit;padding:0;user-select:text;text-overflow:ellipsis}
 .dce-f:focus-within{box-shadow:inset 0 0 0 1.5px var(--dce-sel);background:var(--dce-base)}
 .dce-f > svg{width:12px;height:12px;color:var(--dce-text3);flex:none}
+.dce-param-row{width:100%;font-size:var(--dce-body-size);text-align:left}
+.dce-param-row > span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dce-param-row:hover{background:var(--dce-row-sel)}
+.dce-param{display:flex;flex-direction:column;gap:8px}
+.dce-param .dce-lbl{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line);font-weight:var(--dce-regular);color:var(--dce-text2)}
+.dce-param .dce-fbox{height:var(--dce-field-h);padding:0 8px;border-radius:var(--dce-seg-c-r);background:var(--dce-field);box-shadow:none;font-size:var(--dce-body-size);user-select:text}
+.dce-param textarea.dce-fbox{height:72px;padding:6px 8px;resize:vertical}
+.dce-param-check{display:flex;align-items:center;gap:8px;min-height:24px}
+.dce-param-check input{margin:0;accent-color:var(--dce-sel)}
+.dce-param-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;padding-top:4px}
+.dce-param-actions .dce-btn{height:var(--dce-field-h);padding:0 10px;font-size:var(--dce-body-size)}
 .dce-f > i .sw{display:block;width:12px;height:12px;border-radius:3px;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--dce-text) 20%,transparent)}
 .dce-size{position:relative}
 .dce-size .v{flex:none}

@@ -97,7 +97,7 @@ it('uses a saved and reopened Layers rename in Fill and exports the new Work wit
     });
     await act(async () => { detach = mount(); });
     const press = async (label: string) => {
-        const button = [...host.querySelectorAll('button')].find(item => item.textContent?.trim() === label);
+        const button = [...host.querySelectorAll('button')].find(item => (item.getAttribute('aria-label') ?? item.textContent)?.trim() === label);
         expect(button, label).toBeDefined();
         await act(async () => button!.click());
     };
@@ -113,6 +113,7 @@ it('uses a saved and reopened Layers rename in Fill and exports the new Work wit
     expect(statuses.filter(Boolean)).toEqual([]);
     expect(revision.bodyVersion).toBe(2);
 
+    await press('Brand name Text');
     type('Parameter key', 'companyName');
     await press('Save parameter');
     expect(revision.bodyVersion).toBe(3);

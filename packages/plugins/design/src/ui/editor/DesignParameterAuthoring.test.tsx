@@ -45,12 +45,13 @@ it.each(['studio', 'touch'] as const)('declares and renames a selected layer par
         await act(async () => root.render(<Editor />));
         if (chrome === 'touch') await press('Style');
         await press('Declare parameter');
-        await type('Parameter key', 'brandName');
         await type('Label in Fill', 'Brand name');
         await press('Bind parameter');
         expect(latest.parameters).toEqual(expect.arrayContaining([
             expect.objectContaining({ key: 'brandName', label: 'Brand name' }),
         ]));
+        expect(host.querySelector('input[aria-label="Parameter key"]')).toBeNull();
+        await press('Brand name Text');
         await type('Parameter key', 'companyName');
         await press('Save parameter');
         const node = latest.frames.og!.layerTree.nodes[layerId]!;
