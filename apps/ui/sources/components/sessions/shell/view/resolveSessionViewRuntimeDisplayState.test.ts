@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { t } from '@/text';
 import { buildVoiceTranscriptHistorySessionMetadata } from '@/voice/persistence/voiceTranscriptHistorySession';
@@ -115,6 +116,17 @@ describe('resolveSessionViewRuntimeDisplayState not-resumable notice', () => {
         }));
         expect(resolveNotice({ session: { ...session, metadata: null, lifecycleStateReason: 'machine_deleted' } }))
             .toEqual(expect.objectContaining({ title: t('session.machineDeleted') }));
+    });
+
+    it('says a stopped Session can only be read, to a person who can read but not write in it', () => {
+        const withAccess = (accessLevel: 'view' | 'edit') => ({ ...createSessionFixture({ active: false }), access: { v: 1 as const, level: accessLevel,
+            sources: [{ kind: 'direct' as const, shareId: 'share' }],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel, canApprovePermissions: false }] }) } });
+        // A recipient holds no owner facts, so whether the Session can resume is unknown to them.
+        const reader = resolveRuntime({ session: withAccess('view'), isResumable: null });
+        expect(reader.inactiveUi.shouldShowInput).toBe(false);
+        expect(reader.bottomNotice).toEqual({ title: t('session.sharing.viewOnlyMode'), body: '' });
+        expect(resolveNotice({ session: withAccess('edit'), isResumable: null })).toBeNull();
     });
 
     it('yields to the external control row whenever that row speaks the way forward', () => {

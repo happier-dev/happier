@@ -115,6 +115,9 @@ export function resolveSessionViewRuntimeDisplayState(input: Input): SessionView
                 title: t('session.machineOfflineNoticeTitle'),
                 body: t('session.machineOfflineNoticeBody', { machine: input.machineName }),
             }
+        // A recipient without owner facts gets no resume verdict; what they do know is that they can only read.
+        : !inactiveUi.shouldShowInput && !hasExternalWayForward(input) && input.session.access?.capabilities.submitAgentInput === false
+            ? { title: t('session.sharing.viewOnlyMode'), body: '' }
             : null;
 
     const next: SessionViewRuntimeDisplayState = {
