@@ -62,6 +62,27 @@ describe('browser WebCodecs stream adapter', () => {
         expect(closeFrame).toHaveBeenCalledTimes(1);
     });
 
+    it('names the picture size with the first frame and again only when the picture changes shape', async () => {
+        type Frame = { displayWidth: number; displayHeight: number };
+        let output: (frame: Frame) => void = () => { throw new Error('expected decoder output callback'); };
+        class VideoDecoder {
+            constructor(init: { output: (frame: Frame) => void }) { output = init.output; }
+            configure(): void {}
+            decode(): void {}
+            close(): void {}
+        }
+        class EncodedVideoChunk {}
+        const sizes: unknown[] = [];
+        const adapter = createBrowserLiveStreamWebCodecsAdapter({
+            scope: { VideoDecoder, EncodedVideoChunk }, onFrameSize: (size) => sizes.push(size),
+        });
+        await adapter.configure({ description: new Uint8Array([1, 0x64, 0, 0x28]) });
+        output({ displayWidth: 720, displayHeight: 1280 });
+        output({ displayWidth: 720, displayHeight: 1280 });
+        output({ displayWidth: 1280, displayHeight: 720 });
+        expect(sizes).toEqual([{ width: 720, height: 1280 }, { width: 1280, height: 720 }]);
+    });
+
     it('rejects pending decode when the browser decoder reports an async error', async () => {
         let rejectDecode: ((error: unknown) => void) | null = null;
         const getRejectDecode = (): (error: unknown) => void => {

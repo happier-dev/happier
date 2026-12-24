@@ -90,6 +90,8 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
     scope?: unknown;
     getCanvas?: () => BrowserCanvasSurface | null;
     onDecoderError?: (reasonCode: 'webcodecs_decoder_error') => void;
+    /** The picture's own size, told with the first decoded frame and again when it changes. */
+    onFrameSize?: (size: Readonly<{ width: number; height: number }>) => void;
 }> = {}): LiveStreamWebCodecsAdapter {
     const scope = input.scope ?? globalThis;
     let decoder: BrowserVideoDecoder | null = null;
@@ -127,7 +129,14 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
         }
     };
 
+    let frameSize: Readonly<{ width: number; height: number }> | null = null;
     const drawFrame = (frame: BrowserVideoFrame): void => {
+        const width = Math.max(1, Math.floor(frame.displayWidth ?? frame.codedWidth ?? 1));
+        const height = Math.max(1, Math.floor(frame.displayHeight ?? frame.codedHeight ?? 1));
+        if (frameSize?.width !== width || frameSize.height !== height) {
+            frameSize = { width, height };
+            input.onFrameSize?.(frameSize);
+        }
         const canvas = input.getCanvas?.() ?? null;
         if (!canvas) {
             cachedCanvas = null;
@@ -141,8 +150,6 @@ export function createBrowserLiveStreamWebCodecsAdapter(input: Readonly<{
         const context = cachedContext;
         if (!context) return;
 
-        const width = Math.max(1, Math.floor(frame.displayWidth ?? frame.codedWidth ?? 1));
-        const height = Math.max(1, Math.floor(frame.displayHeight ?? frame.codedHeight ?? 1));
         if (canvas.width !== width) canvas.width = width;
         if (canvas.height !== height) canvas.height = height;
         context.drawImage(frame as unknown as CanvasImageSource, 0, 0, width, height);

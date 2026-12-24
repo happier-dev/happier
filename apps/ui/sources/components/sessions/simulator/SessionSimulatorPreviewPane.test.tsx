@@ -32,6 +32,7 @@ describe('SessionSimulatorPreviewPane', () => {
                     devices: [],
                     selectedSimulatorId: null,
                     resource: null,
+                    stream: { phase: 'idle', selectedCodec: null, activeRenderer: null, decodedFrames: 0, droppedFrames: 0, bufferedBytes: 0 },
                     sidebands: {},
                     diagnostics: [],
                     availability: { state: 'unavailable', reasonCode: 'no_simulator_devices' },

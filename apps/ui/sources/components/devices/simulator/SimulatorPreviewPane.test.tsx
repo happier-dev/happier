@@ -1,10 +1,20 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { SimulatorPreviewViewModel } from '@/sync/domains/devices/simulator/types';
 
 import { SimulatorPreviewPane } from './SimulatorPreviewPane';
+
+// The web build's own renderer: the platform file the bundler picks in a browser.
+vi.mock('@/components/stream/renderers/AvccWebCodecsRenderer', () => import('@/components/stream/renderers/AvccWebCodecsRenderer.web'));
+vi.mock('react-native', async () => {
+    const { createMeasuredImageMock, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ Image: createMeasuredImageMock({ width: 390, height: 844 }) });
+});
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -297,6 +307,36 @@ describe('SimulatorPreviewPane', () => {
         expect(withoutSession.findByTestId('simulator-preview-toolbar-screenshot')).toBeNull();
     });
 
+    it('keeps the device\'s own shape and takes touches on exactly that picture, also after it turns', async () => {
+        type Frame = { displayWidth: number; displayHeight: number };
+        let output: (frame: Frame) => void = () => { throw new Error('expected decoder output callback'); };
+        vi.stubGlobal('VideoDecoder', class {
+            constructor(init: { output: (frame: Frame) => void }) { output = init.output; }
+            configure(): void {}
+            decode(): void {}
+            close(): void {}
+        });
+        vi.stubGlobal('EncodedVideoChunk', class {});
+        try {
+            const screen = await renderPane(selectedViewModel({
+                stream: { ...selectedViewModel().stream, selectedCodec: 'h264.avcc', activeRenderer: 'webcodecs', lastFrameUrl: undefined,
+                    // One decoder description, length-prefixed as the stream carries it.
+                    avccChunks: [new Uint8Array([0, 0, 0, 5, 1, 1, 0x64, 0, 0x28])] },
+            }));
+            await act(async () => { screen.findByTestId('simulator-preview-stage')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 500 } } }); });
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            const boxes = () => ['simulator-preview-stream-picture', 'simulator-preview-input-picture'].map((id) => {
+                const { left, top, width, height } = StyleSheet.flatten(screen.findByTestId(id)!.props.style);
+                return { left, top, width, height };
+            });
+            await act(async () => output({ displayWidth: 720, displayHeight: 1440 }));
+            expect(boxes()).toEqual([{ left: 175, top: 0, width: 250, height: 500 }, { left: 175, top: 0, width: 250, height: 500 }]);
+            await act(async () => output({ displayWidth: 1440, displayHeight: 720 }));
+            expect(boxes()).toEqual([{ left: 0, top: 100, width: 600, height: 300 }, { left: 0, top: 100, width: 600, height: 300 }]);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
     it('says once, on the stage, when this browser cannot play the device video, with no retry that cannot help', async () => {
         vi.stubGlobal('VideoDecoder', undefined);
         try {

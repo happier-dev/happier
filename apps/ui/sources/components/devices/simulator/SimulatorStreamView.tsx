@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type StyleProp, type ViewStyle } from 'react-native';
 import type { MachineLiveStreamControlSidebandV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/controlV1';
 import type { SimulatorDeviceResourceV1 } from '@happier-dev/protocol/devices/simulator/v1';
 
@@ -8,6 +8,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { LiveStreamPlayer, type LiveStreamPlayerDisplayState } from '@/components/stream/LiveStreamPlayer';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { SimulatorPreviewStreamState } from '@/sync/domains/devices/simulator/types';
+import type { LiveStreamPlayerRenderEvent } from '@/sync/domains/machines/peer/mediation/stream/player';
 import { t } from '@/text';
 
 import { SimulatorUnavailableState } from './SimulatorUnavailableState';
@@ -78,8 +79,16 @@ export function SimulatorStreamView(props: Readonly<{
     controls: SimulatorStreamViewControls;
     /** Reopen the stream; offered on a failed or stopped stream, never on a capture setup problem. */
     onRetry?: () => void;
+    /** Where the device's picture sits in the stage; the whole stage until its shape is known. */
+    pictureStyle?: StyleProp<ViewStyle>;
+    /** The device picture's own size, from the video as it is decoded. */
+    onPictureSize?: (size: Readonly<{ width: number; height: number }>) => void;
     testID: string;
 }>): React.ReactElement {
+    const { onPictureSize } = props;
+    const onReconfigured = React.useCallback((event: LiveStreamPlayerRenderEvent) => {
+        if (event.width && event.height) onPictureSize?.({ width: event.width, height: event.height });
+    }, [onPictureSize]);
     const stage = resolveSimulatorStreamStage({
         resource: props.resource,
         playerState: props.playerState,
@@ -141,17 +150,19 @@ export function SimulatorStreamView(props: Readonly<{
     }
     return (
         <View testID={props.testID} style={simulatorStreamStyles.fill}>
-            <LiveStreamPlayer
-                // C-STALE: key the player by the selected simulator id so switching the device remounts
-                // the decoder and discards the previous device's held frame.
-                key={props.resource.simulatorId}
-                avcc={props.playerState.avccChunks && props.playerState.avccChunks.length > 0
-                    ? { chunks: props.playerState.avccChunks, onDecoded: props.playerState.onFrameDecoded, onRecoveryRequired: props.playerState.onDecoderRecoveryRequired, onFailure: props.playerState.onDecoderFailure }
-                    : undefined}
-                state={props.playerState}
-                statusOwnedByHost
-                testID={`${props.testID}-player`}
-            />
+            <View testID={`${props.testID}-picture`} style={props.pictureStyle ?? simulatorStreamStyles.fill}>
+                <LiveStreamPlayer
+                    // C-STALE: key the player by the selected simulator id so switching the device remounts
+                    // the decoder and discards the previous device's held frame.
+                    key={props.resource.simulatorId}
+                    avcc={props.playerState.avccChunks && props.playerState.avccChunks.length > 0
+                        ? { chunks: props.playerState.avccChunks, onDecoded: props.playerState.onFrameDecoded, onRecoveryRequired: props.playerState.onDecoderRecoveryRequired, onFailure: props.playerState.onDecoderFailure, onReconfigured }
+                        : undefined}
+                    state={props.playerState}
+                    statusOwnedByHost
+                    testID={`${props.testID}-player`}
+                />
+            </View>
             {stage === 'held' ? (
                 <>
                     <View style={simulatorStreamStyles.heldScrim} testID={`${props.testID}-held-scrim`} />

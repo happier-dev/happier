@@ -15,9 +15,12 @@ export type { AvccWebCodecsRendererProps };
 
 export function AvccWebCodecsRenderer(props: AvccWebCodecsRendererProps): React.ReactElement {
     const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+    const onReconfiguredRef = React.useRef(props.onReconfigured);
+    onReconfiguredRef.current = props.onReconfigured;
     const adapter = React.useMemo(
         () => props.adapter ?? createBrowserLiveStreamWebCodecsAdapter({
             getCanvas: () => canvasRef.current,
+            onFrameSize: (size) => onReconfiguredRef.current?.({ type: 'decoderReconfigured', ...size }),
         }),
         [props.adapter],
     );

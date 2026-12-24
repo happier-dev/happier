@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
+import { containRect, useFirstFrameSize } from '@/components/browser/adapters/BrowserStreamedTarget';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
@@ -20,6 +21,31 @@ import { SimulatorToolbar } from './SimulatorToolbar';
 import { SimulatorViewerBar } from './SimulatorViewerBar';
 import { simulatorStreamStyles } from './styles';
 import { useSimulatorDeviceOperation } from './useSimulatorDeviceOperation';
+
+type Size = Readonly<{ width: number; height: number }>;
+
+/**
+ * The one box the device's picture and its touches share: the picture's own shape, fitted into the
+ * stage. Until that shape is known, the whole stage.
+ */
+function useSimulatorPictureBox(viewModel: SimulatorPreviewViewModel) {
+    const simulatorId = viewModel.selectedSimulatorId;
+    const [stage, setStage] = React.useState<Size | null>(null);
+    const [decoded, setDecoded] = React.useState<Readonly<{ simulatorId: string | null; size: Size }> | null>(null);
+    const imageSize = useFirstFrameSize(viewModel.stream.lastFrameUrl, viewModel.stream.phase);
+    const onStageLayout = React.useCallback((event: LayoutChangeEvent) => {
+        const { width, height } = event.nativeEvent.layout;
+        setStage((current) => (current?.width === width && current.height === height ? current : { width, height }));
+    }, []);
+    const onPictureSize = React.useCallback((size: Size) => setDecoded({ simulatorId, size }), [simulatorId]);
+    const picture = viewModel.stream.lastFrameUrl ? imageSize : decoded?.simulatorId === simulatorId ? decoded.size : null;
+    const style = React.useMemo(() => {
+        if (!stage || !picture) return simulatorStreamStyles.fill;
+        const { x, y, width, height } = containRect(stage, picture);
+        return { position: 'absolute' as const, left: x, top: y, width, height };
+    }, [picture, stage]);
+    return { style, onStageLayout, onPictureSize };
+}
 
 /**
  * The device viewer. Identity and state first (the bar), the live screen as the main content, the
@@ -43,6 +69,7 @@ export function SimulatorPreviewPane(props: Readonly<{
         const width = event.nativeEvent.layout.width;
         setPaneWidth((current) => (current === width ? current : width));
     }, []);
+    const pictureBox = useSimulatorPictureBox(viewModel);
     const stacked = paneWidth > 0 && paneWidth < HAPPIER_PAGE_METRICS.rowStackBelowWidthPx;
     const immersive = stacked && controlsHidden;
     const toolsShown = toolsOpen && !immersive;
@@ -141,16 +168,22 @@ export function SimulatorPreviewPane(props: Readonly<{
                         )}
                         <View style={[simulatorStreamStyles.content, stacked ? simulatorStreamStyles.contentStacked : null]}>
                             {/* The stage stays mounted while Tools covers it, so the decoder keeps its picture. */}
-                            <View style={[simulatorStreamStyles.stage, stacked && toolsShown ? simulatorStreamStyles.hidden : null]}>
+                            <View
+                                testID={`${props.testID}-stage`}
+                                style={[simulatorStreamStyles.stage, stacked && toolsShown ? simulatorStreamStyles.hidden : null]}
+                                onLayout={pictureBox.onStageLayout}
+                            >
                                 <SimulatorStreamView
                                     controls={viewModel.controls}
                                     playerState={viewModel.stream}
                                     resource={resource}
                                     onRetry={stacked && toolsShown ? undefined : retry}
+                                    pictureStyle={pictureBox.style}
+                                    onPictureSize={pictureBox.onPictureSize}
                                     testID={`${props.testID}-stream`}
                                 />
                                 {viewModel.controls.canControl ? (
-                                    <View pointerEvents="box-none" style={simulatorStreamStyles.fill}>
+                                    <View testID={`${props.testID}-input-picture`} pointerEvents="box-none" style={pictureBox.style}>
                                         <SimulatorInputLayer
                                             viewModel={viewModel}
                                             onSendControl={(control) => {
