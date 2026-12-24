@@ -26,11 +26,17 @@ const filesystemBoundary = vi.hoisted(() => ({
   mkdirSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['mkdir']>) => void>(),
   rmSpy: vi.fn<(...args: Parameters<typeof import('node:fs/promises')['rm']>) => void>(),
   watchers: new Set<import('node:fs').FSWatcher>(),
+  watchRefusal: null as null | string,
+  watchAttempts: 0,
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return { ...actual, watch: (...args: Parameters<typeof actual.watch>) => {
+    filesystemBoundary.watchAttempts++;
+    if (filesystemBoundary.watchRefusal) {
+      throw Object.assign(new Error('The operating system refused the watch'), { code: filesystemBoundary.watchRefusal });
+    }
     const watcher = actual.watch(...args);
     filesystemBoundary.watchers.add(watcher);
     watcher.on('close', () => filesystemBoundary.watchers.delete(watcher));
@@ -219,6 +225,7 @@ describe('executionRunRegistry', () => {
   afterEach(() => {
     for (const watcher of filesystemBoundary.watchers) watcher.close();
     filesystemBoundary.watchers.clear();
+    filesystemBoundary.watchRefusal = null;
     if (existsSync(happyHomeDir)) {
       rmSync(happyHomeDir, { recursive: true, force: true });
     }
@@ -704,9 +711,41 @@ describe('executionRunRegistry', () => {
       unlinkSync(join(directory, 'run-corrupt.json'));
       expect(await producer.read()).toMatchObject({ coverage: 'complete' });
       filesystemBoundary.watchers.values().next().value!.emit('error', new Error('Native watcher unavailable'));
-      expect(await producer.read()).toMatchObject({ coverage: 'unknown' });
+      expect(await producer.read('changed')).toMatchObject({ coverage: 'unknown' });
     } finally { unsubscribe(); }
     expect(await producer.read()).toMatchObject({ coverage: 'unknown' });
+  });
+
+  it('watches the Run directory again on the next full read after the operating system refused it once', async () => {
+    const directory = join(happyHomeDir, 'tmp', 'daemon-execution-runs');
+    const marker = { pid: 123, happySessionId: 'session', runId: 'after-refusal', callId: 'call', sidechainId: 'side', intent: 'review',
+      backendTarget: { kind: 'backend', backendId: 'codex' }, status: 'running', startedAtMs: 1, updatedAtMs: 1 };
+    const inventory = createManagedActivityInventory({ producers: [executionRunRegistry.createExecutionRunLiveWorkProducer()], now: () => 10 });
+    filesystemBoundary.watchRefusal = 'ENOSPC';
+    try {
+      expect(await inventory.readDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+      filesystemBoundary.watchRefusal = null;
+      expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 10 });
+      const pushed = new Promise<unknown>(resolve => { inventory.subscribe(resolve); });
+      writeFileSync(join(directory, 'run-after-refusal.json'), JSON.stringify(marker));
+      expect(await pushed).toEqual({ kind: 'busy', reasons: ['execution_run'] });
+    } finally { inventory.dispose(); }
+  });
+
+  it('stays unknown while the operating system keeps refusing the watch, and reports the refusal once', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const inventory = createManagedActivityInventory({ producers: [executionRunRegistry.createExecutionRunLiveWorkProducer()] });
+    filesystemBoundary.watchRefusal = 'ENOSPC';
+    filesystemBoundary.watchAttempts = 0;
+    try {
+      for (let read = 0; read < 3; read++) {
+        expect(await inventory.readDecision()).toEqual({ kind: 'unknown', reasons: ['coverage_unknown'] });
+      }
+      // The subscription and each full read try once. A passive refresh never does.
+      await inventory.read('changed');
+      expect(filesystemBoundary.watchAttempts).toBe(4);
+      expect(warn.mock.calls).toEqual([[expect.any(String), { code: 'ENOSPC' }]]);
+    } finally { inventory.dispose(); warn.mockRestore(); }
   });
 
   it('covers a fresh empty Run directory on the first read and exposes retained work without a visibility marker', async () => {

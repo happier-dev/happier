@@ -84,6 +84,7 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
   let watchedDirectory: string | undefined;
   let watchedIdentity: Readonly<{ dev: number; ino: number }> | undefined;
   let watcherFailed = false;
+  let reportedWatchFailure: string | undefined;
   const notify = () => {
     invalidated = true;
     for (const listener of listeners) {
@@ -97,6 +98,13 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
     watchedIdentity = undefined;
     retainedProjections.clear();
     current?.close();
+  };
+  const watchFailed = (error?: unknown) => {
+    watcherFailed = true;
+    const code = (error as NodeJS.ErrnoException | undefined)?.code ?? 'unknown';
+    if (reportedWatchFailure === code) return;
+    reportedWatchFailure = code;
+    logger.warn('[executionRunRegistry] The Run directory cannot be watched; work stays unknown until a full read can watch it again', { code });
   };
   const armWatcher = () => {
     const directory = resolveExecutionRunMarkerDir();
@@ -113,11 +121,12 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
         notify();
       });
       watcher = armed;
+      reportedWatchFailure = undefined;
       watchedDirectory = directory;
       watchedIdentity = { dev: identity.dev, ino: identity.ino };
-      const unavailable = () => {
+      const unavailable = (error?: unknown) => {
         if (watcher !== armed) return;
-        watcherFailed = true;
+        watchFailed(error);
         closeWatcher();
         notify();
       };
@@ -125,8 +134,8 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
       armed.on('close', unavailable);
     } catch (error) {
       // Directory removal can race watcher installation. Other native failures
-      // need subscription repair.
-      watcherFailed = (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+      // wait for the next full read.
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') watchFailed(error);
     }
   };
   const readSnapshot = async () => {
@@ -209,7 +218,11 @@ export function createExecutionRunLiveWorkProducer(): LiveWorkProducerV1 {
       return { items: [...items.values()], coverage };
   };
   return {
-    read() {
+    name: 'executionRuns',
+    read(scope) {
+      // A full read tries a refused watch again. A passive refresh does not:
+      // the failure itself causes one.
+      if (scope !== 'changed') watcherFailed = false;
       if (pending) return pending;
       // Both pushed changes and explicit confirmations verify current file
       // identities. The latter need no watcher delivery to observe a change.

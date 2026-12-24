@@ -98,6 +98,7 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     }
   };
   const activity: LiveWorkProducerV1 = {
+    name: 'agentInstalls',
     read: () => ({ coverage: 'complete', items: [...jobs.values()].map((job): LiveWorkItemV1 => ({
       category: 'setup', ownerRef: job.snapshot.jobId, attribution: { kind: 'unknown' },
       // A public terminal result is not process-terminal evidence when the

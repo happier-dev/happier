@@ -1326,24 +1326,24 @@ export async function startDaemon(
       notifyStorageOwnerChanged();
     };
     let sessionActivityOwner: LiveWorkProducerV1 | null = null;
-    const sessionActivity = createLiveWorkProducerGroup(() => sessionActivityOwner ? [sessionActivityOwner] : null);
+    const sessionActivity = createLiveWorkProducerGroup(() => sessionActivityOwner ? [sessionActivityOwner] : null, 'sessions');
     const machineActivity = createLiveWorkProducerGroup(() => apiMachineForSessions
-      ? [apiMachineForSessions.getLiveWorkProducer()] : null);
+      ? [apiMachineForSessions.getLiveWorkProducer()] : null, 'machine');
     const automationActivity = createLiveWorkProducerGroup(() => automationWorker
-      ? [automationWorker.liveWorkProducer] : null);
+      ? [automationWorker.liveWorkProducer] : null, 'automations');
     const serviceActivity = createLiveWorkProducerGroup(() => {
       const lease = pluginReloadController.tryAcquireRuntimeRegistry();
       if (!lease) return null;
       const source = lease.registry.projectManagedServices.activity;
       void lease.release();
       return [source];
-    });
+    }, 'services');
     const syncActivity = createLiveWorkProducerGroup(() => {
       const runtime = workspaceSyncRuntimeCustody.get();
       return runtime ? [runtime.activity] : null;
-    });
+    }, 'workspaceSync');
     let transferActivityOwner: LiveWorkProducerV1 | null = null;
-    const transferActivity = createLiveWorkProducerGroup(() => transferActivityOwner ? [transferActivityOwner] : null);
+    const transferActivity = createLiveWorkProducerGroup(() => transferActivityOwner ? [transferActivityOwner] : null, 'transfers');
     const executionRunActivity = createExecutionRunLiveWorkProducer();
     const managedActivity = createManagedActivityInventory({ producers: [
       sessionActivity, machineActivity, automationActivity, serviceActivity, syncActivity,

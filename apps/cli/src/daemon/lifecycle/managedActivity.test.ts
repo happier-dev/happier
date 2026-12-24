@@ -10,6 +10,7 @@ import { createActionOperationStore } from '../actionOperations/actionOperationS
 
 import { createManagedActivityInventory, createLiveWorkProducerGroup, readMachineMaintenanceAdmission, readWorkspaceSessionIdle, type LiveWorkProducerV1, type LiveWorkItemV1 } from './managedActivity';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { logger } from '@/ui/logger';
 
 function producer() {
     let items: readonly LiveWorkItemV1[] = [];
@@ -604,6 +605,30 @@ describe('managed activity inventory', () => {
         source.change([]);
         expect(await inventory.readDecision()).toEqual({ kind: 'idle', since: 30 });
         inventory.dispose();
+    });
+
+    it('logs by name which sources keep the decision unknown, also when only those sources change', async () => {
+        const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
+        const runs = producer(); const transfers = producer();
+        const inventory = createManagedActivityInventory({ now: () => 10,
+            producers: [{ ...runs.source, name: 'executionRuns' }, createLiveWorkProducerGroup(() => [transfers.source], 'transfers')] });
+        const published = vi.fn();
+        inventory.subscribe(published);
+        try {
+            runs.change([], 'unknown'); transfers.change([], 'unknown');
+            await inventory.readDecision();
+            transfers.change([]);
+            await inventory.readDecision();
+            await inventory.readDecision();
+            runs.change([]);
+            await inventory.readDecision();
+            expect(log.mock.calls.map(call => call[1])).toEqual([
+                { kind: 'unknown', reasons: ['coverage_unknown'], unknownSources: ['executionRuns', 'transfers'] },
+                { kind: 'unknown', reasons: ['coverage_unknown'], unknownSources: ['executionRuns'] },
+                { kind: 'idle', since: 10 },
+            ]);
+            expect(published).toHaveBeenCalledTimes(2);
+        } finally { inventory.dispose(); log.mockRestore(); }
     });
 
     it('retains internal operation to PTY association without transporting references or attribution', async () => {

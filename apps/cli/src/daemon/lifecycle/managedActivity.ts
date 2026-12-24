@@ -43,6 +43,8 @@ export type LiveWorkListenerV1 = (change?: 'observation') => void;
 export type LiveWorkReadScopeV1 = 'changed';
 
 export type LiveWorkProducerV1 = Readonly<{
+    /** A fixed word for the log, never an id, a path or content. */
+    name?: string;
     read(scope?: LiveWorkReadScopeV1): Omit<LiveWorkInventoryV1, 'idleSince'> | Promise<Omit<LiveWorkInventoryV1, 'idleSince'>>;
     subscribe(listener: LiveWorkListenerV1): () => void;
 }>;
@@ -126,7 +128,7 @@ export function readWorkspaceSessionIdle(
 }
 
 /** Binds late/replaced incumbent owners; retains references, never copied work state. */
-export function createLiveWorkProducerGroup(resolve: () => readonly LiveWorkProducerV1[] | null) {
+export function createLiveWorkProducerGroup(resolve: () => readonly LiveWorkProducerV1[] | null, name?: string) {
     const listeners = new Set<LiveWorkListenerV1>();
     const subscriptions = new Map<LiveWorkProducerV1, () => void>();
     let disposed = false;
@@ -160,6 +162,7 @@ export function createLiveWorkProducerGroup(resolve: () => readonly LiveWorkProd
         });
     };
     return {
+        ...(name === undefined ? {} : { name }),
         read,
         subscribe(listener: LiveWorkListenerV1) {
             if (disposed) return () => {};
@@ -246,6 +249,7 @@ export function createManagedActivityInventory(params: Readonly<{
     let publishedFacts: Omit<LiveWorkInventoryV1, 'idleSince'> | undefined;
     let idleSince: number | undefined;
     let priorDecision: ActivityDecisionV1 | undefined;
+    let loggedUnknownSources = '';
     let disposed = false;
     let ownerEdge = 0;
     let workObserved = false;
@@ -296,10 +300,12 @@ export function createManagedActivityInventory(params: Readonly<{
         const next = observationsPending.then(observations => {
             const items: LiveWorkItemV1[] = [];
             let coverage: LiveWorkInventoryV1['coverage'] = observations.length ? 'complete' : 'unknown';
-            for (const observation of observations) {
-                if (observation.status === 'rejected') { coverage = 'unknown'; continue; }
-                items.push(...observation.value.items);
-                if (observation.value.coverage === 'unknown') coverage = 'unknown';
+            const unknownSources: string[] = [];
+            for (const [index, observation] of observations.entries()) {
+                if (observation.status === 'fulfilled') items.push(...observation.value.items);
+                if (observation.status === 'fulfilled' && observation.value.coverage === 'complete') continue;
+                coverage = 'unknown';
+                unknownSources.push(params.producers[index]?.name ?? 'unnamed');
             }
             workObserved ||= items.some(isRunningWork);
             // A retired observation neither blocks its successor nor changes the
@@ -333,10 +339,14 @@ export function createManagedActivityInventory(params: Readonly<{
                 }
             }
             const decisionChanged = !sameActivityDecision(priorDecision, decision);
+            const logUnknownSources = decision.kind === 'unknown' ? unknownSources.join() : '';
+            if (decisionChanged || logUnknownSources !== loggedUnknownSources) {
+                loggedUnknownSources = logUnknownSources;
+                // What keeps a computer from being stopped as unused is otherwise invisible.
+                logger.infoFile('[managed-activity] Decision changed', logUnknownSources ? { ...decision, unknownSources } : decision);
+            }
             if (decisionChanged) {
                 priorDecision = decision;
-                // What keeps a computer from being stopped as unused is otherwise invisible.
-                logger.infoFile('[managed-activity] Decision changed', decision);
                 if (!disposed) for (const listener of listeners) {
                     try { listener(decision); } catch { /* Observation cannot change work custody. */ }
                 }
