@@ -29,6 +29,7 @@ describe('wider UsageEvent token counts', () => {
         const indexes = async () => (await query(sqlite
             ? `SELECT name, sql FROM sqlite_master WHERE type='index' AND tbl_name='UsageEvent' AND name <> 'UsageEvent_observedAt_idx' ORDER BY name`
             : `SELECT indexname AS name, indexdef AS sql FROM pg_indexes WHERE tablename='UsageEvent' ORDER BY indexname`))
+            .map((index) => index as { name: string; sql: string | null })
             .map((index) => ({ ...index, sql: String(index.sql).replace(/ ASC\b|\s/g, '') }));
         const rows = () => query('SELECT * FROM "UsageEvent" ORDER BY "id"');
         try {
