@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
 
 import { useSessionWorkOpeners } from './useSessionWorkOpeners';
 import { projectSessionWorkMap } from './workMapProducer';
@@ -20,7 +22,9 @@ export function useSessionWorkMap(params: Readonly<{
     /** A list-only Work tab keeps its openers without building unseen map nodes. */
     active?: boolean;
 }>) {
-    const leadTitle = params.session ? sessionDisplayTitle(params.session, params.serverId) : '';
+    const metadata = params.session ? readSessionOwnerMetadataView(params.session) : null;
+    const roles = React.useMemo(() => readSessionRolesV1(metadata), [metadata]);
+    const leadTitle = params.session ? sessionNameInCrew(params.session, roles, params.serverId) : '';
     const leadAgentId = params.session ? readSessionPresentationAgentId(params.session) : null;
     const { sessionId, projection, active = true } = params;
     const openers = useSessionWorkOpeners(params);

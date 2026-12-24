@@ -52,7 +52,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { useStorage } from '@/sync/domains/state/storage';
-import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
+import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
 import { useSessionTranscriptLoaded } from '@/sync/store/hooks';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
@@ -423,7 +423,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     );
     const crewOffer = useSessionCrewOffer({
         sessionId: props.sessionId, serverId: sessionServerId, session, roles: hasCrew ? roles : null, presented,
-        title: session ? roles?.startedCrewRow?.title ?? sessionDisplayTitle(session, sessionServerId) : '',
+        title: session ? sessionNameInCrew(session, roles, sessionServerId) : '',
     });
     const roleMenuActions = useSessionWorkMenuActions({
         sessionId: props.sessionId, serverId: sessionServerId, hasReports, crewOffer,
@@ -749,6 +749,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             testID="session-work-managed-by"
                             title={t('sessionWork.managedBy')}
                             detail={manager ? manager.title : t('entityDragDrop.keyboard.topLevel')}
+                            detailEllipsizeMode="tail"
                             onPress={manager ? openManager : openPutUnder}
                         />
                         {/* FIN 04's slot: the Goal row opens the one Goal control, the composer's. */}
@@ -761,7 +762,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             key={sessionServerId + ':' + props.sessionId}
                             inner={crewTree.roots}
                             roles={roles}
-                            title={roles.startedCrewRow?.title ?? sessionDisplayTitle(session, sessionServerId)}
+                            title={sessionNameInCrew(session, roles, sessionServerId)}
                             sessionId={props.sessionId}
                             serverId={sessionServerId}
                             presented={presented}

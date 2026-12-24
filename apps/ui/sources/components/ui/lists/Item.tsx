@@ -348,7 +348,7 @@ export interface ItemProps {
     subtitleStyle?: StyleProp<TextStyle>;
     titleEllipsizeMode?: ItemTextEllipsizeMode;
     subtitleEllipsizeMode?: ItemTextEllipsizeMode;
-    /** Where a one-line detail gives up text when the row runs out of room: `middle` keeps a path's end. */
+    /** Where a one-line detail gives up text when the row runs out of room: `middle` keeps a path's end, `tail` keeps a name to one line beneath its label too. */
     detailEllipsizeMode?: ItemTextEllipsizeMode;
     detailStyle?: StyleProp<TextStyle>;
     showChevron?: boolean;
@@ -2105,6 +2105,8 @@ function ItemRow(props: ItemProps & Readonly<{
             value: detail,
             testID: detailTestID,
             style: [styles.subtitle, subtitleSizeStyle, subtitleInkStyle, readMovedDetailInk(detailStyle)],
+            // A name cut at its end stays one line here too; an identifier or a value shows whole.
+            numberOfLines: detailEllipsizeMode === 'tail' ? 1 : undefined,
         }) : null;
         const renderColumnMetaLine = (line: React.ReactNode) => columnTitleMeta == null ? line : (
             <View style={styles.columnMetaLine}>

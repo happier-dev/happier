@@ -464,6 +464,9 @@ describe('phone Work List → Map', () => {
         if (!draftScope) throw new Error('Expected the restored Account draft scope');
         await ensureSessionDraftRepositoryHydrated(draftScope);
         const lead = createSessionFixture({ id: 'lead', serverId });
+        lead.metadata = { ...lead.metadata!, work: { sessionRolesV1: {
+            overrides: {}, sessionRoles: {}, notes: '', startedCrewRow: { rowId: 'lead', title: 'Release crew', job: '' },
+        } } };
         const child = createSessionListRenderableSessionFixture({ id: 'mapped-child', serverId, manager: { sessionId: 'lead' }, ...workingTurn() });
         const unrelated = Array.from({ length: 1_000 }, (_, i) => createSessionFixture({ id: `unrelated-${i}`, serverId }));
         storage.setState({ sessions: { lead, ...Object.fromEntries(unrelated.map(session => [session.id, session])) },
@@ -479,6 +482,8 @@ describe('phone Work List → Map', () => {
         });
         try {
             expect(screen.findHostByTestId('session-work-map-details-node-session:mapped-child')).not.toBeNull();
+            // The lead goes by its Crew row's name, as it does in the list.
+            expect(screen.getTextContent()).toContain('Release crew');
             expect(mapCounts.read().commits).toBeGreaterThan(0);
             counts.reset();
             await act(async () => {
