@@ -51,7 +51,7 @@ export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraf
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */
 export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;
 /** A place that only remembers which saved preset to start: choosing it is the whole choice, and a machine for one Session is none. */
-export type ManagedPresetChoice = (preset: OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) => void;
+export type ManagedPresetChoice = (preset: OpenedManagedMachinePresetV1) => void;
 export type ManagedMachineUse = (draft: ManagedMachineSelectionDraft, options?: ManagedMachineUseOptions) => void;
 
 /** Preset offers are presentation, never enrolled Machines or published Runner artifacts. */
@@ -60,8 +60,8 @@ export type ManagedMachineSelectionOffer = Readonly<{
     homeId: string;
     /** Stable preset identity; revision is resolved by the existing current offer/configurator. */
     presetId?: string;
-    /** A saved preset, or the one-off configuration entry. */
-    kind?: 'preset' | 'one-off';
+    /** A saved preset, a computer the Home provides, or the one-off configuration entry. */
+    kind?: 'preset' | 'cloud' | 'one-off';
     title: string;
     /** What it makes and its Keep it rule (lab m-pick: "CX32 · Falkenstein · Until I delete it"); the searchable text. */
     subtitle?: string;
@@ -77,9 +77,13 @@ export type ManagedMachineSelectionOffer = Readonly<{
     kindTag?: ReactNode;
     /** What its provider makes, for the picker's Kind filter: a sandbox, a cloud machine, or neither. */
     provisionerKind?: 'sandbox' | 'cloud' | null;
+    /** What holds for every offer of its kind, said once under them. */
+    sectionNote?: string;
     draft?: ManagedMachineSelectionDraft;
     disabled?: boolean;
     unavailableText?: string;
+    /** Its group's read: still running (one held row), or failed (one row whose `onSelect` reads again). */
+    read?: 'pending' | 'failed';
     /** Opens shared configuration for an offer which has not yet been reviewed. */
     onSelect?: (options?: Readonly<{ poolId?: string }>) => void;
 }>;

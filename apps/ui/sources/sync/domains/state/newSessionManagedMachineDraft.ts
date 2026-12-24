@@ -17,6 +17,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MachinePoolIdV1Schema } from '@happier-dev/protocol/machines/pools';
 import {
+    ManagedMachinePresetContentV1Schema,
     ManagedMachinePresetLaunchNameOverrideV1Schema,
     type ManagedMachinePresetContentV1,
     type ManagedMachinePresetLaunchNameOverrideV1,
@@ -110,6 +111,13 @@ export type ManagedMachineCreationIntent =
         'selection' | 'receipt' | 'enrollmentIdentity' | 'presetContentOverride' | 'presetOrigin'>>
     | Readonly<Pick<ManagedMachineDeferredAuthorPresetDraft,
         'deferredAuthorPreset' | 'selection' | 'presetContentOverride' | 'presetOrigin'>>;
+
+/** What pays for a start that has no reviewed facts, when this device may read its Preset. */
+export function readManagedMachineSelectionFunding(draft: ManagedMachineCreationIntent): ManagedMachinePresetContentV1['funding'] {
+    if (!isDeferredManagedMachineAuthorPresetDraft(draft) || draft.presetContentOverride.content.t !== 'plain') return undefined;
+    const content = ManagedMachinePresetContentV1Schema.safeParse(draft.presetContentOverride.content.v);
+    return content.success ? content.data.funding : undefined;
+}
 
 /** Display intent stays local; sealed acquire choices remain opaque on the Action wire. */
 export function readManagedMachineSelectionName(draft: ManagedMachineCreationIntent | null | undefined): string | undefined {

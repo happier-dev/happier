@@ -2,6 +2,7 @@ import { ruCrews } from './features/crews.ru';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1476,6 +1477,7 @@ function plural({
 export const ru: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ru'],
     planInterval: planIntervalTranslations['ru'],
+    cloudComputers: cloudComputersTranslations['ru'],
     machineMaintenance: machineMaintenanceTranslations['ru'],
     localModels: localModelsTranslations['ru'],
     sessionRowLayout: {
@@ -10645,18 +10647,18 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
         controller_unavailable: "Управляющая машина недоступна. Проверьте её подключение перед повторной попыткой.",
         controller_retired: "Управляющая машина больше не активна для этой операции. Проверьте настройки машины.",
         credential_unavailable: "Выбранные учётные данные недоступны. Проверьте их перед повторной попыткой.",
-        provider_unavailable: "Выбранный провайдер недоступен. Проверьте его перед повторной попыткой.",
+        provider_unavailable: "Провайдер сейчас не может запустить этот компьютер. Повторите попытку через несколько минут.",
         request_conflict: "Запрос конфликтует с сохранённой операцией. Проверьте её состояние перед повторной попыткой.",
         intent_changed: "Запрошенная операция больше не актуальна. Проверьте состояние машины перед повторной попыткой.",
         managed_not_found: "Управляемая машина не найдена. Проверьте выбранную машину.",
         enrollment_retired: "Регистрация машины больше не активна. Проверьте настройки машины.",
-        acquisition_disabled: "Этот Home не предоставляет облачные машины за кредиты Happier. Выберите пресет с вашим собственным аккаунтом провайдера.",
+        acquisition_disabled: "Этот Home не может предоставить этот облачный компьютер. Либо он их не предлагает, либо ваш аккаунт зашифрован, а это пока не поддерживается.",
         preset_unavailable: "Этот пресет больше недоступен. Выберите другой.",
         account_mode_mismatch: "Этот пресет не соответствует шифрованию вашего аккаунта. Сохраните его заново и попробуйте снова.",
         no_trusted_machine_online: "Ни одна из ваших машин не была в сети, чтобы подтвердить эту облачную машину. Откройте Happier на одной из них и попробуйте снова.",
         terms_acceptance_required: "Примите Условия Happier Cloud и попробуйте снова.",
-        insufficient_credits: "Для этой облачной машины не хватает кредитов. Пополните кредиты или используйте свой аккаунт провайдера.",
-        spend_limit_reached: "Этот Home достиг сегодняшнего лимита расходов на облачные машины. Попробуйте завтра или обратитесь к администратору.",
+        insufficient_credits: "В этом месяце для этого облачного компьютера не осталось часов. Новые часы появятся в начале следующего месяца.",
+        spend_limit_reached: "Этот Home достиг лимита расходов на облачные компьютеры. Попробуйте позже или обратитесь к администратору.",
         plan_lapsed: "Тариф, который оплачивает эту облачную машину, закончился. Продлите его и попробуйте снова.",
         lease_unavailable: "Время, выделенное для этой облачной машины, закончилось до её готовности. Попробуйте снова.",
         resource_mismatch: "Запрос не соответствует текущему ресурсу. Проверьте выбранные параметры перед повторной попыткой.",

@@ -146,6 +146,8 @@ export type ManagedReceiptFact = Readonly<{
   /** `null`: the value is still being read; the receipt holds its place with a pending bar. */
   value: string | null;
   leading?: React.ReactNode;
+  /** One quiet line under the value: how it is counted, or that it may change. */
+  note?: string;
 }>;
 
 export type ManagedReceiptCost =

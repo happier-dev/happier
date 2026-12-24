@@ -30,6 +30,7 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createServedHomeAccountToken } from '@/dev/testkit/harness/actionHomesHttpHarness';
 
@@ -99,6 +100,7 @@ const RECENT_MACHINE_PATHS = [{ machineId: 'machine-2', path: '/home/me/service'
 const browserReadRequests: Array<Readonly<{ actionId: string; requestId?: string; surface: string; authority: string }>> = [];
 const cloneSourceRequests: unknown[] = [];
 const presetRows: unknown[] = [];
+let cloudOffer: unknown = null;
 
 /** A saved cloud preset, managed by the Home unless a computer is named. */
 function cloudPreset(controller?: Parameters<typeof createPlainManagedMachinePresetFixture>[0]['controller']) {
@@ -139,6 +141,7 @@ beforeEach(async () => {
     browserReadRequests.length = 0;
     cloneSourceRequests.length = 0;
     presetRows.length = 0;
+    cloudOffer = null;
     const { clearCachedMachineFileBrowserRoots, clearCachedMachineFileBrowserEntries } = await import('@/sync/domains/input/machineFileBrowser');
     for (const machine of MACHINES) {
         clearCachedMachineFileBrowserRoots({ machineId: machine.id });
@@ -198,6 +201,9 @@ beforeEach(async () => {
             { key: 'recentMachinePaths', revision: 0, content: { t: 'plain', v: RECENT_MACHINE_PATHS } },
         ] }));
         if (path === '/v1/machines') return Response.json(machineRows);
+        if (path === CLOUD_COMPUTER_OFFER_PATH_V1 && cloudOffer) return Response.json(cloudOffer);
+        if (path === '/v1/projects/sources/source-app') return Response.json({ ok: true, canManage: false, source: { id: 'source-app', revision: 1,
+            name: 'App', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'account-b' } });
         if (path === '/v1/machines/presets/list') return Response.json({ kind: 'listed', presets: presetRows });
         if (path === '/v1/identity/github-apps/clone-sources/list' && init?.method === 'POST') {
             const body = JSON.parse(String(init.body)) as Readonly<{ kind: string; installationId?: string }>;
@@ -691,6 +697,25 @@ describe('workflow project target control', () => {
         expect(onChange).toHaveBeenLastCalledWith({ directory: '~', sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'cloud' } });
         expect(show).not.toHaveBeenCalled();
         show.mockRestore();
+    });
+    it('puts the cloud computer of the Team that owns the chosen folder\'s Project first', async () => {
+        cloudOffer = { sizes: ['small'], sources: [{ includedMillicredits: 30_000, availableMillicredits: 30_000 },
+            { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 }] };
+        const rows = storage.getState().projectAccountRows!;
+        await act(async () => storage.setState({ projectAccountRows: { ...rows, workspaceRefs: rows.workspaceRefs.map(ref =>
+            ref.id === 'ref-main' ? { ...ref, source: { sourceId: 'source-app' } } : ref) } }));
+        const order = async (target: Record<string, unknown>) => {
+            const screen = await renderControl({ target, onChange: vi.fn() });
+            await screen.pressByTestIdAsync('agent-input-machine-chip');
+            const cloud = () => screen.findAll(node => /:cloud:(own|team-a)$/.test(String(node.props?.testID ?? '')))
+                .map(node => String(node.props.testID).split(':').at(-1));
+            await vi.waitFor(() => expect(cloud()).toContain('team-a'));
+            const [first] = cloud();
+            await screen.unmount();
+            return first;
+        };
+        expect(await order({ machineId: 'machine-1', directory: '/repo/payments', workspaceRefId: 'ref-main' })).toBe('team-a');
+        expect(await order({ machineId: 'machine-1', directory: '/repo/payments-feature-auth', workspaceRefId: 'ref-feature' })).toBe('own');
     });
     it('starts a newly selected Machine in its default folder without the previous binding', async () => {
         const onChange = vi.fn();

@@ -318,7 +318,14 @@ export function useManagedProvisionerPresentation(input: Readonly<{
 export type ManagedPresetMarkSource = Pick<OpenedManagedMachinePresetV1, 'teamAcquireDelegated'> & Readonly<{
     launch?: OpenedManagedMachinePresetV1['launch'] | null;
     controller?: OpenedManagedMachinePresetV1['controller'] | null;
+    funding?: OpenedManagedMachinePresetV1['funding'];
 }>;
+
+/** The Home picks who makes it: a cloud computer paid from included hours has no provider of its own to show. */
+export function CloudComputerMark(props: Readonly<{ size: number }>) {
+    const { theme } = useUnistyles();
+    return <Icon name="cloud" size={props.size} color={theme.colors.text.secondary} />;
+}
 
 /**
  * A preset's mark (the rail, the machine picker, its page header): the provisioner its launch names, read
@@ -335,8 +342,9 @@ export function ManagedPresetMark(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const { creation, presentation } = useManagedPresetMarkPresentation(props, props.includeOfferFacts ? 'offer' : 'mark');
-    return creation ? presentation.markAt(props.size)
-        : <Icon name={'kind' in props.preset && props.preset.kind === 'private_content_unavailable' ? MANAGED_PRESET_GLYPH : MACHINE_SETUP_PRESET_GLYPH}
+    if (creation) return presentation.markAt(props.size);
+    if (props.preset.funding?.kind === 'home') return <CloudComputerMark size={props.size} />;
+    return <Icon name={'kind' in props.preset && props.preset.kind === 'private_content_unavailable' ? MANAGED_PRESET_GLYPH : MACHINE_SETUP_PRESET_GLYPH}
             size={props.size} color={theme.colors.text.secondary} />;
 }
 

@@ -13,6 +13,7 @@ import { ManagedPresetMark } from '@/components/settings/machines/managed/useMan
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import {
+  readManagedMachineSelectionFunding,
   readManagedMachineSelectionName,
   readManagedMachineSelectionReceipt,
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -85,9 +86,10 @@ export function presentNewSessionManagedRun(
   const receipt = readManagedMachineSelectionReceipt(selection);
   const machineName =
     readManagedMachineSelectionName(selection) ?? t('common.machine');
+  const funding = readManagedMachineSelectionFunding(selection);
   const mark = React.createElement(ManagedPresetMark, {
     serverId: selection.selection.homeId,
-    preset: { controller: receipt?.controller, launch: receipt?.launch },
+    preset: { controller: receipt?.controller, launch: receipt?.launch, funding },
     size: 16,
   });
   // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
@@ -123,7 +125,7 @@ export function presentNewSessionManagedRun(
             name: machineName,
             home: managedCreationHomeName(selection.selection.homeId),
           }),
-          ...(mayBill(retained.machine, receipt)
+          ...(funding?.kind !== 'home' && mayBill(retained.machine, receipt)
             ? [t('managedMachines.creation.interruptedMayBill')]
             : [t('managedMachines.creation.stoppedCause'), t('managedMachines.creation.interruptedWaiting')]),
         ].join(' '),
@@ -169,7 +171,7 @@ export function presentNewSessionManagedRun(
     const made = draft.retainedMachine?.machine;
     // What a failed start left behind: a stop already says it, so only its cost is new there.
     const left = progress.kind !== 'failed' || progress.stateUnread || made?.allocation !== 'bound' ? null
-      : mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
+      : funding?.kind !== 'home' && mayBill(made, receipt) ? t('managedMachines.creation.interruptedMayBill') : t('managedMachines.creation.stoppedCause');
     const stoppedByPerson = progress.kind === 'failed' && progress.stoppedByPerson === true;
     const cause = left ? [...(stoppedByPerson ? [] : [run.failure.cause]), left].join(' ') : run.failure.cause;
     return {

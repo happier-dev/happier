@@ -99,6 +99,19 @@ describe('plan facts', () => {
         expect(values('pro')).toEqual(['1 year', '500 MB', '50', '3', '25', '60 min/mo']);
     });
 
+    it('says cloud computer hours may change wherever their number stands, and nothing where no plan has any', async () => {
+        const { planFactsNote, planPrintFacts } = await import('./planSurfaceCopy');
+        const build = (hours: number) => buildPlanLadder({ baseLimits: hosted({ cloudComputerHoursPerMonth: 0 }),
+            plans: [priced('pro', 'Pro', 1900, { cloudComputerHoursPerMonth: hours })], currentPlanId: null });
+        const ladder = build(30);
+        const facts = planPrintFacts(ladder);
+        const hours = facts.find((fact) => fact.id === 'cloudComputers')!;
+        expect(ladder.map((column) => hours.value(column.limits))).toEqual(['none', '30 h/mo']);
+        expect(planFactsNote(facts, ladder.map((column) => column.limits))).toContain('Preview, may change');
+        const none = build(0);
+        expect(planPrintFacts(none).some((fact) => fact.id === 'cloudComputers')).toBe(false);
+        expect(planFactsNote(planPrintFacts(none), none.map((column) => column.limits))).toBeNull();
+    });
     it('says who every Happier Cloud plan is for, so a new catalog plan cannot ship without its line', async () => {
         const { HAPPIER_CLOUD_PLANS_CONFIG_V1: config, HAPPIER_CLOUD_FREE_LIMITS_V1 } = await import('@happier-dev/protocol/plans/happierCloudPlansCatalog');
         const { planAudienceLine } = await import('./planSurfaceCopy');
@@ -171,12 +184,12 @@ describe('plan facts', () => {
 
         // Pro and Plus both keep a year of history and 5 GB of files: neither is a change.
         const toPlus = planChangeRows(column('pro'), column('plus'));
-        expect(ids(toPlus.atRest)).toEqual(['pins', 'servers', 'monitors', 'voice']);
+        expect(ids(toPlus.atRest)).toEqual(['pins', 'cloudComputers', 'servers', 'monitors', 'voice']);
         // Plus talks one conversation at a time too once it includes voice minutes, so that row may or may not move.
         expect(ids(toPlus.more).filter((id) => id !== 'voiceSessions')).toEqual(['subagents', 'toolOutputs', 'machines', 'agents', 'alwaysOnEvents', 'automationRuns', 'analytics', 'crawl', 'searchConsole', 'social']);
 
         const toFree = planChangeRows(column('pro'), column('free'));
-        expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'servers', 'monitors', 'voice']);
+        expect(ids(toFree.atRest)).toEqual(['history', 'files', 'pins', 'cloudComputers', 'servers', 'monitors', 'voice']);
 
         // Where none of the printed facts moves, the changes themselves are the list; one more change is not worth a disclosure.
         const base = column('plus');

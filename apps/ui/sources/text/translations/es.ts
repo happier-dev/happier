@@ -2,6 +2,7 @@ import { esCrews } from './features/crews.es';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1462,6 +1463,7 @@ function plural({
 export const es: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['es'],
     planInterval: planIntervalTranslations['es'],
+    cloudComputers: cloudComputersTranslations['es'],
     machineMaintenance: machineMaintenanceTranslations['es'],
     localModels: localModelsTranslations['es'],
     sessionRowLayout: {
@@ -10102,18 +10104,18 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         controller_unavailable: "La máquina de control no está disponible. Revisa su conexión antes de volver a intentarlo.",
         controller_retired: "La máquina de control ya no está activa para esta operación. Revisa la configuración de la máquina.",
         credential_unavailable: "La credencial seleccionada no está disponible. Revísala antes de volver a intentarlo.",
-        provider_unavailable: "El proveedor seleccionado no está disponible. Revísalo antes de volver a intentarlo.",
+        provider_unavailable: "El proveedor no puede iniciar este ordenador ahora mismo. Inténtalo de nuevo en unos minutos.",
         request_conflict: "La solicitud entra en conflicto con la operación guardada. Revisa su estado antes de volver a intentarlo.",
         intent_changed: "La operación solicitada ya no está vigente. Revisa el estado de la máquina antes de volver a intentarlo.",
         managed_not_found: "No se encontró la máquina gestionada. Revisa la máquina seleccionada.",
         enrollment_retired: "El registro de la máquina ya no está activo. Revisa la configuración de la máquina.",
-        acquisition_disabled: "Este Home no ofrece máquinas en la nube pagadas con créditos de Happier. Elige un preset con tu propia cuenta de proveedor.",
+        acquisition_disabled: "Este Home no puede ofrecer este ordenador en la nube. O no ofrece ninguno, o tu cuenta está cifrada y todavía no es compatible.",
         preset_unavailable: "Este preset ya no está disponible. Elige otro.",
         account_mode_mismatch: "Este preset no coincide con el cifrado de tu cuenta. Guárdalo de nuevo y vuelve a intentarlo.",
         no_trusted_machine_online: "Ninguna de tus máquinas estaba en línea para aprobar esta máquina en la nube. Abre Happier en una e inténtalo de nuevo.",
         terms_acceptance_required: "Acepta los Términos de Happier Cloud e inténtalo de nuevo.",
-        insufficient_credits: "No quedan créditos suficientes para esta máquina en la nube. Añade créditos o usa tu propia cuenta de proveedor.",
-        spend_limit_reached: "Este Home alcanzó el límite de gasto de hoy para máquinas en la nube. Inténtalo mañana o pregunta a un administrador.",
+        insufficient_credits: "Este mes no quedan horas para este ordenador en la nube. Habrá horas nuevas a principios del mes que viene.",
+        spend_limit_reached: "Este Home ha llegado a su límite de gasto para ordenadores en la nube. Inténtalo más tarde o pregunta a un administrador.",
         plan_lapsed: "El plan que paga esta máquina en la nube ha terminado. Renuévalo e inténtalo de nuevo.",
         lease_unavailable: "El tiempo reservado para esta máquina en la nube terminó antes de que estuviera lista. Inténtalo de nuevo.",
         resource_mismatch: "La solicitud no coincide con el recurso actual. Revisa la selección antes de volver a intentarlo.",

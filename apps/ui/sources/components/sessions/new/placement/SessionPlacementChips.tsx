@@ -108,6 +108,8 @@ export type SessionPlacementChoiceProps = Readonly<{
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
     onSelectManagedPreset?: SessionMachineChoiceParams['onSelectManagedPreset'];
+    /** The Project the work belongs to: its Team's cloud computer stands first. */
+    project?: SessionMachineChoiceParams['project'];
     configuredSandboxChoice?: SessionMachineChoiceParams['configuredSandboxChoice'];
 }>;
 
@@ -176,7 +178,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     ...(machineGroups === undefined ? { machineInventory } : { machineGroups }),
     useMachinePickerSearch: true,
     ...(props.onSelectManagedPreset ? { onSelectManagedPreset: props.onSelectManagedPreset,
-      managedPlacementPreset: props.managedPlacementPreset ?? null } : {}),
+      managedPlacementPreset: props.managedPlacementPreset ?? null, project: props.project } : {}),
     configuredSandboxChoice: props.configuredSandboxChoice,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),

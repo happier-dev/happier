@@ -348,10 +348,11 @@ export type SelectionListSection<TInvocation = unknown, TContext = unknown> = Re
     filterOptions?: (query: string) => ReadonlyArray<SelectionListOption<TInvocation, TContext>>;
     /**
      * While a search is typed: `keep` holds every row whatever the query (an actions group: what you can make when
-     * nothing matches; its rows are not results), `hide` drops the section (an empty state that only helps browsing).
-     * Absent, the rows are matched against the query.
+     * nothing matches; its rows are not results), `hide` drops the section (an empty state that only helps browsing),
+     * `matches` drops it with its hint once no row matches (a hint about the rows). Absent, the rows are matched
+     * against the query and a hint stays.
      */
-    whileSearching?: 'keep' | 'hide';
+    whileSearching?: 'keep' | 'hide' | 'matches';
     /** The `count` under a query, from the matched rows (default: one per row; a fold row standing for others is not one). */
     countMatches?: (matched: ReadonlyArray<SelectionListOption<TInvocation, TContext>>) => number;
     /** Optional non-activatable status rendered after this static section. */

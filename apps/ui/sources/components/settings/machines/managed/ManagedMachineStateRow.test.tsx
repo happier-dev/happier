@@ -418,17 +418,30 @@ describe('created machine resource rows (UIR5)', () => {
     const { t: translate } = await import('@/text');
     expect((await stateRowItem(screen))?.props.title).toBe(translate('managedPower.asleep'));
     const { resolveManagedAsleepWake } = await import('@/sync/domains/pending/managedWakeProjection');
+    const { formatCloudComputerHoursReset } = await import('./cloudComputerPresentation');
     for (const [input, line] of [
       [{ wakeOnAcceptedMessage: true, availability: { kind: 'available' } }, translate('managedPower.asleepWakesOnSend')],
       [{ wakeOnAcceptedMessage: true, availability: { kind: 'unavailable', reason: 'controller_unavailable' } },
         translate('managedPower.asleepWaitsForController', { controller: 'Studio' })],
       [{ wakeOnAcceptedMessage: false, availability: { kind: 'available' } }, translate('managedPower.asleepNoWake')],
+      // Included hours decide before the wake rule: without them neither a message nor Start can start it.
+      [{ wakeOnAcceptedMessage: true, availability: { kind: 'available' }, hours: 'usedUp' }, [translate('managedPower.asleep'),
+        translate('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })].join(' · ')],
+      [{ wakeOnAcceptedMessage: true, availability: { kind: 'available' }, hours: 'gone' }, translate('managedPower.asleepNoWake')],
     ] as const) {
       const wake = resolveManagedAsleepWake({ ...input, controllerName: 'Studio' });
       const waking = await renderScreen(<ManagedCreationProgress machine={machine} handlers={{ start }} asleepWake={wake} />);
       expect((await stateRowItem(waking))?.props.title).toBe(line);
+      expect(testIds(waking, 'managed-machine.progress:start')).toHaveLength('hours' in input ? 0 : 1);
       await waking.unmount();
     }
+    // A refused Start names the state and the reason, and no longer promises that a message starts it.
+    const refused = await renderScreen(<ManagedCreationProgress machine={{ ...machine, desired: 'stop', startRefusal: 'provider_unavailable' }}
+      handlers={{ start }} asleepWake={{ kind: 'onSend' }} />);
+    expect(refused.getTextContent()).toContain(translate('session.startFailure.cause.provider_unavailable'));
+    expect(refused.getTextContent().split(translate('managedPower.asleep'))).toHaveLength(2);
+    expect(testIds(refused, 'managed-machine.progress:start')).toHaveLength(1);
+    await refused.unmount();
     await screen.update(<ManagedCreationProgress machine={machine} handlers={{ start }} starting />);
     expect(screen.findByTestId('managed-machine.progress:start')?.props.accessibilityState?.busy).toBe(true);
     await screen.update(<ManagedCreationProgress machine={machine} handlers={{ start }} starting={false} />);

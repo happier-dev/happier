@@ -56,11 +56,13 @@ describe('who pays for a created machine', () => {
         providerTitle: 'Hetzner', created: true, declaredBilling: { location: 'cloud', stoppedBilling: 'billed' }, ...input });
     const paidBy = (input: Parameters<typeof receipt>[0]) => receipt(input).facts.find(fact => fact.id === 'paid-by')?.value;
 
-    it('names the provider account, or the plan, and never both', () => {
+    const hours = [{ id: 'paid-by', label: 'Paid by', value: 'Your hours' }];
+
+    it('names the provider account, or the hours, and never both', () => {
         expect(paidBy({})).toBe(t('managedMachines.receipt.paidByAccount', { provider: 'Hetzner' }));
-        expect(paidBy({ includedHours: true })).toBe(t('managedMachines.receipt.paidByIncludedHours'));
+        expect(paidBy({ includedHours: hours })).toBe('Your hours');
         // The provider bills Happier for it, so its own price is not what this person pays.
-        expect(receipt({ includedHours: true }).cost).toBeNull();
+        expect(receipt({ includedHours: hours }).cost).toBeNull();
         expect(receipt({}).cost).not.toBeNull();
     });
     it('says nothing where nobody bills, nothing is made yet, or nothing exists anymore', () => {

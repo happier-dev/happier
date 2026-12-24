@@ -76,6 +76,13 @@ describe('filterSelectionListSections', () => {
         expect(filterSelectionListSections(out, 'zzz').map((s) => s.id)).toEqual(['actions']);
     });
 
+    it('keeps a note about the rows only with a row it is about', () => {
+        const cloud: SelectionListSectionDescriptor = { ...makeSection('cloud', [{ id: 'own', label: 'Cloud computer' }]),
+            resultHint: 'Who can read this computer', whileSearching: 'matches' };
+        expect(filterSelectionListSections([cloud], 'cloud')).toMatchObject([{ id: 'cloud', resultHint: 'Who can read this computer' }]);
+        expect(filterSelectionListSections([cloud], 'zzz')).toEqual([]);
+    });
+
     it('does not mutate the input sections or their options', () => {
         const before = structuredClone(sections);
         filterSelectionListSections(sections, 'current');

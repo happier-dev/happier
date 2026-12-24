@@ -23,6 +23,10 @@ import { buildTemporaryComputerSelectionRows } from '@/components/sessions/new/c
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
 import type { TemporaryComputerSelection } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
+import { buildCloudComputerOffers, buildCloudComputerReadRow } from '@/components/sessions/new/components/machineSelection/cloudComputerOffers';
+import { MACHINE_PICKER_METRICS } from '@/components/sessions/new/components/machineSelection/MachineSelectionRowColumns';
+import { cloudComputerSizeFacts } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 
 /**
  * Dev-only: the composer's machine picker (machine-pick-1204 group A) drawn by the real picker content and list model
@@ -31,6 +35,10 @@ import { describeTemporaryComputerUnavailability } from '@/components/sessions/n
  * `?scene=cols|error|offline|homes` (`homes`: the same machines split across two Homes, the several-Home path).
  * `retry-wait` / `retry-ready`: the Temporary computer row under a publication rate limit whose reset is still ahead
  * (no Retry) or has passed (Retry again), drawn by the real row and copy owners.
+ * `cloud-1|cloud-2|cloud-4|cloud-none|cloud-encrypted|cloud-first`: the cloud computers the Home provides, from the real
+ * offer builder: one, two or four sources of hours, one of two without hours left, an encrypted Account, and a person
+ * who has no computer yet. `cloud-team|cloud-all-none|cloud-loading|cloud-failed`: only a Team pays, no source has hours
+ * left, the first read, and a failed one.
  */
 const SERVER_NAME = 'Personal Home';
 const SECOND_SERVER_NAME = 'Team Home';
@@ -133,6 +141,19 @@ const PRESETS = [
   },
 ] as const;
 
+const own = (hours: number) => ({ includedMillicredits: 30_000, availableMillicredits: hours * 1_000 });
+const team = (id: string, name: string, hours: number) => ({ team: { id, name }, ...own(hours) });
+const CLOUD_SOURCES: Readonly<Record<string, Parameters<typeof buildCloudComputerOffers>[0]['offer']>> = {
+  'cloud-1': { sizes: ['small'], sources: [own(24.5)] },
+  'cloud-2': { sizes: ['small'], sources: [own(24.5), team('fathom', 'Fathom', 30)] },
+  'cloud-4': { sizes: ['small'], sources: [own(24.5), team('fathom', 'Fathom', 30), team('northwind', 'Northwind Trading Company', 3.2), team('studio', 'Studio', 12)] },
+  'cloud-none': { sizes: ['small'], sources: [own(0), team('fathom', 'Fathom', 30)] },
+  'cloud-encrypted': { sizes: ['small'], sources: [own(30)], encrypted: true },
+  'cloud-team': { sizes: ['small'], sources: [team('fathom', 'Fathom', 30)] },
+  'cloud-all-none': { sizes: ['small'], sources: [own(0), team('fathom', 'Fathom', 0)] },
+  'cloud-first': { sizes: ['small'], sources: [own(30)] },
+};
+
 export function MachinePickerStatesSpecimen(
   props: Readonly<{ scene: string }>,
 ) {
@@ -154,22 +175,34 @@ export function MachinePickerStatesSpecimen(
           group(serverId, SERVER_NAME, OWN.slice(0, 6)),
           group(`${serverId}#team`, SECOND_SERVER_NAME, [...OWN.slice(6, 9), ...SHARED]),
         ]
-      : [group(serverId, SERVER_NAME, MACHINES)];
+      : [group(serverId, SERVER_NAME, props.scene === 'cloud-first' ? [] : MACHINES)];
   }, [props.scene, serverId]);
   const recent = React.useMemo(
-    () =>
+    () => props.scene === 'cloud-first' ? [] :
       MACHINES.filter((row) => row.id === 'maya-mbp' || row.id === 'devbox'),
-    [],
+    [props.scene],
   );
   const favorites = React.useMemo(
-    () => MACHINES.filter((row) => row.id === 'gpu-box'),
-    [],
+    () => props.scene === 'cloud-first' ? [] : MACHINES.filter((row) => row.id === 'gpu-box'),
+    [props.scene],
   );
   const managedMachines = React.useMemo(
     (): readonly ManagedMachineSelectionOffer[] =>
       serverId
         ? [
-            ...(props.scene === 'error'
+            ...(props.scene === 'cloud-loading' || props.scene === 'cloud-failed'
+              ? [buildCloudComputerReadRow(serverId, props.scene === 'cloud-loading' ? 'pending' : 'failed', noop)] : []),
+            ...buildCloudComputerOffers({
+              compact: phone, homeId: serverId, homeName: SERVER_NAME, accountId: 'account', presets: [], nowMs: NOW,
+              offer: CLOUD_SOURCES[props.scene] ?? null, projectTeamId: props.scene === 'cloud-4' ? 'northwind' : null,
+              partsFor: (size) => ({
+                mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
+                columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
+                  : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
+              }),
+              onChoose: noop,
+            }),
+            ...(props.scene === 'error' || props.scene === 'cloud-first'
               ? []
               : PRESETS.map((preset): ManagedMachineSelectionOffer => ({
                   id: `managed-machine:${serverId}:preset:${preset.id}:1`,
@@ -232,7 +265,7 @@ export function MachinePickerStatesSpecimen(
       unavailableText: describeTemporaryComputerUnavailability(availability), onSelect: noop,
     });
   }, [props.scene, serverId]);
-  const selected = MACHINES[0]!;
+  const selected = props.scene === 'cloud-first' ? null : MACHINES[0]!;
   return (
     <View style={styles.stage}>
       <View

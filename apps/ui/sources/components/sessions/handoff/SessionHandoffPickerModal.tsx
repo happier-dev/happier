@@ -683,6 +683,7 @@ export function SessionHandoffPickerModal({ onClose, setChrome, onResolve, sessi
                                 recentMachines={recentMachines}
                                 favoriteMachines={favoriteMachines}
                                 selectedManagedMachine={managedTarget}
+                                sourceFolder={currentSessionMetadata}
                                 onSelectMachine={selectMachine}
                                 onSelectManagedMachine={(draft) => {
                                     if (awaitingAdmission || !binding?.isCurrent()) return;

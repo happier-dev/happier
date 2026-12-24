@@ -300,7 +300,7 @@ describe('managed creation presentation', () => {
     const state = managedCreationState(stopped);
     expect(state).toEqual({ kind: 'stoppedStorage', deleteAt });
     expect(isManagedCreationStateRowVisible(stopped, state)).toBe(true);
-    expect(describeManagedCreation(stopped).line).toContain(t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(deleteAt) }));
+    expect(describeManagedCreation(stopped).line).toContain(t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(deleteAt) }));
     const running: ManagedMachineV1 = { ...stopped, desired: 'start', observation: { observedAt: 4, availability: 'present', power: 'running' },
       hostedLifecycle: { state: 'running', deleteAt: null } };
     expect(managedCreationState(running)).toEqual({ kind: 'resourceReady' });

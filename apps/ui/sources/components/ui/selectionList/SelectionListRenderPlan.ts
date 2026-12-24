@@ -200,7 +200,7 @@ export function synthesizeSelectionListRenderPlan(
                         normalizedQuery,
                         true,
                     );
-                    if (matchedOptions.length === 0 && !descriptor.resultHint) continue;
+                    if (matchedOptions.length === 0 && (!descriptor.resultHint || descriptor.whileSearching === 'matches')) continue;
                     filtered = {
                         ...descriptor,
                         options: matchedOptions,

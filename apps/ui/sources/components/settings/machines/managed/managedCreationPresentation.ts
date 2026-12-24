@@ -4,7 +4,7 @@ import { resolveProviderDeletionNoticeV1, type RetentionCapabilitiesV1 } from '@
 import { t } from '@/text';
 import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import type { ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
+import { canStartAsleepManagedMachine, type ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveMachineWakeNativeIntentV1, resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
@@ -263,7 +263,7 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
     // So does one whose wake waits for its offline controller: nothing else on the page says why it can't start.
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
     if (state.kind === 'stoppedStorage' && (state.refusal !== undefined || state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
-        || state.wake?.kind === 'waitsForController')) return true;
+        || state.wake?.kind === 'waitsForController' || !canStartAsleepManagedMachine(state.wake))) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';
 }

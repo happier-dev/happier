@@ -2,6 +2,7 @@ import { itCrews } from './features/crews.it';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1461,6 +1462,7 @@ function plural({
 export const it: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['it'],
     planInterval: planIntervalTranslations['it'],
+    cloudComputers: cloudComputersTranslations['it'],
     machineMaintenance: machineMaintenanceTranslations['it'],
     localModels: localModelsTranslations['it'],
     sessionRowLayout: {
@@ -10334,18 +10336,18 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         controller_unavailable: "La macchina di controllo non è disponibile. Controlla la connessione prima di riprovare.",
         controller_retired: "La macchina di controllo non è più attiva per questa operazione. Controlla la configurazione della macchina.",
         credential_unavailable: "La credenziale selezionata non è disponibile. Controllala prima di riprovare.",
-        provider_unavailable: "Il provider selezionato non è disponibile. Controllalo prima di riprovare.",
+        provider_unavailable: "Il provider non può avviare questo computer in questo momento. Riprova tra qualche minuto.",
         request_conflict: "La richiesta è in conflitto con l’operazione salvata. Controllane lo stato prima di riprovare.",
         intent_changed: "L’operazione richiesta non corrisponde più allo stato attuale. Controlla lo stato della macchina prima di riprovare.",
         managed_not_found: "La macchina gestita non è stata trovata. Controlla la macchina selezionata.",
         enrollment_retired: "La registrazione della macchina non è più attiva. Controlla la configurazione della macchina.",
-        acquisition_disabled: "Questo Home non offre macchine nel cloud pagate con i crediti Happier. Scegli un preset con il tuo account del provider.",
+        acquisition_disabled: "Questo Home non può fornire questo computer cloud. O non ne offre, oppure il tuo account è crittografato e questo non è ancora supportato.",
         preset_unavailable: "Questo preset non è più disponibile. Scegline un altro.",
         account_mode_mismatch: "Questo preset non corrisponde alla crittografia del tuo account. Salvalo di nuovo, poi riprova.",
         no_trusted_machine_online: "Nessuna delle tue macchine era online per approvare questa macchina nel cloud. Apri Happier su una di esse, poi riprova.",
         terms_acceptance_required: "Accetta i Termini di Happier Cloud, poi riprova.",
-        insufficient_credits: "Non ci sono abbastanza crediti per questa macchina nel cloud. Aggiungi crediti o usa il tuo account del provider.",
-        spend_limit_reached: "Questo Home ha raggiunto il limite di spesa di oggi per le macchine nel cloud. Riprova domani o chiedi a un amministratore.",
+        insufficient_credits: "Questo mese non restano ore per questo computer cloud. Le nuove ore arrivano all’inizio del mese prossimo.",
+        spend_limit_reached: "Questo Home ha raggiunto il limite di spesa per i computer cloud. Riprova più tardi o chiedi a un amministratore.",
         plan_lapsed: "Il piano che paga questa macchina nel cloud è terminato. Rinnovalo, poi riprova.",
         lease_unavailable: "Il tempo riservato a questa macchina nel cloud è finito prima che fosse pronta. Riprova.",
         resource_mismatch: "La richiesta non corrisponde alla risorsa attuale. Controlla la selezione prima di riprovare.",

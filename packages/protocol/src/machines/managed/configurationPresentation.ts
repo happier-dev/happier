@@ -146,7 +146,7 @@ export function formatManagedSizeBytes(bytes: number): string {
   return `${managedSizeNumberFormatter.format(rounded)} GiB`;
 }
 
-export function managedSizeDimensions(size: NativeSizeFact, cores: (count: number) => string = count => `${count} cores`): string[] {
+export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>, cores: (count: number) => string = count => `${count} cores`): string[] {
   return [size.cpuCores === undefined ? null : cores(size.cpuCores),
     size.memoryBytes === undefined ? null : formatManagedSizeBytes(size.memoryBytes),
     size.diskBytes === undefined ? null : formatManagedSizeBytes(size.diskBytes)]

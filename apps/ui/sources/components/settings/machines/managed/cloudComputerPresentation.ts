@@ -1,0 +1,73 @@
+import type { CloudComputerOfferV1, HomeComputeSizeV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
+import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
+
+import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import type { ManagedAsleepHours } from '@/sync/domains/pending/managedWakeProjection';
+import type { ManagedReceiptFact } from './managedMachineDisplay';
+import { getPreferredLanguage, t } from '@/text';
+import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+export type CloudComputerSource = CloudComputerOfferV1['sources'][number];
+export type CloudComputerFunding = Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>;
+
+/** Hours as the plan counts them. Rounded down, so nobody is told of an hour they don't have. */
+export function formatCloudComputerHours(millicredits: number): string {
+    return formatWithCachedNumberFormatter(Math.floor(millicredits / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR * 10) / 10, getPreferredLanguage(),
+        { maximumFractionDigits: 1 });
+}
+
+/** The monthly hours start again on the first day of the next UTC month. */
+export function formatCloudComputerHoursReset(nowMs: number): string {
+    const now = new Date(nowMs);
+    // Noon keeps the calendar day the same in the person's own time zone.
+    return formatCalendarDate(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 12), getPreferredLanguage(), nowMs);
+}
+
+/** No hours for even a moment of the smallest computer; hours that aren't counted never run out. */
+export function cloudComputerHoursUsedUp(source: CloudComputerSource): boolean {
+    return source.availableMillicredits !== null && source.availableMillicredits <= 0;
+}
+
+export function cloudComputerSizeFacts(size: HomeComputeSizeV1): Readonly<{ cpuCores: number; memoryBytes: number }> {
+    const { cpuCores, memoryGb } = HOSTED_COMPUTE_SIZES[size];
+    return { cpuCores, memoryBytes: memoryGb * 1024 ** 3 };
+}
+
+/** The source a computer's hours come from: its Team's, or the person's own. `null`: those hours are not theirs any more. */
+export function findCloudComputerSource(offer: CloudComputerOfferV1, funding: Readonly<{ teamId?: string }>): CloudComputerSource | null {
+    return offer.sources.find(source => source.team?.id === funding.teamId) ?? null;
+}
+
+/** Why the hours that pay for this computer can't start it; `null` when they can, or until the Home has answered. */
+export function readCloudComputerAsleepHours(funding: ManagedMachineIncludedHoursV1 | null, offer: CloudComputerOfferV1 | null): ManagedAsleepHours | null {
+    // A Home that makes no new computers lists nobody's hours, but the ones it made still start.
+    if (!offer || offer.sizes.length === 0 || !funding?.kind) return null;
+    const source = findCloudComputerSource(offer, funding);
+    return source === null ? 'gone' : cloudComputerHoursUsedUp(source) ? 'usedUp' : null;
+}
+
+/** The receipt's facts for a computer that hours pay for: whose they are, and what is left of them this month. */
+export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV1, read: Readonly<{ offer: CloudComputerOfferV1 | null; loading: boolean }>): readonly ManagedReceiptFact[] {
+    const paidBy = { id: 'paid-by', label: t('managedMachines.receipt.paidBy') };
+    if (!funding.kind) return [{ ...paidBy, value: t('managedMachines.receipt.paidByIncludedHours') }];
+    const source = read.offer ? findCloudComputerSource(read.offer, funding) : null;
+    // Hours that are gone pay for nothing; the page says what that means for the computer.
+    const payer = source ? describeCloudComputerPayer(source)
+        : funding.teamId || readCloudComputerAsleepHours(funding, read.offer) === 'gone' ? null : describeCloudComputerPayer({});
+    const left = { id: 'hours-left', label: t('cloudComputers.hoursLeftLabel') };
+    if (read.loading) return [{ ...paidBy, value: payer }, { ...left, value: null }];
+    const rate = funding.size ? HOSTED_COMPUTE_SIZES[funding.size].multiplier : 1;
+    const counted = source && source.includedMillicredits !== null && source.availableMillicredits !== null;
+    return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
+        value: t('cloudComputers.hoursLeftOf', { left: formatCloudComputerHours(source.availableMillicredits!), total: formatCloudComputerHours(source.includedMillicredits!) }),
+        note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
+            : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, getPreferredLanguage(), { maximumFractionDigits: 2 }) })]),
+            t('cloudComputers.preview')].join(' · ') }] : [])];
+}
+
+/** Whose hours pay, in the words of the computer's receipt. */
+export function describeCloudComputerPayer(source: Readonly<{ team?: Readonly<{ name: string }> }>): string {
+    return source.team ? t('cloudComputers.teamHours', { team: source.team.name }) : t('cloudComputers.yourHours');
+}

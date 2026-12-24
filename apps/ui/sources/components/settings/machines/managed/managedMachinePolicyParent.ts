@@ -18,6 +18,7 @@ import { createManagedProvisionerClient, projectManagedProvisionerCheckFailure, 
 import { readManagedConfiguration } from './readManagedConfiguration';
 import { refreshManagedProvisionerAvailability } from './managedProvisionerAvailability';
 import { createMachinePresetCollectionClient } from './machinePresetCollectionClient';
+import { readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { MachinePresetCollectionSettledResult } from './machinePresetCollectionClient';
 import { readManagedProvisionerOptionsInput } from './useManagedProvisionerOptionsInput';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorOptions, managedConfiguratorFacts,
@@ -27,7 +28,7 @@ export type ManagedMachinePolicyParent = Readonly<{
     policy: MachineRetentionPolicyV1;
     billing: BillingCapabilitiesV1;
     capabilities: RetentionCapabilitiesV1;
-    providerTitle: string;
+    providerTitle?: string;
 }>;
 
 type ManagedMachineNativeReadInput = Readonly<{
@@ -126,11 +127,14 @@ export async function readManagedMachinePolicyParent(input: ManagedMachineNative
     const { machine, binding, signal } = input;
     const current = () => !signal.aborted && binding.isCurrent();
     const options = { signal, onApprovalPending: input.onApprovalPending };
-    const native = await readManagedMachineNativeReview(input);
-    if (native.kind === 'failed') return native;
-    const { provisioner, selected } = native;
-    if (provisioner.descriptor.actions.options && !selected) return { kind: 'failed', code: 'managed_parent_unavailable' };
-    const { billing, retention: capabilities } = managedConfiguratorCapabilities({ provisioner, selected });
+    // The Home made it with a provider account of its own, so this person has none to ask: the reviewed facts say what it can do.
+    const reviewed = readManagedMachineIncludedHours(machine) ? machine.reviewedFacts : undefined;
+    const native = reviewed ? null : await readManagedMachineNativeReview(input);
+    if (native?.kind === 'failed') return native;
+    if (native?.provisioner.descriptor.actions.options && !native.selected) return { kind: 'failed', code: 'managed_parent_unavailable' };
+    const facts = native ? managedConfiguratorCapabilities(native) : null;
+    const billing = facts?.billing ?? reviewed!.billing;
+    const capabilities = facts?.retention ?? reviewed!.retentionCapabilities;
     const preset = machine.preset ? await createMachinePresetCollectionClient(binding.scope, machine.homeId)
         .read('machines.presets.get', { homeId: machine.homeId, id: machine.preset.id }, options) : null;
     if (!current()) return { kind: 'failed', code: 'action_account_scope_changed' };
@@ -144,7 +148,7 @@ export async function readManagedMachinePolicyParent(input: ManagedMachineNative
         account.assertCurrent();
         if (!current()) return { kind: 'failed', code: 'action_account_scope_changed' };
         const currentPreset = preset?.kind === 'succeeded' && preset.value.kind === 'found' ? preset.value.preset : null;
-        const descriptor = provisioner.descriptor;
+        const title = native?.provisioner.descriptor.title;
         // The Home gave a computer it made for a Run its own default, not this person's.
         const homeDefault = isManagedHomeOwnedControlV1(machine, 'machines.managed.delete', {})
             ? resolveHomeMadeMachineRetentionV1(currentPreset?.retention, currentPreset?.stopWhenQuiet) : undefined;
@@ -154,7 +158,6 @@ export async function readManagedMachinePolicyParent(input: ManagedMachineNative
                 wakeOnAcceptedMessage: currentPreset?.wakeOnAcceptedMessage } } : {}) });
         // The parent is the policy itself; its resolution record (category, sources) would never equal a machine's rule.
         return { kind: 'ready', parent: { policy: { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage },
-            billing, capabilities,
-            providerTitle: typeof descriptor.title === 'string' ? descriptor.title : descriptor.title.fallback } };
+            billing, capabilities, ...(title ? { providerTitle: typeof title === 'string' ? title : title.fallback } : {}) } };
     } finally { account.dispose(); }
 }

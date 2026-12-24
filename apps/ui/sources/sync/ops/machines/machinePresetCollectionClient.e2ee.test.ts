@@ -17,7 +17,7 @@ const {
     createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1,
     isOpenedManagedMachinePresetV1, openManagedMachineReadSnapshots, readManagedMachineReadForSnapshot,
     readManagedMachinePresetImageRevision,
-    readsManagedMachineIncludedHours,
+    readManagedMachineIncludedHours,
     prepareManagedMachinePresetResizeOverrideForSnapshot,
 } = await import('./machinePresetCollectionClient');
 const { captureManagedMachinePresetCustodyV1 } = await import('./managedMachinePresetCustody');
@@ -142,10 +142,11 @@ describe('machine preset content envelopes', () => {
         expect(harness.requests.filter(request => request.path.startsWith('/v1/machines/'))).toEqual([]);
     });
     it.each([
-        ['the plan\'s hours', { funding: { kind: 'home', size: 'small' } }, {}, true],
-        ['a Home-run machine', {}, { homeStop: true }, true],
-        ['the person\'s own provider account', { funding: { kind: 'customerProviderAccount' } }, {}, false],
-        ['no stated funding', {}, {}, false],
+        ['the plan\'s hours', { funding: { kind: 'home', size: 'small' } }, {}, { kind: 'home', size: 'small' }],
+        ['a Team\'s hours', { funding: { kind: 'home', size: 'small', teamId: 'team-a' } }, {}, { kind: 'home', size: 'small', teamId: 'team-a' }],
+        ['a Home-run machine', {}, { homeStop: true }, {}],
+        ['the person\'s own provider account', { funding: { kind: 'customerProviderAccount' } }, {}, null],
+        ['no stated funding', {}, {}, null],
     ] as const)('says whether a created machine uses included hours: %s', async (_label, funding, structural, included) => {
         const { ManagedMachineReadV1Schema } = await import('@happier-dev/protocol/machines/managed/actionsV1');
         const serverId = await harness.addHome({ name: 'Funded read', serverUrl: 'https://funded-read.example',
@@ -157,7 +158,7 @@ describe('machine preset content envelopes', () => {
             presetContent: { content: { t: 'plain', v: { v: 1, name: 'Funded', launch, ...funding } }, recipientEnvelope: null },
         });
         const [snapshot] = await openManagedMachineReadSnapshots({ serverId, accountId: 'owner' }, [read]);
-        expect(readsManagedMachineIncludedHours(snapshot!)).toBe(included);
+        expect(readManagedMachineIncludedHours(snapshot!)).toEqual(included);
     });
     it('propagates a retired Action Account instead of opening plaintext after its custody has changed', async () => {
         const serverId = await harness.addHome({

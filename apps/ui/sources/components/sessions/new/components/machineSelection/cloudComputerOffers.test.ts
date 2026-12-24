@@ -1,0 +1,73 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
+import { t } from '@/text';
+import { buildCloudComputerOffers } from './cloudComputerOffers';
+
+const homeId = 'home-a';
+const own = { includedMillicredits: 30_000, availableMillicredits: 24_500 };
+const acme = { team: { id: 'acme', name: 'Acme' }, includedMillicredits: 30_000, availableMillicredits: 0 };
+const north = { team: { id: 'north', name: 'North' }, includedMillicredits: null, availableMillicredits: null };
+
+function preset(id: string, funding: { kind: 'home'; size: 'small' | 'standard'; teamId?: string }, over: Record<string, unknown> = {}) {
+    return createPlainManagedMachinePresetFixture({ id, homeId, revision: 2, name: id, owner: { kind: 'account', accountId: 'me' }, funding, ...over }).opened;
+}
+function build(sources: CloudComputerOffer['sources'], over: Partial<Parameters<typeof buildCloudComputerOffers>[0]> = {}) {
+    return buildCloudComputerOffers({ homeId, homeName: 'Studio', accountId: 'me', presets: [], projectTeamId: null, nowMs: Date.UTC(2026, 11, 24),
+        offer: { sizes: ['small', 'standard'], sources, encrypted: false }, onChoose: () => {}, ...over });
+}
+
+describe('cloud computer offers', () => {
+    it('offers nothing without a source, and one unnamed entry when there is only one', () => {
+        expect(build([])).toEqual([]);
+        for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('cloudComputers.title')]);
+        expect(build([own])[0]?.subtitle).toBe(t('cloudComputers.hoursLeft', { hours: '24.5' }));
+        // Hours nobody counts have no number to show.
+        expect(build([north])[0]?.subtitle).toBeUndefined();
+        expect(build([north])[0]?.sectionNote).not.toContain(t('cloudComputers.hoursNote'));
+        expect(build([own, north]).every(offer => offer.sectionNote?.includes(t('cloudComputers.hoursNote')))).toBe(true);
+    });
+
+    it('keeps a phone line short and speaks of every computer when there are several', () => {
+        expect(build([own], { compact: true })[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
+        expect(build([own])[0]?.sectionNote).toContain(t('cloudComputers.operatorNote', { home: 'Studio' }));
+        expect(build([own, north])[0]?.sectionNote).toContain(t('cloudComputers.operatorNoteMany', { home: 'Studio' }));
+    });
+
+    it('names each source when there are several and puts the Project’s Team first', () => {
+        expect(build([own, acme, north]).map(offer => offer.title))
+            .toEqual([t('cloudComputers.title'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.forTeam', { team: 'North' })]);
+        expect(build([own, acme, north], { projectTeamId: 'north' })[0]?.title).toBe(t('cloudComputers.forTeam', { team: 'North' }));
+    });
+
+    it('keeps a source without hours in its place, unavailable, and never swaps it for another', () => {
+        const onChoose = vi.fn();
+        const [first, second] = build([own, acme], { projectTeamId: 'acme', onChoose });
+        expect(first).toMatchObject({ title: t('cloudComputers.forTeam', { team: 'Acme' }), disabled: true });
+        expect(first?.unavailableText).toContain('Jan 1');
+        expect(first?.onSelect).toBeUndefined();
+        second?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small' }, null);
+    });
+
+    it('uses the preset already made for exactly this source, whatever it is called', () => {
+        const onChoose = vi.fn();
+        const mine = preset('mine', { kind: 'home', size: 'small' });
+        const north1 = preset('north-1', { kind: 'home', size: 'small', teamId: 'north' });
+        const presets = [preset('archived', { kind: 'home', size: 'small' }, { archivedAt: 1 }), preset('other-size', { kind: 'home', size: 'standard' }),
+            preset('somebody', { kind: 'home', size: 'small' }, { owner: { kind: 'account', accountId: 'other' } }),
+            preset('with-tools', { kind: 'home', size: 'small' }, { setup: { scripts: [{ body: 'x' }] } }), north1, mine];
+        const offers = build([own, north], { presets, onChoose });
+        expect(offers.map(offer => [offer.presetId, offer.id])).toEqual([['mine', 'managed-machine:home-a:preset:mine:2'], ['north-1', 'managed-machine:home-a:preset:north-1:2']]);
+        offers[1]?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1);
+    });
+
+    it('says once why an encrypted Account can start none', () => {
+        const offers = build([own, north], { offer: { sizes: ['small'], sources: [own, north], encrypted: true } });
+        expect(offers).toHaveLength(1);
+        expect(offers[0]).toMatchObject({ disabled: true, unavailableText: t('cloudComputers.encrypted', { home: 'Studio' }) });
+        expect(offers[0]?.onSelect).toBeUndefined();
+    });
+});

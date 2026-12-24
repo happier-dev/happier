@@ -4,7 +4,8 @@ import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { ManagedCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { ProviderNativeOptionFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
+import { canStartAsleepManagedMachine, type ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjection';
+import { formatCloudComputerHoursReset } from './cloudComputerPresentation';
 import { formatRetentionDuration } from './managedRetentionPresentation';
 
 /**
@@ -235,17 +236,25 @@ export function describeManagedLifecycleState(
         },
         ['checkNow'],
       );
-    case 'stoppedStorage':
+    case 'stoppedStorage': {
+      const startable = canStartAsleepManagedMachine(state.wake);
+      // Without hours the line itself says why nothing starts it; an earlier refusal would only repeat it.
+      const refusal = startable ? state.refusal : undefined;
       return { ...present(
-        state.refusal ? 'warning' : 'neutral',
-        { cause: state.refusal, detail: [state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake),
+        refusal ? 'warning' : 'neutral',
+        { cause: refusal, detail: [state.startWaiting ? t('managedPower.asleepStartWaiting')
+          // After a refused Start the state's word and the reason say it; what usually starts it would contradict them.
+          : refusal ? undefined : describeAsleepLine(state.wake),
           state.diskDeletionAt === undefined ? undefined : t('managedPower.stoppedDiskDeadline', {
             date: formatCalendarDate(state.diskDeletionAt, getPreferredLanguage()),
           }),
-          state.deleteAt === undefined ? undefined : t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(state.deleteAt) }),
+          // The page's notice that its hours are gone carries the date.
+          state.deleteAt === undefined || state.wake?.kind === 'hoursGone' ? undefined
+            : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(state.deleteAt) }),
         ].filter(Boolean).join(' · ') },
-        state.startWaiting ? ['review'] : ['start'],
+        state.startWaiting ? ['review'] : startable ? ['start'] : [],
       ), word: t('managedPower.asleep') };
+    }
     case 'storageUnknown':
       return present('warning', { cause: t('managedPower.storageUnknown') }, [
         'checkNow',
@@ -463,6 +472,8 @@ function describeAsleepLine(wake: ManagedAsleepWake | undefined): string {
     case 'onSend': return t('managedPower.asleepWakesOnSend');
     case 'waitsForController': return wake.controller === null ? t('managedPower.asleepWaitsForControllerUnnamed')
       : t('managedPower.asleepWaitsForController', { controller: wake.controller });
+    case 'hoursUsedUp': return [t('managedPower.asleep'), t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })].join(' · ');
+    case 'hoursGone':
     case 'off': return t('managedPower.asleepNoWake');
     case undefined: return t('managedPower.asleep');
   }

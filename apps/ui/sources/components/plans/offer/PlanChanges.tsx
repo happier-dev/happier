@@ -9,10 +9,12 @@ import {
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
 import {
   planChangeRows,
+  planFactsNote,
   type PlanFactId,
   type PlanLadderColumn,
 } from '../planSurfaceCopy';
@@ -26,6 +28,7 @@ export const PLAN_FACT_GLYPHS: Readonly<Record<PlanFactId, IconName>> = {
   files: 'file',
   machines: 'laptop',
   agents: 'cpu',
+  cloudComputers: 'cloud',
   servers: 'hard-drives',
   monitors: 'pulse',
   voice: 'microphone',
@@ -61,6 +64,7 @@ export function PlanChanges(
   const rows = planChangeRows(from, to);
   if (rows.atRest.length === 0) return null;
   const shown = open ? [...rows.atRest, ...rows.more] : rows.atRest;
+  const note = planFactsNote(shown, [from.limits, to.limits]);
   return (
     <View style={styles.block} testID={props.testID}>
       <HappierMetadata
@@ -83,6 +87,7 @@ export function PlanChanges(
           testID: `${props.testID}-fact-${row.id}`,
         }))}
       />
+      {note ? <Text variant="meta" style={styles.note} testID={`${props.testID}-note`}>{note}</Text> : null}
       {rows.more.length > 0 ? (
         <HappierDisclosureToggle
           testID={`${props.testID}-compare-toggle`}
@@ -102,4 +107,5 @@ const styles = StyleSheet.create((theme) => ({
   block: {
     gap: theme.space.s6,
   },
+  note: { color: theme.colors.text.secondary },
 }));

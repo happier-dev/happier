@@ -2,6 +2,7 @@ import { deCrews } from './features/crews.de';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1239,6 +1240,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 export const de: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['de'],
     planInterval: planIntervalTranslations['de'],
+    cloudComputers: cloudComputersTranslations['de'],
     machineMaintenance: machineMaintenanceTranslations['de'],
     localModels: localModelsTranslations['de'],
     sessionRowLayout: {
@@ -10139,18 +10141,18 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             controller_unavailable: "Der steuernde Rechner ist nicht verfügbar. Prüfe seine Verbindung, bevor du es erneut versuchst.",
             controller_retired: "Der steuernde Rechner ist für diesen Vorgang nicht mehr aktiv. Prüfe die Rechnereinrichtung.",
             credential_unavailable: "Die ausgewählten Zugangsdaten sind nicht verfügbar. Prüfe sie, bevor du es erneut versuchst.",
-            provider_unavailable: "Der ausgewählte Provider ist nicht verfügbar. Prüfe ihn, bevor du es erneut versuchst.",
+            provider_unavailable: "Der Anbieter kann diesen Computer gerade nicht starten. Versuche es in ein paar Minuten noch einmal.",
             request_conflict: "Die Anfrage steht im Konflikt mit dem gespeicherten Vorgang. Prüfe dessen Status, bevor du es erneut versuchst.",
             intent_changed: "Der angeforderte Vorgang ist nicht mehr aktuell. Prüfe den Rechnerstatus, bevor du es erneut versuchst.",
             managed_not_found: "Der verwaltete Rechner wurde nicht gefunden. Prüfe den ausgewählten Rechner.",
             enrollment_retired: "Die Registrierung des Rechners ist nicht mehr aktiv. Prüfe die Rechnereinrichtung.",
-            acquisition_disabled: "Dieses Home bietet keine Cloud-Rechner an, die mit Happier-Guthaben bezahlt werden. Wähle ein Preset mit deinem eigenen Anbieterkonto.",
+            acquisition_disabled: "Dieses Home kann diesen Cloud-Computer nicht bereitstellen. Entweder bietet es keine an, oder dein Konto ist verschlüsselt, was noch nicht unterstützt wird.",
             preset_unavailable: "Dieses Preset ist nicht mehr verfügbar. Wähle ein anderes.",
             account_mode_mismatch: "Dieses Preset passt nicht zur Verschlüsselung deines Kontos. Speichere es erneut und versuche es noch einmal.",
             no_trusted_machine_online: "Keiner deiner Rechner war online, um diesen Cloud-Rechner zu bestätigen. Öffne Happier auf einem davon und versuche es noch einmal.",
             terms_acceptance_required: "Akzeptiere die Bedingungen von Happier Cloud und versuche es noch einmal.",
-            insufficient_credits: "Das Guthaben reicht für diesen Cloud-Rechner nicht aus. Lade Guthaben auf oder nutze dein eigenes Anbieterkonto.",
-            spend_limit_reached: "Dieses Home hat das heutige Ausgabenlimit für Cloud-Rechner erreicht. Versuche es morgen noch einmal oder frag einen Admin.",
+            insufficient_credits: "Für diesen Cloud-Computer sind diesen Monat keine Stunden mehr übrig. Neue Stunden gibt es zu Beginn des nächsten Monats.",
+            spend_limit_reached: "Dieses Home hat sein Ausgabenlimit für Cloud-Computer erreicht. Versuche es später noch einmal oder frag einen Admin.",
             plan_lapsed: "Der Tarif, der diesen Cloud-Rechner bezahlt, ist abgelaufen. Verlängere ihn und versuche es noch einmal.",
             lease_unavailable: "Die reservierte Zeit für diesen Cloud-Rechner lief ab, bevor er bereit war. Versuche es noch einmal.",
             resource_mismatch: "Die Anfrage passt nicht zur aktuellen Ressource. Prüfe die Auswahl, bevor du es erneut versuchst.",

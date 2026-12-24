@@ -32,6 +32,7 @@ import {
     type MachinePickerKindFilter,
 } from './machineSelection/machinePickerKind';
 import { useCollectionConditionHeader } from '@/components/ui/lists/collection/useCollectionConditionHeader';
+import type { WorkProject } from '@/hooks/projects/useWorkProjectTeam';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -74,6 +75,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
     /** The composer holds a drafted prompt, read as the configurator opens: its receipt then creates and starts the session. */
     managedMachineStartsSession?: () => boolean;
     allowManagedMachinePrewarm?: boolean;
+    /** The Project the work belongs to: its Team's cloud computer stands first. */
+    project?: WorkProject | null;
     /** Opens the Machines presets from the managed group's header. */
     onOpenManagedPresets?: () => void;
     /** Opens the Add a machine flow from the list's last row ("Connect a computer…"). */
@@ -231,7 +234,7 @@ export function NewSessionMachineSelectionContent<TMachine extends MachineDispla
                 currentUiContextForegroundOverlay={props.currentUiContextForegroundOverlay}
                 onOffers={receiveOffers} onFailure={setPresetsFailure} onUse={props.onSelectManagedMachine} onChoosePreset={props.onSelectManagedPreset} startsSession={props.managedMachineStartsSession}
                 allowPrewarm={props.allowManagedMachinePrewarm ?? props.managedMachineStartsSession !== undefined}
-                onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
+                project={props.project} onConfigure={props.onConfigureManagedMachine} presentConfiguration={props.presentManagedMachineConfiguration} /></React.Suspense> : null}
         <SelectionList
             rootRef={props.rootRef}
             testID={props.testID ?? 'new-session-machine-list'}

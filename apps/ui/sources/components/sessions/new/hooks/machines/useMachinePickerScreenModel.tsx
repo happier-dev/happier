@@ -46,6 +46,10 @@ import { resolveAgentExecutionTargetForBackendTarget } from '@/agents/backendCat
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { peekTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
+import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
+import { resolveNewSessionDraftRouteScope } from '@/components/sessions/new/navigation/newSessionDraftRouteIdentity';
+import { useNewSessionProjectContext } from '@/components/sessions/new/hooks/useNewSessionProjectContext';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeResolution, useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { ManagedMachineDestinationProjection, ManagedMachineSelectionDraft } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
@@ -60,6 +64,8 @@ export function useMachinePickerScreenModel() {
         backendTargetKey?: string;
         dataId?: string;
         draftId?: string;
+        draftServerId?: string;
+        draftAccountId?: string;
         machinePoolId?: string;
         selectedId?: string;
         spawnServerId?: string;
@@ -109,6 +115,18 @@ export function useMachinePickerScreenModel() {
         const dataId = typeof params.dataId === 'string' ? params.dataId.trim() : '';
         return dataId ? peekTempData<NewSessionData>(dataId)?.managedMachineSelection ?? null : null;
     }, [params.dataId]);
+    // The draft this page chooses for: what it was opened with, else what it saved.
+    const draftScopeResolution = useServerCredentialAccountScopeResolution(params.draftServerId);
+    const draftScope = resolveNewSessionDraftRouteScope({ activeScope: useActiveServerAccountScope(),
+        draftServerId: params.draftServerId, draftAccountId: params.draftAccountId, requestedScopeResolution: draftScopeResolution });
+    const savedDraft = React.useMemo(() => draftScope && params.draftId
+        ? readNewSessionDraftFromRepository({ scope: draftScope, draftId: params.draftId }) : null, [draftScope, params.draftId]);
+    const suppliedProjectContext = React.useMemo(() => {
+        const dataId = typeof params.dataId === 'string' ? params.dataId.trim() : '';
+        return dataId ? peekTempData<NewSessionData>(dataId)?.projectContext : undefined;
+    }, [params.dataId]);
+    const projectContext = useNewSessionProjectContext(suppliedProjectContext, savedDraft, draftScope);
+    const project = React.useMemo(() => ({ selection: projectContext }), [projectContext]);
     const requestedServerId = typeof params.spawnServerId === 'string' ? params.spawnServerId.trim() : null;
     const activeServerId = activeServerSource.activeServerId;
     const {
@@ -482,6 +500,7 @@ export function useMachinePickerScreenModel() {
             selectedManagedMachine={restoredManagedMachine}
             onSelectManagedMachine={handleSelectManagedMachine}
             allowManagedMachinePrewarm
+            project={project}
             onManagedMachineProjection={receiveManagedProjection}
             poolSelectionStatus={poolSelection.status}
             onRefreshMachines={handleRefreshMachinesPress}
@@ -499,6 +518,7 @@ export function useMachinePickerScreenModel() {
         handleSelectMachine,
         handleSelectManagedMachine,
         receiveManagedProjection,
+        project,
         handleSelectTemporaryComputer,
         machinePoolGroups,
         onToggleFavorite,

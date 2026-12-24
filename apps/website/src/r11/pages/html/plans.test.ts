@@ -140,6 +140,15 @@ describe('/plans reads the Happier Cloud catalog', () => {
     ]);
   });
 
+  it('gives cloud computer hours to Pro and each Team seat only, and says the number may change', () => {
+    const doc = page();
+    const fact = (plan: string) => doc.querySelector(`[data-plan-col="${plan}"] [data-fact="cloudComputers"] dd`)?.textContent;
+    expect(fact('free')).toBe('None included');
+    expect(fact('plus')).toBe('None included');
+    expect(fact('pro')).toBe('30 hours / monthPreview, may change');
+    if (CATALOG.team) expect(fact('team')).toBe('30 hours / monthPer paid member · Preview, may change');
+  });
+
   it('compares every limit the protocol plan-fact owner lists, the printed ones first', () => {
     const limits = cloudPlans.CLOUD_PLAN_COLUMNS.map((column) => column.limits);
     const printed = planPrintFactIds(limits);

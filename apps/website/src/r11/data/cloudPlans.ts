@@ -329,6 +329,19 @@ const formatFacts = (analytics: CloudAnalyticsAllowances, copy: typeof PLANS_COP
       sub: copy.managedOnProvider,
       value: (c) => (c.managedServers > 0 ? { value: substitute(copy.included, { count: count(c.managedServers) }), sub: substitute(copy.extraServerPrice, { price: extraServer }) } : selfHost),
     },
+    cloudComputers: {
+      label: copy.cloudComputers,
+      sub: copy.cloudComputersCounted,
+      value: (c) => {
+        const hours = planFactAllowance(c.limits.cloudComputerHoursPerMonth);
+        return hours > 0
+          ? {
+              value: substitute(copy.cloudComputerHours, { count: count(hours) }),
+              sub: [c.perMember ? copy.perPaidMember : '', copy.previewMayChange].filter(Boolean).join(' · '),
+            }
+          : { value: copy.notIncluded };
+      },
+    },
     voice: {
       label: 'Happier Voice',
       sub: copy.dictationAnyPlan,

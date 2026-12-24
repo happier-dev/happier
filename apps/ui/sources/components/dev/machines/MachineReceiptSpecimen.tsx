@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import {
   isMachineRetainedWakeEligibleV1,
@@ -11,14 +11,17 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 
 import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 import { useAgentSignInTargets } from '@/components/settings/connectedServices/defaults/useAgentSignInTargets';
-import { buildManagedConfigurationReceipt } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, managedSizeDimensions } from '@/components/settings/machines/managed/managedConfigurationPresentation';
+import { cloudComputerSizeFacts, describeCloudComputerHours } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { MachinePresetDetail } from '@/components/settings/machines/managed/MachinePresetDetail';
+import { Icon } from '@/components/ui/icons/Icon';
 import { presentManagedCost } from '@/components/ui/presentation/providerCostPresentation';
 import { ManagedMachineConfigurator } from '@/components/settings/machines/managed/ManagedMachineConfigurator';
 import {
   describeKeepCosts,
   describeRetentionConsequence,
 } from '@/components/settings/machines/managed/managedRetentionPresentation';
-import { MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { useManagedProvisioners } from '@/components/settings/machines/managed/useManagedProvisioners';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
@@ -34,11 +37,13 @@ import { t } from '@/text';
  * Keep it, built from its bundled declaration (billing, retention, acquire role) and this Account's real
  * agent sign-in. A browser cannot read cloud options (Needs the app), so the choices column stays empty
  * and `?price=` supplies a fixture hourly rate for the cost and Keep lines. No request, no resource.
- * `/dev/machine-receipt?provider=<pluginId/localId>&price=0.12&acquire=account`.
+ * `/dev/machine-receipt?provider=<pluginId/localId>&price=0.12&acquire=account`; `?provider=cloud` draws the preset page
+ * of a cloud computer the Home provides, paid from a Team's hours.
  */
 export function MachineReceiptSpecimen(
   props: Readonly<{ provider: string | null; price: string | null; acquire: string | null }>,
 ) {
+  if (props.provider === 'cloud') return <CloudComputerPresetPage />;
   const entry = props.provider
     ? Object.values(BUNDLED_MACHINE_PROVISIONER_DECLARATIONS).find(
         (candidate) =>
@@ -60,6 +65,29 @@ export function MachineReceiptSpecimen(
   return (
     <ProviderReceipt key={props.provider} entry={entry} price={props.price} acquire={props.acquire} />
   );
+}
+
+const CLOUD_FUNDING = { kind: 'home', size: 'small', teamId: 'fathom' } as const;
+
+function CloudComputerPresetPage() {
+  const { theme } = useUnistyles();
+  const mark = (size: number) => <CloudComputerMark size={size} />;
+  return <MachinePresetDetail testID="machine-preset.detail" compact={useViewportClass() === 'compact'} model={{
+    name: t('cloudComputers.forTeam', { team: 'Fathom' }), mark: mark(MANAGED_PROVISIONER_MARK_SIZE.header),
+    description: t('machinePresets.purposePersonal', { what: t('common.machine') }),
+    meta: [{ key: 'home', text: 'Personal Home' }, { key: 'owner', text: t('machinePresets.ownerPersonal') }],
+    setup: { value: undefined, scope: null },
+    audience: { title: t('machinePresets.onlyYou'), description: t('machinePresets.audiencePersonalHelp'),
+      leading: <Icon name="user-circle" color={theme.colors.text.secondary} />,
+      subtitle: [t('machinePresets.canUse'), t('machinePresets.canManage')].join(' · ') },
+    machines: [{ id: 'cloud-1', title: t('cloudComputers.forTeam', { team: 'Fathom' }), subtitle: t('machinePresets.historyYou'),
+      mark: mark(MANAGED_PROVISIONER_MARK_SIZE.row), onPress: () => {} }],
+    receipt: { caption: t('managedMachines.receipt.eachOne', { revision: 1 }), name: t('cloudComputers.forTeam', { team: 'Fathom' }),
+      mark: mark(MANAGED_PROVISIONER_MARK_SIZE.receipt), spec: managedSizeDimensions(cloudComputerSizeFacts('small')).join(' · '), cost: null,
+      facts: describeCloudComputerHours(CLOUD_FUNDING, { loading: false, offer: { sizes: ['small'],
+        sources: [{ team: { id: 'fathom', name: 'Fathom' }, includedMillicredits: 30_000, availableMillicredits: 24_500 }] } }) },
+    archiveHelp: t('machinePresets.archiveHelp'),
+  }} />;
 }
 
 type Declaration = (typeof BUNDLED_MACHINE_PROVISIONER_DECLARATIONS)[string];

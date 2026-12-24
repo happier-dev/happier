@@ -94,12 +94,14 @@ type ManagedMachinePresetResizeProjectionBasisV1 = Readonly<{
     recipientProjection: ManagedMachinePresetRecipientProjectionV1;
     resize: ManagedMachinePresetContentV1['resize'];
 }>;
+/** Whose included hours pay: a Team's, or without one the person's own. Empty when the content that says so can't be opened. */
+export type ManagedMachineIncludedHoursV1 = Readonly<Partial<Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>>>;
 type ManagedMachinePresetReadSnapshotBasisV1 = Readonly<{
     originalRead: ManagedOpaquePresetReadV1;
     resizeBasis?: ManagedMachinePresetResizeProjectionBasisV1;
     imageRevision?: number;
     projectFiles?: ManagedMachinePresetContentV1['projectFiles'];
-    includedHours?: true;
+    includedHours?: ManagedMachineIncludedHoursV1;
 }>;
 const managedMachinePresetReadSnapshotBasisV1: unique symbol = Symbol('managedMachinePresetReadSnapshotBasisV1');
 type ManagedMachineReadSnapshotWithBasisV1 = ManagedMachineReadSnapshotV1 & Readonly<{
@@ -303,9 +305,9 @@ export function readManagedMachinePresetProjectFiles(machine: ManagedMachineRead
     return readManagedMachineReadSnapshotBasis(machine)?.projectFiles;
 }
 
-/** Whether the plan's included hours pay for this Machine, instead of an account at its provider. */
-export function readsManagedMachineIncludedHours(machine: ManagedMachineReadSnapshotV1): boolean {
-    return readManagedMachineReadSnapshotBasis(machine)?.includedHours === true;
+/** The included hours that pay for this Machine; `null` when an account at its provider does. */
+export function readManagedMachineIncludedHours(machine: ManagedMachineReadSnapshotV1): ManagedMachineIncludedHoursV1 | null {
+    return readManagedMachineReadSnapshotBasis(machine)?.includedHours ?? null;
 }
 
 /** The current Account mode, not a recipient census, owns the mode of a new private body. */
@@ -342,7 +344,7 @@ async function openManagedMachineReadSnapshot(read: ManagedMachineReadV1,
         ...(imageRevision === undefined ? {} : { imageRevision }),
         ...(content?.projectFiles ? { projectFiles: content.projectFiles } : {}),
         // The Home runs only included-hours Machines itself; for any other, the sealed funding says who pays.
-        ...(machine.homeStop === true || content?.funding?.kind === 'home' ? { includedHours: true } : {}),
+        ...(content?.funding?.kind === 'home' ? { includedHours: content.funding } : machine.homeStop === true ? { includedHours: {} } : {}),
     });
 }
 

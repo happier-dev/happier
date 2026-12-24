@@ -166,6 +166,18 @@ Under **Settings → Machines**, choose **Add a machine** and pick a provider, i
 
 A preset runs from one of your computers or from your Home. With your Home, none of your computers has to be on. See [Run while your computers are off](/extras/automations#run-while-your-computers-are-off) for what to turn on.
 
+#### Cloud computers your Home provides
+
+In unreleased 0.3 development, a Home can provide cloud computers itself. You need no account at a provider and see no key. In **New Session**, open the machine picker. **Cloud computers** has one entry for each source of hours you have: your own, and each Team whose plan includes them for you. Each entry shows the hours left. In a Team's Project, that Team comes first. A computer keeps the source it was made with, and Happier never moves on to another one by itself.
+
+- **Hours** count only while the computer runs. How many you get each month depends on your plan or your Team. The number is a preview and may change. A smaller size uses hours more slowly; the computer's page says how much.
+- **No hours left:** the computer stops. Its page and its entry in the picker show the date your hours renew, and it can start again from then. To go on sooner, choose another entry that has hours; that makes a new computer.
+- **Files** stay for 30 days after a stop, and starting the computer in that time brings them back. After that the computer and its files are deleted. The computer's page shows the date, and you are reminded before it.
+- **Hours that end:** if you leave the Team, or the plan behind a computer no longer includes hours, the computer stops and can't start again. Its page says so and shows when its files are deleted, 30 days after the stop.
+- **Privacy:** the computer runs at a provider your Home chose. The operator of your Home can technically get into it and read what is on it.
+
+An encrypted Account sees the entry with the reason it can't be used yet. To offer cloud computers on your own Home, see [Cloud computers](/self-hosting/home-administration#cloud-computers).
+
 #### Who pays
 
 In **Machines**, computers that run in a cloud have their own group, **Cloud**. Each row says who pays and, while the computer runs, when it stops. The row's menu stops or starts it. Someone who can only use your computer sees neither.

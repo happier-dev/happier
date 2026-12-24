@@ -13,6 +13,7 @@ import {
   formatWithCachedNumberFormatter,
 } from '@/utils/datetime/cachedIntlFormatters';
 
+import { formatCloudComputerHours } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import { formatRetentionChange, formatRetentionPeriod, formatStorageBytes } from './planSurfaceCopy';
 
 /**
@@ -310,33 +311,49 @@ export function buildQuotaMonthRows(
 }
 
 /**
- * The balances a quota read carries beside its month meters, in one place for the person's Plan page and a Home
- * owner's view of that person: the Backup Vault's last measured size (an estimate, never a live balance) and the
- * prepaid sandbox minutes left. A balance the read does not carry is left out.
+ * This month's cloud computer hours, read as the other month meters: used of what the plan includes. Hours that a plan
+ * doesn't include but were credited say only what is left. `null` where the Home doesn't count them, or there are none.
+ */
+function cloudComputerHoursRow(available: number | null | undefined, includedHours: number, locale: string): PlanLimitRowModel | null {
+  if (available == null || (includedHours <= 0 && available <= 0)) return null;
+  const left = formatCloudComputerHours(available);
+  const row = { id: 'cloudComputerHours', label: t('cloudComputers.titlePlural'), sub: t('cloudComputers.preview') };
+  if (includedHours <= 0) return { ...row, value: t('cloudComputers.hoursLeft', { hours: left }), tail: '', fillPct: 0, state: 'ok' };
+  const included = includedHours * SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+  const used = Math.max(0, included - available);
+  const state = resolvePlanLimitState(used, included, 'near');
+  return { ...row, value: formatCloudComputerHours(used),
+    tail: ` ${t('planSurface.quota.of', { limit: t('cloudComputers.planHours', { hours: formatWithCachedNumberFormatter(includedHours, locale) }) })}`,
+    fillPct: share(used, included), state, ...(used >= included ? { note: t('planSurface.quota.atLimit') } : {}) };
+}
+
+/** The Backup Vault's last measured size: an estimate, never a live balance. */
+function backupVaultRows(live: AccountPlanQuotaV1['live'], locale: string): PlanLimitRowModel[] {
+  if (live?.backupVaultBytesEstimate === undefined || live.backupVaultMeasuredDay === undefined) return [];
+  return [{
+    id: 'backupVault',
+    label: t('planSurface.quotaLive.backupVault'),
+    sub: t('planSurface.quotaLive.backupVaultSub', {
+      // The measured UTC day, as the month's reset day reads.
+      date: formatQuotaResetDay(`${live.backupVaultMeasuredDay}T00:00:00.000Z`, locale),
+    }),
+    value: formatStorageBytes(live.backupVaultBytesEstimate, locale),
+    tail: '',
+    fillPct: 0,
+    state: 'ok',
+  }];
+}
+
+/**
+ * The balances a quota read carries beside its month meters, for a Home owner's view of a person: the Backup Vault and
+ * the cloud computer time left, in the minutes a correction adds or takes. A balance the read does not carry is left out.
  */
 export function buildQuotaBalanceRows(
   quota: AccountPlanQuotaV1 | null,
   locale = getPreferredLanguage(),
 ): PlanLimitRowModel[] {
   const live = quota?.live;
-  const rows: PlanLimitRowModel[] = [];
-  if (
-    live?.backupVaultBytesEstimate !== undefined &&
-    live.backupVaultMeasuredDay !== undefined
-  ) {
-    rows.push({
-      id: 'backupVault',
-      label: t('planSurface.quotaLive.backupVault'),
-      sub: t('planSurface.quotaLive.backupVaultSub', {
-        // The measured UTC day, as the month's reset day reads.
-        date: formatQuotaResetDay(`${live.backupVaultMeasuredDay}T00:00:00.000Z`, locale),
-      }),
-      value: formatStorageBytes(live.backupVaultBytesEstimate, locale),
-      tail: '',
-      fillPct: 0,
-      state: 'ok',
-    });
-  }
+  const rows = backupVaultRows(live, locale);
   const sandboxMinutes = prepaidCreditToDisplay('sandbox_credits', live?.sandboxAvailableMillicredits ?? 0);
   if (sandboxMinutes > 0) {
     rows.push({
@@ -590,6 +607,8 @@ export function buildPlanQuotaGroups(
       ),
     }));
   });
+  const cloudHours = cloudComputerHoursRow(live?.sandboxAvailableMillicredits, limits.cloudComputerHoursPerMonth ?? 0, locale);
+  if (cloudHours) month.push(cloudHours);
   const storage: PlanLimitRowModel[] = [];
   if (usage.artifactStorageBytes !== null) {
     const used = usage.artifactStorageBytes;
@@ -668,7 +687,7 @@ export function buildPlanQuotaGroups(
       state: 'ok',
     });
   }
-  storage.push(...buildQuotaBalanceRows(quota ?? null, locale));
+  storage.push(...backupVaultRows(live, locale));
   return [
     ...(running.length
       ? [

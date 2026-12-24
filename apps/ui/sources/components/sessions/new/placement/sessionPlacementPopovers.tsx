@@ -39,6 +39,7 @@ import {
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { SELECTION_LIST_LARGE_POPOVER_SIZE } from '@/components/ui/selectionList/_constants';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { WorkProject } from '@/hooks/projects/useWorkProjectTeam';
 import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginUiSessionPlacementCandidateV1, PluginUiSessionPlacementProjectQueryV1 } from '@happier-dev/protocol/plugins/ui';
@@ -180,6 +181,8 @@ export type SessionMachineChoiceParams = Readonly<{
   onSelectManagedPreset?: ManagedPresetChoice;
   /** Whether the composer holds a drafted prompt; a getter, so typing never re-renders the picker. */
   managedMachineStartsSession?: () => boolean;
+  /** The Project the work belongs to: its Team's cloud computer stands first. */
+  project?: WorkProject | null;
   /** Absent where a Temporary computer is not a destination (only New Session offers one). */
   temporaryComputers?: Readonly<{
     availability: TemporaryComputerAvailability;
@@ -243,6 +246,7 @@ type MachinePopoverRenderParams = Readonly<{
   onSelectManagedMachine: SessionMachineChoiceParams['onSelectManagedMachine'];
   onSelectManagedPreset: SessionMachineChoiceParams['onSelectManagedPreset'];
   managedMachineStartsSession: SessionMachineChoiceParams['managedMachineStartsSession'];
+  project: SessionMachineChoiceParams['project'];
   testIdPrefix: string;
   currentUiContextCommandScope: SessionMachineChoiceParams['currentUiContextCommandScope'];
   awayMachinesChoosable: boolean;
@@ -337,6 +341,7 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       managedMachineStartsSession={
         renderParams.managedMachineStartsSession
       }
+      project={renderParams.project}
       // Managed (one-off) Machines are offered only by a host that can start one (New Session).
       onSelectManagedMachine={renderParams.onSelectManagedMachine ? (draft, options) => {
         renderParams.machinePoolSelection.cancelPendingSelection();
@@ -525,6 +530,7 @@ export function useSessionMachineChoicePopover(
     onSelectManagedMachine: params.onSelectManagedMachine,
     onSelectManagedPreset: params.onSelectManagedPreset,
     managedMachineStartsSession: params.managedMachineStartsSession,
+    project: params.project,
     testIdPrefix: params.testIdPrefix ?? 'new-session-machine',
     currentUiContextCommandScope: params.currentUiContextCommandScope,
     awayMachinesChoosable: params.awayMachinesChoosable === true,

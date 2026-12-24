@@ -40,7 +40,10 @@ export type ManagedReceiptAction = Readonly<{
 
 /** The one summary of a machine's choices (plan 51): configurator, preset and created machine. */
 export type ManagedReceiptModel = Readonly<{
-  /** "Your new machine", "Made from Build box · revision 3 · Oct 4", "Each one is made like this · revision 4". */
+  /**
+   * "Your new machine", "Made from Build box · revision 3 · Oct 4", "Each one is made like this · revision 4". Empty for
+   * a cloud computer the Home made: this person never saw a preset it came from.
+   */
   caption: string;
   mark: React.ReactNode;
   name: string;
@@ -91,9 +94,9 @@ export const MachineConfigurationReceipt = React.memo(
     const presentationTheme = usePluginUiTheme(theme);
     const facts = [...model.facts, ...describeMachineSetup(model.setup)];
     return (
-      <ItemGroup accessibilityLabel={model.caption} surface={props.surface === 'flat' ? 'none' : undefined}>
+      <ItemGroup accessibilityLabel={model.caption || model.name} surface={props.surface === 'flat' ? 'none' : undefined}>
         <SectionContentRow>
-          <Text style={styles.caption}>{model.caption}</Text>
+          {model.caption ? <Text style={styles.caption}>{model.caption}</Text> : null}
           <View style={styles.identity}>
             {model.mark ? <View style={styles.mark}>{model.mark}</View> : null}
             <View style={styles.identityText}>
@@ -131,7 +134,10 @@ export const MachineConfigurationReceipt = React.memo(
               // A fact reads label-then-value: the label is the quiet half, the value carries the weight.
               // A value wraps whole in the narrow aside (an image file name runs three lines), never clipped mid-name.
               labelContent: <Text style={styles.factLabel}>{fact.label}</Text>,
-              valueContent: fact.value === null ? undefined : (
+              valueContent: fact.value === null ? undefined : fact.note ? (
+                // Nested text, so both lines keep the side the metadata sets its values on.
+                <Text style={styles.factText}>{fact.value}{'\n'}<Text style={styles.factNote}>{fact.note}</Text></Text>
+              ) : (
                 <Text style={styles.factText} numberOfLines={3}>{fact.value}</Text>
               ),
               leading: fact.value === null
@@ -350,6 +356,11 @@ const styles = StyleSheet.create((theme) => ({
     ...rowDescription,
     color: theme.colors.text.primary,
     textAlign: 'right',
+  },
+  factNote: {
+    ...Typography.default(),
+    ...rowDescription,
+    color: theme.colors.text.secondary,
   },
   cost: {
     gap: theme.space.s6,

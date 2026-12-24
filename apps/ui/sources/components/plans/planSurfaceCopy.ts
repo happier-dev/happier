@@ -221,6 +221,18 @@ export function planFacts(): Readonly<Record<PlanFactId, PlanFact>> {
     agents: { id: 'agents', limit: PLAN_FACT_LIMIT_KEY.agents, key: t('planSurface.factAgents'), title: t('planSurface.ladderAgentsAtOnce'), value: (limits) => formatCapacity(limits.concurrentInteractiveRuns) },
     alwaysOnEvents: { id: 'alwaysOnEvents', limit: PLAN_FACT_LIMIT_KEY.alwaysOnEvents, key: t('planSurface.factAlwaysOnEvents'), title: t('planSurface.ladderAlwaysOnEvents'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.hostedIngressEventsPerMonth) },
     analytics: { id: 'analytics', limit: PLAN_FACT_LIMIT_KEY.analytics, key: t('planSurface.factAnalytics'), title: t('planSurface.ladderAnalytics'), hosted: true, value: (limits) => formatMonthlyAllowance(limits.hostedAnalyticsEventsPerMonth) },
+    // Its number may still change: `planFactsNote` says so wherever this fact stands.
+    cloudComputers: {
+        id: 'cloudComputers',
+        limit: PLAN_FACT_LIMIT_KEY.cloudComputers,
+        key: t('cloudComputers.factKey'),
+        title: t('cloudComputers.titlePlural'),
+        hosted: true,
+        value: (limits) => {
+            const hours = allowance(limits.cloudComputerHoursPerMonth);
+            return hours > 0 ? t('cloudComputers.planHours', { hours: formatWithCachedNumberFormatter(hours) }) : t('cloudComputers.planNone');
+        },
+    },
     servers: { id: 'servers', limit: PLAN_FACT_LIMIT_KEY.servers, key: t('planSurface.factServers'), title: t('planSurface.ladderServers'), hosted: true, value: (limits) => formatAllowance(limits.includedManagedServers) },
     monitors: { id: 'monitors', limit: PLAN_FACT_LIMIT_KEY.monitors, key: t('planSurface.factMonitors'), title: t('planSurface.ladderMonitors'), hosted: true, value: (limits) => formatAllowance(limits.includedServerMonitors) },
     voice: {
@@ -271,6 +283,12 @@ export function planPrintFacts(columns: readonly PlanLadderColumn[]): PlanFact[]
 export function planCompareRows(columns: readonly PlanLadderColumn[]): PlanFact[] {
     const PLAN_FACTS = planFacts();
     return planCompareFactIds(columns.map((column) => column.limits)).map((id) => PLAN_FACTS[id]);
+}
+
+/** What the printed facts leave open, said once under them: how cloud computer hours are counted, and that they may change. */
+export function planFactsNote(facts: readonly PlanFact[], limits: readonly AccountLimitsV1[]): string | null {
+    return facts.some((fact) => fact.id === 'cloudComputers') && limits.some((entry) => allowance(entry.cloudComputerHoursPerMonth) > 0)
+        ? `${t('cloudComputers.titlePlural')}: ${t('cloudComputers.countedAs')}` : null;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { zhHantCrews } from './features/crews.zh-Hant';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
@@ -1583,6 +1584,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         starredOnGitHub: "已在 GitHub 加星，謝謝！",
     },
     planInterval: planIntervalTranslations['zh-Hant'],
+    cloudComputers: cloudComputersTranslations['zh-Hant'],
     planSurface: {
         publishGitHubLogin: '公開我的 GitHub 使用者名稱，以便使用 Supporter 標籤',
         estimatedBeforeTax: "今日應付（稅前）",
@@ -8503,18 +8505,18 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               controller_unavailable: "控制機器無法使用。請在重試前檢查其連線。",
               controller_retired: "控制機器對此操作已不再有效。請檢查機器設定。",
               credential_unavailable: "所選憑證無法使用。請在重試前檢查憑證。",
-              provider_unavailable: "所選提供者無法使用。請在重試前檢查提供者。",
+              provider_unavailable: "供應商目前無法啟動這台電腦。請幾分鐘後再試。",
               request_conflict: "請求與已儲存的操作衝突。請在重試前檢查其狀態。",
               intent_changed: "請求的操作已不再是最新狀態。請在重試前檢查機器狀態。",
               managed_not_found: "找不到受管機器。請檢查所選機器。",
               enrollment_retired: "機器註冊已不再有效。請檢查機器設定。",
-              acquisition_disabled: "此 Home 不提供以 Happier 額度付費的雲端機器。請選擇使用你自己的供應商帳戶的預設。",
+              acquisition_disabled: "此 Home 無法提供這台雲端電腦。可能是它不提供雲端電腦，也可能是你的帳戶已加密，目前還不支援。",
               preset_unavailable: "此預設已無法使用。請選擇其他預設。",
               account_mode_mismatch: "此預設與你帳戶的加密方式不符。請重新儲存後再試一次。",
               no_trusted_machine_online: "你的機器當時都不在線上，無法核准此雲端機器。請在其中一台上開啟 Happier，然後再試一次。",
               terms_acceptance_required: "請接受 Happier Cloud 條款，然後再試一次。",
-              insufficient_credits: "額度不足，無法使用此雲端機器。請增加額度，或使用你自己的供應商帳戶。",
-              spend_limit_reached: "此 Home 已達到今天的雲端機器支出上限。請明天再試，或聯絡管理員。",
+              insufficient_credits: "本月已沒有可用於這台雲端電腦的時數。下月初會有新的時數。",
+              spend_limit_reached: "此 Home 已達到雲端電腦的支出上限。請稍後再試，或聯絡管理員。",
               plan_lapsed: "為此雲端機器付費的方案已結束。請續訂後再試一次。",
               lease_unavailable: "為此雲端機器預留的時間在它準備好之前已用完。請再試一次。",
               resource_mismatch: "請求與目前資源不符。請在重試前檢查選擇。",

@@ -215,6 +215,7 @@ function OpenWorkerDestinationPicker(props: WorkerDestinationPickerProps) {
 
   return (<>
     {creationEnabled ? <ManagedMachineSelectionOffers serverId={serverId} onOffers={onOffers}
+      project={{ folder: { workspaceId: props.workspace.refId } }}
       initialConfiguration={props.initialManagedConfiguration} onUse={props.onChooseManagedMachine!} /> : null}
     <Popover
       open

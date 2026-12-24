@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT, paidTeamGuestCapacity } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
+import { CLOUD_TEAM_MEMBER_LIMITS, HAPPIER_CLOUD_PAID_TEAM_GUESTS_PER_SEAT, paidTeamGuestCapacity } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import type {
   TeamMembershipV1,
   TeamSeatsV1,
@@ -20,7 +20,7 @@ import { useTeamMembersRoster } from '@/hooks/teams/useTeamMembersRoster';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { readTeamSeats } from '@/sync/ops/teams/teamSeatOperations';
 import { getPreferredLanguage, t } from '@/text';
-import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatCalendarDate, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { TeamSection, TeamSectionPageHeader, type TeamSectionRenderHeader } from '../TeamSection';
 import { TeamSeatsCheckout } from '../seats/TeamSeatsSection';
@@ -483,6 +483,16 @@ function TeamFreeAdds(props: Readonly<{ price: string | null }>) {
         icon={<Icon name="star" />}
         title={t('teams.billing.withTeamPro')}
         subtitle={t('teams.billing.withTeamProSub')}
+        subtitleLines={0}
+        mode="info"
+        showChevron={false}
+      />
+      <Item
+        icon={<Icon name="cloud" />}
+        title={t('cloudComputers.titlePlural')}
+        subtitle={`${t('cloudComputers.planPerMember', {
+          hours: formatWithCachedNumberFormatter(CLOUD_TEAM_MEMBER_LIMITS.cloudComputerHoursPerMonth),
+        })} · ${t('cloudComputers.preview')}`}
         subtitleLines={0}
         mode="info"
         showChevron={false}

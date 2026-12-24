@@ -28,6 +28,8 @@ vi.mock('expo-router', async () =>
     }).module);
 
 import { MachinePoolListOutputV1Schema, MachinePoolResolveResultV1Schema, MachinePoolViewV1Schema } from '@happier-dev/protocol/machines/pools/v1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { storeTempData } from '@/utils/sessions/tempDataStore';
 import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
 import { RunnerArtifactAvailabilityProjectionV1Schema } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -38,6 +40,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness, in
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
+import type { SelectionListStep } from '@/components/ui/selectionList';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 const account = createProviderSettingsAccountHarness();
@@ -49,6 +52,7 @@ const profiles = await import('@/sync/domains/server/serverProfiles');
 const { updateEffectiveHomeViewState } = await import('@/sync/domains/server/selection/homeViewSelectionState');
 const { NewSessionMachineSelectionContent } = await import('@/components/sessions/new/components/NewSessionMachineSelectionContent');
 const Screen = (await import('@/app/(app)/new/pick/machine')).default;
+const { SelectionList } = await import('@/components/ui/selectionList');
 const { sync } = await import('@/sync/sync');
 const { resetMachinePoolSyncRuntimeForTests } = await import('@/sync/engine/machines/machinePoolSyncRuntime');
 type ContentProps = React.ComponentProps<typeof NewSessionMachineSelectionContent>;
@@ -222,6 +226,24 @@ describe('machine picker server scope', () => {
         expect(account.home.requests.some(request => request.path === EPHEMERAL_RUNNER_ACTIVATIONS_PATH_V1)).toBe(false);
         expect(navigation.dispatch).not.toHaveBeenCalled();
         expect(navigation.back).not.toHaveBeenCalled();
+    });
+
+    it('puts the cloud computer of the Team that owns the draft\'s Project first', async () => {
+        account.home.answer(savedHomeB, '/v2/account/settings', { body: {
+            content: { t: 'plain', v: { managedMachineCreationEnabled: true } }, version: 2,
+        } });
+        account.home.answer(savedHomeB, `GET ${CLOUD_COMPUTER_OFFER_PATH_V1}`, { body: { sizes: ['small'], sources: [
+            { includedMillicredits: 30_000, availableMillicredits: 30_000 },
+            { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
+        ] } });
+        account.home.answer(savedHomeB, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [] } });
+        account.home.answer(savedHomeB, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: false, source: {
+            id: 'source-app', revision: 1, name: 'App', owner: { kind: 'team', teamId: 'team-a' }, audience: [], createdByAccountId: 'account-c' } } });
+        navigation.params.dataId = storeTempData({ projectContext: { sourceRef: { serverId: homeB, sourceId: 'source-app' } } });
+        const picker = await renderPicker();
+        const cloud = () => (picker.findByType(SelectionList).props.rootStep as SelectionListStep).sections
+            .flatMap(section => section.id === 'cloud-computers' && section.kind === 'static' ? section.options.map(option => option.id.split(':').at(-1)) : []);
+        await vi.waitFor(() => expect(cloud()).toEqual(['team-a', 'own']));
     });
 
     it('resolves a pool against its captured Home and returns the exact machine', async () => {

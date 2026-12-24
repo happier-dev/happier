@@ -531,6 +531,11 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         else if (purpose === 'trigger' || purpose === 'workflow') onChange(workflowCloudProject(preset));
         else Modal.alert(t('common.error'), t('newSession.noMachineSelected'));
     }, [machines, onChange, presetPlacement, purpose, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
+    // The folder this work uses: the one copied to a cloud computer, else the target's own.
+    const copied = presetPlacement?.projectFilesSource;
+    const copiedMachine = copied && 'target' in copied && 'machineId' in copied.target ? { machineId: copied.target.machineId, path: copied.directory } : null;
+    const project = copiedMachine ? { folder: copiedMachine } : target !== null && isWorkflowProjectTarget(target)
+        ? { folder: { machineId: target.machineId, path: target.directory, ...(target.workspaceRefId ? { workspaceId: target.workspaceRefId } : {}) } } : null;
     const latest = React.useRef({ target, serverId, workspaceRefs, onChange });
     latest.current = { target, serverId, workspaceRefs, onChange };
     const moveToDirectory = React.useCallback((openedFor: WorkflowAuthoringTarget, directory: string) => {
@@ -550,7 +555,7 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
             // A saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
-            managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset,
+            managedPlacementPreset: presetPlacement, onSelectManagedPreset: selectManagedPreset, project,
             ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
                 workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
             } } : {}) } : {}),

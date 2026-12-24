@@ -96,6 +96,7 @@ import { Dimensions, Text } from 'react-native';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { formatCloudComputerHoursReset } from './cloudComputerPresentation';
 import { formatRetentionDuration } from './managedRetentionPresentation';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
@@ -1731,7 +1732,16 @@ describe('managed Machine detail', () => {
         expect(screen.findByTestId('managed-machine.delete')).toBeNull();
         await act(async () => screen.tree.unmount());
     });
-    it('says who pays for a stopped machine on included hours and when it is deleted with its files', async () => {
+    it.each([
+        ['your own hours', {}, 'hours'],
+        ['a Team\'s hours', { teamId: 'team-a' }, 'team'],
+        ['a Team whose hours are no longer theirs', { teamId: 'team-gone' }, 'gone'],
+        ['an own plan that ended', {}, 'ownGone'],
+        ['an own plan that ended, with no Team either', {}, 'nothingLeft'],
+        ['a Home that makes no new computers, which says nothing about the hours', {}, 'draining'],
+        ['a Team whose hours are used up', { teamId: 'team-empty' }, 'usedUp'],
+        ['hours that ran out at the last Start', { teamId: 'team-empty' }, 'refused'],
+    ] as const)('says who pays for a stopped cloud computer and when it is deleted with its files: %s', async (_label, payer, expected) => {
         const target = await upsertAndActivateServer({ serverUrl: 'https://managed-included-hours.test', scope: 'tab' });
         const homeId = 'srv_managed_included_hours';
         await setServerProfileIdentityForUrl(target.serverUrl, homeId);
@@ -1743,18 +1753,25 @@ describe('managed Machine detail', () => {
         const read = ManagedMachineReadV1Schema.parse({
             machine: { id: 'included-hours', homeId, custodianAccountId: 'owner', allocation: 'bound', creationState: 'active',
                 enrolledMachineId: 'included-guest', desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
-                wakeOnAcceptedMessage: false, preset: { id: 'included-preset', revision: 1, contentEncryptionMode: 'plain' },
+                wakeOnAcceptedMessage: true, preset: { id: 'included-preset', revision: 1, contentEncryptionMode: 'plain' },
+                ...(expected === 'refused' ? { startRefusal: 'insufficient_credits' } : {}),
                 observation: { observedAt: 20, availability: 'present', power: 'stopped' },
                 hostedLifecycle: { state: 'stopped', stoppedAt: 20, deleteAt } },
-            presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'home', size: 'small' },
+            presetContent: { content: { t: 'plain', v: { v: 1, name: 'Team sandbox', launch, funding: { kind: 'home', size: 'small', ...payer },
                 nativeResult: { kind: 'bound', resource: { contributionRef: provider, schemaVersion: 1, value: { sandboxId: 'native-id' } } },
-                reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'billed' }, prerequisites: [],
-                    retentionCapabilities: { supportedIntents: ['start', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } } },
+                reviewedFacts: { launch, optionStatus: 'current', billing: { location: 'cloud', stoppedBilling: 'not-billed' }, prerequisites: [],
+                    retentionCapabilities: { supportedIntents: ['start', 'stop', 'rebuild', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true } } },
                 recipientEnvelope: null } });
         setRuntimeFetch(async input => {
             const url = new URL(String(input));
+            if (url.pathname === '/v1/machines/managed/cloud-computers') return Response.json({ sizes: expected === 'draining' ? [] : ['small'], sources: expected === 'draining' || expected === 'nothingLeft' ? [] : [
+                ...(expected === 'ownGone' ? [] : [{ includedMillicredits: 30_000, availableMillicredits: 24_500 }]),
+                { team: { id: 'team-a', name: 'Atelier' }, includedMillicredits: 30_000, availableMillicredits: 12_000 },
+                { team: { id: 'team-empty', name: 'Studio' }, includedMillicredits: 30_000, availableMillicredits: 0 }] });
             if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset: createPlainManagedMachinePresetFixture({ id: 'included-preset',
+                homeId, revision: 1, name: 'Team sandbox', owner: { kind: 'account', accountId: 'owner' }, funding: { kind: 'home', size: 'small', ...payer } }) });
             if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(read);
             return Response.json({ error: 'not_found' }, { status: 404 });
         });
@@ -1763,9 +1780,35 @@ describe('managed Machine detail', () => {
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(screen.getTextContent()).toContain(t('managedMachines.receipt.paidByIncludedHours'));
+                expect(screen.getTextContent()).toContain(expected === 'gone' ? t('cloudComputers.teamHoursGone')
+                    : expected === 'ownGone' || expected === 'nothingLeft' ? t('cloudComputers.ownHoursGone')
+                    : expected === 'usedUp' || expected === 'refused' ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) })
+                    : expected === 'team' ? t('cloudComputers.teamHours', { team: 'Atelier' }) : t('cloudComputers.yourHours'));
+                if (expected === 'team' || expected === 'hours') expect(screen.getTextContent()).toContain(expected === 'team'
+                    ? t('cloudComputers.hoursLeftOf', { left: '12', total: '30' }) : t('cloudComputers.hoursLeftOf', { left: '24.5', total: '30' }));
             });
-            expect(screen.getTextContent()).toContain(t('managedRetention.consequence.deleteAt', { time: formatAsOfTime(deleteAt) }));
+            const sourceGone = expected === 'gone' || expected === 'ownGone' || expected === 'nothingLeft';
+            const startable = expected === 'hours' || expected === 'team' || expected === 'draining';
+            // Without hours nothing starts it: no Start anywhere on the page, and no line that promises a message will.
+            await waitForHomeGovernance(() => expect(screen.findByTestId('managed-machine.progress:start') !== null).toBe(startable));
+            expect(screen.findByTestId('managed-machine.start')).toBeNull();
+            expect(screen.getTextContent().includes(t('managedPower.asleepWakesOnSend'))).toBe(startable);
+            expect(screen.getTextContent().includes(t('managedPower.asleepNoWake'))).toBe(sourceGone);
+            // The row already says there are no hours; a refused Start doesn't say it a second time.
+            expect(screen.getTextContent()).not.toContain(t('session.startFailure.cause.insufficient_credits'));
+            // A computer that can't start again has no rule left to choose.
+            if (sourceGone) expect(screen.findAllByType(ManagedMachinePolicySection)).toHaveLength(0);
+            else {
+                // Nobody asks a provider account this person doesn't have, so when it stops stays theirs to choose.
+                await waitForHomeGovernance(() => expect(screen.findByType(ManagedMachinePolicySection).props.keep.capabilitiesAvailable).toBe(true));
+                expect(screen.getTextContent()).toContain(t('cloudComputers.hoursWhileOn'));
+            }
+            expect(httpFacts.some(fact => fact.path.includes('provisioners'))).toBe(false);
+            // Size, rebuild and the managing computer belong to the Home that made it.
+            for (const control of ['managed-machine.resize', 'managed-machine.rebuild', 'managed-machine.controller.move']) {
+                expect(screen.findByTestId(control)).toBeNull();
+            }
+            expect(screen.getTextContent().split(t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(deleteAt) }))).toHaveLength(2);
             // No line of the page says the provider bills this person.
             expect(screen.getTextContent()).not.toContain(t('managedMachines.receipt.paidByAccount', { provider: 'E2B' }));
             expect(screen.findByTestId('managed-machine.ssh')).toBeNull();

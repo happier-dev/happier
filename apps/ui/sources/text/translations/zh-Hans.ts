@@ -2,6 +2,7 @@ import { zhHansCrews } from './features/crews.zh-Hans';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1462,6 +1463,7 @@ function plural({
 export const zhHans: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['zh-Hans'],
     planInterval: planIntervalTranslations['zh-Hans'],
+    cloudComputers: cloudComputersTranslations['zh-Hans'],
     machineMaintenance: machineMaintenanceTranslations['zh-Hans'],
     localModels: localModelsTranslations['zh-Hans'],
     sessionRowLayout: {
@@ -9792,18 +9794,18 @@ export const zhHans: TranslationStructure = {
         controller_unavailable: "控制机器不可用。请在重试前检查其连接。",
         controller_retired: "控制机器对此操作已不再有效。请检查机器设置。",
         credential_unavailable: "所选凭据不可用。请在重试前检查凭据。",
-        provider_unavailable: "所选提供商不可用。请在重试前检查提供商。",
+        provider_unavailable: "提供商目前无法启动这台电脑。请几分钟后重试。",
         request_conflict: "请求与已保存的操作冲突。请在重试前检查其状态。",
         intent_changed: "请求的操作已不再是最新状态。请在重试前检查机器状态。",
         managed_not_found: "找不到受管机器。请检查所选机器。",
         enrollment_retired: "机器注册已不再有效。请检查机器设置。",
-        acquisition_disabled: "此 Home 不提供用 Happier 额度付费的云机器。请选择使用你自己的提供商账户的预设。",
+        acquisition_disabled: "此 Home 无法提供这台云电脑。可能是它不提供云电脑，也可能是你的账户已加密，目前还不支持。",
         preset_unavailable: "此预设已不可用。请选择其他预设。",
         account_mode_mismatch: "此预设与你账户的加密方式不匹配。请重新保存后重试。",
         no_trusted_machine_online: "你的机器当时都不在线，无法批准此云机器。请在其中一台上打开 Happier，然后重试。",
         terms_acceptance_required: "请接受 Happier Cloud 条款，然后重试。",
-        insufficient_credits: "额度不足，无法使用此云机器。请增加额度，或使用你自己的提供商账户。",
-        spend_limit_reached: "此 Home 已达到今天的云机器支出上限。请明天再试，或联系管理员。",
+        insufficient_credits: "本月已没有可用于这台云电脑的时长。下月初会有新的时长。",
+        spend_limit_reached: "此 Home 已达到云电脑的支出上限。请稍后再试，或联系管理员。",
         plan_lapsed: "为此云机器付费的套餐已结束。请续订后重试。",
         lease_unavailable: "为此云机器预留的时间在它准备好之前已用完。请重试。",
         resource_mismatch: "请求与当前资源不匹配。请在重试前检查选择。",

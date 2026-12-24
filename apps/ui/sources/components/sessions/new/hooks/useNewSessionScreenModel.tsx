@@ -192,7 +192,8 @@ import type {
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { projectSessionDefaultsSelectionForHome, useProjectSessionDefaultsSelectionForOrigin } from '@/hooks/projects/useProjectSessionDefaults';
+import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
+import { useNewSessionProjectContext } from './useNewSessionProjectContext';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
 import { resolveEffectiveWindowsRemoteSessionLaunchMode } from '@/sync/domains/session/spawn/windowsRemoteSessionLaunchMode';
@@ -1044,13 +1045,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             : null;
     }, [scopedPersistedDraft]);
     const suppliedProjectContext = input?.projectContext !== undefined ? input.projectContext : hydratedTempAuthoringDraft?.projectContext;
-    const originProjectContext = useProjectSessionDefaultsSelectionForOrigin(
-        suppliedProjectContext === undefined ? persistedDraft?.authoringOrigin : undefined, draftScope,
-    );
-    const projectContext = suppliedProjectContext !== undefined ? suppliedProjectContext
-        : originProjectContext ?? hydratedPersistedAuthoringDraft?.projectContext;
+    const projectContext = useNewSessionProjectContext(suppliedProjectContext, persistedDraft, draftScope);
     // The draft keeps its Project while another Home is chosen; only that Project's own Home reads its defaults.
     const launchProjectContext = projectSessionDefaultsSelectionForHome(projectContext, targetServerId);
+    const launchProject = React.useMemo(() => ({ selection: launchProjectContext }), [launchProjectContext]);
     const [approvalProfileEdit, setApprovalProfileEdit] = React.useState<Readonly<{
         key: string; value: string | null | undefined;
     }> | null>(null);
@@ -3969,6 +3967,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         selectedManagedMachine: managedMachineSelection,
         onSelectManagedMachine: useManagedMachine,
         managedMachineStartsSession: managedMachineStartsSession,
+        project: launchProject,
         temporaryComputerAvailability,
         temporaryComputerLaunchBlock,
         selectTemporaryComputer,

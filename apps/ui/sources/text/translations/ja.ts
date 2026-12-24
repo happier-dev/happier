@@ -2,6 +2,7 @@ import { jaCrews } from './features/crews.ja';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1446,6 +1447,7 @@ const settingsSessionHandoffTranslationExtensions = {
 export const ja: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ja'],
     planInterval: planIntervalTranslations['ja'],
+    cloudComputers: cloudComputersTranslations['ja'],
     machineMaintenance: machineMaintenanceTranslations['ja'],
     localModels: localModelsTranslations['ja'],
     sessionRowLayout: {
@@ -10412,18 +10414,18 @@ localTailscale: {
         controller_unavailable: "制御マシンを利用できません。再試行する前に接続を確認してください。",
         controller_retired: "制御マシンはこの操作で有効ではなくなりました。マシンの設定を確認してください。",
         credential_unavailable: "選択した認証情報を利用できません。再試行する前に認証情報を確認してください。",
-        provider_unavailable: "選択したプロバイダーを利用できません。再試行する前にプロバイダーを確認してください。",
+        provider_unavailable: "現在、プロバイダーはこのコンピューターを起動できません。数分後にもう一度お試しください。",
         request_conflict: "リクエストが保存済みの操作と競合しています。再試行する前にその状態を確認してください。",
         intent_changed: "リクエストした操作は最新ではなくなりました。再試行する前にマシンの状態を確認してください。",
         managed_not_found: "管理対象のマシンが見つかりません。選択したマシンを確認してください。",
         enrollment_retired: "マシンの登録は有効ではなくなりました。マシンの設定を確認してください。",
-        acquisition_disabled: "この Home では、Happier クレジットで支払うクラウドマシンを利用できません。ご自身のプロバイダーアカウントを使うプリセットを選んでください。",
+        acquisition_disabled: "この Home はこのクラウドコンピューターを提供できません。提供していないか、アカウントが暗号化されていてまだ対応していないためです。",
         preset_unavailable: "このプリセットは利用できなくなりました。別のプリセットを選んでください。",
         account_mode_mismatch: "このプリセットはアカウントの暗号化方式と一致しません。保存し直してから、もう一度お試しください。",
         no_trusted_machine_online: "このクラウドマシンを承認できるご自身のマシンがオンラインではありませんでした。いずれかで Happier を開いてから、もう一度お試しください。",
         terms_acceptance_required: "Happier Cloud 利用規約に同意してから、もう一度お試しください。",
-        insufficient_credits: "このクラウドマシンに必要なクレジットが足りません。クレジットを追加するか、ご自身のプロバイダーアカウントを使ってください。",
-        spend_limit_reached: "この Home は、クラウドマシンの本日の利用上限額に達しました。明日もう一度試すか、管理者に相談してください。",
+        insufficient_credits: "今月、このクラウドコンピューターに使える時間は残っていません。来月の初めに新しい時間が追加されます。",
+        spend_limit_reached: "この Home は、クラウドコンピューターの利用上限額に達しました。後でもう一度試すか、管理者に相談してください。",
         plan_lapsed: "このクラウドマシンの料金を支払うプランが終了しました。更新してから、もう一度お試しください。",
         lease_unavailable: "このクラウドマシンのために確保した時間が、準備が整う前に終了しました。もう一度お試しください。",
         resource_mismatch: "リクエストが現在のリソースと一致しません。再試行する前に選択内容を確認してください。",

@@ -2,6 +2,7 @@ import { plCrews } from './features/crews.pl';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1475,6 +1476,7 @@ function plural({
 export const pl: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['pl'],
     planInterval: planIntervalTranslations['pl'],
+    cloudComputers: cloudComputersTranslations['pl'],
     machineMaintenance: machineMaintenanceTranslations['pl'],
     localModels: localModelsTranslations['pl'],
     sessionRowLayout: {
@@ -9939,18 +9941,18 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         controller_unavailable: "Maszyna sterująca jest niedostępna. Sprawdź jej połączenie przed ponowną próbą.",
         controller_retired: "Maszyna sterująca nie jest już aktywna dla tej operacji. Sprawdź konfigurację maszyny.",
         credential_unavailable: "Wybrane dane uwierzytelniające są niedostępne. Sprawdź je przed ponowną próbą.",
-        provider_unavailable: "Wybrany dostawca jest niedostępny. Sprawdź go przed ponowną próbą.",
+        provider_unavailable: "Dostawca nie może teraz uruchomić tego komputera. Spróbuj ponownie za kilka minut.",
         request_conflict: "Żądanie koliduje z zapisaną operacją. Sprawdź jej stan przed ponowną próbą.",
         intent_changed: "Żądana operacja nie jest już aktualna. Sprawdź stan maszyny przed ponowną próbą.",
         managed_not_found: "Nie znaleziono zarządzanej maszyny. Sprawdź wybraną maszynę.",
         enrollment_retired: "Rejestracja maszyny nie jest już aktywna. Sprawdź konfigurację maszyny.",
-        acquisition_disabled: "Ten Home nie oferuje maszyn w chmurze opłacanych kredytami Happier. Wybierz ustawienie wstępne z własnym kontem dostawcy.",
+        acquisition_disabled: "Ten Home nie może udostępnić tego komputera w chmurze. Albo ich nie oferuje, albo Twoje konto jest zaszyfrowane, a to nie jest jeszcze obsługiwane.",
         preset_unavailable: "To ustawienie wstępne nie jest już dostępne. Wybierz inne.",
         account_mode_mismatch: "To ustawienie wstępne nie pasuje do szyfrowania Twojego konta. Zapisz je ponownie i spróbuj jeszcze raz.",
         no_trusted_machine_online: "Żadna z Twoich maszyn nie była online, aby zatwierdzić tę maszynę w chmurze. Otwórz Happier na jednej z nich i spróbuj ponownie.",
         terms_acceptance_required: "Zaakceptuj Warunki Happier Cloud i spróbuj ponownie.",
-        insufficient_credits: "Brakuje kredytów na tę maszynę w chmurze. Dodaj kredyty lub użyj własnego konta dostawcy.",
-        spend_limit_reached: "Ten Home osiągnął dzisiejszy limit wydatków na maszyny w chmurze. Spróbuj jutro lub zapytaj administratora.",
+        insufficient_credits: "W tym miesiącu nie zostały żadne godziny na ten komputer w chmurze. Nowe godziny pojawią się na początku następnego miesiąca.",
+        spend_limit_reached: "Ten Home osiągnął limit wydatków na komputery w chmurze. Spróbuj później lub zapytaj administratora.",
         plan_lapsed: "Plan, który opłaca tę maszynę w chmurze, wygasł. Odnów go i spróbuj ponownie.",
         lease_unavailable: "Czas zarezerwowany dla tej maszyny w chmurze skończył się, zanim była gotowa. Spróbuj ponownie.",
         resource_mismatch: "Żądanie nie pasuje do bieżącego zasobu. Sprawdź wybór przed ponowną próbą.",

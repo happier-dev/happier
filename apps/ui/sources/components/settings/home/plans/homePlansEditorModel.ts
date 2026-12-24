@@ -75,7 +75,7 @@ const SECTIONS: readonly Readonly<{
     id: 'storage',
     rows: ['history', 'subagents', 'toolOutputs', 'pins', 'files'],
   },
-  { id: 'runs', rows: ['machines', 'agents', 'automationRuns'] },
+  { id: 'runs', rows: ['machines', 'agents', 'automationRuns', 'cloudComputers'] },
   {
     id: 'alwaysOn',
     rows: ['servers', 'monitors', 'alwaysOnEvents', 'voice', 'voiceSessions'],
@@ -156,6 +156,8 @@ function rowSub(id: HomePlansRowId): string {
       return t('homeGovernance.plansEditor.rows.agents');
     case 'automationRuns':
       return t('homeGovernance.plansEditor.rows.automationRuns');
+    case 'cloudComputers':
+      return t('cloudComputers.countedAs');
     case 'servers':
       return t('homeGovernance.plansEditor.rows.servers');
     case 'monitors':

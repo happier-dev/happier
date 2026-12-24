@@ -14,6 +14,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
 import { deriveChoiceSelectionInk } from '@/theme/selectionInk';
 import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import {
   formatCompactMonthlyAllowance,
@@ -25,6 +26,7 @@ import {
   planCompareRows,
   planFactLeftToYou,
   planPrintFacts,
+  planFactsNote,
   shownPlanPrice,
   yearlyPricePerMonth,
   type PlanInterval,
@@ -88,6 +90,7 @@ export const PlanLadder = React.memo(function PlanLadder(
     () => planPrintFacts(props.columns),
     [props.columns],
   );
+  const factsNote = planFactsNote(facts, props.columns.map((column) => column.limits));
   const currentIndex = props.columns.findIndex((column) => column.current);
   const current = currentIndex >= 0 ? props.columns[currentIndex]! : null;
   const upgrade = nextPlanUp(props.columns);
@@ -274,6 +277,11 @@ export const PlanLadder = React.memo(function PlanLadder(
                       label: t('planSurface.factSeat'),
                       value: t('planSurface.seatLimitsOf', { plan: props.team.seatPlanName }),
                     },
+                    // A seat brings its own hours, beside those of the member's own plan.
+                    ...(props.team.seat.limits.cloudComputerHoursPerMonth ? [{
+                      label: t('cloudComputers.factKey'),
+                      value: t('cloudComputers.factPerMember', { hours: formatWithCachedNumberFormatter(props.team.seat.limits.cloudComputerHoursPerMonth) }),
+                    }] : []),
                     ...(props.team.seat.limits.hostedAnalyticsEventsPerMonth ? [{
                       label: t('planSurface.factAnalytics'),
                       value: formatCompactMonthlyAllowance(props.team.seat.limits.hostedAnalyticsEventsPerMonth),
@@ -298,6 +306,7 @@ export const PlanLadder = React.memo(function PlanLadder(
         ) : null}
       </View>
 
+      {factsNote ? <Text style={styles.factsNote} testID="plan-ladder-note">{factsNote}</Text> : null}
       <Pressable
         testID="plan-ladder-compare-toggle"
         accessibilityRole="button"
@@ -501,6 +510,12 @@ const styles = StyleSheet.create((theme) => ({
   priceUnit: {
     ...Typography.variant('body'),
     color: theme.colors.text.secondary,
+  },
+  factsNote: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+    paddingHorizontal: PAGE_LIST_METRICS.rowPaddingHorizontalPx,
+    paddingTop: theme.space.s12,
   },
   cellLine: {
     ...Typography.variant('body'),

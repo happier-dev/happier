@@ -1117,6 +1117,21 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('lists the computers made from a cloud computer preset, which has nothing to edit', async () => {
+    const serverId = await seed();
+    const cloud = createPlainManagedMachinePresetFixture({ id: preset.id, homeId: preset.homeId, revision: 1, name: 'Cloud computer',
+      owner: { kind: 'account', accountId: 'owner' }, funding: { kind: 'home', size: 'small' } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: cloud } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={cloud.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.detail.machine.resource')).not.toBeNull());
+      expect(screen.findByTestId('machine-preset.edit')).toBeNull();
+      // Archiving would be undone by the next pick of the same computer, which makes this preset again.
+      expect(screen.tree.findByType(MachinePresetDetail).props.model.onArchive).toBeUndefined();
+      expect(boundary.rpc).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
   it('holds the preset page itself while its first read runs, then lands the preset in place', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId);

@@ -2,6 +2,7 @@ import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1429,6 +1430,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
 export const ca: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
     planInterval: planIntervalTranslations['ca'],
+    cloudComputers: cloudComputersTranslations['ca'],
     machineMaintenance: machineMaintenanceTranslations['ca'],
     localModels: localModelsTranslations['ca'],
     sessionRowLayout: {
@@ -9421,18 +9423,18 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             controller_unavailable: "La màquina de control no està disponible. Revisa’n la connexió abans de tornar-ho a provar.",
             controller_retired: "La màquina de control ja no està activa per a aquesta operació. Revisa la configuració de la màquina.",
             credential_unavailable: "La credencial seleccionada no està disponible. Revisa-la abans de tornar-ho a provar.",
-            provider_unavailable: "El proveïdor seleccionat no està disponible. Revisa’l abans de tornar-ho a provar.",
+            provider_unavailable: "El proveïdor no pot iniciar aquest ordinador ara mateix. Torna-ho a provar d’aquí a uns minuts.",
             request_conflict: "La sol·licitud entra en conflicte amb l’operació desada. Revisa’n l’estat abans de tornar-ho a provar.",
             intent_changed: "L’operació sol·licitada ja no és vigent. Revisa l’estat de la màquina abans de tornar-ho a provar.",
             managed_not_found: "No s’ha trobat la màquina gestionada. Revisa la màquina seleccionada.",
             enrollment_retired: "El registre de la màquina ja no està actiu. Revisa la configuració de la màquina.",
-            acquisition_disabled: "Aquesta Home no ofereix màquines al núvol pagades amb crèdits de Happier. Tria un preajust amb el teu propi compte de proveïdor.",
+            acquisition_disabled: "Aquest Home no pot oferir aquest ordinador al núvol. O bé no n’ofereix cap, o bé el teu compte està xifrat i això encara no és compatible.",
             preset_unavailable: "Aquest preajust ja no està disponible. Tria’n un altre.",
             account_mode_mismatch: "Aquest preajust no coincideix amb el xifratge del teu compte. Torna’l a desar i torna-ho a provar.",
             no_trusted_machine_online: "Cap de les teves màquines estava en línia per aprovar aquesta màquina al núvol. Obre Happier en una i torna-ho a provar.",
             terms_acceptance_required: "Accepta les Condicions de Happier Cloud i torna-ho a provar.",
-            insufficient_credits: "No queden prou crèdits per a aquesta màquina al núvol. Afegeix crèdits o fes servir el teu propi compte de proveïdor.",
-            spend_limit_reached: "Aquesta Home ha arribat al límit de despesa d’avui per a màquines al núvol. Torna-ho a provar demà o demana-ho a un administrador.",
+            insufficient_credits: "Aquest mes no queden hores per a aquest ordinador al núvol. A principi del mes que ve n’hi haurà de noves.",
+            spend_limit_reached: "Aquest Home ha arribat al seu límit de despesa per a ordinadors al núvol. Torna-ho a provar més tard o demana-ho a qui l’administra.",
             plan_lapsed: "El pla que paga aquesta màquina al núvol ha acabat. Renova’l i torna-ho a provar.",
             lease_unavailable: "El temps reservat per a aquesta màquina al núvol s’ha acabat abans que estigués a punt. Torna-ho a provar.",
             resource_mismatch: "La sol·licitud no coincideix amb el recurs actual. Revisa la selecció abans de tornar-ho a provar.",

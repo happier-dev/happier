@@ -4,6 +4,7 @@ import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } f
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
 import { keyboardEngineTranslations } from './keyboardEngineTranslations';
@@ -10805,18 +10806,18 @@ const enSession = {
       controller_unavailable: "The control machine is unavailable. Check its connection before retrying.",
       controller_retired: "The control machine is no longer active for this operation. Review the machine setup.",
       credential_unavailable: "The selected credential is unavailable. Review the credential before retrying.",
-      provider_unavailable: "The selected provider is unavailable. Review the provider before retrying.",
+      provider_unavailable: "The provider can’t start this computer right now. Try again in a few minutes.",
       request_conflict: "The request conflicts with the saved operation. Check its status before retrying.",
       intent_changed: "The requested operation is no longer current. Review the machine state before retrying.",
       managed_not_found: "The managed machine could not be found. Review the selected machine.",
       enrollment_retired: "The machine enrollment is no longer active. Review the machine setup.",
-      acquisition_disabled: "This Home doesn’t offer cloud computers paid with Happier credits. Choose a preset with your own provider account.",
+      acquisition_disabled: "This Home can’t provide this cloud computer. Either it doesn’t offer any, or your Account is encrypted, which it can’t support yet.",
       preset_unavailable: "This preset is no longer available. Choose another one.",
       account_mode_mismatch: "This preset doesn’t match your account’s encryption. Save it again, then retry.",
       no_trusted_machine_online: "None of your own computers was online to approve this cloud computer. Open Happier on one, then try again.",
       terms_acceptance_required: "Accept the Happier Cloud Terms, then try again.",
-      insufficient_credits: "There aren’t enough credits left for this cloud computer. Add credits or use your own provider account.",
-      spend_limit_reached: "This Home reached today’s spending limit for cloud computers. Try again tomorrow or ask an admin.",
+      insufficient_credits: "There are no hours left for this cloud computer this month. New hours come at the start of next month.",
+      spend_limit_reached: "This Home has reached its spending limit for cloud computers. Try again later or ask its admin.",
       plan_lapsed: "The plan that pays for this cloud computer has ended. Renew it, then try again.",
       lease_unavailable: "The time reserved for this cloud computer ended before it was ready. Try again.",
       resource_mismatch: "The request does not match the current resource. Review the selection before retrying.",
@@ -27156,6 +27157,7 @@ const enLocalModels = {
 export const en: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['en'],
     planInterval: planIntervalTranslations['en'],
+    cloudComputers: cloudComputersTranslations['en'],
     machineMaintenance: machineMaintenanceTranslations['en'],
     localModels: enLocalModels,
     sessionRowLayout: enSessionRowLayout,
@@ -28464,6 +28466,7 @@ type EnglishNamespaces33 = TranslationOverlay<EnglishNamespaces32, typeof mcpOAu
 export type TranslationsEn = EnglishNamespaces33 & Readonly<{
   alwaysOnLookAfter: typeof alwaysOnLookAfterTranslations.en;
   planInterval: typeof planIntervalTranslations.en;
+  cloudComputers: typeof cloudComputersTranslations.en;
   machineMaintenance: typeof machineMaintenanceTranslations.en;
   localModels: typeof enLocalModels;
 }> & Readonly<{ settingsBackgroundTasks: typeof backgroundTasksTranslations.en; transcriptExport: typeof enTranscriptExport; supporterAsk: typeof enSupporterAsk; planSurface: typeof enPlanSurface; botTemplates: typeof botTemplateTranslations.en; botTemplateRecipient: typeof botTemplateRecipientTranslations.en; petShare: typeof petShareTranslations.en; projectStarters: { staticWebsite: { title: string; summary: string } }; fileReviewNote: typeof fileReviewNoteTranslations.en; hunkReview: typeof hunkReviewTranslations.en; storeInstalled: typeof storeInstalledTranslations.en; newApp: typeof newAppTranslations.en; deploymentTelemetry: typeof deploymentTelemetryTranslations.en; composerReferences: typeof composerReferenceTranslations.en; screenCapture: typeof screenCaptureCopy.en }> & Readonly<{ keepOrLetGo: typeof enKeepOrLetGo }>;

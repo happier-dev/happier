@@ -2,18 +2,18 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import * as React from 'react';
 import { shallow } from 'zustand/shallow';
-import { hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { createMachinePresetCollectionClient, hasOpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getStorage, useMachineDisplayNamesById } from '@/sync/domains/state/storage';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWakeProjection';
-import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { createManagedMachineSelectionDraft, managedMachinePresetOrigin, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
 import { useManagedMachineCreationPreference } from '@/components/settings/machines/managed/useManagedMachineAccountSettings';
 import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
-import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
+import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetMark, ManagedPresetOfferLine, ManagedPresetPickerColumns, ManagedPresetPickerKind, ManagedPresetPickerLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { classifyManagedProvisionerKind } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
@@ -21,11 +21,22 @@ import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useWorkProjectTeam, type WorkProject } from '@/hooks/projects/useWorkProjectTeam';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useDeviceType } from '@/utils/platform/responsive';
 export type { ManagedMachineConfigurationContinuation } from './managedMachineSelection';
 import { t } from '@/text';
+import { Modal } from '@/modal';
+import { randomUUID } from '@/platform/randomUUID';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+import { invalidateMachinePresets } from '@/sync/engine/machines/machinePresetsResource';
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { cloudComputerSizeFacts, type CloudComputerFunding } from '@/components/settings/machines/managed/cloudComputerPresentation';
+import { useCloudComputerOffer } from '@/components/settings/machines/managed/useCloudComputerOffer';
+import { MachineSizeColumns, MachineSizeFact } from '@/components/machines/summary/MachineSummaryStrip';
+import { MACHINE_PICKER_METRICS } from './MachineSelectionRowColumns';
+import { buildCloudComputerOffers, buildCloudComputerReadRow, cloudComputerName } from './cloudComputerOffers';
 import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse, type ManagedPresetChoice } from './managedMachineSelection';
 
 /** What the "New machine" review needs: the same body whether it stands alone or a host presents it in place. */
@@ -66,6 +77,8 @@ type OffersProps = Readonly<{
      * own modal and outlives the picker that opened it (lab m-pick: the configurator stands alone).
      */
     onConfigure?: () => void;
+    /** The Project the work belongs to: its Team's cloud computer stands first. */
+    project?: WorkProject | null;
     /** The composer holds a drafted prompt: the receipt creates the machine and starts the session with it. */
     startsSession?: () => boolean;
     allowPrewarm?: boolean;
@@ -202,6 +215,70 @@ export function useManagedMachineSelectionOffers(input: Readonly<{
     }) : [], [homeId, binding, presets, serverId, names, unavailable, teamNames, configure, phone]);
 }
 
+/**
+ * The cloud computers this Home provides, as offers of the same picker. Choosing one is the whole choice: the Account's
+ * preset for that source of hours is made the first time and used again after that, and the start is its ordinary one.
+ */
+function useCloudComputerSelectionOffers(input: OffersProps & Readonly<{
+    binding: ServerCredentialAccountScopeBinding;
+    homeId: string | null | undefined;
+    presets: readonly ManagedMachinePresetListEntryV1[] | undefined;
+    requestApproval: NonNullable<Parameters<typeof useMachinePresets>[1]>;
+}>) {
+    const { binding, homeId, presets, serverId } = input;
+    const phone = useDeviceType() === 'phone';
+    const { offer, loading: offerLoading, failed, retry } = useCloudComputerOffer(binding);
+    // One source needs no order; with several the entries wait for the Project's Team instead of moving under the pointer.
+    const project = useWorkProjectTeam(input.project, binding.scope, (offer?.sources.length ?? 0) > 1);
+    const loading = offerLoading || project.loading;
+    const making = React.useRef(false);
+    const mounted = React.useRef(true);
+    React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const make = async (funding: CloudComputerFunding): Promise<OpenedManagedMachinePresetV1 | null> => {
+        const source = offer?.sources.find(candidate => candidate.team?.id === funding.teamId);
+        if (!homeId || !source) return null;
+        // The preset outlives today's list of sources, so a Team's always carries its name.
+        const result = await createMachinePresetCollectionClient(binding.scope, homeId).saveDraft({ id: randomUUID(),
+            owner: { kind: 'account', accountId: binding.accountId }, draft: { name: cloudComputerName(source, false), funding } },
+            { onApprovalPending: input.requestApproval });
+        invalidateMachinePresets(serverId);
+        if (result.kind === 'approval_pending') return null;
+        if (result.kind === 'succeeded' && result.value.kind === 'saved') return result.value.preset;
+        throw new Error(result.kind === 'failed' ? result.code : 'preset_not_saved');
+    };
+    const choose = useEventCallback(async (funding: CloudComputerFunding, existing: OpenedManagedMachinePresetV1 | null) => {
+        if (making.current || !binding.isCurrent()) return;
+        making.current = true;
+        try {
+            const preset = existing ?? await make(funding);
+            // The picker was closed, or the Account changed, while the preset was made: nothing is chosen any more.
+            if (!preset || !mounted.current || !binding.isCurrent()) return;
+            input.onConfigure?.();
+            if (input.onChoosePreset) { input.onChoosePreset(preset); return; }
+            input.onUse?.(createManagedMachineSelectionDraft({ deferredAuthorPreset: true,
+                selection: { kind: 'preset', homeId: preset.homeId, id: preset.id, revision: preset.revision },
+                presetContentOverride: { content: preset.recipientProjection.content },
+                presetOrigin: { ...managedMachinePresetOrigin(preset), name: preset.name } }));
+        } catch {
+            if (mounted.current) Modal.alert(t('common.error'), t('cloudComputers.makeFailed'));
+        } finally { making.current = false; }
+    });
+    const read = loading ? 'pending' as const : failed ? 'failed' as const : null;
+    const offers = React.useMemo(() => !homeId ? NO_CLOUD_OFFERS : read ? [buildCloudComputerReadRow(homeId, read, retry)] : buildCloudComputerOffers({ homeId, offer, compact: phone, presets: presets ?? [],
+        homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId), accountId: binding.accountId,
+        projectTeamId: project.teamId, nowMs: Date.now(),
+        partsFor: size => ({
+            mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.rail} />,
+            columns: phone ? <MachineSizeFact size={cloudComputerSizeFacts(size)} />
+                : <MachineSizeColumns size={cloudComputerSizeFacts(size)} metrics={MACHINE_PICKER_METRICS} />,
+        }),
+        onChoose: (funding, preset) => fireAndForget(choose(funding, preset), { tag: 'ManagedMachineSelectionOffers.cloudComputer' }),
+    }), [homeId, offer, presets, serverId, binding, project.teamId, read, retry, phone, choose]);
+    return { offers, loading };
+}
+
+const NO_CLOUD_OFFERS: readonly ManagedMachineSelectionOffer[] = Object.freeze([]);
+
 function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ binding: ServerCredentialAccountScopeBinding }>) {
     const { binding } = props;
     const serverIds = React.useMemo(() => [props.serverId], [props.serverId]);
@@ -221,10 +298,13 @@ function CurrentManagedMachineSelectionOffers(props: OffersProps & Readonly<{ bi
     const allOffers = useManagedMachineSelectionOffers({ homeId, binding, serverId: props.serverId,
         presets: presets.presetsByServerId[props.serverId], configure });
     const choosesPreset = props.onChoosePreset !== undefined;
-    const offers = React.useMemo(() => choosesPreset ? allOffers.filter(offer => offer.kind === 'preset') : allOffers, [allOffers, choosesPreset]);
+    const cloud = useCloudComputerSelectionOffers({ ...props, homeId, presets: presets.presetsByServerId[props.serverId],
+        requestApproval: approval.requestApproval });
+    const offers = React.useMemo(() => [...cloud.offers, ...(choosesPreset ? allOffers.filter(offer => offer.kind === 'preset') : allOffers)],
+        [allOffers, choosesPreset, cloud.offers]);
     React.useEffect(() => { props.onOffers(props.serverId, offers, {
-        state: !binding?.isCurrent() || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
-    }); }, [offers, binding, state?.loading, state?.error, props.serverId, props.onOffers]);
+        state: !binding?.isCurrent() || cloud.loading || state?.loading !== false || !!state?.error ? 'pending' : 'available', rowCount: offers.length,
+    }); }, [offers, binding, cloud.loading, state?.loading, state?.error, props.serverId, props.onOffers]);
     const onFailure = props.onFailure;
     const failed = Boolean(state?.error);
     // One stable Retry, so a re-render with the same failure publishes nothing new.

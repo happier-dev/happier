@@ -14,7 +14,7 @@ import { describeManagedSize as describeSharedManagedSize, managedSizeDimensions
 export { formatManagedSizeBytes } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
+import { cloudComputerSizeFacts } from './cloudComputerPresentation';
 import type { ManagedReceiptModel } from './MachineConfigurationReceipt';
 import { countryFlag, type ManagedReceiptCost } from './managedMachineDisplay';
 import type { ManagedLocalResourceFactsV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
@@ -84,8 +84,8 @@ export type ManagedConfigurationReceiptInput = Readonly<{
      * contradict it) and creation-time headroom that no longer describes the host.
      */
     created?: boolean;
-    /** The plan's included hours pay for this created machine, so its provider's own price is not this person's. */
-    includedHours?: boolean;
+    /** Included hours pay for this created machine: whose, and what is left. Its provider's own price is not this person's. */
+    includedHours?: ManagedReceiptModel['facts'];
     /** A created resource that no longer exists: it neither runs nor bills, so the receipt is only its record (no cost). */
     absent?: boolean;
     /** The receipt carries the editable Keep it control: its policy is not also listed as a fact above it. */
@@ -184,10 +184,10 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
             : `${buildQualifiedPluginContributionKey(credential.purpose.consumer)} · ${credential.purpose.purpose}`,
             value: input.othersAccounts && account.targetMissing ? t('managedMachines.receipt.othersAccount') : account.primaryLabel });
     }
-    if (input.created && !input.absent && (input.includedHours || billingLocation === 'cloud' && input.providerTitle)) {
-        rows.push({ id: 'paid-by', label: t('managedMachines.receipt.paidBy'), value: input.includedHours
-            ? t('managedMachines.receipt.paidByIncludedHours')
-            : t('managedMachines.receipt.paidByAccount', { provider: input.providerTitle! }) });
+    if (input.created && !input.absent) {
+        if (input.includedHours) rows.push(...input.includedHours);
+        else if (billingLocation === 'cloud' && input.providerTitle) rows.push({ id: 'paid-by', label: t('managedMachines.receipt.paidBy'),
+            value: t('managedMachines.receipt.paidByAccount', { provider: input.providerTitle }) });
     }
     const cost = resolveManagedConfigurationCost({ prices: facts?.prices, billing: facts?.billing ?? input.declaredBilling,
         provider: input.providerTitle });
@@ -243,7 +243,7 @@ export function buildManagedConfigurationReceipt(input: ManagedConfigurationRece
     // Stopped storage is not a receipt row: Keep it's consequence says the stopped cost once, as a short rate (R6).
     const presentPrice = (price: NonNullable<ManagedConfigurationFactsV1['prices']>[number]) => ({ ...price,
         ...(price.label !== undefined ? { label: localized(price.label) } : {}) });
-    const caption = input.caption ?? (input.created ? presetLine ?? t('managedMachines.receipt.asCreated') : t('managedMachines.receipt.yourNewMachine'));
+    const caption = input.caption ?? (input.includedHours ? '' : input.created ? presetLine ?? t('managedMachines.receipt.asCreated') : t('managedMachines.receipt.yourNewMachine'));
     return { caption, mark: input.mark ?? null,
         name: input.launch.name, spec: sizeSpec ?? (nativeLabels.length ? nativeLabels.join(' · ')
             : lastSaved ? t('managedMachines.receipt.lastSaved', { facts: lastSaved })
@@ -296,6 +296,8 @@ type ManagedPresetOfferInput = Readonly<{
     providerTitle?: string | null;
     launch?: ValidatedLaunchSnapshotV1;
     savedLaunchPresentation?: ManagedConfigurationReceiptInput['savedLaunchPresentation'];
+    /** A computer the Home provides names its size here and carries no launch. */
+    funding?: ManagedMachinePresetContentV1['funding'];
 }>;
 
 /**
@@ -308,7 +310,8 @@ export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
     provider: string | null; size: readonly string[]; place: readonly string[]; keep: string | null;
 }> {
     const native = preset.reviewedFacts?.nativeFacts;
-    const size = native?.size ? [localized(native.size.title)] : [];
+    const size = preset.funding?.kind === 'home' ? managedSizeDimensions(cloudComputerSizeFacts(preset.funding.size))
+        : native?.size ? [localized(native.size.title)] : [];
     const lead = preset.reviewedFacts ? (preset.reviewedFacts.billing.location === 'local' ? native?.image : native?.location) : undefined;
     const place = lead ? [localized(lead.title)] : [];
     if (preset.launch) {
@@ -325,9 +328,10 @@ export function describeManagedPresetFacts(preset: ManagedPresetOfferInput,
  * A preset's size as numbers (the composer picker's size columns, machine-pick-1204): the provider's reviewed size, else
  * what its saved options say. A dimension neither says stays unknown, never guessed.
  */
-export function describeManagedPresetSize(preset: Pick<ManagedPresetOfferInput, 'reviewedFacts' | 'launch' | 'savedLaunchPresentation'>): Readonly<{
+export function describeManagedPresetSize(preset: Pick<ManagedPresetOfferInput, 'reviewedFacts' | 'launch' | 'savedLaunchPresentation' | 'funding'>): Readonly<{
     cpuCores?: number; memoryBytes?: number; diskBytes?: number;
 }> | null {
+    if (preset.funding?.kind === 'home') return cloudComputerSizeFacts(preset.funding.size);
     const native = preset.reviewedFacts?.nativeFacts?.size;
     const saved = !native && preset.launch ? savedConfigurationFacts(preset.launch, preset.savedLaunchPresentation?.inputHints).size : undefined;
     const size = native ?? saved;
@@ -346,16 +350,15 @@ export function describeManagedPresetOffer(preset: ManagedPresetOfferInput,
  */
 export function describeMachineMadeFromPreset(preset: Pick<ManagedMachinePresetContentV1, 'name' | 'launch' | 'reviewedFacts' | 'funding'>
     & MachineRetentionOverrideV1, provider: Readonly<{ descriptor: MachineProvisionerContributionV1; inputHints?: ActionInputHints }> | null): Readonly<{ label: string; note: string }> {
-    const homePays = preset.funding?.kind === 'home' ? HOSTED_COMPUTE_SIZES[preset.funding.size] : null;
+    const homePays = preset.funding?.kind === 'home';
     const providerTitle = provider && !homePays ? fallbackLocalized(provider.descriptor.title) : null;
     const facts = describeManagedPresetFacts({ ...preset, providerTitle,
         ...(provider ? { savedLaunchPresentation: { schema: provider.descriptor.launchSchema, inputHints: provider.inputHints } } : {}) });
-    const size = homePays ? managedSizeDimensions({ id: 'home', title: '', cpuCores: homePays.cpuCores, memoryBytes: homePays.memoryGb * 1024 ** 3 }) : facts.size;
     const local = !homePays && (preset.reviewedFacts?.billing ?? provider?.descriptor.billing)?.location === 'local';
     const payer = homePays ? t('common.homeProductName')
         : !local && providerTitle ? t('managedMachines.receipt.paidByAccount', { provider: providerTitle }) : null;
     return { label: t(local ? 'newSession.managedMachine.title' : 'managedMachines.receipt.newCloudComputer'), note: [
-        [t('artifacts.teamReferences.kinds.preset'), facts.provider, ...size, ...facts.place, facts.keep].filter(Boolean).join(' · '),
+        [t('artifacts.teamReferences.kinds.preset'), facts.provider, ...facts.size, ...facts.place, facts.keep].filter(Boolean).join(' · '),
         payer ? `${t('managedMachines.receipt.paidBy')} · ${payer}` : null].filter(Boolean).join('\n') };
 }
 
@@ -377,7 +380,7 @@ function declaredSchemaTitle(schema: JsonSchemaObject, path: string): boolean {
 type NativeSizeFact = NonNullable<NonNullable<ManagedConfigurationFactsV1['nativeFacts']>['size']>;
 
 /** The labelled native dimensions a size declares, as the receipt says them: "4 cores", "8 GiB", "80 GiB". */
-export function managedSizeDimensions(size: NativeSizeFact): string[] {
+export function managedSizeDimensions(size: Pick<NativeSizeFact, 'cpuCores' | 'memoryBytes' | 'diskBytes'>): string[] {
     return sharedManagedSizeDimensions(size, count => t('managedMachines.receipt.cores', { count }));
 }
 

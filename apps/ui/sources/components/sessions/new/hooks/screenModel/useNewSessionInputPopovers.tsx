@@ -13,6 +13,7 @@ import { getStorage } from '@/sync/domains/state/storageStore';
 import { useProfile as useAccountProfile } from '@/sync/store/hooks';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
+import type { WorkProject } from '@/hooks/projects/useWorkProjectTeam';
 import { t } from '@/text';
 import { openExternalSessionsResumeIdPickerModal } from '@/components/sessions/external/browse/openExternalSessionsResumeIdPickerModal';
 import { canBrowseExternalSessions, resolveExternalSessionBrowseLockedSource } from '@/components/sessions/external/browse/resolveExternalSessionBrowseLockedSourceOption';
@@ -91,6 +92,8 @@ export function useNewSessionInputPopovers(params: Readonly<{
     onSelectManagedMachine?: ManagedMachineUse;
     /** Whether the composer holds a drafted prompt; a getter, so typing never re-renders the picker. */
     managedMachineStartsSession?: () => boolean;
+    /** The Project the Session belongs to. */
+    project?: WorkProject | null;
     temporaryComputerAvailability: TemporaryComputerAvailability;
     /**
      * Exact launch-readiness block for the current authoring selection, or null.
@@ -226,6 +229,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         managedPlacementSourceLabel: params.managedPlacementSourceLabel,
         onSelectManagedMachine: params.onSelectManagedMachine,
         managedMachineStartsSession: params.managedMachineStartsSession,
+        project: params.project,
         temporaryComputers: cloudSelected ? undefined : temporaryComputers,
         destinations: cloudDestinations,
         onOpenMachinePresets: params.onOpenMachinePresets,

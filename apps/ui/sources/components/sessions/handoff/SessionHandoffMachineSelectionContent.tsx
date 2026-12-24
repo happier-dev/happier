@@ -4,6 +4,7 @@ import { NewSessionMachineSelectionContent } from '@/components/sessions/new/com
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
 import { useMachinePoolSelection } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
 import { buildServerScopedMachine } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
+import type { WorkProject } from '@/hooks/projects/useWorkProjectTeam';
 import { randomUUID } from '@/platform/randomUUID';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
@@ -11,6 +12,8 @@ type Props = Readonly<{
     serverId: string;
     machines: readonly Machine[];
     selectedMachine: Machine | null;
+    /** The handed-off Session's folder: its Project's Team stands first. */
+    sourceFolder: Extract<WorkProject, { folder: unknown }>['folder'] | null;
     favoriteMachines: readonly Machine[];
     recentMachines: readonly Machine[];
     selectedManagedMachine: React.ComponentProps<typeof NewSessionMachineSelectionContent>['selectedManagedMachine'];
@@ -55,6 +58,7 @@ export function SessionHandoffMachineSelectionContent(props: Props) {
         recentMachines={props.recentMachines}
         favoriteMachines={props.favoriteMachines}
         selectedManagedMachine={props.selectedManagedMachine}
+        project={props.sourceFolder ? { folder: props.sourceFolder } : null}
         onSelectMachine={select}
         onSelectScopedMachine={select}
         onSelectPool={async selection => { if (await poolSelection.selectPool(selection)) requestClose(); }}

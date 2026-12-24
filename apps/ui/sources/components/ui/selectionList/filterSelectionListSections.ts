@@ -46,7 +46,7 @@ export function filterSelectionListSections(
             normalized,
             section.disableSubtitleRanking === true,
         );
-        if (matchedOptions.length === 0 && !section.resultHint) continue;
+        if (matchedOptions.length === 0 && (!section.resultHint || section.whileSearching === 'matches')) continue;
         result.push({
             ...section,
             options: matchedOptions,

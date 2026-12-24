@@ -2,6 +2,7 @@ import { frCrews } from './features/crews.fr';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
+import { cloudComputersTranslations } from './cloudComputersTranslations';
 import { machineMaintenanceTranslations } from './machineMaintenanceTranslations';
 import { localModelsTranslations } from './localModelsTranslations';
 import { backgroundTasksTranslations } from './backgroundTasksTranslations';
@@ -1411,6 +1412,7 @@ function plural({
 export const fr: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['fr'],
     planInterval: planIntervalTranslations['fr'],
+    cloudComputers: cloudComputersTranslations['fr'],
     machineMaintenance: machineMaintenanceTranslations['fr'],
     localModels: localModelsTranslations['fr'],
     sessionRowLayout: {
@@ -9946,18 +9948,18 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         controller_unavailable: "La machine de contrôle est indisponible. Vérifie sa connexion avant de réessayer.",
         controller_retired: "La machine de contrôle n’est plus active pour cette opération. Vérifie la configuration de la machine.",
         credential_unavailable: "Les identifiants sélectionnés sont indisponibles. Vérifie-les avant de réessayer.",
-        provider_unavailable: "Le provider sélectionné est indisponible. Vérifie-le avant de réessayer.",
+        provider_unavailable: "Le fournisseur ne peut pas démarrer cet ordinateur pour l’instant. Réessaie dans quelques minutes.",
         request_conflict: "La demande entre en conflit avec l’opération enregistrée. Vérifie son état avant de réessayer.",
         intent_changed: "L’opération demandée n’est plus à jour. Vérifie l’état de la machine avant de réessayer.",
         managed_not_found: "La machine gérée est introuvable. Vérifie la machine sélectionnée.",
         enrollment_retired: "L’inscription de la machine n’est plus active. Vérifie la configuration de la machine.",
-        acquisition_disabled: "Ce Home ne propose pas de machines dans le cloud payées avec des crédits Happier. Choisis un préréglage avec ton propre compte fournisseur.",
+        acquisition_disabled: "Ce Home ne peut pas fournir cet ordinateur cloud. Soit il n’en propose pas, soit ton compte est chiffré, ce qui n’est pas encore pris en charge.",
         preset_unavailable: "Ce préréglage n’est plus disponible. Choisis-en un autre.",
         account_mode_mismatch: "Ce préréglage ne correspond pas au chiffrement de ton compte. Enregistre-le à nouveau, puis réessaie.",
         no_trusted_machine_online: "Aucune de tes machines n’était en ligne pour approuver cette machine dans le cloud. Ouvre Happier sur l’une d’elles, puis réessaie.",
         terms_acceptance_required: "Accepte les Conditions de Happier Cloud, puis réessaie.",
-        insufficient_credits: "Il ne reste pas assez de crédits pour cette machine dans le cloud. Ajoute des crédits ou utilise ton propre compte fournisseur.",
-        spend_limit_reached: "Ce Home a atteint la limite de dépenses du jour pour les machines dans le cloud. Réessaie demain ou demande à un admin.",
+        insufficient_credits: "Il ne reste plus d’heures ce mois-ci pour cet ordinateur cloud. De nouvelles heures arrivent au début du mois prochain.",
+        spend_limit_reached: "Ce Home a atteint sa limite de dépenses pour les ordinateurs cloud. Réessaie plus tard ou demande à un admin.",
         plan_lapsed: "L’offre qui paie cette machine dans le cloud a pris fin. Renouvelle-la, puis réessaie.",
         lease_unavailable: "Le temps réservé à cette machine dans le cloud s’est terminé avant qu’elle soit prête. Réessaie.",
         resource_mismatch: "La demande ne correspond pas à la ressource actuelle. Vérifie la sélection avant de réessayer.",

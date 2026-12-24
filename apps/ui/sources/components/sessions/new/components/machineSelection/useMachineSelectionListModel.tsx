@@ -408,6 +408,7 @@ function poolMemberSummary(
  */
 /** The title slot of a Machine row whose name is still arriving: the loading rows' bar at the row title's line. */
 const MACHINE_NAME_PENDING_TITLE = <SkeletonTitle lineHeight={Typography.variant('body').lineHeight as number} testID="machine-row-name-pending" />;
+const CLOUD_COMPUTER_PENDING_LINE = <SkeletonTitle line="meta" lineHeight={Typography.variant('meta').lineHeight as number} />;
 
 function poolRowUnavailableText(reason: MachinePoolRowUnavailableReason): string {
     switch (reason) {
@@ -988,7 +989,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // The composer picker names the preset's kind beside its name ("Vercel sandbox", machine-pick-1204 p-cols).
             ...(pickerColumns && offer.kindTag ? { titleAccessory: offer.kindTag } : {}),
             // A preset carries its provider's mark; "One-off machine…" reads as making a new one.
-            icon: offer.mark ?? <Icon name={offer.kind === 'one-off' ? 'plus-circle' : MANAGED_PRESET_GLYPH} size={24} color={theme.colors.text.secondary} />,
+            icon: offer.mark ?? <Icon name={offer.kind === 'one-off' ? 'plus-circle' : offer.kind === 'cloud' ? 'cloud' : MANAGED_PRESET_GLYPH} size={24} color={theme.colors.text.secondary} />,
             ...(offer.id === inheritedPresetOptionId ? { rightAccessory: (
                 <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{params.managedPlacementSourceLabel}</Text>
             ) } : pickerColumns && offer.columns ? { rightAccessory: offer.columns } : {}),
@@ -1000,19 +1001,39 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         // The composer picker (machine-pick-1204, approved): saved presets are their own section after Favorites, and
         // "One-off machine…" joins the actions group that ends the list. A failed read is one row in Presets, with Retry.
         const presetsFirstClass = pickerColumns !== undefined && !noMachineYet && managedMachines.length > 0;
-        const presetOffers = presetsFirstClass ? managedMachines.filter(offer => offer.kind !== 'one-off'
-            && keepKinds(readMachinePickerPresetKinds(offer.provisionerKind))) : managedMachines;
-        const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
-        const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
-        const presetsFailureOption: SelectionListOption | null = presetsFailure ? {
-            id: 'managed-presets-failed',
-            testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets-failed` : undefined,
-            label: t('machinePresets.loadFailedShort'),
-            accessibilityLabel: `${t('machinePresets.loadFailedShort')} ${t('common.retry')}`,
+        // The computers this Home provides are a group of their own: what is said under them holds for them alone.
+        const cloudOffers = managedMachines.filter(offer => offer.kind === 'cloud');
+        const madeOffers = cloudOffers.length === 0 ? managedMachines : managedMachines.filter(offer => offer.kind !== 'cloud');
+        // A read that failed is one row with Retry in the group it left empty.
+        const buildReadFailureOption = (id: string, label: string, onRetry: () => void): SelectionListOption => ({
+            id,
+            testID: params.testIdPrefix ? `${params.testIdPrefix}-${id}` : undefined,
+            label,
+            accessibilityLabel: `${label} ${t('common.retry')}`,
             icon: <Icon name="warning" size={20} color={theme.colors.text.secondary} />,
             rightAccessory: <Text variant="label" style={{ color: theme.colors.text.primary }}>{t('common.retry')}</Text>,
-            onSelect: presetsFailure.onRetry,
+            onSelect: onRetry,
+        });
+        const cloudNote = cloudOffers.find(offer => offer.sectionNote !== undefined)?.sectionNote;
+        const cloudComputerSection: SelectionListSectionDescriptor | null = cloudOffers.length > 0 && keepKinds(['cloud']) ? {
+            kind: 'static',
+            id: 'cloud-computers',
+            title: t('cloudComputers.titlePlural'),
+            ...(pickerColumns && cloudOffers.some(offer => offer.columns) ? { rightAccessory: MACHINE_PICKER_CAPTIONS } : {}),
+            ...(cloudNote === undefined ? {} : { resultHint: cloudNote, whileSearching: 'matches' as const }),
+            options: cloudOffers.map(offer => offer.read === 'failed'
+                ? buildReadFailureOption(offer.id, offer.title, () => selectManagedMachine(offer.id))
+                : { ...buildManagedOfferOption(offer),
+                    // A Team's name is what tells two entries apart: it wraps instead of being cut.
+                    ...(offer.read === 'pending' ? { labelContent: MACHINE_NAME_PENDING_TITLE, subtitleContent: CLOUD_COMPUTER_PENDING_LINE }
+                        : { labelLines: 2 }) }),
         } : null;
+        const presetOffers = presetsFirstClass ? madeOffers.filter(offer => offer.kind !== 'one-off'
+            && keepKinds(readMachinePickerPresetKinds(offer.provisionerKind))) : madeOffers;
+        const oneOffOffer = presetsFirstClass ? managedMachines.find(offer => offer.kind === 'one-off') ?? null : null;
+        const presetsFailure = presetsFirstClass ? params.managedMachinesFailure : undefined;
+        const presetsFailureOption = presetsFailure
+            ? buildReadFailureOption('managed-presets-failed', t('machinePresets.loadFailedShort'), presetsFailure.onRetry) : null;
         // Under a Kind filter, Presets with no matching preset leave the list; a failed read still says so.
         const managedMachineSection: SelectionListSectionDescriptor | null = presetsFirstClass
             && (matchesKind === null || presetOffers.length > 0 || presetsFailureOption !== null) ? {
@@ -1028,16 +1049,16 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             // The empty hint helps browsing only: a search leaves Presets out when it has none.
             ...(!presetsFailureOption && presetOffers.length === 0 ? { resultHint: t('machinePresets.empty'), whileSearching: 'hide' as const } : {}),
             options: presetsFailureOption ? [presetsFailureOption] : presetOffers.map(buildManagedOfferOption),
-        } : !presetsFirstClass && managedMachines.length > 0
+        } : !presetsFirstClass && madeOffers.length > 0
             ? {
                 kind: 'static',
                 id: 'managed-machines',
                 title: t(noMachineYet ? 'managedMachines.picker.createInCloud' : 'newSession.managedMachine.title'),
-                ...(hasOpenManagedPresets && managedMachines.length > 0 ? { action: {
+                ...(hasOpenManagedPresets ? { action: {
                     label: t('machinePresets.short'), onPress: openManagedPresets,
                     testID: params.testIdPrefix ? `${params.testIdPrefix}-managed-presets` : undefined,
                 } } : {}),
-                options: managedMachines.map(buildManagedOfferOption),
+                options: madeOffers.map(buildManagedOfferOption),
             }
             : null;
         const connectSection: SelectionListSectionDescriptor | null = !connectMachineOption ? null
@@ -1254,7 +1275,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         const tailSections: readonly (SelectionListSectionDescriptor | null)[] = presetsFirstClass
             // A search keeps the actions whole: what can be made when nothing matches (machine-pick-1204 p-filter).
             ? [destinationSection, actionRows.length > 0 ? { kind: 'static', id: 'actions', options: actionRows, whileSearching: 'keep' } : null, temporaryComputerSection]
-            : [...(noMachineYet ? [connectSection] : []), destinationSection, managedMachineSection, temporaryComputerSection,
+            : [...(noMachineYet ? [connectSection] : []), destinationSection, cloudComputerSection, managedMachineSection, temporaryComputerSection,
                 ...(noMachineYet ? [] : [connectSection])];
         if (params.groups.length === 0 && !hasPools) {
             return {
@@ -1267,7 +1288,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     inputPlaceholder,
                     emptyStateLabel: params.emptyStateLabel ?? t('newSession.noMachinesFound'),
                     emptyStateForQuery: describeNoMachineMatch,
-                    sections: [...(presetsFirstClass ? [managedMachineSection] : []), ...tailSections].filter(
+                    sections: [...(presetsFirstClass ? [cloudComputerSection, managedMachineSection] : []), ...tailSections].filter(
                         (section) => section !== null,
                     ),
                 },
@@ -1419,6 +1440,10 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 const after = presetOffers.length === 0 && !presetsFailureOption ? sections.length - 1
                     : Math.max(sections.findIndex(section => section.id === 'favorites'), sections.findIndex(section => section.id === 'recent'));
                 sections.splice(after + 1, 0, managedMachineSection);
+            }
+            if (presetsFirstClass && cloudComputerSection) {
+                sections.splice(Math.max(sections.findIndex(section => section.id === 'favorites'),
+                    sections.findIndex(section => section.id === 'recent')) + 1, 0, cloudComputerSection);
             }
             for (const section of tailSections) if (section) sections.push(section);
 
@@ -1575,7 +1600,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             };
             return [...machineSections, poolSection];
         });
-        for (const section of [...(presetsFirstClass ? [managedMachineSection] : []), ...tailSections]) if (section) sections.push(section);
+        for (const section of [...(presetsFirstClass ? [cloudComputerSection, managedMachineSection] : []), ...tailSections]) if (section) sections.push(section);
 
         const selectedOptionId = managedOptionId ?? (temporaryComputer?.selected
             ? temporaryComputerOptionId
@@ -1667,8 +1692,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     const kindFacts = React.useMemo((): readonly MachinePickerKindFacts[] => purpose !== 'session' ? NO_KIND_FACTS : [
         ...params.groups.flatMap(group => group.machines.map(machine => machinePickerKindFacts(`machine:${group.serverId}:${machine.id}`,
             readMachinePickerMachineKinds(machine.isShared === true, machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id])))),
-        ...(params.managedMachines ?? []).flatMap(offer => offer.kind === 'one-off' ? []
-            : [machinePickerKindFacts(`preset:${offer.id}`, readMachinePickerPresetKinds(offer.provisionerKind))]),
+        ...(params.managedMachines ?? []).flatMap(offer => offer.kind === 'one-off' || offer.read ? []
+            : [machinePickerKindFacts(`preset:${offer.id}`, offer.kind === 'cloud' ? ['cloud'] : readMachinePickerPresetKinds(offer.provisionerKind))]),
         ...(params.poolGroups ?? []).flatMap(poolGroup => poolGroup.featureStatus === 'disabled' ? []
             : poolGroup.pools.map(pool => machinePickerKindFacts(`pool:${poolGroup.serverId}:${pool.pool.id}`, ['pool']))),
     ], [params.groups, params.managedMachines, params.poolGroups, machinesByEnrolledMachineIdByServerId, purpose]);

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
 import { useUnistyles } from 'react-native-unistyles';
-import { isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_SANDBOX_DELETE_AFTER_MS, isManagedOpaquePresetMachineV1, type ManagedMachineFullV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, isManagedCreatorActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import type { DevcontainerEffectReviewV1 } from '@happier-dev/protocol/machines/managed/devcontainerV1';
@@ -44,7 +44,7 @@ import { observeHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { homeDomainFailureCode, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { describeMachinePresenceLine } from '@/utils/sessions/machinePresenceLine';
-import { resolveManagedAsleepWake, resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWakeProjection';
+import { canStartAsleepManagedMachine, resolveManagedAsleepWake, resolveManagedWakeAvailability } from '@/sync/domains/pending/managedWakeProjection';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachineActivity } from '@/hooks/machine/useMachineActivity';
@@ -69,7 +69,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import { MachineDeleteAudience } from '@/components/sharing/machines/MachineDeleteAudience';
 import { projectMachineManagedPresence, type MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { ManagedMachineControllerSection, ManagedMachinePolicySection, ManagedControllerMoveList } from './ManagedMachineDetailSections';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
 import { describeKeepCosts, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
@@ -85,6 +85,8 @@ import { actionOperationStore } from '@/sync/domains/actionOperations/actionOper
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
+import { cloudComputerSizeFacts, describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
+import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { useManagedMachineInventory, type ManagedMachineInventoryEntry } from './useManagedMachineInventory';
 import { useManagedEnrolledMachine, type ManagedEnrolledMachine } from './useManagedEnrolledMachine';
 export { useManagedEnrolledMachine, type ManagedEnrolledMachine };
@@ -95,12 +97,12 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { Modal } from '@/modal';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { buildReviewedManagedMachineDeleteInput, describeManagedMachineDeleteEffect, describeManagedMachineDeleteWork, qualifyManagedMachineDeleteReview, type ManagedMachineDeleteReview } from './managedMachineDeleteReview';
-import { MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
+import { CloudComputerMark, MANAGED_PROVISIONER_MARK_SIZE, useManagedProvisionerPresentation } from './useManagedProvisionerPresentation';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { projectManagedMachineApproval, shouldReleaseManagedMachinePendingOnApproval } from './managedMachineDetailPresentation';
 import { prepareMachineSetupPresetApplyInput } from './machineSetupApply';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
-import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision, readsManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
+import { isOpenedManagedMachinePresetV1, prepareManagedMachineResizeInputForSnapshot, readManagedMachinePresetImageRevision, readManagedMachineIncludedHours } from '@/sync/ops/machines/machinePresetCollectionClient';
 import { isMachineImageOlderThanPreset, readPresetPreparedSummary } from './presetPreparationPresentation';
 import { useMachinePresets } from './useMachinePresets';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
@@ -582,7 +584,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The saved admission can offer Move while the old controller is offline;
     // the destination catalog/check still decides actual reachability.
     const billing = policyParent?.billing ?? machine.reviewedFacts?.billing;
-    const movable = billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
+    // Paid from included hours, the Home made it with an account of its own: the provider's prices and bill are not this
+    // person's, and the size, a rebuild or another managing computer are not theirs to change.
+    const includedHours = readManagedMachineIncludedHours(machine);
+    const cloudComputerOffer = useCloudComputerOffer(props.binding ?? null, { enabled: includedHours?.kind === 'home' && machine.archivedAt === undefined,
+        readAgainOn: `${machine.observation?.power}:${machine.startRefusal}` });
+    const movable = !includedHours && billing?.location === 'cloud' && Boolean(machine.launch.credentials?.length);
     const canMove = canMutate && movable;
     const controllerReinstalled = controllerGone && Boolean(controller?.installationId);
     const controllerReason = controllerReinstalled && controllerName
@@ -747,10 +754,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 onPress: () => fireAndForget(run('machines.managed.power.set', { ...target, when: 'now', expectedRevision: machine.intentRevision,
                     intent }), { tag: 'ManagedMachineSections.power' }) };
         }),
-        ...(canManage && machine.creationState === 'active' && !resourceGone ? [{ label: t('managedMachines.resize.title'),
+        ...(canManage && !includedHours && machine.creationState === 'active' && !resourceGone ? [{ label: t('managedMachines.resize.title'),
             testID: 'managed-machine.resize', tone: 'bordered' as const, disabled: !canMutate,
             loading: pending === MANAGED_RESIZE_ACTION_ID_V1, onPress: reviewResize }] : []),
-        ...(canManage && machine.creationState === 'active' && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
+        ...(canManage && !includedHours && machine.creationState === 'active' && supportedIntents.includes('rebuild') ? [{ label: t('managedMachines.actions.rebuild'), testID: 'managed-machine.rebuild',
             tone: 'bordered' as const, disabled: !canRebuild,
             loading: pending === 'machines.provisioners.options' || pending === 'machines.managed.rebuild', onPress: reviewRebuild }] : []),
         // Reinstalled and not movable: nothing can delete it from here any more, and the page offers Remove instead.
@@ -758,18 +765,16 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             tone: 'text' as const, disabled: !canDelete && !pendingDeleteApprovalId,
             loading: pending === 'machines.managed.references.get' || pending === 'machines.managed.delete', onPress: reviewDependencies }] : []),
     ].map(action => controllerGone ? { ...action, disabled: true, disabledReason: controllerReason } : action) : [];
-    // Paid from the plan's included hours, the provider's prices and bill are not this person's: no line of the page cites them.
-    const includedHours = readsManagedMachineIncludedHours(machine);
     const receiptController = machine.reviewedFacts?.controller ?? machine.controller;
     const receipt: ManagedReceiptModel = { ...buildManagedConfigurationReceipt({ launch: machine.launch,
         setup: machine.machineSetup?.setup, reviewedFacts: machine.reviewedFacts,
         providerTitle: provisionerPresentation.title ?? policyParent?.providerTitle ?? null,
-        mark: provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.receipt),
+        mark: includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.receipt} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.receipt),
         localized: provisionerPresentation.localized,
         homeName: resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId), preset: machine.preset, created: true,
         // A resource that no longer exists neither runs nor bills: its receipt is only the record of how it was made.
         ...(resourceConfirmedAbsent ? { absent: true } : {}),
-        includedHours,
+        ...(includedHours ? { includedHours: describeCloudComputerHours(includedHours, cloudComputerOffer) } : {}),
         nativeLifetimePresented: policyParent?.capabilities.finiteOnly === true,
         // The reviewed controller is usually the current one: then it is the same name, pending or read, as the page's.
         // An Account-created machine has no controller: no Managed from row (58d U4/U7).
@@ -779,6 +784,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 candidate.id === receiptController.machineId
                 && candidate.installationId === receiptController.installationId), controllerMachines),
         credentialPresentations: credentialPresentation.presentationsByKey, othersAccounts: creatorScoped }),
+        ...(includedHours?.kind === 'home' && includedHours.size ? { spec: managedSizeDimensions(cloudComputerSizeFacts(includedHours.size)).join(' · ') } : {}),
         ...(allReceiptActions.length ? { secondary: allReceiptActions } : {}) };
     const credentialNames = receipt.facts.filter(fact => fact.id.startsWith('credential:')).map(fact => fact.value).join(', ');
     const nativeEndState = resolveManagedNativeEndState({
@@ -797,7 +803,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     // The consequence says what the rule means for the bill, from the provider's own billing facts.
     // A provider that parks by suspending says Suspend, from the same resolver that picks the native intent.
     const parking = retentionParking(supportedIntents);
-    const consequence = (retention: MachineRetentionPolicyV1['retention']) => billing && providerName && !includedHours
+    // On included hours nothing is billed here: what a rule means is the hours it uses, or what it deletes.
+    const consequence = (retention: MachineRetentionPolicyV1['retention']) => includedHours
+        ? retention.kind !== 'until-delete' && retention.effect === 'delete'
+            ? describeRetentionConsequence(retention, { location: 'local', stoppedBilling: 'unknown', provider: '' }) : t('cloudComputers.hoursWhileOn')
+        : billing && providerName
         ? describeRetentionConsequence(retention, { location: billing.location, stoppedBilling: billing.stoppedBilling, provider: providerName,
             ...(billing.storageCharges ? { storageCharges: billing.storageCharges } : {}),
             parking, ...(provisionerPresentation.kindTitle ? { kind: provisionerPresentation.kindTitle } : {}) })
@@ -811,8 +821,9 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         } } : {}),
         providerAvailable: (!machine.controller || requiredController) && provisionerPresentation.projectionReady ? provisionerPresentation.title !== null : undefined,
         ...(controller && controllerPresence && typeof controllerName === 'string' ? { controller: { name: controllerName, online: controllerPresence.online } } : {}),
-        asleepWake: resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
-            controllerName: controllerName ?? null }),
+        // Until its hours are read, the page doesn't promise what would start it.
+        asleepWake: cloudComputerOffer.loading ? undefined : resolveManagedAsleepWake({ wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage, availability: wakeAvailability,
+            controllerName: controllerName ?? null, hours: readCloudComputerAsleepHours(includedHours, cloudComputerOffer.offer) }),
         ...(startApprovalId ? { startWaiting: true } : {}) };
     // One recovery for a Machine that needs attention (retry, update or restart), decided by the recovery owner from the
     // facts this page already holds; the press runs through this page's dispatch for its pending, approval and failure.
@@ -820,11 +831,12 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         guestPayloadStale, operation, providerAvailable: creationContext.providerAvailable, execute: props.executeAction });
     // Asleep with its disk kept, Start is the next step: it moves to the state row that opens the page, the same action
     // and the same offer, so it is one press from where the person looks on every width.
-    const startAction = allReceiptActions.find(action => action.testID === 'managed-machine.start' && !action.disabled);
+    const canStart = canStartAsleepManagedMachine(creationContext.asleepWake);
+    const startAction = canStart ? allReceiptActions.find(action => action.testID === 'managed-machine.start' && !action.disabled) : undefined;
     const asleepWithStorage = managedCreationState(machine, creationContext).kind === 'stoppedStorage';
     const offerStartOnRow = startAction !== undefined && asleepWithStorage;
-    const receiptActions = offerStartOnRow ? allReceiptActions.filter(action => action !== startAction) : allReceiptActions;
-    const pageReceipt: ManagedReceiptModel = offerStartOnRow ? { ...receipt, secondary: receiptActions } : receipt;
+    const receiptActions = offerStartOnRow || !canStart ? allReceiptActions.filter(action => action.testID !== 'managed-machine.start') : allReceiptActions;
+    const pageReceipt: ManagedReceiptModel = receiptActions === allReceiptActions ? receipt : { ...receipt, secondary: receiptActions };
     const policyFailurePresentation = policyFailure ? presentManagedReadFailure(policyFailure, machine.launch.provider.pluginId, provisionerPresentation.localized) : null;
     const keep: ManagedKeepProps = { policy, inherited: false, defaultPolicy: policyParent?.policy,
         // The reviewed facts already say whether it is finite, so the read-only rule keeps the shape it will have.
@@ -899,6 +911,11 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const policyDescription = policyParent && !sameStrictJsonValue(policyParent.policy,
         { retention: policy.retention, wakeOnAcceptedMessage: policy.wakeOnAcceptedMessage })
         ? t('managedRetention.changedFor', { name: machineName }) : t('managedRetention.policyDescription');
+    // Its own rule decides when it stops; its files then stay as long as this Home keeps them. Once stopped, the state row dates it.
+    const keptDescription = includedHours && machine.hostedLifecycle?.deleteAt == null
+        ? `${policyDescription} ${t('cloudComputers.keptAfterStop', { days: HOSTED_SANDBOX_DELETE_AFTER_MS / 86_400_000 })}` : policyDescription;
+    // The hours that paid for it are no longer this person's: it runs on until it stops, then never starts again.
+    const hoursGone = !resourceEnded && creationContext.asleepWake?.kind === 'hoursGone';
     // Delete… opens its review in place, under the receipt that holds it (destructive pattern): what references it,
     // who has access and who is using it, then the one closing decision with its consequence.
     const deleteReviewView = reviewedDependencies ? <View ref={deleteReviewRef} testID="managed-machine.delete-review"><ItemGroup title={t('managedMachines.dependencies.title')}>
@@ -953,6 +970,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const resizeResultView = resizeResult ? <ManagedMachineResizeResult output={resizeResult} /> : null;
     return <ManagedReceiptColumns receipt={pageReceipt} compact={compact} testID="managed-machine.detail"
         receiptFollowUp={<>{resizeReviewView}{resizeResultView}{deleteReviewView}</>}>
+        {hoursGone ? <AttentionBanner testID="managed-machine.hours-gone" tone="warning"
+            title={t(includedHours?.teamId ? 'cloudComputers.teamHoursGone' : 'cloudComputers.ownHoursGone')}
+            description={machine.hostedLifecycle?.deleteAt == null ? t('cloudComputers.hoursGoneWhenStopped')
+                : t('cloudComputers.filesDeletedOn', { date: formatAsOfTime(machine.hostedLifecycle.deleteAt) })} /> : null}
         {deleteWarning ? <AttentionBanner testID="managed-machine.delete-warning" tone="warning" announce="status"
             title={deleteWarning.title} description={deleteWarning.description} /> : null}
         {pendingDeleteApprovalId
@@ -974,7 +995,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
             checking={pending === 'machines.managed.inspect' && inspectPurpose === 'check'}
             starting={pending === 'machines.managed.power.set'}
             providerAvailable={creationContext.providerAvailable}
-            mark={provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => inspect() } : {}),
+            mark={includedHours ? <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.row} /> : provisionerPresentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row)} controller={creationContext.controller} handlers={{ ...(props.current && !resourceConfirmedAbsent ? { checkNow: () => inspect() } : {}),
             ...(offerStartOnRow ? { start: startAction.onPress } : {}),
             ...(startApprovalId && asleepWithStorage ? { review: () => openApproval(startApprovalId) } : {}),
             ...(canCancelCreation && canRecoverCreation ? { cancel: cancelCreation } : {}),
@@ -1016,8 +1037,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 onChange={effect => { fireAndForget(run('machines.managed.retention.update', { ...target,
                     expectedIntentRevision: machine.intentRevision, creationScopeRetention: effect === 'keep' ? null : { effect } }),
                     { tag: 'ManagedMachineSections.scopePolicy' }); }} />}
-        {/* A resource confirmed gone, or a creation canceled, has nothing left to keep; its state row says what remains. */}
-        {resourceEnded || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={policyDescription} keep={keep} readOnly={!canManage}
+        {/* A resource confirmed gone, one that can't start again, or a creation canceled has nothing left to keep; its state row says what remains. */}
+        {resourceEnded || hoursGone || machine.creationState !== 'active' ? null : <ManagedMachinePolicySection testID="managed-machine.policy" description={keptDescription} keep={keep} readOnly={!canManage}
             compactSummary={compact ? { summary: describeRetention(policy.retention, undefined, parking),
                 onPress: () => {
                     closeKeepSheet();
@@ -1218,6 +1239,10 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [],
         presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
     const provider = presentation.title;
+    // The Home made it with its own account: this person never made a preset or chose a provider, so one line names it.
+    if (readManagedMachineIncludedHours(fullMachine)) return { name: fullMachine.launch.name,
+        mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.header} />, description: provider ? t('managedMachines.detail.createdOn', { provider }) : null,
+        meta: [], presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
     const presetName = fullMachine.reviewedFacts?.preset?.name;
     const meta: PageHeaderMetaFact[] = provider ? [{ key: 'managed-kind', text: presentation.kindTitle
         ? t('managedMachines.detail.kindFact', { provider, kind: presentation.kindTitle }) : provider }] : [];

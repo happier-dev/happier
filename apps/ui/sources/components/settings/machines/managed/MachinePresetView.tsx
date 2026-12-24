@@ -45,7 +45,9 @@ import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/sett
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
 import { describeControllerPresence, managedFromField } from './managedFromField';
-import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
+import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets, managedSizeDimensions } from './managedConfigurationPresentation';
+import { cloudComputerSizeFacts, describeCloudComputerHours } from './cloudComputerPresentation';
+import { useCloudComputerOffer } from './useCloudComputerOffer';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
@@ -260,6 +262,9 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ? visiblePreset.owner.accountId === detail.accountId
         : Boolean(teamState?.team.capabilities.viewTeam);
     const mark = presentation.mark;
+    // A cloud computer of the Home: the App made this preset for one source of hours, and there is nothing in it to choose.
+    const cloudFunding = visiblePreset?.funding?.kind === 'home' ? visiblePreset.funding : null;
+    const cloudComputerOffer = useCloudComputerOffer(catalog.binding, { enabled: cloudFunding !== null && visiblePreset?.archivedAt === undefined });
     const rowMark = presentation.markAt(MANAGED_PROVISIONER_MARK_SIZE.row);
     const homeName = resolveHomeDisplayLabel(getServerProfileById(props.serverId), props.serverId);
     const navigate = (href: string) => {
@@ -389,7 +394,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         : t('common.unknown');
     // The archived notice owns the state and its way back; Archive closes an active preset's page.
     const restore = canManage && archived ? () => fireAndForget(archiveOrRestore(), { tag: 'MachinePresetView.restore' }) : undefined;
-    const archiveActions = canManage && !archived ? { onArchive: () => fireAndForget(archiveOrRestore(), { tag: 'MachinePresetView.archive' }) } : {};
+    // A pick of the same cloud computer would make its archived preset again.
+    const archiveActions = canManage && !archived && !cloudFunding ? { onArchive: () => fireAndForget(archiveOrRestore(), { tag: 'MachinePresetView.archive' }) } : {};
     // Why this preset can't create here is said once, by the line above the page; Create one then waits for it.
     const configurationUnavailable = configuration.unavailable;
     const cannotCreateHere = Boolean(catalog.error) || configurationUnavailable;
@@ -432,27 +438,36 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     // What it puts on a Machine leads the page; whoever can manage it edits it in the one editor.
     const editSetup = canManage && !archived ? visibleCreation ? () => openConfiguration(true)
         : () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`) : undefined;
-    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup ? { onEdit: editSetup } : {}) };
+    const setup: MachinePresetDetailModel['setup'] = { value: visiblePreset.setup, scope: detail.scope, ...(editSetup && !cloudFunding ? { onEdit: editSetup } : {}) };
     const audience: MachinePresetDetailModel['audience'] = { title: ownerTitle,
         description: visiblePreset.owner.kind === 'account' ? t('machinePresets.audiencePersonalHelp') : undefined,
         leading: <Icon name={visiblePreset.owner.kind === 'team' ? 'users' : 'user-circle'} color={theme.colors.text.secondary} />,
         subtitle: [canUse ? t('machinePresets.canUse') : null, canManage ? t('machinePresets.canManage') : null].filter(Boolean).join(' · ') };
+    // Under "Made from this preset" a row is the machine, who made it and its state (lab m-presets); an
+    // older revision says so, since edits apply only to machines made after them.
+    const madeMachines = (mark: React.ReactNode): MachinePresetDetailModel['machines'] => detail.history.map(row => ({ id: row.managedId, title: row.title,
+        subtitle: [row.machine.custodianAccountId === detail.accountId ? t('machinePresets.historyYou') : null,
+            row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
+            row.subtitle].filter(Boolean).join(' · '),
+        mark, onPress: () => navigate(row.href) }));
     // A setup-only preset: what it sets up, who can use it, and archive; nothing about creating Machines.
     if (!visibleCreation) return <MachinePresetDetail compact={layout?.mode !== 'split'} testID="machine-preset.detail" model={{
         name: visiblePreset.name, setup,
         mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.header} />,
-        description: t('machinePresets.setupOnlyPurpose'),
+        description: cloudFunding ? archived ? undefined : t('machinePresets.purposePersonal', { what: t('common.machine') }) : t('machinePresets.setupOnlyPurpose'),
         meta: [{ key: 'home', text: homeName }, { key: 'owner', text: visiblePreset.owner.kind === 'account' ? t('machinePresets.ownerPersonal') : ownerTitle }],
         audience,
+        ...(cloudFunding ? { machines: madeMachines(<ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.row} />) } : {}),
         // Its setup facts are the receipt's rows; a spec line would only repeat them.
-        receipt: { caption: t('machinePresets.setup.title'), name: visiblePreset.name,
+        receipt: { caption: cloudFunding ? t('managedMachines.receipt.eachOne', { revision: visiblePreset.revision }) : t('machinePresets.setup.title'), name: visiblePreset.name,
             mark: <ManagedPresetMark serverId={props.serverId} preset={visiblePreset} size={MANAGED_PROVISIONER_MARK_SIZE.receipt} />,
-            spec: '', facts: [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
+            spec: cloudFunding ? managedSizeDimensions(cloudComputerSizeFacts(cloudFunding.size)).join(' · ') : '',
+            facts: cloudFunding && !archived ? describeCloudComputerHours(cloudFunding, cloudComputerOffer) : [], cost: null, ...(visiblePreset.setup ? { setup: visiblePreset.setup } : {}),
             // The same Edit as a preset that creates Machines, into the one editor.
-            ...(canManage && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
+            ...(canManage && !cloudFunding && visiblePreset.archivedAt === undefined ? { secondary: [{ label: t('machinePresets.editSetup'), testID: 'machine-preset.edit',
                 onPress: () => navigate(`/settings/machines/presets/${encodeURIComponent(visiblePreset.id)}?serverId=${encodeURIComponent(props.serverId)}&edit=true`),
                 disabled: busy }], secondaryNote: t('machinePresets.setupOnlyEditNote') } : {}) },
-        archiveHelp: t('machinePresets.archiveSetupHelp'),
+        archiveHelp: t(cloudFunding ? 'machinePresets.archiveHelp' : 'machinePresets.archiveSetupHelp'),
         ...archiveActions, archivePending: busy, notice,
     }} />;
     const lastSaved = findPresetLastSavedFacts({ launch: visibleCreation.launch, history: detail.history });
@@ -536,13 +551,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             : { title: knownControllerName ?? t('machinePresets.controllerNotShared'),
                 ...(controller ? { subtitle: presenceLabel(controller) }
                     : machines && !causeShown ? { subtitle: t('machinePresets.controllerStatusNotShared') } : {}) } },
-        // Under "Made from this preset" a row is the machine, who made it and its state (lab m-presets); an
-        // older revision says so, since edits apply only to machines made after them.
-        machines: detail.history.map(row => ({ id: row.managedId, title: row.title,
-            subtitle: [row.machine.custodianAccountId === detail.accountId ? t('machinePresets.historyYou') : null,
-                row.presetRevision !== visiblePreset.revision ? t('machinePresets.historyRevision', { revision: row.presetRevision }) : null,
-                row.subtitle].filter(Boolean).join(' · '),
-            mark: rowMark, onPress: () => navigate(row.href) })),
+        machines: madeMachines(rowMark),
         // A preset's receipt describes each machine it will make: its cost is one of its facts, not the page's lead.
         receipt: { ...receipt, costPlacement: 'fact',
             ...(canManage ? { secondary: [{ label: t('machinePresets.editChoices'), testID: 'machine-preset.edit', onPress: () => openConfiguration(true), disabled: busy }],
