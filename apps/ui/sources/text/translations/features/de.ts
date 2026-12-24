@@ -14581,8 +14581,6 @@ const de = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 bereitgehaltener Rechner verbraucht" : `${count} bereitgehaltene Rechner verbrauchen`} etwa ${hours} Cloud-Stunden am Tag.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 bereitgehaltener Rechner läuft Tag und Nacht: etwa ${hours} Stunden am Tag auf der Rechnung deines Anbieters.` : `${count} bereitgehaltene Rechner laufen Tag und Nacht: etwa ${hours} Stunden am Tag auf der Rechnung deines Anbieters.`,
     keepReadyPrice: ({ price }: { price: string }) => `Preis je Rechner: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Jetzt 1 Rechner starten?" : `Jetzt ${count} Rechner starten?`,
-    keepReadyStart: "Speichern und starten",
     keepReadyStartFailed: "Der Pool ist gespeichert, aber nicht jeder Rechner konnte gestartet werden.",
     sessionsPerMachine: "Sessions pro Rechner",
     sessionsPerMachineHelp: "Darüber hinaus nutzt der Pool einen anderen Rechner.",

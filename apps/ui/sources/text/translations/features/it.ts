@@ -14580,8 +14580,6 @@ const it = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 macchina tenuta pronta usa" : `${count} macchine tenute pronte usano`} circa ${hours} ore cloud al giorno.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 macchina tenuta pronta resta accesa giorno e notte: circa ${hours} ore al giorno sulla fattura del tuo provider.` : `${count} macchine tenute pronte restano accese giorno e notte: circa ${hours} ore al giorno sulla fattura del tuo provider.`,
     keepReadyPrice: ({ price }: { price: string }) => `Prezzo per ciascuna: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Avviare 1 macchina ora?" : `Avviare ${count} macchine ora?`,
-    keepReadyStart: "Salva e avvia",
     keepReadyStartFailed: "Il pool è salvato, ma non è stato possibile avviare tutte le macchine.",
     sessionsPerMachine: "Sessioni per macchina",
     sessionsPerMachineHelp: "Oltre questo numero il pool usa un’altra macchina.",

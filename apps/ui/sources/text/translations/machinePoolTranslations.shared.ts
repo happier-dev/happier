@@ -86,8 +86,6 @@ export const en = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 machine kept ready uses" : `${count} machines kept ready use`} about ${hours} cloud hours a day.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 machine kept ready runs day and night: about ${hours} hours a day on your provider’s bill.` : `${count} machines kept ready run day and night: about ${hours} hours a day on your provider’s bill.`,
     keepReadyPrice: ({ price }: { price: string }) => `Price for each: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Start 1 machine now?" : `Start ${count} machines now?`,
-    keepReadyStart: "Save and start",
     keepReadyStartFailed: "The pool is saved, but not every machine could be started.",
     sessionsPerMachine: "Sessions per machine",
     sessionsPerMachineHelp: "Past this, the pool uses another machine.",

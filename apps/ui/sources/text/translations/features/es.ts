@@ -14467,8 +14467,6 @@ const es = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 máquina lista consume" : `${count} máquinas listas consumen`} unas ${hours} horas de nube al día.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 máquina lista funciona día y noche: unas ${hours} horas al día en la factura de tu proveedor.` : `${count} máquinas listas funcionan día y noche: unas ${hours} horas al día en la factura de tu proveedor.`,
     keepReadyPrice: ({ price }: { price: string }) => `Precio de cada una: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "¿Iniciar 1 máquina ahora?" : `¿Iniciar ${count} máquinas ahora?`,
-    keepReadyStart: "Guardar e iniciar",
     keepReadyStartFailed: "El grupo se guardó, pero no se pudieron iniciar todas las máquinas.",
     sessionsPerMachine: "Sesiones por máquina",
     sessionsPerMachineHelp: "A partir de ahí, el grupo usa otra máquina.",

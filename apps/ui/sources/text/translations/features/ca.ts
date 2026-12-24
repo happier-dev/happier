@@ -14572,8 +14572,6 @@ const ca = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 màquina a punt consumeix" : `${count} màquines a punt consumeixen`} unes ${hours} hores de núvol al dia.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 màquina a punt funciona dia i nit: unes ${hours} hores al dia a la factura del teu proveïdor.` : `${count} màquines a punt funcionen dia i nit: unes ${hours} hores al dia a la factura del teu proveïdor.`,
     keepReadyPrice: ({ price }: { price: string }) => `Preu de cadascuna: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Vols iniciar 1 màquina ara?" : `Vols iniciar ${count} màquines ara?`,
-    keepReadyStart: "Desa i inicia",
     keepReadyStartFailed: "El pool s’ha desat, però no s’han pogut iniciar totes les màquines.",
     sessionsPerMachine: "Sessions per màquina",
     sessionsPerMachineHelp: "A partir d’aquí, el pool fa servir una altra màquina.",

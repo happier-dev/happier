@@ -14487,8 +14487,6 @@ const zhHant = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 台就緒機器" : `${count} 台就緒機器`}每天約消耗 ${hours} 個雲端小時。`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 台就緒機器日夜執行：供應商每天約計費 ${hours} 小時。` : `${count} 台就緒機器日夜執行：供應商每天共約計費 ${hours} 小時。`,
     keepReadyPrice: ({ price }: { price: string }) => `每台價格：${price}。`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "現在啟動 1 台機器？" : `現在啟動 ${count} 台機器？`,
-    keepReadyStart: "儲存並啟動",
     keepReadyStartFailed: "集區已儲存，但有機器未能啟動。",
     sessionsPerMachine: "每台機器的工作階段數",
     sessionsPerMachineHelp: "超過此數後，集區會使用另一台機器。",

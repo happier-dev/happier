@@ -14607,8 +14607,6 @@ const pl = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "Maszyny w gotowości (1) zużywają" : `Maszyny w gotowości (${count}) zużywają`} około ${hours} godz. w chmurze dziennie.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `Maszyny w gotowości (1) działają dzień i noc: około ${hours} godz. dziennie na rachunku dostawcy.` : `Maszyny w gotowości (${count}) działają dzień i noc: około ${hours} godz. dziennie na rachunku dostawcy.`,
     keepReadyPrice: ({ price }: { price: string }) => `Cena za każdą: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Uruchomić teraz 1 maszynę?" : `Uruchomić teraz maszyny (${count})?`,
-    keepReadyStart: "Zapisz i uruchom",
     keepReadyStartFailed: "Pula została zapisana, ale nie udało się uruchomić wszystkich maszyn.",
     sessionsPerMachine: "Sesje na maszynę",
     sessionsPerMachineHelp: "Powyżej tej liczby pula używa innej maszyny.",

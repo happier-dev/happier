@@ -628,7 +628,7 @@ describe('MachinePoolEditorScreen', () => {
             .some(node => node.props.subtitle === t('machinePools.presetNotEligibleDetail'))).toBe(true));
     });
 
-    it('says what machines kept ready cost, and starts the missing ones for this pool only once that is agreed', async () => {
+    it('says what machines kept ready cost in the sheet, and Save starts the missing ones for this pool', async () => {
         const homeId = 'srv_pools_editor_keep_ready';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -666,15 +666,11 @@ describe('MachinePoolEditorScreen', () => {
         expect(sheet().keepReadyCost?.(3)).toBe(cost);
         await act(async () => sheet().onChange({ ...sheet().member, keepReadyMachines: 3 }));
 
-        vi.mocked(Modal.confirm).mockResolvedValue(false);
-        await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        expect(vi.mocked(Modal.confirm).mock.calls.at(-1)?.slice(0, 2))
-            .toEqual([t('machinePools.keepReadyStartTitle', { count: 2 }), `Cloud box: ${cost}`]);
-        expect(boundaries.update).not.toHaveBeenCalled();
-
-        vi.mocked(Modal.confirm).mockResolvedValue(true);
+        // The sheet showed the cost where the number was chosen: Save is the one answer.
+        vi.mocked(Modal.confirm).mockClear();
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
         await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+        expect(Modal.confirm).not.toHaveBeenCalled();
         expect(boundaries.update.mock.calls[0]?.[1]?.members).toContainEqual(expect.objectContaining({ presetId: 'preset-home', keepReadyMachines: 3 }));
         const acquired = () => boundaries.request.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/managed/controller/admit'));
         await vi.waitFor(() => expect(acquired().length).toBeGreaterThan(0));

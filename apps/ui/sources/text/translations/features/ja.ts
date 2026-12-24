@@ -14527,8 +14527,6 @@ const ja = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1台の待機で" : `${count}台の待機で`}、1日に約${hours}時間のクラウド時間を使います。`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `待機中の1台は昼夜動き続けます。1日約${hours}時間がプロバイダーから請求されます。` : `待機中の${count}台は昼夜動き続けます。合計で1日約${hours}時間がプロバイダーから請求されます。`,
     keepReadyPrice: ({ price }: { price: string }) => `1台あたりの料金: ${price}。`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "今すぐ1台を起動しますか？" : `今すぐ${count}台を起動しますか？`,
-    keepReadyStart: "保存して起動",
     keepReadyStartFailed: "プールは保存されましたが、一部のマシンを起動できませんでした。",
     sessionsPerMachine: "マシンあたりのセッション数",
     sessionsPerMachineHelp: "これを超えると、プールは別のマシンを使います。",

@@ -14566,8 +14566,6 @@ const pt = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 máquina pronta usa" : `${count} máquinas prontas usam`} cerca de ${hours} horas de nuvem por dia.`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 máquina pronta funciona dia e noite: cerca de ${hours} horas por dia na fatura do seu provedor.` : `${count} máquinas prontas funcionam dia e noite: cerca de ${hours} horas por dia na fatura do seu provedor.`,
     keepReadyPrice: ({ price }: { price: string }) => `Preço de cada uma: ${price}.`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "Iniciar 1 máquina agora?" : `Iniciar ${count} máquinas agora?`,
-    keepReadyStart: "Salvar e iniciar",
     keepReadyStartFailed: "O pool foi salvo, mas nem todas as máquinas puderam ser iniciadas.",
     sessionsPerMachine: "Sessões por máquina",
     sessionsPerMachineHelp: "Acima disso, o pool usa outra máquina.",

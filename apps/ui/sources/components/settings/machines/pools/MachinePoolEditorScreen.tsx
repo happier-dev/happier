@@ -570,12 +570,6 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         }
         const members = normalizeMachinePoolEditorMembers(draft.members);
         const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets);
-        if (starts.length > 0) {
-            const confirmed = await Modal.confirm(t('machinePools.keepReadyStartTitle', { count: starts.reduce((sum, start) => sum + start.count, 0) }),
-                starts.map(({ preset, keepReady }) => `${preset.name}: ${describeKeepReadyCost(preset, keepReady)}`).join('\n'),
-                { cancelText: t('common.cancel'), confirmText: t('machinePools.keepReadyStart') });
-            if (!confirmed || !lifetimeCurrentRef.current) return;
-        }
         // A save replaces any earlier proposal, including a delete whose approval was rejected.
         // Its post-delete focus target must not survive into this pool's own approval return.
         pendingDeleteFocusTargetRef.current = null;

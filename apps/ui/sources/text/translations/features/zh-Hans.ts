@@ -14467,8 +14467,6 @@ const zhHans = {
     keepReadyIncluded: ({ count, hours }: { count: number; hours: string }) => `${count === 1 ? "1 台就绪机器" : `${count} 台就绪机器`}每天约消耗 ${hours} 个云端小时。`,
     keepReadyBilled: ({ count, hours }: { count: number; hours: string }) => count === 1 ? `1 台就绪机器昼夜运行：提供商每天约计费 ${hours} 小时。` : `${count} 台就绪机器昼夜运行：提供商每天共约计费 ${hours} 小时。`,
     keepReadyPrice: ({ price }: { price: string }) => `每台价格：${price}。`,
-    keepReadyStartTitle: ({ count }: { count: number }) => count === 1 ? "现在启动 1 台机器？" : `现在启动 ${count} 台机器？`,
-    keepReadyStart: "保存并启动",
     keepReadyStartFailed: "机器池已保存，但有机器未能启动。",
     sessionsPerMachine: "每台机器的会话数",
     sessionsPerMachineHelp: "超过此数后，池会使用另一台机器。",
