@@ -386,6 +386,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     : managed);
             }
             if (path === '/v1/machines/managed/actions/list') return Response.json({ machines: managed ? [managed] : [] });
+            if (path === '/v1/machines/managed/actions/birth.get') return Response.json({ source: null });
             if (path === '/v1/machines/managed/actions/cancel') {
                 managed = ManagedMachineV1Schema.parse({ ...managed, creationState: 'canceled', desired: 'delete',
                     intentRevision: managed!.intentRevision + 1, cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
@@ -1075,27 +1076,20 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                 const retryInput = { homeId, managedId: 'managed-1', expectedIntentRevision: managed!.intentRevision };
                 const reviews: unknown[] = [];
                 const fromMachineDetail = label === 'browser bootstrap failure recovery from Machine detail';
-                let approveRetry = !fromMachineDetail;
                 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
                 const retryExecute = createFrontDoorActionExecute(createDefaultActionExecutor({
                     presentUserActionConfirmation: async review => {
                         expect(review.actionId).toBe(retryAction);
                         reviews.push(review.input);
-                        return approveRetry;
+                        return true;
                     },
                 }));
                 if (fromMachineDetail) {
-                    const beforeDecline = managed;
-                    const declined = await retryExecute(retryAction, retryInput, {
+                    const retried = await retryExecute.confirmed(retryAction, retryInput, {
                         ...context, actionRequestId: 'detail-installation-retry', presentUserConfirmation: undefined,
                     });
-                    expect(declined).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
-                    expect(managed).toEqual(beforeDecline);
-                    approveRetry = true;
-                    const retried = await retryExecute(retryAction, retryInput, {
-                        ...context, actionRequestId: 'reviewed-detail-installation-retry', presentUserConfirmation: undefined,
-                    });
-                    expect(reviews).toEqual([retryInput, retryInput]);
+                    // The press on Machine details is the person's yes: nothing asks again.
+                    expect(reviews).toEqual([]);
                     expect(retried, JSON.stringify({ retried, observation: managed?.observation })).toMatchObject({
                         ok: true, result: { managedId: 'managed-1' },
                     });
@@ -1113,7 +1107,7 @@ it.each(cases)('%s host carries the designed Create/Send review through the publ
                     onAcquisitionChange: value => { acquisition = value; }, onProgress: value => { progress.push(value); },
                     onApprovalPending: () => { throw new Error('Installation retry must use the present-user confirmation'); },
                 });
-                // This page's Retry goes on with the computer already reviewed; only Machine details asks again.
+                // This page's Retry goes on with the computer already reviewed.
                 expect(reviews).toEqual([]);
                 expect(homeBoundaryFailures).toEqual([]);
                 if (exportedHomePayload) {

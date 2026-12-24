@@ -3754,7 +3754,8 @@ describe('managed Machine detail', () => {
             execute: (input, { invocation }) => {
                 const confirmation = invocation?.presentUserConfirmation;
                 if (!confirmation) return reviewRefusal;
-                if (confirmation.reviewDigest !== reviewRefusal.details.reviewDigest) return refusalCode;
+                // The computer compares a review only when the confirmation answers one it carried; a press is bound to its input.
+                if (confirmation.reviewDigest !== undefined && confirmation.reviewDigest !== reviewRefusal.details.reviewDigest) return refusalCode;
                 retries.push(input);
                 return { managedId: machine.id, operation: { operationId: 'reviewed-retry' } };
             },
@@ -3881,11 +3882,9 @@ describe('managed Machine detail', () => {
         expect(retry).toHaveLength(1);
         await act(async () => (retry[0]!.props.onPress ?? retry[0]!.props.action)());
         if (retryReview) {
-            const approve = 'actions.confirmation-review.decision-approve';
-            await waitForHomeGovernance(() => expect(screen.findByTestId(approve), screen.getTextContent()).not.toBeNull());
-            expect(retries).toEqual([]);
-            await screen.pressByTestIdAsync(approve);
+            // One press is the person's yes: no window lists the installation steps and asks again.
             await waitForHomeGovernance(() => expect(retries).toEqual([review.actionArgs]));
+            expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
             await screen.unmount();
             return;
         }

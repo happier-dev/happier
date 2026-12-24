@@ -1061,7 +1061,8 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     params: { serverId: props.serverId, ...(machine.controller ? { machineId: machine.controller.machineId } : {}) } }) } : {}),
             } : {}),
             ...(canRecoverCreation && (!machine.controller || currentControllerAvailable || creatorScoped && machine.controllerAccess) && recovery.kind !== 'unavailable' ? {
-                reinstall: () => fireAndForget(run(recovery.actionId, buildManagedInstallationRetryInput(machine)), { tag: 'ManagedMachineSections.retryInstall' }),
+                // The press is the person's yes: the button names what it does, so no window asks a second time.
+                reinstall: () => fireAndForget(runConfirmed(recovery.actionId, buildManagedInstallationRetryInput(machine)), { tag: 'ManagedMachineSections.retryInstall' }),
             } : {}) }} />
         {/* Ended (lab m-life): the record says what went and what stays; nothing is left to check or read. */}
         {resourceConfirmedAbsent && managedConfirmedAbsenceState(machine).kind === 'absent' ? <ItemGroup testID="managed-machine.ended-record" surface="none"

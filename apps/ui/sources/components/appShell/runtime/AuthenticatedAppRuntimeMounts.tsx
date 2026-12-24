@@ -71,6 +71,10 @@ const DeferredRequesterMachineNoticeRuntime = createDeferredMount(
     () => import('@/components/machines/managed/RequesterMachineNoticeRuntime').then((module) => module.RequesterMachineNoticeRuntime),
 );
 
+const DeferredOwnDevicePauseObservationRuntime = createDeferredMount(
+    () => import('@/components/machines/managed/OwnDevicePauseObservationRuntime').then((module) => module.OwnDevicePauseObservationRuntime),
+);
+
 const DeferredEntityDragRealmPreview = createDeferredMount(
     () => import('./EntityDragRealmPreview').then((module) => module.EntityDragRealmPreview),
 );
@@ -189,6 +193,7 @@ function AppWideRuntimeMounts(props: Readonly<{ isAuthenticated: boolean; isDesk
             <DeferredActivityBadgeRuntime />
             {props.isAuthenticated ? <DeferredSessionAttentionReminderRuntime /> : null}
             {props.isAuthenticated ? <DeferredRequesterMachineNoticeRuntime /> : null}
+            {props.isAuthenticated ? <DeferredOwnDevicePauseObservationRuntime /> : null}
             <IosActivitySurfacesRuntimeMount />
             <NativeMemoryPressureRuntimeMount />
             <DeferredActivityLocalNotificationRuntime />
