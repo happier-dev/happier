@@ -256,7 +256,7 @@ describe('Codex plugin manifest', () => {
     expect(result.manifest.contributes.agents[0]?.cli.auth.nonInteractiveStatusProbe).toBe(true);
     expect(PLUGIN_MANIFEST.contributes.voiceProviders).toEqual([{
       id: 'realtime-codex',
-      title: 'Codex Realtime Voice',
+      title: expect.objectContaining({ fallback: 'Codex Realtime Voice' }),
       // The canonical Voice declaration has carried this description since 03cfeee1e8.
       description: { key: 'settingsVoice.mode.codexRealtimeSubtitle', fallback: 'Speak directly with the active Codex agent session.' },
       mark: { kind: 'agent', agentId: 'codex' },
@@ -293,8 +293,8 @@ describe('Codex plugin manifest', () => {
         },
         connectedServicesBinding: {
           id: 'globalConnectedServices',
-          title: 'Codex account',
-          description: 'Connected Service account used by global Codex Voice sessions.',
+          title: expect.objectContaining({ fallback: 'Codex account' }),
+          description: expect.objectContaining({ fallback: 'Connected Service account used by global Codex Voice sessions.' }),
           agent: 'codex',
           serviceIds: ['openai-codex'],
         },

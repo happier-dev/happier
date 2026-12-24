@@ -3,7 +3,7 @@ import type { ManagedDependencyContribution } from '@happier-dev/plugin-sdk/mana
 export const CODEX_ACP_MANAGED_DEPENDENCY = {
   id: 'codex-acp',
   title: 'Codex ACP',
-  description: 'Codex ACP dependency used by the Codex ACP backend',
+  description: { key: 'plugins.codex.text.codexAcpDependencyUsedByTheCodex', fallback: 'Codex ACP dependency used by the Codex ACP backend' },
   executable: 'codex-acp',
   sources: [{
     kind: 'githubReleaseBinary',

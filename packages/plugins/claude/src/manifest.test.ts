@@ -64,11 +64,11 @@ describe('Claude plugin manifest', () => {
         modes: expect.arrayContaining([expect.objectContaining({
           id: 'setup-token',
           kind: 'manual',
-          title: 'Setup token',
+          title: expect.objectContaining({ fallback: 'Setup token' }),
           outcomeReconciliation: 'none',
           fields: [{
             id: 'token',
-            title: 'Claude setup token',
+            title: expect.objectContaining({ fallback: 'Claude setup token' }),
             schema: { type: 'string', minLength: 1 },
             secret: true,
           }],
@@ -91,7 +91,7 @@ describe('Claude plugin manifest', () => {
     }));
     expect(PLUGIN_MANIFEST.contributes.connectedAccountDescriptors).toContainEqual(expect.objectContaining({
       id: 'anthropic',
-      title: 'Anthropic API key',
+      title: expect.objectContaining({ fallback: 'Anthropic API key' }),
       authentication: expect.objectContaining({
         defaultModeId: 'api-key',
         modes: expect.arrayContaining([expect.objectContaining({
@@ -100,7 +100,7 @@ describe('Claude plugin manifest', () => {
           outcomeReconciliation: 'none',
           fields: [{
             id: 'token',
-            title: 'Anthropic API key',
+            title: expect.objectContaining({ fallback: 'Anthropic API key' }),
             schema: { type: 'string', minLength: 1, pattern: '^\\s*sk-ant-[A-Za-z0-9_-]+\\s*$' },
             secret: true,
           }],

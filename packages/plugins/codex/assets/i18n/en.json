@@ -2,5 +2,16 @@
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
   "settingsVoice.mode.codexRealtimeSubtitle": "Speak directly with the active Codex agent session.",
-  "plugin.codex.description": "OpenAI Codex coding agent."
+  "plugin.codex.description": "OpenAI Codex coding agent.",
+  "plugins.codex.text.codexAcpDependencyUsedByTheCodex": "Codex ACP dependency used by the Codex ACP backend",
+  "plugins.codex.text.listCodexCloudEnvironments": "List Codex Cloud environments",
+  "plugins.codex.text.codexCloudEnvironment": "Codex Cloud environment",
+  "plugins.codex.text.signInWithChatgpt": "Sign in with ChatGPT",
+  "plugins.codex.text.codexLogin": "Codex login",
+  "plugins.codex.text.happierCodexProfile": "Happier Codex profile",
+  "plugins.codex.text.codexWorkspaceAccessToken": "Codex workspace access token",
+  "plugins.codex.text.workspaceAccessToken": "Workspace access token",
+  "plugins.codex.text.codexRealtimeVoice": "Codex Realtime Voice",
+  "plugins.codex.text.codexAccount": "Codex account",
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "Connected Service account used by global Codex Voice sessions."
 }

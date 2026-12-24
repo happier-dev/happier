@@ -2,5 +2,16 @@
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
   "settingsVoice.mode.codexRealtimeSubtitle": "直接与当前 Codex 智能体会话交谈。",
-  "plugin.codex.description": "OpenAI Codex 编程智能体。"
+  "plugin.codex.description": "OpenAI Codex 编程智能体。",
+  "plugins.codex.text.codexAcpDependencyUsedByTheCodex": "Codex ACP 后端使用的 Codex ACP 依赖项",
+  "plugins.codex.text.listCodexCloudEnvironments": "列出 Codex Cloud 环境",
+  "plugins.codex.text.codexCloudEnvironment": "Codex Cloud 环境",
+  "plugins.codex.text.signInWithChatgpt": "使用 ChatGPT 登录",
+  "plugins.codex.text.codexLogin": "Codex 登录",
+  "plugins.codex.text.happierCodexProfile": "Happier Codex 配置文件",
+  "plugins.codex.text.codexWorkspaceAccessToken": "Codex 工作区访问令牌",
+  "plugins.codex.text.workspaceAccessToken": "工作区访问令牌",
+  "plugins.codex.text.codexRealtimeVoice": "Codex 实时语音",
+  "plugins.codex.text.codexAccount": "Codex 账户",
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "全局 Codex 语音会话使用的已连接服务账户。"
 }

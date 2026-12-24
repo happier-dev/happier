@@ -175,7 +175,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     title: fieldTitle('claudeCodeExperimentalAgentTeamsEnabled', 'Force-enable Agent Teams'),
     description: fieldDescription(
       'claudeCodeExperimentalAgentTeamsEnabled',
-      'Enable Claude Code experimental Agent Teams in every Claude session started by Happier.',
+      'Enable Claude Code experimental Agent Teams (agent swarm) in all Claude sessions started by Happier.',
     ),
     schema: { type: 'boolean', description: 'Force-enable Claude experimental agent teams' },
     default: false,
@@ -187,7 +187,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     title: fieldTitle('claudeUnifiedTerminalHost', 'Terminal host'),
     description: fieldDescription(
       'claudeUnifiedTerminalHost',
-      'Choose which terminal host Happier uses for unified Claude sessions.',
+      'Choose which terminal multiplexer Happier uses for unified Claude sessions.',
     ),
     schema: {
       type: 'string',
@@ -353,7 +353,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     title: fieldTitle('claudeLocalPermissionBridgeTimeoutSeconds', 'Optional permission timeout (seconds)'),
     description: fieldDescription(
       'claudeLocalPermissionBridgeTimeoutSeconds',
-      "Only used when indefinite waiting is turned off. After this delay, Happier falls back to Claude's terminal prompt.",
+      "Only used when indefinite waiting is turned off. After this delay, Happier falls back to Claude’s terminal prompt.",
     ),
     schema: {
       type: 'integer',
@@ -370,7 +370,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
   {
     // Keep the 0.2 preference readable for predecessor compatibility.
     id: 'claudeRemoteEnableFileCheckpointing',
-    title: 'Legacy Claude file checkpointing preference',
+    title: { key: 'plugins.claude.text.legacyClaudeFileCheckpointingPreference', fallback: 'Legacy Claude file checkpointing preference' },
     schema: { type: 'boolean' },
     default: false,
     analytics: BOOLEAN_ANALYTICS,
@@ -381,7 +381,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     title: fieldTitle('claudeRemoteMaxThinkingTokens', 'Max thinking tokens'),
     description: fieldDescription(
       'claudeRemoteMaxThinkingTokens',
-      "Limit Claude's internal thinking budget (null = default).",
+      "Limit Claude’s internal thinking budget (null = default).",
     ),
     schema: {
       description: 'Maximum Claude thinking tokens override',
@@ -476,7 +476,7 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     title: fieldTitle('claudeRemoteAdvancedOptionsJson', 'Advanced options (JSON)'),
     description: fieldDescription(
       'claudeRemoteAdvancedOptionsJson',
-      'Power-user Claude Agent SDK overrides. The value must be empty or a JSON object.',
+      'Power-user Agent SDK overrides (validated client-side).',
     ),
     schema: {
       type: 'string',
@@ -536,7 +536,7 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
         },
         description: {
           key: 'settingsAgents.plugins.claude.sections.claudeCodeExperiments.footer',
-          fallback: 'These settings apply to both terminal and Agent SDK sessions started by Happier.',
+          fallback: 'These settings apply to both local Claude (terminal) and remote Claude (Agent SDK) sessions started by Happier.',
         },
         fields: [
           'claudeCodeIncludeInNativeHistory',

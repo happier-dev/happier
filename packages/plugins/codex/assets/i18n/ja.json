@@ -2,5 +2,16 @@
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
   "settingsVoice.mode.codexRealtimeSubtitle": "アクティブな Codex エージェントセッションと直接会話します。",
-  "plugin.codex.description": "コーディングエージェント OpenAI Codex。"
+  "plugin.codex.description": "コーディングエージェント OpenAI Codex。",
+  "plugins.codex.text.codexAcpDependencyUsedByTheCodex": "Codex ACPバックエンドが使うCodex ACPの依存関係",
+  "plugins.codex.text.listCodexCloudEnvironments": "Codex Cloudの環境を一覧表示",
+  "plugins.codex.text.codexCloudEnvironment": "Codex Cloudの環境",
+  "plugins.codex.text.signInWithChatgpt": "ChatGPTでサインイン",
+  "plugins.codex.text.codexLogin": "Codexのログイン",
+  "plugins.codex.text.happierCodexProfile": "HappierのCodexプロファイル",
+  "plugins.codex.text.codexWorkspaceAccessToken": "Codexワークスペースのアクセストークン",
+  "plugins.codex.text.workspaceAccessToken": "ワークスペースのアクセストークン",
+  "plugins.codex.text.codexRealtimeVoice": "Codexリアルタイム音声",
+  "plugins.codex.text.codexAccount": "Codexアカウント",
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "グローバルなCodex音声セッションで使う接続済みサービスのアカウント。"
 }

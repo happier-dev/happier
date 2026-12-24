@@ -2,5 +2,16 @@
   "agentInput.connectedServiceLabel.codex": "OpenAI Codex",
   "settingsVoice.mode.codexRealtime": "Codex Live",
   "settingsVoice.mode.codexRealtimeSubtitle": "直接與目前的 Codex 代理程式工作階段交談。",
-  "plugin.codex.description": "OpenAI Codex 程式設計代理。"
+  "plugin.codex.description": "OpenAI Codex 程式設計代理。",
+  "plugins.codex.text.codexAcpDependencyUsedByTheCodex": "Codex ACP 後端使用的 Codex ACP 相依項目",
+  "plugins.codex.text.listCodexCloudEnvironments": "列出 Codex Cloud 環境",
+  "plugins.codex.text.codexCloudEnvironment": "Codex Cloud 環境",
+  "plugins.codex.text.signInWithChatgpt": "使用 ChatGPT 登入",
+  "plugins.codex.text.codexLogin": "Codex 登入",
+  "plugins.codex.text.happierCodexProfile": "Happier Codex 設定檔",
+  "plugins.codex.text.codexWorkspaceAccessToken": "Codex 工作區存取權杖",
+  "plugins.codex.text.workspaceAccessToken": "工作區存取權杖",
+  "plugins.codex.text.codexRealtimeVoice": "Codex 即時語音",
+  "plugins.codex.text.codexAccount": "Codex 帳戶",
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "全域 Codex 語音工作階段使用的已連結服務帳戶。"
 }

@@ -126,7 +126,7 @@ const run: ActionHandler<ReturnType<typeof inputs.parse>, ReturnType<typeof outp
 
 export const codexCloudEnvironmentActions = {
   [localId]: {
-    title: 'List Codex Cloud environments',
+    title: { key: 'plugins.codex.text.listCodexCloudEnvironments', fallback: 'List Codex Cloud environments' },
     surfaces: ['ui', 'cli', 'agent', 'mcp', 'plugin'],
     placementBindings: [],
     readOnly: true, returnsContent: 'none',
@@ -136,7 +136,7 @@ export const codexCloudEnvironmentActions = {
     inputSchema: inputs,
     resultSchema: output,
     inputHints: { fields: [{
-      path: fieldPath, title: 'Saved environment', widget: 'select',
+      path: fieldPath, title: { key: 'bundledPlugins.shared.savedEnvironment', fallback: 'Saved environment' }, widget: 'select',
       inputType: { pluginId, localId: 'cloud-environment' },
     }] },
     run,
@@ -151,6 +151,6 @@ export const codexCloudEnvironmentResources = {
 } satisfies NonNullable<DefinePluginInput['resources']>;
 
 export const codexCloudEnvironmentInputTypes = {
-  'cloud-environment': { title: 'Codex Cloud environment', semantic: 'codexCloudEnvironment',
+  'cloud-environment': { title: { key: 'plugins.codex.text.codexCloudEnvironment', fallback: 'Codex Cloud environment' }, semantic: 'codexCloudEnvironment',
     valueSchema: row.jsonSchema, options: { resource: optionsResourceId } },
 } satisfies NonNullable<DefinePluginInput['inputTypes']>;

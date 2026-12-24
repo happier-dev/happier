@@ -255,7 +255,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId,
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             kind: 'manual',
-            title: 'Setup token',
+            title: { key: 'plugins.claude.text.setupToken', fallback: 'Setup token' },
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
               checklist: ['Run claude setup-token in a terminal and complete the Claude subscription sign-in.', 'Paste the generated token here.'],
@@ -264,7 +264,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
             fields: [{
               id: 'token',
-              title: 'Claude setup token',
+              title: { key: 'plugins.claude.text.claudeSetupToken', fallback: 'Claude setup token' },
               schema: { type: 'string', minLength: 1 },
               secret: true,
             }],
@@ -273,7 +273,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             accessOnlyExport: CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT,
             kind: 'oauthAuthorizationCode',
             browserReachability: 'unreachable',
-            title: 'Sign in with Claude',
+            title: { key: 'plugins.claude.text.signInWithClaude', fallback: 'Sign in with Claude' },
             callbackUrl: CLAUDE_SUBSCRIPTION_OAUTH_PROFILE.callbackUrl,
             scopes: [...CLAUDE_CODE_RECOMMENDED_OAUTH_SCOPES],
             pkce: 'required',
@@ -285,17 +285,17 @@ export const CLAUDE_PLUGIN = definePlugin({
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
               checklist: ['On the computer you will import from, run claude auth login and sign in with your Claude subscription.', 'Choose that computer in Happier to import its saved Claude Code login.'],
-              command: { label: 'Run this once on that computer', value: 'claude auth login' },
+              command: { label: { key: 'bundledPlugins.shared.runThisOnceOnThatComputer', fallback: 'Run this once on that computer' }, value: 'claude auth login' },
               createKeyTitle: 'Read Claude Code login instructions',
             },
             credentialOrigin: 'native_import',
-            title: 'Import native login',
+            title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' },
             outcomeReconciliation: 'none',
             fields: [{
-              id: 'source', title: 'Native login source',
-              description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it.',
+              id: 'source', title: { key: 'bundledPlugins.shared.nativeLoginSource', fallback: 'Native login source' },
+              description: { key: 'bundledPlugins.shared.importingSharesThisNativeLoginWithHappier', fallback: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it.' },
               schema: { type: 'string', enum: ['native'] }, secret: false, default: 'native',
-              presentation: { control: 'select', options: [{ value: 'native', title: 'Claude Code login' }] },
+              presentation: { control: 'select', options: [{ value: 'native', title: { key: 'plugins.claude.text.claudeCodeLogin', fallback: 'Claude Code login' } }] },
             }],
           }],
         },
@@ -305,7 +305,7 @@ export const CLAUDE_PLUGIN = definePlugin({
     },
     [ANTHROPIC_CONNECTED_ACCOUNT_SERVICE.localId]: {
       declaration: {
-        title: 'Anthropic API key',
+        title: { key: 'bundledPlugins.shared.anthropicApiKey', fallback: 'Anthropic API key' },
         ui: { iconResourceId: 'anthropic-mark', shortName: 'Anthropic', setup: { order: 3, firstRun: false, catalogDescription: { key: 'connectedServicesSettings.catalogAnthropic', fallback: 'Pay per use, billed to your Anthropic organization.' } } },
         billingUrl: 'https://platform.claude.com/settings/billing',
         authentication: {
@@ -318,9 +318,9 @@ export const CLAUDE_PLUGIN = definePlugin({
             apiKey: true,
             setup: {
               url: 'https://platform.claude.com/settings/keys',
-              checklist: [{ key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the [Anthropic Console], then paste it here.' }],
-              createKeyTitle: { key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create an API key in the Anthropic Console, then paste it here.' },
-              billingNote: { key: 'connectedServicesSettings.keyBillingAnthropic', fallback: 'API usage is billed separately from a Claude subscription.' },
+              checklist: [{ key: 'connectedServicesSettings.keyCreateAnthropic', fallback: 'Create a key in the [Anthropic console]' }],
+              createKeyTitle: { key: 'plugins.claude.apiKey.create', fallback: 'Create an API key in the Anthropic Console, then paste it here.' },
+              billingNote: { key: 'connectedServicesSettings.keyBillingAnthropic', fallback: 'Use is billed to that Anthropic organization. API keys report no limits, so Happier can’t show what’s left.' },
               shapeHint: { key: 'connectedServicesSettings.keyShapeAnthropic', fallback: 'Anthropic API keys start with sk-ant-.' },
             },
             credentialOrigin: 'authentication',
@@ -329,7 +329,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             browserReachability: 'unreachable',
             fields: [{
               id: 'token',
-              title: 'Anthropic API key',
+              title: { key: 'bundledPlugins.shared.anthropicApiKey', fallback: 'Anthropic API key' },
               schema: ANTHROPIC_API_KEY_INPUT_SCHEMA,
               secret: true,
             }],
@@ -678,7 +678,7 @@ export const CLAUDE_PLUGIN = definePlugin({
   },
   actions: {
     'subagent-team-launch': {
-      title: 'Create agent team',
+      title: { key: 'plugins.claude.text.createAgentTeam', fallback: 'Create agent team' },
       description: 'Creates one Claude agent team in the current Session.',
       scopes: ['session'],
       surfaces: ['ui', 'agent', 'cli', 'mcp', 'plugin'],
@@ -705,7 +705,7 @@ export const CLAUDE_PLUGIN = definePlugin({
       run: launchClaudeTeam,
     },
     'subagent-member-launch': {
-      title: 'Launch teammate',
+      title: { key: 'plugins.claude.text.launchTeammate', fallback: 'Launch teammate' },
       description: 'Launches one Claude teammate in the current Session.',
       scopes: ['session'],
       surfaces: ['ui', 'agent', 'cli', 'mcp', 'plugin'],
@@ -778,12 +778,12 @@ export const CLAUDE_PLUGIN = definePlugin({
             children: [{
               kind: 'action',
               action: 'subagent-team-launch',
-              label: 'Create team',
+              label: { key: 'plugins.claude.text.createTeam', fallback: 'Create team' },
               variant: 'primary',
             }, {
               kind: 'action',
               action: 'subagent-member-launch',
-              label: 'Launch teammate',
+              label: { key: 'plugins.claude.text.launchTeammate', fallback: 'Launch teammate' },
             }],
           }],
         },
@@ -804,7 +804,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             children: [{
               kind: 'action',
               action: 'subagent-member-launch',
-              label: 'Launch teammate',
+              label: { key: 'plugins.claude.text.launchTeammate', fallback: 'Launch teammate' },
               variant: 'primary',
             }],
           }],

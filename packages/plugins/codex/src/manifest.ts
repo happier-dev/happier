@@ -173,7 +173,7 @@ export const CODEX_PLUGIN = definePlugin({
             accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
             browserReachability: 'unreachable',
             kind: 'oauthAuthorizationCode',
-            title: 'Sign in with ChatGPT',
+            title: { key: 'plugins.codex.text.signInWithChatgpt', fallback: 'Sign in with ChatGPT' },
             callbackUrl: 'http://localhost:1455/auth/callback',
             scopes: [...OPENAI_CODEX_OAUTH_PROFILE.scopes],
             pkce: 'required',
@@ -191,23 +191,23 @@ export const CODEX_PLUGIN = definePlugin({
             setup: {
               url: 'https://developers.openai.com/codex/auth',
               checklist: ['On the computer you will import from, run codex login and complete the ChatGPT sign-in.', 'Choose that computer in Happier to import its saved Codex login.'],
-              command: { label: 'Run this once on that computer', value: 'codex login' },
+              command: { label: { key: 'bundledPlugins.shared.runThisOnceOnThatComputer', fallback: 'Run this once on that computer' }, value: 'codex login' },
               createKeyTitle: 'Read Codex login instructions',
             },
             credentialOrigin: 'native_import',
-            title: 'Import native login',
+            title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' },
             outcomeReconciliation: 'none',
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },
             fields: [{
               id: 'source',
-              title: 'Source',
-              description: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it.',
+              title: { key: 'bundledPlugins.shared.source', fallback: 'Source' },
+              description: { key: 'bundledPlugins.shared.importingSharesThisNativeLoginWithHappier', fallback: 'Importing shares this native login with Happier. The native app may ask you to sign in again when Happier renews it.' },
               schema: { type: 'string', enum: ['native', 'happier-profile'] },
               secret: false,
               default: 'native',
               presentation: { control: 'select', options: [
-                { value: 'native', title: 'Codex login' },
-                { value: 'happier-profile', title: 'Happier Codex profile' },
+                { value: 'native', title: { key: 'plugins.codex.text.codexLogin', fallback: 'Codex login' } },
+                { value: 'happier-profile', title: { key: 'plugins.codex.text.happierCodexProfile', fallback: 'Happier Codex profile' } },
               ] },
             }],
           }],
@@ -217,19 +217,19 @@ export const CODEX_PLUGIN = definePlugin({
     },
     [CODEX_WORKSPACE_ACCESS_TOKEN_SERVICE.localId]: {
       declaration: {
-        title: 'Codex workspace access token',
+        title: { key: 'plugins.codex.text.codexWorkspaceAccessToken', fallback: 'Codex workspace access token' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'token',
           modes: [{
-            id: 'token', kind: 'manual', title: 'Codex workspace access token',
+            id: 'token', kind: 'manual', title: { key: 'plugins.codex.text.codexWorkspaceAccessToken', fallback: 'Codex workspace access token' },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             outcomeReconciliation: 'none',
             setup: {
               url: 'https://learn.chatgpt.com/docs/enterprise/access-tokens',
               checklist: ['Create a Codex access token in your ChatGPT Enterprise workspace.'],
             },
-            fields: [{ id: 'token', title: 'Workspace access token', secret: true, schema: { type: 'string', minLength: 1 } }],
+            fields: [{ id: 'token', title: { key: 'plugins.codex.text.workspaceAccessToken', fallback: 'Workspace access token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }],
         },
       },
@@ -524,7 +524,7 @@ export const CODEX_PLUGIN = definePlugin({
   voiceProviders: {
     [CODEX_VOICE_PROVIDER_CONTRIBUTION_ID]: {
       declaration: {
-        title: 'Codex Realtime Voice',
+        title: { key: 'plugins.codex.text.codexRealtimeVoice', fallback: 'Codex Realtime Voice' },
         description: { key: 'settingsVoice.mode.codexRealtimeSubtitle', fallback: 'Speak directly with the active Codex agent session.' },
         mark: { kind: 'agent', agentId: 'codex' },
         kind: 'conversation',
@@ -554,8 +554,8 @@ export const CODEX_PLUGIN = definePlugin({
           },
           connectedServicesBinding: {
             id: 'globalConnectedServices',
-            title: 'Codex account',
-            description: 'Connected Service account used by global Codex Voice sessions.',
+            title: { key: 'plugins.codex.text.codexAccount', fallback: 'Codex account' },
+            description: { key: 'plugins.codex.text.connectedServiceAccountUsedByGlobalCodex', fallback: 'Connected Service account used by global Codex Voice sessions.' },
             agent: CODEX_AGENT_CONTRIBUTION_IDENTITY,
             serviceIds: ['openai-codex'],
           },
