@@ -40,6 +40,7 @@ import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 import { localizeBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
+import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 
 /** The argument a request keeps its permission mode in, whichever Action carries it. */
 export function isPermissionModeFieldPath(path: string): boolean {
@@ -60,6 +61,7 @@ function formatFieldChoice(key: string, value: unknown): PermissionChoiceDescrip
         if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
         if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
     }
+    if (key === 'ttlMs' && typeof value === 'number') return { label: localServiceShareDurationLabel(value) };
     // The worktree picker's own words for the checkout a new Session starts in.
     if (key === 'preferredLocalCheckout') {
         if (value === 'own_worktree') return { label: t('newSession.checkout.useOwnWorktree') };

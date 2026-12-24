@@ -1,7 +1,26 @@
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { readLocalServiceDeclarationName } from '@happier-dev/protocol/actions/specs/localServices';
+import { DaemonLocalServicePublicPreviewCreateRequestV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { ApprovalActionReference } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 import { t } from '@/text';
+
+/**
+ * Sharing a service asks about that service, who may open it and for how long. Chosen people read by name in the
+ * facts under it. Without a declared name the Action's own title stands ("Share a link to this service").
+ */
+export function presentLocalServiceShareApproval(input: Readonly<{ actionId: string; actionArgs?: unknown }>):
+    Readonly<{ title: string | null; summary: string }> | null {
+    if (input.actionId !== 'localServices.publicPreview.create') return null;
+    const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(input.actionArgs);
+    if (!request.success) return null;
+    const { mode, ttlMs, serviceTarget } = request.data;
+    const service = readLocalServiceDeclarationName(serviceTarget?.declaration);
+    return { title: service ? t('localServices.publicPreview.confirmTitle', { service }) : null, summary: t('localServices.publicPreview.sheetForDuration', { duration: localServiceShareDurationLabel(ttlMs),
+        place: mode === 'secret_link' ? t('localServices.publicPreview.anyoneWithLinkMode')
+            : mode === 'people' ? t('localServices.publicPreview.peopleLinkTitle')
+            : t('localServices.publicPreview.temporary.tailnetAudience') }) };
+}
 
 const CONTROL_ACTION_IDS: ReadonlySet<string> = new Set(['localServices.actions.stopManaged', 'localServices.actions.restartManaged']);
 

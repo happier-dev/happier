@@ -326,7 +326,6 @@ export const ru = {
     localServices_preview_openOrCreate: "Открыть или создать предпросмотр локального сервиса",
     localServices_preview_status: "Узнать статус предпросмотра локального сервиса",
     localServices_preview_revoke: "Отозвать предпросмотр локального сервиса",
-    localServices_publicPreview_create: "Создать общедоступный предпросмотр локального сервиса",
     localServices_publicPreview_status: "Узнать статус общедоступного предпросмотра локального сервиса",
     localServices_publicPreview_revoke: "Отозвать общедоступный предпросмотр локального сервиса",
     localServices_publicPreview_copyUrl: "Скопировать ссылку на общедоступный предпросмотр локального сервиса",

@@ -42,6 +42,7 @@ import {
 } from '@/sync/domains/local/services/publicPreview/store';
 import {
     resolveLocalServicePreviewUnavailableSubtitle,
+    localServiceShareDurationLabel,
     resolveLocalServicePublicPreviewCreateDisabledSubtitle,
     temporaryAddressAudienceLabel,
     temporaryAddressProviderLabel,
@@ -49,8 +50,7 @@ import {
     temporaryAddressStoppedSubtitle,
     temporaryAddressUnavailableSubtitle,
 } from '@/sync/domains/local/services/publicPreview/presentation';
-import { getPreferredLanguage, t } from '@/text';
-import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { t } from '@/text';
 import { canRegisterLocalServicePreview, readLaunchPreviewServiceTarget } from '@/sync/domains/local/services/preview/resolveLaunchTarget';
 
 import { LocalServiceActionFailureNotice } from './LocalServiceActionFailureNotice';
@@ -270,9 +270,6 @@ const SECOND_MS = 1_000;
 const MINUTE_MS = 60 * SECOND_MS;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
-const EXACT_TTL_SECONDS_FORMAT = Object.freeze({
-    style: 'unit', unit: 'second', unitDisplay: 'long', maximumFractionDigits: 3,
-} as const satisfies Intl.NumberFormatOptions);
 
 /** Under this much time left, the row counts down live; above it, a coarse label is honest enough. */
 const LIVE_COUNTDOWN_WINDOW_MS = HOUR_MS;
@@ -305,15 +302,6 @@ function exposureLinkTitle(exposure: LocalServicePublicExposureV1): string {
     }
 }
 
-function ttlChoiceLabel(ttlMs: number): string {
-    if (ttlMs % MINUTE_MS !== 0) {
-        return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, getPreferredLanguage(), EXACT_TTL_SECONDS_FORMAT);
-    }
-    if (ttlMs % DAY_MS === 0) return t('localServices.publicPreview.ttlOptionDays', { count: ttlMs / DAY_MS });
-    if (ttlMs % HOUR_MS === 0) return t('localServices.publicPreview.ttlOptionHours', { count: ttlMs / HOUR_MS });
-    return t('localServices.publicPreview.ttlOptionMinutes', { count: ttlMs / MINUTE_MS });
-}
-
 /**
  * The lifetimes the sheet offers. The first, and the default, is "while it runs": the Home's maximum, so a
  * share ends when sharing or the service stops, or at that ceiling at the latest. The shorter limits follow.
@@ -323,9 +311,9 @@ function resolveTtlChoices(maxTtlMs: number | undefined): readonly LocalServiceE
     const ceiling = typeof maxTtlMs === 'number' && maxTtlMs > 0 ? maxTtlMs : DEFAULT_LOCAL_SERVICE_TAILNET_SHARE_MAX_TTL_MS_V1;
     return [
         { ttlMs: ceiling, label: t('localServices.publicPreview.whileItRuns'),
-            detail: t('localServices.publicPreview.whileItRunsDetail', { duration: ttlChoiceLabel(ceiling) }) },
+            detail: t('localServices.publicPreview.whileItRunsDetail', { duration: localServiceShareDurationLabel(ceiling) }) },
         ...PUBLIC_PREVIEW_SHORTER_TTL_CHOICES_MS.filter((choice) => choice < ceiling)
-            .map((ttlMs) => ({ ttlMs, label: ttlChoiceLabel(ttlMs) })),
+            .map((ttlMs) => ({ ttlMs, label: localServiceShareDurationLabel(ttlMs) })),
     ];
 }
 

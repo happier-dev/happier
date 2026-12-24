@@ -115,6 +115,8 @@ const BUILTIN_LABEL_KEYS = {
   Numbers: 'machines.widgets.inputs.numbers',
   Rings: 'machines.widgets.inputs.rings',
   Disk: 'machines.widgets.inputs.disk',
+  'Who can open it': 'localServices.publicPreview.audienceLabel',
+  Lifetime: 'localServices.publicPreview.lifetimeLabel',
 } as const satisfies Record<string, TranslationKeyNoParams>;
 
 function localized(

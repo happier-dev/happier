@@ -1,7 +1,8 @@
 import type { LocalServicePreviewDiagnosticV1 } from '@happier-dev/protocol/local/services/preview/diagnostics/v1';
 import type { LocalServiceTemporaryProviderV1 } from '@happier-dev/protocol/local/services/public/v1';
 
-import { t } from '@/text';
+import { getPreferredLanguage, t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { TranslationKey } from '@/text/i18n';
 
 import type { LocalServicePublicPreviewState, LocalServiceTemporaryAddressOffer } from './store';
@@ -151,6 +152,24 @@ function resolveDiagnosticSubtitle(
 
     const diagnosticKey = PUBLIC_PREVIEW_DIAGNOSTIC_REASON_KEYS[diagnostic.code];
     return diagnosticKey ? t(diagnosticKey) : null;
+}
+
+const SECOND_MS = 1_000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+const EXACT_TTL_SECONDS_FORMAT = Object.freeze({
+    style: 'unit', unit: 'second', unitDisplay: 'long', maximumFractionDigits: 3,
+} as const satisfies Intl.NumberFormatOptions);
+
+/** How long a share lasts, exactly, in words ("24 hours"): its sheet and an approval request read the same. */
+export function localServiceShareDurationLabel(ttlMs: number): string {
+    if (ttlMs % MINUTE_MS !== 0) {
+        return formatWithCachedNumberFormatter(ttlMs / SECOND_MS, getPreferredLanguage(), EXACT_TTL_SECONDS_FORMAT);
+    }
+    if (ttlMs % DAY_MS === 0 && ttlMs > DAY_MS) return t('localServices.publicPreview.ttlOptionDays', { count: ttlMs / DAY_MS });
+    if (ttlMs % HOUR_MS === 0) return t('localServices.publicPreview.ttlOptionHours', { count: ttlMs / HOUR_MS });
+    return t('localServices.publicPreview.ttlOptionMinutes', { count: ttlMs / MINUTE_MS });
 }
 
 /**

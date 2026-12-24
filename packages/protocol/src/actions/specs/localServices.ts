@@ -203,7 +203,7 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_TITLES: RuntimeActionSpecFamily['titl
   'localServices.preview.openOrCreate': 'Open or create local service preview',
   'localServices.preview.status': 'Get local service preview status',
   'localServices.preview.revoke': 'Revoke local service preview',
-  'localServices.publicPreview.create': 'Create public local service preview',
+  'localServices.publicPreview.create': { title: 'Share a link to this service', titleKey: 'localServices.publicPreview.createActionA11y' },
   'localServices.publicPreview.status': 'Get public local service preview status',
   'localServices.publicPreview.revoke': 'Revoke public local service preview',
   'localServices.publicPreview.copyUrl': 'Copy public local service preview URL',
@@ -327,6 +327,19 @@ function describeLocalServiceControlApprovalSummary(verb: 'Stop' | 'Restart') {
   };
 }
 
+const PUBLIC_PREVIEW_AUDIENCE_TEXT = { secret_link: 'Anyone with the link', people: 'Only the people you choose', tailnet: 'Your tailnet' } as const;
+
+/** What a person decides on: which service, who may open it, and for how long. */
+function describePublicPreviewApprovalSummary(input: unknown): string | null {
+  const request = DaemonLocalServicePublicPreviewCreateRequestV1Schema.safeParse(input);
+  if (!request.success) return null;
+  const minutes = request.data.ttlMs / 60_000;
+  const [count, unit] = minutes % 1_440 === 0 && minutes > 1_440 ? [minutes / 1_440, 'day']
+    : minutes % 60 === 0 ? [minutes / 60, 'hour'] : minutes % 1 === 0 ? [minutes, 'minute'] : [request.data.ttlMs / 1_000, 'second'];
+  const service = readLocalServiceDeclarationName(request.data.serviceTarget?.declaration);
+  return `${service ? `Share ${service}. ` : ''}${PUBLIC_PREVIEW_AUDIENCE_TEXT[request.data.mode]}, for ${count} ${unit}${count === 1 ? '' : 's'}.`;
+}
+
 export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
   returnsContent: {
     'localServices.inventory.list': 'none',
@@ -351,6 +364,27 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_SPEC_FAMILY = Object.freeze({
     'localServices.launcher.start': describeLocalServiceStartApprovalSummary,
     'localServices.actions.stopManaged': describeLocalServiceControlApprovalSummary('Stop'),
     'localServices.actions.restartManaged': describeLocalServiceControlApprovalSummary('Restart'),
+    'localServices.publicPreview.create': describePublicPreviewApprovalSummary,
+  },
+  approvalTechnicalInputPaths: {
+    // Chosen people read by name in the audience, so their mode says nothing more.
+    'localServices.publicPreview.create': ['previewId', 'serviceTarget', 'rateLimitProfileId', 'temporaryProvider', 'confirmation',
+      { path: 'mode', when: { path: 'mode', equals: 'people' } }],
+  },
+  approvalInputHints: {
+    'localServices.publicPreview.create': { fields: [
+      { path: 'machineId', title: 'Machine', widget: 'text' },
+      { path: 'sessionId', title: 'Session', widget: 'text' },
+      { path: 'mode', title: 'Who can open it', widget: 'select', options: [
+        { value: 'secret_link', label: PUBLIC_PREVIEW_AUDIENCE_TEXT.secret_link, labelKey: 'localServices.publicPreview.anyoneWithLinkMode' },
+        { value: 'people', label: PUBLIC_PREVIEW_AUDIENCE_TEXT.people, labelKey: 'localServices.publicPreview.peopleMode' },
+        { value: 'tailnet', label: PUBLIC_PREVIEW_AUDIENCE_TEXT.tailnet, labelKey: 'localServices.publicPreview.temporary.tailnetAudience' },
+      ] },
+      { path: 'audience', title: 'Who can open it', widget: 'json' },
+      { path: 'ttlMs', title: 'Lifetime', widget: 'number' },
+      ...['previewId', 'serviceTarget', 'rateLimitProfileId', 'temporaryProvider', 'confirmation']
+        .map(path => ({ path, title: path, widget: 'json' as const })),
+    ] },
   },
   approvalPolicies: {
     // A person's own Start is reversible and the Services page owns its designed setup/copy review;

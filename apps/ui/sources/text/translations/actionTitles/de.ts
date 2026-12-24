@@ -326,7 +326,6 @@ export const de = {
     localServices_preview_openOrCreate: "Vorschau eines lokalen Dienstes öffnen oder erstellen",
     localServices_preview_status: "Status der lokalen Dienstvorschau abrufen",
     localServices_preview_revoke: "Lokale Dienstvorschau widerrufen",
-    localServices_publicPreview_create: "Öffentliche Vorschau eines lokalen Dienstes erstellen",
     localServices_publicPreview_status: "Status der öffentlichen lokalen Dienstvorschau abrufen",
     localServices_publicPreview_revoke: "Öffentliche lokale Dienstvorschau widerrufen",
     localServices_publicPreview_copyUrl: "URL der öffentlichen lokalen Dienstvorschau kopieren",

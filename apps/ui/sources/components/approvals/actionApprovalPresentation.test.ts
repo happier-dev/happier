@@ -12,6 +12,8 @@ import { SessionSurfaceItemV1Schema } from '@happier-dev/protocol/sessions/board
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { settleApprovalRequestActionArgs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { describeApprovalActionFields as describeUiApprovalActionFields } from './approvalFieldValues';
+import { toSharedFieldRow } from './approvalFieldRows';
 
 afterEach(() => setPreferredLanguageFromSettings('en'));
 
@@ -377,6 +379,30 @@ describe('the shared Action approval presentation owner', () => {
         });
         const summary = presentActionApproval({ actionId: 'localServices.launcher.start', actionArgs }).summary;
         expect(summary).toBe('Start httpPort from qaS-studio.');
+    });
+    it('asks to share a service in words: who may open it and for how long', async () => {
+        const actionId = 'localServices.publicPreview.create';
+        const read = (input: object) => {
+            const actionArgs = getActionSpec(actionId).inputSchema.parse({ machineId: 'worker', sessionId: 'session', previewId: 'preview',
+                confirmation: { acknowledged: true }, ...input });
+            const rows = describeUiApprovalActionFields({ actionId, actionArgs }).rows.filter(row => row.kind === 'value' && !row.technical)
+                .map(row => toSharedFieldRow(row, null, false, actionId));
+            return { ...presentActionApproval({ actionId, actionArgs }), facts: rows.map(row => [row.label, 'value' in row ? row.value : null]) };
+        };
+        const link = { mode: 'secret_link', ttlMs: 86_400_000 };
+        expect(read(link).summary).toBe('Anyone with the link, for 24 hours.');
+        expect(read(link).facts).toEqual(expect.arrayContaining([['Who can open it', 'Anyone with the link'], ['Lifetime', '24 hours']]));
+        const people = read({ mode: 'people', audience: [{ kind: 'account', accountId: 'anna' }], ttlMs: 3_600_000 });
+        expect(people.title).not.toMatch(/public/i);
+        expect(people.summary).toBe('Link for specific people, for 1 hour.');
+        const named = read({ sessionId: undefined, ...link,
+            serviceTarget: { kind: 'managed_service', managedServiceId: 'managed-a', machineId: 'worker', cwd: '/repo',
+                declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'web' } } } });
+        expect(named).toMatchObject({ title: 'Share web', summary: 'Anyone with the link, for 24 hours.' });
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('de');
+        expect(read(link)).toMatchObject({ title: 'Link zu diesem Dienst teilen', summary: 'Alle mit dem Link, für 24 Stunden.' });
+        expect(read(link).facts).toEqual(expect.arrayContaining([['Wer es öffnen kann', 'Alle mit dem Link'], ['Gültigkeitsdauer', '24 Stunden']]));
     });
     it('names the Service a Stop or Restart confirmation acts on, without inferring irreversibility', async () => {
         const target = { kind: 'managed_service', managedServiceId: 'managed-a', machineId: 'worker',

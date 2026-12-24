@@ -98,6 +98,9 @@ const RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS: NonNullable<RuntimeActionSp
 const RUNTIME_ACTION_APPROVAL_SUMMARIES: NonNullable<RuntimeActionSpecFamily['approvalSummaries']> = Object.freeze(
   Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalSummaries ?? {})),
 );
+const RUNTIME_ACTION_APPROVAL_INPUT_HINTS: NonNullable<RuntimeActionSpecFamily['approvalInputHints']> = Object.freeze(
+  Object.assign({}, ...RUNTIME_ACTION_SPEC_FAMILIES.map((family: RuntimeActionSpecFamily) => family.approvalInputHints ?? {})),
+);
 
 /**
  * The sole aggregate runtime-schema owner. Family maps retain literal schema
@@ -267,6 +270,7 @@ function createRuntimeActionSpecFor<
       || COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] ? { approvalPresentation: {
       summary: RUNTIME_ACTION_APPROVAL_SUMMARIES[actionId] ?? (() => null),
       ...(RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] ? { technicalInputPaths: RUNTIME_ACTION_APPROVAL_TECHNICAL_INPUT_PATHS[actionId] } : {}),
+      ...(RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] ? { inputHints: RUNTIME_ACTION_APPROVAL_INPUT_HINTS[actionId] } : {}),
       ...COMPUTER_TARGET_APPROVAL_REVIEWS[actionId] } } : {}),
     ...(actionId === 'computer.target.select' ? { approvalNarrowing: computerTargetSelectionNarrowing } : {}),
     ...(serviceCli ? { cli: serviceCli } : {}),

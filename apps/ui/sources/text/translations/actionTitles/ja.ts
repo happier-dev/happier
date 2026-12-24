@@ -326,7 +326,6 @@ export const ja = {
     localServices_preview_openOrCreate: "ローカルサービスのプレビューを開くか作成",
     localServices_preview_status: "ローカルサービスのプレビュー状態を取得",
     localServices_preview_revoke: "ローカルサービスのプレビューを無効化",
-    localServices_publicPreview_create: "ローカルサービスの公開プレビューを作成",
     localServices_publicPreview_status: "ローカルサービスの公開プレビュー状態を取得",
     localServices_publicPreview_revoke: "ローカルサービスの公開プレビューを無効化",
     localServices_publicPreview_copyUrl: "ローカルサービスの公開プレビュー URL をコピー",

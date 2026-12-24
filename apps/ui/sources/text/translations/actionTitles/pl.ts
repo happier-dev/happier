@@ -326,7 +326,6 @@ export const pl = {
     localServices_preview_openOrCreate: "Otwórz lub utwórz podgląd usługi lokalnej",
     localServices_preview_status: "Sprawdź stan podglądu usługi lokalnej",
     localServices_preview_revoke: "Unieważnij podgląd usługi lokalnej",
-    localServices_publicPreview_create: "Utwórz publiczny podgląd usługi lokalnej",
     localServices_publicPreview_status: "Sprawdź stan publicznego podglądu usługi lokalnej",
     localServices_publicPreview_revoke: "Unieważnij publiczny podgląd usługi lokalnej",
     localServices_publicPreview_copyUrl: "Skopiuj adres publicznego podglądu usługi lokalnej",

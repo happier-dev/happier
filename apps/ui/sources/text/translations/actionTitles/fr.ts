@@ -326,7 +326,6 @@ export const fr = {
     localServices_preview_openOrCreate: "Ouvrir ou créer un aperçu de service local",
     localServices_preview_status: "Consulter l’état de l’aperçu du service local",
     localServices_preview_revoke: "Révoquer l’aperçu du service local",
-    localServices_publicPreview_create: "Créer un aperçu public du service local",
     localServices_publicPreview_status: "Consulter l’état de l’aperçu public du service local",
     localServices_publicPreview_revoke: "Révoquer l’aperçu public du service local",
     localServices_publicPreview_copyUrl: "Copier l’URL de l’aperçu public du service local",

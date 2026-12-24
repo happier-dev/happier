@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeApprovalActionFields } from './actionApprovalPresentation.js';
+import { getActionSpec } from './actionSpecs.js';
+import { buildApprovalPreviewSummary } from './executor/approvalPreparation.js';
 import { ApprovalRequestV2Schema } from '../approvals/approvalRequestV1.js';
 import { settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 
@@ -48,6 +50,27 @@ describe('approval principal references', () => {
     expect(row?.kind === 'value' && row.entries?.map(entry => entry.reference)).toEqual([
       { kind: 'account', id: 'person' }, { kind: 'team', id: 'team' }, { kind: 'group', id: 'group', teamId: 'team' },
     ]);
+  });
+
+  it('says who may open a shared service and for how long, and keeps its routing in Technical details', () => {
+    const actionId = 'localServices.publicPreview.create';
+    const request = { machineId: 'machine', sessionId: 'session', previewId: 'preview', confirmation: { acknowledged: true } };
+    const read = (input: object) => {
+      const actionArgs = getActionSpec(actionId).inputSchema.parse({ ...request, ...input });
+      return { summary: buildApprovalPreviewSummary(getActionSpec(actionId), actionArgs),
+        shown: describeApprovalActionFields({ actionId, actionArgs }).rows
+          .filter(row => row.kind === 'value' && !row.technical).map(row => row.path) };
+    };
+    const link = read({ mode: 'secret_link', ttlMs: 86_400_000 });
+    expect(link).toEqual({ summary: 'Anyone with the link, for 24 hours.', shown: ['machineId', 'sessionId', 'mode', 'ttlMs'] });
+    const named = getActionSpec(actionId).inputSchema.parse({ machineId: 'worker', previewId: 'preview', mode: 'secret_link', ttlMs: 600_000,
+      serviceTarget: { kind: 'managed_service', managedServiceId: 'managed-a', machineId: 'worker', cwd: '/repo',
+        declaration: { workspaceRefId: 'checkout', selection: { kind: 'manifest', name: 'web' } } } });
+    expect(buildApprovalPreviewSummary(getActionSpec(actionId), named)).toBe('Share web. Anyone with the link, for 10 minutes.');
+    // The chosen people read by name in their own row, so the mode does not repeat them.
+    const people = read({ mode: 'people', audience: [{ kind: 'account', accountId: 'anna' }], ttlMs: 3_600_000 });
+    expect(people).toEqual({ summary: 'Only the people you choose, for 1 hour.', shown: ['machineId', 'sessionId', 'audience', 'ttlMs'] });
+    expect(getActionSpec(actionId).title).not.toMatch(/public/i);
   });
 
   it('names the Team and Group a Team membership Action acts in, so their raw ids leave Details', () => {

@@ -336,7 +336,6 @@ const en = {
         localServices_preview_openOrCreate: "Open or create local service preview",
         localServices_preview_status: "Get local service preview status",
         localServices_preview_revoke: "Revoke local service preview",
-        localServices_publicPreview_create: "Create public local service preview",
         localServices_publicPreview_status: "Get public local service preview status",
         localServices_publicPreview_revoke: "Revoke public local service preview",
         localServices_publicPreview_copyUrl: "Copy public local service preview URL",

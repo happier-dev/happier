@@ -326,7 +326,6 @@ export const zhHant = {
     localServices_preview_openOrCreate: "開啟或建立本機服務預覽",
     localServices_preview_status: "取得本機服務預覽狀態",
     localServices_preview_revoke: "撤銷本機服務預覽",
-    localServices_publicPreview_create: "建立本機服務公開預覽",
     localServices_publicPreview_status: "取得本機服務公開預覽狀態",
     localServices_publicPreview_revoke: "撤銷本機服務公開預覽",
     localServices_publicPreview_copyUrl: "複製本機服務公開預覽網址",

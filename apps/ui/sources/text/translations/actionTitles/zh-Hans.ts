@@ -326,7 +326,6 @@ export const zhHans = {
     localServices_preview_openOrCreate: "打开或创建本地服务预览",
     localServices_preview_status: "获取本地服务预览状态",
     localServices_preview_revoke: "撤销本地服务预览",
-    localServices_publicPreview_create: "创建本地服务公开预览",
     localServices_publicPreview_status: "获取本地服务公开预览状态",
     localServices_publicPreview_revoke: "撤销本地服务公开预览",
     localServices_publicPreview_copyUrl: "复制本地服务公开预览网址",

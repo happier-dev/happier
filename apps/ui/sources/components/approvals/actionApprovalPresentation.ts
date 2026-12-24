@@ -36,7 +36,7 @@ import { getPreferredLanguage } from '@/text/i18n';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
 import { WidgetLayoutFragmentActionIdV1Schema, readWidgetApprovalPresentationV1 } from '@happier-dev/protocol/widgets';
-import { presentLocalServiceControlApproval, readLocalServiceControlSubject } from './localServiceControlApprovalPresentation';
+import { presentLocalServiceControlApproval, presentLocalServiceShareApproval, readLocalServiceControlSubject } from './localServiceControlApprovalPresentation';
 import type { ApprovalRequest, StoredApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DiscussionPostInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@happier-dev/protocol/discussions';
@@ -448,7 +448,8 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const usageConsent = spec.id === USAGE_SOURCE_CONSENT_SET_ACTION_ID ? readRecord(input.actionArgs) : {};
     const usageConsentTitle = usageConsent.enabled === true || usageConsent.collection === 'starts' ? t('approvals.usageReview.allowTitle')
         : usageConsent.enabled === false || usageConsent.collection === 'stops_keeping_history' ? resolveActionTitle(USAGE_SOURCE_STOP_ACTION_ID, getActionSpec(USAGE_SOURCE_STOP_ACTION_ID)) : null;
-    const titleSource = botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
+    const serviceShare = presentLocalServiceShareApproval(input);
+    const titleSource = serviceShare?.title ?? botDraftTitle ?? pluginUpdateTitle ?? usageConsentTitle ?? readUsageRecapTitle(input) ?? readUsageCoachChangeTitle(input) ?? browserStep?.source ?? (roleIdentity || !english ? resolveActionTitle(spec.id, spec) : spec.title);
     const widgetPresentation = readWidgetApprovalPresentationV1(input.preview);
     const teamCredentialSources = readTeamCredentialApprovalSources(input.preview);
     const spawnCredentialSuffix = spec.id === SESSION_SPAWN_NEW_ACTION_ID_V1
@@ -509,7 +510,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const keyLoss = input.removedAccountKey === 'recovery' ? t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey')
         : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
-    const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+    const visibleSummary = serviceShare?.summary ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
@@ -522,7 +523,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         ].join('\n\n')
         : teamMember && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
-        && (summary === titleSource || summary === `${titleSource}.`) ? null : summary;
+        && (summary === titleSource || summary === `${titleSource}.`) ? null : summary);
     // Backup authority follows the Action into both confirmation and Inbox, including authored previews.
     // A managed Create's fact line names its kind in words and leaves unknown facts out (one presenter for every surface).
     const acquireLine = spec.id === MANAGED_ACQUIRE_ACTION_ID_V1

@@ -326,7 +326,6 @@ export const ca = {
     localServices_preview_openOrCreate: "Obre o crea una previsualització del servei local",
     localServices_preview_status: "Consulta l'estat de la previsualització del servei local",
     localServices_preview_revoke: "Revoca la previsualització del servei local",
-    localServices_publicPreview_create: "Crea una previsualització pública del servei local",
     localServices_publicPreview_status: "Consulta l'estat de la previsualització pública del servei local",
     localServices_publicPreview_revoke: "Revoca la previsualització pública del servei local",
     localServices_publicPreview_copyUrl: "Copia l'URL de la previsualització pública del servei local",

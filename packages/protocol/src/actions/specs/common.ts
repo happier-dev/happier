@@ -1,4 +1,4 @@
-import type { PreNormalizedActionSurfaces } from './definition.js';
+import type { ApprovalTechnicalInputPath, PreNormalizedActionSurfaces } from './definition.js';
 import { SessionTargetV1Schema } from '../sessionTargetV1.js';
 import { type ActionInputHints } from '../metadata.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -17,7 +17,9 @@ export type RuntimeActionSpecFamily = Readonly<{
   confirmationFacts?: Readonly<Partial<Record<RuntimeActionIdV1, Pick<PreNormalizedActionSpec, 'confirmVerb' | 'irreversible'>>>>;
   approvalPolicies?: Readonly<Partial<Record<RuntimeActionIdV1, PreNormalizedActionSpec['approvalPolicy']>>>;
   /** Input paths the approval page reads under Technical details (see ActionSpec `approvalPresentation`). */
-  approvalTechnicalInputPaths?: Readonly<Partial<Record<RuntimeActionIdV1, readonly string[]>>>;
+  approvalTechnicalInputPaths?: Readonly<Partial<Record<RuntimeActionIdV1, readonly ApprovalTechnicalInputPath[]>>>;
+  /** What a reviewing person reads for each input, in words (see ActionSpec `approvalPresentation`). */
+  approvalInputHints?: Readonly<Partial<Record<RuntimeActionIdV1, ActionInputHints>>>;
   /** Domain-written request summaries, for Actions whose spec description is agent-facing (see ActionSpec `approvalPresentation`). */
   approvalSummaries?: Readonly<Partial<Record<RuntimeActionIdV1, (input: unknown) => string | null>>>;
   titles: Readonly<Partial<Record<RuntimeActionIdV1, string | Readonly<{ title: string; titleKey: string }>>>>;
