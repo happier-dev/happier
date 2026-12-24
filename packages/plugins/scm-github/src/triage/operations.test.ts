@@ -548,6 +548,23 @@ describe('registered GitHub REST → Triage source contract', () => {
     expect(current.evidence).toMatchObject({ failure: { detail: expect.stringContaining('security_events') } });
     expect(current.evidence).toMatchObject({ failure: { detail: expect.stringContaining('A89C:E6813:2EE25D2:4481C49:6AEB94CC') } });
   });
+  it.each([undefined, { field: 'updated', direction: 'asc' } as const])('finishes the list when GitHub says a repository has alerts turned off or never analyzed with sort=%j', async (sort) => {
+    const instance = configuredInstance({ scope: 'repository' });
+    const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,
+      selection: { kind: 'selected', unitIds: [REPOSITORY_KEY] }, alerts: { dependabot: true, codeScanning: true } }) } };
+    const transport = createStubGithubTransport({ respond: request => {
+      const path = new URL(request.url).pathname;
+      return path === '/search/issues' ? { status: 200, body: githubSearchResponse({ items: [] }) }
+        : path.endsWith('/dependabot/alerts') ? { status: 403, body: { message: 'Dependabot alerts are disabled for this repository.' } }
+          : path.endsWith('/code-scanning/alerts') ? { status: 404, body: { message: 'no analysis found' } } : undefined;
+    } });
+    let current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ v: 1, instance: enabled, ...(sort === undefined ? {} : { sort }),
+      page: { kind: 'initial', limit: 64 } }, transport.context));
+    while (current.kind === 'page') current = TriageScanResultV1Schema.parse(await scanGithubTriageSource({ v: 1, instance: enabled, ...(sort === undefined ? {} : { sort }),
+      page: { kind: 'continuation', continuation: current.continuation } }, transport.context));
+    expect(current).toEqual({ kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } });
+    expect(transport.requests.filter(request => new URL(request.url).pathname.endsWith('/alerts'))).toHaveLength(2);
+  });
   it('walks explicit All repository pages with a compact cursor and refuses family reconfiguration', async () => {
     const instance = configuredInstance({ scope: 'account' });
     const enabled = { ...instance, configuration: { v: 1 as const, token: JSON.stringify({ v: 1,

@@ -7,7 +7,7 @@ import { decodeTriagePagingTokenV1, encodeTriagePagingTokenV1, TriageSourceScanE
   type TriageConfiguredSourceInstanceV1, type TriageScanInputV1, type TriageScanResultV1,
   type TriageSourceScanEvidenceV1, type TriageSourceScanObservationV1, type TriageListSortV1 } from '@happier-dev/triage-protocol/v1';
 import { deriveTriageConfiguredSourceInstanceDigestV1 } from '@happier-dev/triage-sources/runtime';
-import { decodeGithubJsonResponse, type GithubApiClientV1 } from '../../observations/githubApiClient.js';
+import { decodeGithubJsonResponse, readGithubApiResponseFacts, type GithubApiClientV1, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
 import { GITHUB_API_ORIGIN } from '../../observations/githubProviderContracts.js';
 import { readGithubTriageAlertFamilies, type GithubTriageConfigurationV1 } from '../configuration.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure, isGithubSuccessStatus } from '../errors.js';
@@ -84,6 +84,12 @@ function nativeFirst(kindId: GithubSecurityAlertKindV1, repositoryKey: string, l
   // Code scanning's omitted state means all states; Dependabot is explicit.
   if (kindId === 'dependabot-alert') url.searchParams.set('state', 'open,dismissed,fixed,auto_dismissed');
   return url.toString();
+}
+/** GitHub's definite answer that this repository keeps no such alerts: turned off (403) or never analyzed (404). */
+const NO_ALERTS_KEPT = /alerts are disabled for this repository|must be enabled for this repository to use code scanning|no analysis found/iu;
+function keepsNoAlerts(response: GithubApiResponseV1): boolean {
+  return (response.status === 403 || response.status === 404)
+    && readGithubApiResponseFacts(response).messages.some(message => NO_ALERTS_KEPT.test(message));
 }
 function sticky(evidence: TriageSourceScanEvidenceV1): TriageSourceScanEvidenceV1 | undefined {
   return evidence.kind === 'partial' && !['projection-budget', 'scope-selection', 'github-alert-paging'].includes(evidence.reason)
@@ -350,6 +356,7 @@ async function scanNativePage(input: Parameters<typeof scanGithubForgeWithAlerts
   catch (error) { input.signal.throwIfAborted(); const failure = classifyGithubTransportFailure(error); const reason = recordFailure(failure.class, failure);
     advanceFamily(); return finish(reason); }
   input.signal.throwIfAborted();
+  if (keepsNoAlerts(response)) { advanceFamily(); return finish(directoryIncomplete ? 'github-alert-repositories-incomplete' : undefined); }
   if (!isGithubSuccessStatus(response.status)) {
     const failure = classifyGithubResponseFailure(response, input.now());
     const reason = recordFailure(failure.class, failure); advanceFamily(); return finish(reason);
