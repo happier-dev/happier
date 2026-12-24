@@ -129,6 +129,22 @@ describe('WorkspaceLocalChangesBody', () => {
         expect(currentFixture.storage.getState().getWorkspaceScmSnapshotError(currentFixture.scope)).toBeNull();
     });
 
+    it('says a stopped workspace is stopped instead of reporting unreadable changes', async () => {
+        const refresh = createDeferred<unknown>();
+        const currentFixture = await createSessionFilesViewFixture({ rootPath: '/repo/stopped', rpc: request =>
+            request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT ? refresh.promise : undefined });
+        fixture = currentFixture;
+        const { serverId, machineId, rootPath } = currentFixture.scope;
+        const scope = { serverId, machineId, rootPath, workspace: { v: 2 as const, kind: 'managed' as const, serverId, rootPath,
+            workspaceId: 'stopped-checkout', managedId: 'guest', controller: { machineId, installationId: 'installed' } } };
+        currentFixture.storage.getState().updateWorkspaceScmSnapshotError(scope, {
+            message: 'Stopped', errorCode: 'managed_power_required', at: 1, nextAction: { kind: 'start_workspace' },
+        });
+        const screen = await currentFixture.render(<WorkspaceLocalChangesBody scope={scope} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('files.pane.managedStoppedChangesReason')));
+        expect(screen.getTextContent()).not.toContain(t('projects.localChanges.unavailable'));
+    });
+
     it('keeps changes readable without offering writes when the snapshot has no capability declaration', async () => {
         const snapshot = fileViewSnapshot({ rootPath: '/repo', capabilities: { writeCommit: true }, entries: [{ path: 'src/a.ts', previousPath: null,
             kind: 'modified', includeStatus: '', pendingStatus: 'M', hasIncludedDelta: false, hasPendingDelta: true,

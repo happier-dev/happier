@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -11,6 +12,7 @@ import { ScmCommitComposerCard } from '@/components/workspaces/scm/commitCompose
 import { ScmChangeRow } from '@/components/workspaces/scm/changes/ScmChangeRow';
 import { ScmChangeOverflowMenu } from '@/components/workspaces/scm/changes/ScmChangeOverflowMenu';
 import { SourceControlStaleSnapshotNotice } from '@/components/workspaces/scm/states/SourceControlStaleSnapshotNotice';
+import { SourceControlUnavailableState } from '@/components/workspaces/scm/states/SourceControlUnavailableState';
 import { activeReviewFileKeyForWorkspace } from '@/components/workspaces/scm/review/activeReviewFile';
 import { buildSessionScmSummary, sumChangedLines } from '@/components/sessions/sourceControl/status/statusSummary';
 import { CheckoutUnreachableState, describeCheckoutUnreachable, useCheckoutReachability } from '@/components/workspaces/reachability/checkoutReachability';
@@ -82,6 +84,11 @@ export const WorkspaceLocalChangesBody = React.memo(function WorkspaceLocalChang
 
     if (!snapshot) {
         if (offline) return <CheckoutUnreachableState reachability={reachability} testID={`${testID}-unreachable`} />;
+        // A stopped workspace is not a failed read: the stopped state and Start of the Changes page.
+        if (controls.error?.errorCode === MANAGED_POWER_REQUIRED) {
+            return <SourceControlUnavailableState testID={`${testID}-error`} errorCode={controls.error.errorCode}
+                workspaceScope={props.scope} onRetry={() => { void controls.refresh(); }} />;
+        }
         return controls.error ? (
             <SurfaceStateCard
                 testID={`${testID}-error`}
