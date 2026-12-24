@@ -217,6 +217,7 @@ function SourceFindings({ source, target }: Readonly<{ source: Source; target: D
 function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly<{
   source: Source; target: DatabaseTargetV1; recordKey: string; invalidateDetail: React.RefObject<(() => void) | null>;
 }>) {
+  const t = usePluginTranslation();
   const draft = React.useMemo(() => ({ target: projectNativeJsonValueForTransport(target), recordKey }), [target, recordKey]);
   const read = useSourceRead(source, source.detail, draft, schemas.detailResult.parse, invalidateDetail);
   React.useEffect(() => {
@@ -234,7 +235,7 @@ function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly
   }} />;
   return <ContentInset>
     <Stack gap="small">
-      {shape || finding.omittedTextReason ? <Text>{shape ?? finding.omittedTextReason}</Text> : null}
+      {shape || finding.omittedTextReason ? <Text>{shape ?? t('plugins.database.insights.shapeHidden', 'The database didn’t share this statement’s text.')}</Text> : null}
       {finding.exercise ? <Text tone="secondary">{finding.exercise}</Text> : null}
       {dismissal ? <ProductionFindingActions key={JSON.stringify(dismissal)} input={dismissal}>{brief}</ProductionFindingActions> : brief}
     </Stack>

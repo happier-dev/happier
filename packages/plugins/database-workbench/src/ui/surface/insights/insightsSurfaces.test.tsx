@@ -1041,9 +1041,9 @@ describe('Database Insights surfaces', () => {
     const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
     const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
     const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
-    // The page has read these statements, so it names a finding by its text; a details tab reads nothing for the name.
-    const slow = `${entry === 'workbench' ? displayDatabaseStatementShape(SLOW) : '18,420 calls'}, Takes 41.2 ms on average`;
-    const lines = `${entry === 'workbench' ? displayDatabaseStatementShape(LINES) : '2,100,000 calls'}, Takes 0.21 ms on average`;
+    // A finding is named by its statement, also where no other view has read the statistics yet.
+    const slow = `${displayDatabaseStatementShape(SLOW)}, Takes 41.2 ms on average`;
+    const lines = `${displayDatabaseStatementShape(LINES)}, Takes 0.21 ms on average`;
     const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     let installedVersion = '1.10';
     let demandVersion = installedVersion;
@@ -1060,6 +1060,7 @@ describe('Database Insights surfaces', () => {
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
     const findingRead = DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: { ...observation,
       target: descriptor.target, normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
+      coverage: { status: 'partial', reasons: ['reset_marker_unavailable'] },
       verification: { read: statementByKey('q-lines'), basis } } });
     if (!findingRead.ok) throw new Error('fixture has a native finding');
     const { finding } = findingRead;
@@ -1111,7 +1112,7 @@ describe('Database Insights surfaces', () => {
         await act(async () => { await page.updateSurface(surfaceContext); });
         await settle();
       } else {
-        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
+        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(1);
       }
       for (const shown of [false, true, false, true]) {
         active = shown;
@@ -1128,6 +1129,8 @@ describe('Database Insights surfaces', () => {
       });
       // The pushed heading names the object while the list still identifies the SQL row.
       if (entry === 'workbench') expect(await page.queryByRole('heading', { name: LINES })).toBeUndefined();
+      // An internal code tells a person nothing.
+      expect(document.body.textContent).not.toContain('reset_marker_unavailable');
       // It reads as a statement's detail does (dbInsights/findings): what it costs, then one action in sight.
       for (const metric of ['Calls:', 'Total time:', 'Mean:']) {
         expect(document.querySelector(`[role="group"][aria-label^="${metric}"]`), metric).toBeTruthy();

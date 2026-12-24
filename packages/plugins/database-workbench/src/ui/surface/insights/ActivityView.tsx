@@ -360,10 +360,12 @@ export function ActivityView(props: Readonly<{
           : null;
     const statement = (view: SessionView) =>
       view.session.shape === undefined ? undefined : displayDatabaseStatementShape(view.session.shape);
+    const hidden = (view: SessionView) => view.session.omittedTextReason === undefined ? null
+      : translate('plugins.database.insights.shapeHiddenTitle', 'Statement text hidden');
     // The statement is code; what the session holds or waits on is words.
     const line = (view: SessionView, words: string | null) => {
       const shape = statement(view);
-      const lead = [words, shape === undefined ? view.session.omittedTextReason : null].filter(Boolean).join(' · ');
+      const lead = [words, shape === undefined ? hidden(view) : null].filter(Boolean).join(' · ');
       if (shape === undefined) return lead || null;
       return <Text variant="meta" tone="secondary" numberOfLines={1}>
         {lead ? `${lead} · ` : null}<Text variant="code" tone="secondary">{shape}</Text>
@@ -382,7 +384,7 @@ export function ActivityView(props: Readonly<{
       listFact: runningFor,
       fields,
       accessibilityLabel: (view) => [stateWord(view, translate),
-        [waits(view), statement(view) ?? view.session.omittedTextReason].filter(Boolean).join(' · ')].filter(Boolean).join(', '),
+        [waits(view), statement(view) ?? hidden(view)].filter(Boolean).join(' · ')].filter(Boolean).join(', '),
       columnTitles: {
         title: translate('plugins.database.activity.session', 'Session'),
       },

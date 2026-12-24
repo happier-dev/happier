@@ -77,8 +77,8 @@ export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Read
 }>) {
   const t = usePluginTranslation();
   const [group, setGroup] = React.useState<EvidenceGroup>('statements');
-  // The page's own statistics name a listed statement; this view starts no read of its own for them.
-  const statements = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, false).observation;
+  // The list carries no statement text, so the statistics name its rows.
+  const { observation: statements, refresh: refreshStatements } = useDatabaseInsights(targetKey, STATEMENTS_BY_TOTAL_TIME, group === 'statements');
   const shapes = React.useMemo(() => new Map(
     statements?.status === 'available' && statements.group === 'statements'
       ? statements.data.flatMap(row => row.shape === undefined ? [] : [[row.key, displayDatabaseStatementShape(row.shape)] as const])
@@ -97,7 +97,8 @@ export function NativeFindings({ target, targetKey, onDetailIsPageChange }: Read
     <InsightsSchemaSelection targetKey={targetKey}>
       {schema => <SchemaFindings key={JSON.stringify([group, schema])} {...shared} group={group} schema={schema} />}
     </InsightsSchemaSelection>
-  ) : <FindingsGroup key={group} {...shared} request={group === 'statements' ? STATEMENTS_BY_TOTAL_TIME : ACTIVITY_READ} />;
+  ) : <FindingsGroup key={group} {...shared} {...(group === 'statements' ? { onRefresh: refreshStatements } : {})}
+    request={group === 'statements' ? STATEMENTS_BY_TOTAL_TIME : ACTIVITY_READ} />;
 }
 
 type FindingsView = Readonly<{
@@ -163,8 +164,10 @@ function FindingsLead({ choice, asOfMs, refresh }: Readonly<{ choice: React.Reac
   </ContentInset>;
 }
 
-function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }: FindingsView & Readonly<{
+function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange, onRefresh }: FindingsView & Readonly<{
   request: DatabaseStatsReadV1;
+  /** Reads again what names the rows, so a new statement isn't left without its name. */
+  onRefresh?: () => void;
 }>) {
   const t = usePluginTranslation();
   const instance = useWorkbenchInstance();
@@ -222,7 +225,8 @@ function FindingsGroup({ target, request, shapes, choice, onDetailIsPageChange }
       ] satisfies CollectionField<Finding>[]],
     };
   }, [request.group, shapes, t]);
-  const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs} refresh={refresh} />;
+  const lead = detailIsPage ? null : <FindingsLead choice={choice} asOfMs={listed?.observation.observedWindow.toMs}
+    refresh={() => { onRefresh?.(); refresh(); }} />;
   const failure = demandError ? <Failure details={demandError.details} retry={refresh} />
     : execution.status === 'idle' || execution.status === 'pending' || listed ? null
       : execution.status !== 'success' ? <Action.Failure execution={execution} onRetry={refresh} retryLabel={t('plugins.database.retry', 'Try again')} />
@@ -335,8 +339,7 @@ function NativeFinding({ target, request, recordKey, isPage, onDetailIsPageChang
     {shape ? <CodeBlock code={shape} language="sql" wrap /> : null}
     <ContentInset>
       <Stack gap="large">
-        {!shape && finding.omittedTextReason ? <Text tone="secondary" value={finding.omittedTextReason} /> : null}
-        {finding.coverage.status === 'partial' ? <Text tone="secondary">{finding.coverage.reasons.join(', ')}</Text> : null}
+        {!shape && finding.omittedTextReason ? <Text tone="secondary" value={t('plugins.database.insights.shapeHidden', 'The database didn’t share this statement’s text.')} /> : null}
         {reason ? <Stack gap="xsmall">
           <Text variant="title" value={reason.why} />
           <Text tone="secondary" value={reason.next} />
