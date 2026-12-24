@@ -641,7 +641,10 @@ describe('automation history-gap recovery status', () => {
         expect(actionRequests).toHaveLength(0);
     });
 
-    it('treats a source-status revision that changes during the currentness recheck as stale without dispatching', async () => {
+    it.each([
+        { meanwhile: 'another event arrived', status: { admittedCount: 1 }, outcome: 'baselined', dispatched: 1 },
+        { meanwhile: 'the gap was settled', status: { state: 'baselined', code: null }, outcome: 'unavailable', dispatched: 0 },
+    ] as const)('catches up the gap that is still there: $meanwhile -> $outcome', async ({ status, outcome, dispatched }) => {
         const event = eligibleEvent();
         let currentAutomation = automation();
         let projectionLoads = 0;
@@ -657,16 +660,17 @@ describe('automation history-gap recovery status', () => {
                 if (projectionLoads === 2) {
                     currentAutomation = automation({
                         triggers: [eventTrigger({
+                            // Every report of the source moves its revision.
                             sourceStatus: eventSourceStatus({
-                                revision: readEventTrigger(currentAutomation).sourceStatus!.revision + 1,
+                                ...status, revision: readEventTrigger(currentAutomation).sourceStatus!.revision + 1,
                             }),
                         })],
                     });
                 }
                 return projectionInputs(event);
             },
-        })).resolves.toEqual({ kind: 'stale' });
-        expect(actionRequests).toHaveLength(0);
+        })).resolves.toMatchObject({ kind: outcome });
+        expect(actionRequests).toHaveLength(dispatched);
     });
 
     it('does not recover a different trigger and treats target trigger revision replacement as stale', async () => {

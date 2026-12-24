@@ -53,9 +53,9 @@ function sameCurrentSourceStatus(
             right.reporterMaterializationRef,
         )
         && pluginSourceCustodyV1Equal(left.reporterSourceCustody, right.reporterSourceCustody)
+        // Every new event moves the status revision. While the source still reports the gap, it is the one to catch up.
         && left.state === right.state
-        && left.code === right.code
-        && left.revision === right.revision;
+        && left.code === right.code;
 }
 
 function sameAutomationEventSource(
