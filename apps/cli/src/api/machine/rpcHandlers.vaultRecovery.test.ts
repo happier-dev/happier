@@ -14,12 +14,12 @@ const METHOD = RPC_METHODS.DAEMON_DEPLOYMENT_VAULT_RECOVERY;
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
-async function createFixture() {
+async function createFixture(verifyRepository: () => Promise<'verified' | 'incorrect' | 'empty'> = async () => 'verified') {
     const root = await mkdtemp(join(tmpdir(), 'happier-vault-phrase-'));
     roots.push(root);
     const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
     let handler: RpcHandler | undefined;
-    registerMachineVaultRecoveryRpcHandler({ getCustody: () => custody,
+    registerMachineVaultRecoveryRpcHandler({ getCustody: () => custody, verifyRepository,
         rpcHandlerManager: { registerHandler: (_method: string, registered: RpcHandler) => { handler = registered; } } });
     const context = { signal: new AbortController().signal, machineAdmission: { actorAccountId: accountId,
         custodianAccountId: accountId, machineId: 'backup-machine', installationId: 'installation', role: 'manage', encryptionMode: 'plain' },
@@ -39,7 +39,7 @@ it('shows the phrase only on a confidential path, and marks it saved only when t
     expect(await custody.readRecoveryState(accountId)).toBe('none');
 
     await custody.readOrCreate(accountId);
-    const phrase = await custody.exportRecovery(accountId);
+    const phrase = `happier-vault-v1:${await custody.read(accountId)}`;
     expect(await call('status', plain)).toEqual({ kind: 'status', phrase: 'notSaved', showable: false });
     for (const intent of ['show', 'saved']) {
         expect(await call(intent, plain)).toEqual({ kind: 'refused', reason: 'confidential_path_unavailable' });
@@ -50,6 +50,14 @@ it('shows the phrase only on a confidential path, and marks it saved only when t
     }
     expect(await call('saved', confidential[1]!)).toEqual({ kind: 'status', phrase: 'saved', showable: true });
     expect(await custody.readRecoveryState(accountId)).toBe('saved');
+});
+
+it.each(['incorrect', 'empty'] as const)('never shows a phrase that opens no backup (%s)', async repository => {
+    const { custody, call } = await createFixture(async () => repository);
+    // The first backup failed after it made this key; another Machine may have made the Account's first real one.
+    await custody.readOrCreate(accountId);
+    expect(await call('show', { contentMode: 'e2ee' })).toEqual({ kind: 'refused', reason: 'phrase_unavailable' });
+    expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
 });
 
 it('refuses another person on a shared Machine, whatever they ask', async () => {
@@ -66,7 +74,7 @@ it('refuses another person on a shared Machine, whatever they ask', async () => 
 it('keeps the phrase out of the daemon log, receipts and errors', async () => {
     const { custody, context } = await createFixture();
     await custody.readOrCreate(accountId);
-    const phrase = await custody.exportRecovery(accountId);
+    const phrase = `happier-vault-v1:${await custody.read(accountId)}`;
     const logs: unknown[] = [];
     let receipts = 0;
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain',
@@ -75,6 +83,7 @@ it('keeps the phrase out of the daemon log, receipts and errors', async () => {
     const shown: unknown[] = [];
     registerMachineVaultRecoveryRpcHandler({
         getCustody: () => fail ? { ...custody, exportRecovery: async () => { throw new Error(`cannot open ${phrase}`); } } : custody,
+        verifyRepository: async () => 'verified',
         rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler) => rpc.registerHandler(method, async (raw: unknown) => {
             const result = await handler(raw, { ...context, contentMode: 'e2ee' });
             shown.push(result);

@@ -1168,6 +1168,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "Pobierz frazę odzyskiwania",
     vaultPhraseCopyFailed: "Nie udało się skopiować frazy odzyskiwania.",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `Nie udało się odczytać frazy odzyskiwania na ${machine}. Spróbuj ponownie.`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} nie ma jeszcze frazy, która otwiera Twój Happier Vault. Najpierw utwórz tam kopię zapasową. Jeśli inny komputer już zapisuje kopie w Twoim Vault, wyeksportuj frazę na nim i uruchom „happier auth vault-recovery import” w terminalu na ${machine}.`,
     setupMovedTitle: "Dotychczasowe kopie zostają w starym miejscu",
     setupMovedBody: "Przywracanie pokaże tylko kopie z nowego miejsca. Aby przywrócić starszą, najpierw wróć do starego miejsca i jego danych dostępu. Jeśli nocną kopię skonfigurował ktoś inny, ta osoba musi skonfigurować ją ponownie.",
     keepEverythingNote: "Gdy każda liczba wynosi 0, zachowywane są wszystkie kopie.",

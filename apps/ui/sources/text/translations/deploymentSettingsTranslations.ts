@@ -299,6 +299,7 @@ export type DeploymentSettingsTranslations = Readonly<{
   vaultPhraseDownload: string;
   vaultPhraseCopyFailed: string;
   vaultPhraseFailed: (params: { machine: string }) => string;
+  vaultPhraseNoneOpens: (params: { machine: string }) => string;
   setupMovedTitle: string;
   setupMovedBody: string;
   keepEverythingNote: string;
@@ -522,6 +523,7 @@ export const deploymentSettingsTranslations = {
     vaultPhraseDownload: "Download recovery phrase",
     vaultPhraseCopyFailed: "The recovery phrase couldn't be copied.",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `The recovery phrase couldn't be read on ${machine}. Try again.`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} has no phrase that opens your Happier Vault yet. Make a backup there first. If another computer already backs up to your Vault, export the phrase there and run "happier auth vault-recovery import" in a terminal on ${machine}.`,
     setupMovedTitle: "Backups made so far stay in the old place",
     setupMovedBody: "Restore will only list backups in the new place. To restore an older one, change back first, with its credentials. If someone else set up the nightly backup, they need to set it up again.",
     keepEverythingNote: "With every count at 0, all backups are kept.",

@@ -14,9 +14,19 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
   if (!credentials || !accountId) throw new Error('Sign in to the Vault Account on this Machine first.');
   const custody = createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
     keyFile: configuration.deviceLocalSecretKeyFile });
+  const verifyRepository = async (password: string) => {
+    const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
+    return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
+      serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
+  };
   if (args[0] === 'export') {
-    await custody.readOrCreate(accountId);
-    console.log(await custody.exportRecovery(accountId));
+    const recovery = await custody.exportRecovery(accountId, verifyRepository);
+    if (recovery === null) {
+      throw new Error('This Machine has no recovery phrase that opens your Vault. '
+        + 'If another Machine already backs up to your Vault, export the phrase there and run "happier auth vault-recovery import" here. '
+        + 'Otherwise run the first backup, then export.');
+    }
+    console.log(recovery);
     console.log('Save this phrase securely. If you lose it, you lose access to your Vault backups.');
     const confirmed = await promptSecretInput('Re-enter the Vault recovery phrase to confirm: ', { signal });
     await custody.confirmRecovery(accountId, confirmed.trim());
@@ -24,11 +34,7 @@ export async function handleVaultRecoveryCommand(args: readonly string[], signal
     return;
   }
   const phrase = await promptSecretInput('Vault recovery phrase: ', { signal });
-  const repository = await custody.importRecovery(accountId, phrase.trim(), async password => {
-    const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
-    return await verifyVaultRecoveryRepository({ accountId, token: credentials.token,
-      serverHttpBaseUrl: configuration.serverUrl, password, signal: signal ?? new AbortController().signal });
-  });
+  const repository = await custody.importRecovery(accountId, phrase.trim(), verifyRepository);
   console.log(repository === 'empty'
     ? 'Vault recovery phrase stored for a new, empty Vault.'
     : 'Vault recovery phrase stored on this Machine.');

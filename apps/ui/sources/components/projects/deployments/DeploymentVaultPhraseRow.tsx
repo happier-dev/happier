@@ -54,18 +54,22 @@ function VaultPhraseRow(props: Props & Readonly<{ lifetime: ServerAccountScopeLi
   }, [lastBackup, lifetime, machineId, reads]);
   if (status?.phrase !== 'notSaved') return null;
 
-  const failed = () => Modal.alert(t('common.error'), t('projects.deployments.settingsSections.vaultPhraseFailed', { machine: machineName }));
+  const failed = (result: DeploymentVaultRecoveryResultV1 | null) => Modal.alert(t('common.error'),
+    // A computer whose first backup failed, or whose Vault another computer filled, holds nothing worth keeping.
+    result?.kind === 'refused' && result.reason === 'phrase_unavailable'
+      ? t('projects.deployments.settingsSections.vaultPhraseNoneOpens', { machine: machineName })
+      : t('projects.deployments.settingsSections.vaultPhraseFailed', { machine: machineName }));
   const markSaved = async () => {
     const result = await requestVaultRecovery({ lifetime, machineId, intent: 'saved' }).catch(() => null);
     if (result?.kind === 'status') setStatus(result);
-    else failed();
+    else failed(result);
   };
   const show = async () => {
     // The phrase goes straight into the dialog and lives there only; nothing here keeps it, and a failure never quotes it.
     setOpening(true);
     const result = await requestVaultRecovery({ lifetime, machineId, intent: 'show' }).catch(() => null);
     setOpening(false);
-    if (result?.kind !== 'phrase' || !lifetime.isCurrent()) { failed(); return; }
+    if (result?.kind !== 'phrase' || !lifetime.isCurrent()) { failed(result); return; }
     Modal.show({ component: SecretKeyBackupModal, props: { secret: result.phrase, onSaved: markSaved, wording: {
       title: t('projects.deployments.settingsSections.vaultPhraseTitle'),
       description: t('projects.deployments.settingsSections.vaultPhraseSave'),

@@ -2651,6 +2651,11 @@ export class ApiMachineClient {
             rpcHandlerManager: this.rpcHandlerManager,
             getCustody: () => createVaultRepositoryPasswordCustody({ homeDir: configuration.happyHomeDir,
                 keyFile: configuration.deviceLocalSecretKeyFile }),
+            verifyRepository: async input => {
+                const { verifyVaultRecoveryRepository } = await import('@/deployments/backups/vaultRecoveryRepository');
+                return await verifyVaultRecoveryRepository({ ...input, token: this.token,
+                    serverHttpBaseUrl: this.readMachineRuntimeServerHttpBaseUrl() });
+            },
         });
         // SCM must be machine-scoped so the UI can view diffs/logs and perform staging/commit operations
         // even when no session is currently active.

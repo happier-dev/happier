@@ -1168,6 +1168,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "復元フレーズをダウンロード",
     vaultPhraseCopyFailed: "復元フレーズをコピーできませんでした。",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `${machine} で復元フレーズを読み取れませんでした。もう一度お試しください。`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} には、Happier Vault を開けるフレーズがまだありません。まずそのコンピューターでバックアップを作成してください。別のコンピューターがすでに Vault にバックアップしている場合は、そちらでフレーズを書き出し、${machine} のターミナルで「happier auth vault-recovery import」を実行してください。`,
     setupMovedTitle: "これまでのバックアップは元の場所に残ります",
     setupMovedBody: "復元には新しい場所のバックアップだけが表示されます。以前のものを復元するには、先に元の場所とその認証情報に戻してください。夜間バックアップをほかの人が設定した場合は、その人が設定し直す必要があります。",
     keepEverythingNote: "すべての数が 0 のときは、すべてのバックアップを保持します。",

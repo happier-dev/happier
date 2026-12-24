@@ -1175,6 +1175,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "Baixa la frase de recuperació",
     vaultPhraseCopyFailed: "No s’ha pogut copiar la frase de recuperació.",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `No s’ha pogut llegir la frase de recuperació a ${machine}. Torna-ho a provar.`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} encara no té cap frase que obri el teu Happier Vault. Fes-hi primer una còpia. Si un altre ordinador ja hi desa còpies, exporta’n la frase allà i executa «happier auth vault-recovery import» en un terminal de ${machine}.`,
     setupMovedTitle: "Les còpies fetes fins ara es queden al lloc antic",
     setupMovedBody: "Restaura només mostrarà les còpies del lloc nou. Per restaurar-ne una d’anterior, torna primer al lloc antic, amb les seves credencials. Si la còpia nocturna la va configurar una altra persona, l’ha de tornar a configurar ella.",
     keepEverythingNote: "Amb tots els valors a 0, es conserven totes les còpies.",

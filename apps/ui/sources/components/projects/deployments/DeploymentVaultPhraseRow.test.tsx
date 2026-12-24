@@ -120,6 +120,20 @@ it('says the phrase could not be read without quoting the failure', async () => 
   } finally { await close(); }
 });
 
+it('names the backup and the import when the computer holds no phrase that opens the Vault', async () => {
+  const { screen, row, close } = await openRow('e2ee', intent => intent === 'show'
+    ? { kind: 'refused', reason: 'phrase_unavailable' } : { kind: 'status', phrase: 'notSaved', showable: true });
+  try {
+    await vi.waitFor(() => expect(row('vaultPhrase')).toBeDefined());
+    await screen.pressByTestIdAsync('backups.vaultPhrase.export');
+    await vi.waitFor(() => expect(modal.alert).toHaveBeenCalledOnce());
+    const message = String((modal.alert.mock.calls as unknown as string[][])[0]![1]);
+    expect(message).toContain('happier auth vault-recovery import');
+    expect(message).toContain('Studio');
+    expect(modal.show).not.toHaveBeenCalled();
+  } finally { await close(); }
+});
+
 it.each(['none', 'saved'] as const)('stays quiet when the phrase is %s', async phrase => {
   const { calls, row, close } = await openRow('plain', () => ({ kind: 'status', phrase, showable: true }));
   try {

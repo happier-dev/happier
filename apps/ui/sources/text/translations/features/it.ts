@@ -1173,6 +1173,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "Scarica la frase di recupero",
     vaultPhraseCopyFailed: "Impossibile copiare la frase di recupero.",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `Impossibile leggere la frase di recupero su ${machine}. Riprova.`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} non ha ancora una frase che apra il tuo Happier Vault. Esegui prima un backup lì. Se un altro computer salva già i backup nel tuo Vault, esporta la frase da quel computer ed esegui «happier auth vault-recovery import» in un terminale su ${machine}.`,
     setupMovedTitle: "I backup fatti finora restano nel vecchio posto",
     setupMovedBody: "Ripristina mostrerà solo i backup nel nuovo posto. Per ripristinarne uno precedente, torna prima al vecchio, con le sue credenziali. Se il backup notturno è stato configurato da un’altra persona, deve configurarlo di nuovo lei.",
     keepEverythingNote: "Con tutti i valori a 0, si conservano tutte le copie.",

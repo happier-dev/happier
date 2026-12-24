@@ -1182,6 +1182,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "下載恢復片語",
     vaultPhraseCopyFailed: "無法複製恢復片語。",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `無法在 ${machine} 上讀取恢復片語。請重試。`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} 上還沒有能開啟你的 Happier Vault 的片語。請先在該電腦上完成一次備份。如果另一台電腦已在備份到你的 Vault，請在那台電腦上匯出片語，然後在 ${machine} 的終端機中執行「happier auth vault-recovery import」。`,
     setupMovedTitle: "已有的備份會留在原來的位置",
     setupMovedBody: "「還原」只會列出新位置的備份。要還原較早的備份，請先改回原來的位置並使用其憑證。如果夜間備份是由其他人設定的，需要由那個人重新設定。",
     keepEverythingNote: "所有數量為 0 時，保留全部備份。",

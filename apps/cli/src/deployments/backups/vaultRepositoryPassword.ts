@@ -21,6 +21,9 @@ function parsePassword(value: unknown): string {
   return value;
 }
 
+/** Opens the Account's Vault with a password: `incorrect` when another key made its backups, `empty` before the first one. */
+type VerifyVaultRepository = (password: string) => Promise<'verified' | 'incorrect' | 'empty'>;
+
 /** One Account's restic key remains on this device. Recovery is shown only by an explicit local export. */
 export function createVaultRepositoryPasswordCustody(input: Readonly<{ homeDir: string; keyFile: string }>) {
   const storage = () => readOrCreateDeviceLocalSecretStorage({ path: input.keyFile });
@@ -66,38 +69,39 @@ export function createVaultRepositoryPasswordCustody(input: Readonly<{ homeDir: 
       if (published) return password;
       return (await readExisting(accountId))?.password ?? (() => { throw new Error('backup_vault_password_unavailable'); })();
     },
-    async exportRecovery(accountId: string): Promise<string> {
-      const password = await readExisting(accountId);
-      if (!password) throw new Error('backup_vault_password_unavailable');
-      return `${RECOVERY_PREFIX}${password.password}`;
-    },
-    async confirmRecovery(accountId: string, recovery: string): Promise<void> {
-      if (!recovery.startsWith(RECOVERY_PREFIX)) throw new Error('backup_vault_recovery_invalid');
-      const provided = parsePassword(recovery.slice(RECOVERY_PREFIX.length));
+    /** The phrase, or null when this Machine has none that opens the Vault: a key whose first backup failed opens nothing. */
+    async exportRecovery(accountId: string, verifyRepository: VerifyVaultRepository): Promise<string | null> {
       const current = await readExisting(accountId);
-      if (!current || !constantTimeEqualUtf8(current.password, provided)) throw new Error('backup_vault_recovery_invalid');
+      if (!current || await verifyRepository(current.password) !== 'verified') return null;
+      return `${RECOVERY_PREFIX}${current.password}`;
+    },
+    /** The person kept the phrase: they said so in the App, or typed it again in the terminal. */
+    async confirmRecovery(accountId: string, recovery?: string): Promise<void> {
+      const current = await readExisting(accountId);
+      if (!current || recovery !== undefined && !constantTimeEqualUtf8(`${RECOVERY_PREFIX}${current.password}`, recovery)) {
+        throw new Error('backup_vault_recovery_invalid');
+      }
       if (current.stored.recoveryConfirmed) return;
       await replacePrivateBearerFile({ path: accountPath(input.homeDir, accountId),
         contents: JSON.stringify({ ...current.stored, recoveryConfirmed: true }) });
     },
     async importRecovery(accountId: string, recovery: string,
-      verifyRepository: (password: string) => Promise<'verified' | 'incorrect' | 'empty'>): Promise<'verified' | 'empty'> {
+      verifyRepository: VerifyVaultRepository): Promise<'verified' | 'empty'> {
       const path = accountPath(input.homeDir, accountId);
       if (!recovery.startsWith(RECOVERY_PREFIX)) throw new Error('backup_vault_recovery_invalid');
       const password = parsePassword(recovery.slice(RECOVERY_PREFIX.length));
       const current = await readExisting(accountId);
       const matches = current !== null && constantTimeEqualUtf8(current.password, password);
-      if (current?.stored.recoveryConfirmed && !matches) throw new Error('backup_vault_recovery_conflict');
-
+      // The repository decides which phrase is right, so a key that opens nothing gives way even when it was marked saved.
       const verified = await verifyRepository(password);
       if (verified === 'incorrect') throw new Error('backup_vault_recovery_invalid');
-      if (current?.stored.recoveryConfirmed) return verified;
+      if (matches && current.stored.recoveryConfirmed) return verified;
       if (verified === 'empty' && current && !matches) throw new Error('backup_vault_recovery_conflict');
       const ciphertext = (await storage()).sealJson({ purpose: PURPOSE, value: password });
       const contents = JSON.stringify({ v: 1, accountId, ciphertext, recoveryConfirmed: true });
       if (current) {
         const latest = await readExisting(accountId);
-        if (!latest || latest.stored.ciphertext !== current.stored.ciphertext || latest.stored.recoveryConfirmed) {
+        if (!latest || latest.stored.ciphertext !== current.stored.ciphertext) {
           if (latest?.stored.recoveryConfirmed && constantTimeEqualUtf8(latest.password, password)) return verified;
           throw new Error('backup_vault_recovery_conflict');
         }

@@ -16,6 +16,7 @@ export const DeploymentVaultRecoveryResultV1Schema = lazyZodSchema(() => z.discr
     showable: z.boolean(),
   }),
   z.strictObject({ kind: z.literal('phrase'), phrase: z.string() }),
+  /** `phrase_unavailable`: this Machine has no key, or its key opens no backup in the Account's Vault. */
   z.strictObject({ kind: z.literal('refused'),
     reason: z.enum(['access_removed', 'confidential_path_unavailable', 'phrase_unavailable']) }),
 ]));

@@ -586,10 +586,13 @@ The Happier Vault recovery phrase uses the same confidential path
 `vaultRepositoryPassword.ts` seals on the backup Machine, answers only that
 Machine's own Account, and is not an Action, so no agent can call it. `status`
 says whether a key exists and whether its person saved the phrase; `show` returns
-the phrase; `saved` records that they kept it. The first backup makes the key and
+the phrase, but only after that key opened the Account's real Vault, as the
+terminal's `vault-recovery export` does; `saved` records that they kept it. The first backup makes the key and
 never waits for the export. None of the three makes a key, so a new Machine whose
 Vault already holds backups still refuses to back up until the phrase is imported.
 
+An import replaces any other key on that Machine, saved or not, once its phrase
+opened the real Vault: a key whose first backup failed never blocks it.
 
 Qualified usage-source admission belongs to the server's existing ownership
 decider in `usageRepository.ts`. A refused link retains only

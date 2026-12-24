@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createVaultRepositoryPasswordCustody } from './vaultRepositoryPassword';
 
 const roots: string[] = [];
+const opensRepository = async () => 'verified' as const;
 const noRepositoryProbe = async (): Promise<never> => { throw new Error('Unexpected repository verification'); };
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
@@ -19,26 +20,33 @@ it('keeps a stable Account repository password only in protected device-local ci
   expect(await first.readOrCreate(accountId)).toBe(password);
   const bytes = await readFile(join(firstRoot, 'backup-vault', `${accountId}.json`), 'utf8');
   expect(bytes).not.toContain(password);
-  const recovery = await first.exportRecovery(accountId);
+  const recovery = await first.exportRecovery(accountId, opensRepository);
   expect(recovery).toContain(password);
 
   const second = createVaultRepositoryPasswordCustody({ homeDir: secondRoot, keyFile: join(secondRoot, 'device-local-key.json') });
   await expect(second.read(accountId)).rejects.toThrow('backup_vault_recovery_required');
   await second.importRecovery(accountId, recovery, async candidate => candidate === password ? 'verified' : 'incorrect');
   expect(await second.readOrCreate(accountId)).toBe(password);
-  await expect(second.importRecovery(accountId, `happier-vault-v1:${'A'.repeat(43)}`, noRepositoryProbe)).rejects.toThrow('backup_vault_recovery_conflict');
+  await expect(second.importRecovery(accountId, `happier-vault-v1:${'A'.repeat(43)}`, async () => 'empty')).rejects.toThrow('backup_vault_recovery_conflict');
+  expect(await second.read(accountId)).toBe(password);
 });
 
-it('replaces an abandoned export candidate only after the recovery phrase opens the repository', async () => {
+it.each([false, true])('replaces a key whose first backup failed only by the phrase that opens the repository (marked saved: %s)', async saved => {
   const root = await mkdtemp(join(tmpdir(), 'happier-vault-abandoned-export-'));
   roots.push(root);
   const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
   const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
   const abandoned = await custody.readOrCreate(accountId);
+  if (saved) await custody.confirmRecovery(accountId);
   const realPassword = Buffer.alloc(32, 4).toString('base64url');
   const realPhrase = `happier-vault-v1:${realPassword}`;
   const incorrect = `happier-vault-v1:${Buffer.alloc(32, 5).toString('base64url')}`;
   const openRepository = async (password: string) => password === realPassword ? 'verified' as const : 'incorrect' as const;
+
+  // Another Machine made the first real backup meanwhile: this key opens nothing, so its phrase is not one to keep.
+  expect(await custody.exportRecovery(accountId, openRepository)).toBeNull();
+  expect(await custody.exportRecovery(accountId, async () => 'empty')).toBeNull();
+  await expect(custody.exportRecovery(accountId, async () => { throw new Error('Vault unreachable'); })).rejects.toThrow('Vault unreachable');
 
   await expect(custody.importRecovery(accountId, incorrect, openRepository)).rejects.toThrow('backup_vault_recovery_invalid');
   expect(await custody.read(accountId)).toBe(abandoned);
@@ -46,7 +54,9 @@ it('replaces an abandoned export candidate only after the recovery phrase opens 
   expect(await custody.readForRepository(accountId, async () => {
     throw new Error('Verified recovery should not need a repository probe');
   })).toBe(realPassword);
-  await expect(custody.importRecovery(accountId, incorrect, openRepository)).rejects.toThrow('backup_vault_recovery_conflict');
+  expect(await custody.exportRecovery(accountId, openRepository)).toBe(realPhrase);
+  await expect(custody.importRecovery(accountId, incorrect, openRepository)).rejects.toThrow('backup_vault_recovery_invalid');
+  expect(await custody.read(accountId)).toBe(realPassword);
 });
 
 it('rejects an invalid Account or recovery phrase before writing custody', async () => {
@@ -73,7 +83,7 @@ it('requires the recovery phrase on a new Machine when the Account Vault already
   expect(password).toBe(await custody.read(accountId));
   expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
   expect(await custody.readForRepository(accountId, existingRepository)).toBe(password);
-  const phrase = await custody.exportRecovery(accountId);
+  const phrase = await custody.exportRecovery(accountId, opensRepository);
   await expect(custody.confirmRecovery(accountId, `${phrase}wrong`)).rejects.toThrow('backup_vault_recovery_invalid');
   await custody.confirmRecovery(accountId, phrase);
   expect(await custody.readRecoveryState(accountId)).toBe('saved');

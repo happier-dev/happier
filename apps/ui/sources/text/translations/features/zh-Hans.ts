@@ -1161,6 +1161,7 @@ const deploymentSettingsTranslations = {
     vaultPhraseDownload: "下载恢复短语",
     vaultPhraseCopyFailed: "无法复制恢复短语。",
     vaultPhraseFailed: ({ machine }: { machine: string }) => `无法在 ${machine} 上读取恢复短语。请重试。`,
+    vaultPhraseNoneOpens: ({ machine }: { machine: string }) => `${machine} 上还没有能打开你的 Happier Vault 的短语。请先在该电脑上完成一次备份。如果另一台电脑已在向你的 Vault 备份，请在那台电脑上导出短语，然后在 ${machine} 的终端中运行“happier auth vault-recovery import”。`,
     setupMovedTitle: "已有的备份会留在原来的位置",
     setupMovedBody: "“恢复”只会列出新位置的备份。要恢复较早的备份，请先改回原来的位置并使用其凭据。如果夜间备份是由其他人设置的，需要由那个人重新设置。",
     keepEverythingNote: "所有数量为 0 时，保留全部备份。",
