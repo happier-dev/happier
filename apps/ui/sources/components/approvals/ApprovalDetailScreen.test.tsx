@@ -1326,7 +1326,7 @@ describe('ApprovalDetailScreen', () => {
         requestId: 'step-1', surface: 'cli', serverId: 'ui-A', serverIdentityId: 'srv_approval_home_a', accountId: 'account-1', machineId: 'machine-daemon', actionId: 'machines.command.run' } });
     currentArtifact = { id: 'artifact-1', fixtureHomeKey: 'ui-A',
       header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
-    storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null,
+    storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'replace', nextCursor: null,
       metadataByRunId: { [runId]: { kind: 'available', value: { title: 'Nightly release' } } },
       runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-1' })] });
     pushSpy.mockClear();
@@ -1344,7 +1344,7 @@ describe('ApprovalDetailScreen', () => {
       scope: { serverId: 'srv_approval_home_a', accountId: 'account-1' }, approvalProfileSource: 'outside_start' });
     currentArtifact = { id: artifact.id, header: artifact.header, body: artifact.body };
     // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
-    storage.getState().applyWorkflowRunListPage({ windowId: 'library', mode: 'replace', nextCursor: null, metadataByRunId: {},
+    storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'replace', nextCursor: null, metadataByRunId: {},
       runs: [createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'account-1', origin: { kind: 'automation',
         automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
           occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } })] });

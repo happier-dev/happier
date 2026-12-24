@@ -79,6 +79,19 @@ describe('useSessionAuthoringControlFacts', () => {
         expect(restricted.agentTargets?.map(option => option.agentId)).toEqual(['codex']);
     });
 
+    it('keeps the Agents of the project computer while models are chosen for a computer that is not known yet', async () => {
+        daemonProjection.inputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({
+            v: 2, generation: 1, installedPackagesById: {}, actionsById: {}, familiesById: {},
+            resourcesById: {}, settingsById: {}, diagnostics: [], agentsById: { codex: { id: 'codex', title: 'Codex' } },
+        }) });
+        const hook = await renderHook(() => useSessionAuthoringControlFacts({
+            machineId: 'machine-1', modelMachineId: null, serverId: 'server-2', directory: '/repo' }));
+        const facts = hook.getCurrent();
+        await hook.unmount();
+        expect(facts.agentPickerContext).toEqual({ machineId: null, serverId: 'server-2', directory: '/repo' });
+        expect(facts.agentTargets?.map(option => option.agentId)).toContain('codex');
+    });
+
     it('probes Windows Terminal once for a Windows target and skips the Linux target', async () => {
         machineRpc.mockResolvedValue({
             protocolVersion: 1,

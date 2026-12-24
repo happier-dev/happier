@@ -487,6 +487,7 @@ function AccountTriggerPopover(props: Readonly<{
             submitLabel={needsReview ? t('common.save') : undefined}
             workflowOptions={props.workflowOptions}
             machineId={project?.machineId ?? null}
+            sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             {...(triggerId !== null && form?.when.kind === 'pluginEvent' ? { eventEdit: { automationId: set.automationId, triggerId } } : {})}
             hostComplete={project !== null}
@@ -725,6 +726,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
             serverId={props.accountLifetime?.scope.serverId}
             workflowOptions={thenOptions.workflowOptions}
             machineId={project?.machineId ?? null}
+            sessionPlacement={project?.sessionPlacement}
             directory={project?.directory ?? null}
             showThen={!cloud && props.onAddWorkflowSchedule === undefined}
             recurringScheduleTimezone={cloud ? 'UTC' : undefined}

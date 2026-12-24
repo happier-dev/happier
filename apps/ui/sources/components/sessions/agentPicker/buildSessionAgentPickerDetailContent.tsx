@@ -110,6 +110,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
             backendTarget={params.backendTarget}
             runtimeCarrierAgentId={params.runtimeCarrierAgentId ?? null}
             selectedMachineId={!needsDefaults || connectedAccountPurposeBindings ? params.selectedMachineId : null}
+            accountCatalog={params.selectedMachineId === null}
             capabilityServerId={params.capabilityServerId}
             cwd={params.cwd}
             capabilityProbeContext={capabilityProbeContext}

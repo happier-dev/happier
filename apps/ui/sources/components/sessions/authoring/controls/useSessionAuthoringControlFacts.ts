@@ -65,6 +65,8 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     /** The exact Machine this selection will run on; `null` while unresolved. */
     machineId: string | null;
     serverId?: string | null;
+    /** The computer whose Agent readiness and models are offered, when that isn't `machineId`; `null` while it isn't known. */
+    modelMachineId?: string | null;
     /** The project folder on that Machine; with the Machine it scopes the MCP preview. */
     directory?: string | null;
     requireWorkspaceWriteDenial?: boolean;
@@ -75,6 +77,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
 }>): SessionAuthoringCatalogFacts {
     const { machineId, requireWorkspaceWriteDenial, savedAgentTargetKey, catalogDemanded = true, profilesDemanded = true } = params;
     const serverId = params.serverId ?? null;
+    const modelMachineId = params.modelMachineId === undefined ? machineId : params.modelMachineId;
     const directory = params.directory?.trim() ?? '';
     const selectedMachine = useServerScopedMachine(serverId, machineId);
     const preferredLanguage = getPreferredLanguage();
@@ -146,7 +149,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
     const settings = useAgentUiSettings({ agentIds: backendEntries.current.map(entry => entry.agentId), machineId, domain: 'transcriptStorage' });
     // Readiness already produced for this Machine (installed, signed in or a
     // connected default): observed only, so an unopened control never probes.
-    const machineAgents = useObservedMachineAgents({ serverId, machineId }).agents;
+    const machineAgents = useObservedMachineAgents({ serverId, machineId: modelMachineId }).agents;
     const { agentTargets, retainedAgentTargets } = React.useMemo(() => {
         const agentTargets: SessionAuthoringAgentTargetOption[] = [];
         const retainedEntries = [...backendEntries.retained];
@@ -338,7 +341,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         agentCatalog: { phase: catalogPhase, failureReason: catalogFailureReason },
         ...(retainedAgentTargets.length > 0 ? { retainedAgentTargets } : {}),
         ...(projectionFailed || acpReadFailed ? { retryAgentCatalog } : {}),
-        agentPickerContext: { machineId, serverId, directory },
+        agentPickerContext: { machineId: modelMachineId, serverId, directory },
         contextualDefaultAgentTarget,
         profiles,
         profilesLoading,
@@ -349,5 +352,5 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         connectedServices,
         ...(permissionLimit === undefined ? {} : { permissionLimit }),
         ...(mcp === undefined ? {} : { mcp }),
-    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineId, machineName, mcp, permissionLimit, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, windowsTerminalAvailable]);
+    }), [acpReadFailed, agentTargets, catalogFailureReason, catalogPhase, connectedServices, contextualDefaultAgentTarget, directory, machineName, mcp, modelMachineId, permissionLimit, profiles, profilesLoading, profilesUnavailableReason, projectionFailed, retainedAgentTargets, retryAgentCatalog, serverId, targetIsWindows, windowsTerminalAvailable]);
 }

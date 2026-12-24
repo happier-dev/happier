@@ -493,6 +493,33 @@ describe('NewSessionEngineOptionDetail', () => {
         expect(option.disabled).not.toBe(true);
     });
 
+    it('lists the Account catalog as a choice to save when no computer is known yet', async () => {
+        const modelId = 'unconfirmed-model';
+        providerProjectionSpy.mockReturnValue({
+            data: createExperimentalProviderModelProjectionFixture({
+                agentTargetKey: formatBackendTargetKeyV2(backendTarget), modelId }),
+            error: null, pendingApproval: null, loading: false, status: 'success', refreshFailures: [],
+            combinedProjectionRequested: false, refresh: vi.fn(async () => {}), refreshWithResult: vi.fn(async () => null),
+        });
+        const onSelectionChange = vi.fn();
+
+        await renderScreen(<NewSessionEngineOptionDetail
+            backendTarget={backendTarget} selectedMachineId={null} accountCatalog capabilityServerId="server-1" cwd={null}
+            connectedServices={{ v: 2, bindingsByServiceId: {} }}
+            selectedModelId="preset-fast" selectedSessionModeId="default" selectedConfigOverrides={{}}
+            onSelectionChange={onSelectionChange}
+        />);
+
+        // One read of the Account's own catalog: accounts signed in on a computer need that computer.
+        expect(providerProjectionSpy.mock.calls.map(([input]) => input)).not.toContainEqual(
+            expect.objectContaining({ connectedServices: expect.anything() }));
+        expect(providerProjectionSpy).toHaveBeenCalledWith(expect.objectContaining({ enabled: true, machineId: null }));
+        const option = renderedModelPickerOptions().find(candidate => candidate.value?.modelId === modelId);
+        expect(option?.disabled).not.toBe(true);
+        act(() => { lastOptionPickerOverlayProps.onSelect(option.value); });
+        expect(onSelectionChange).toHaveBeenCalledWith(expect.objectContaining({ modelId }));
+    });
+
     it('uses its host projection for saved and connected-account models when no bindings are selected', async () => {
         providerProjectionSpy.mockImplementation((input) => ({
             data: null,

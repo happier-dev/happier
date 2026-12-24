@@ -9,6 +9,7 @@ import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import type { AutomationRunPluginEventTriggerEvidenceV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { PluginEventAutomationSetupSeed } from '@/components/automations/editor/pluginEventAutomationSetup';
@@ -39,6 +40,7 @@ import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
+import { useWorkflowModelMachineId } from '@/components/workflows/screens/useWorkflowModelMachineId';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import { withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
@@ -179,6 +181,8 @@ type TriggerPopoverBaseProps = Readonly<{
      * or the trigger set's Runs on Machine.
      */
     machineId?: string | null;
+    /** Where the chosen project's Runs start, when that isn't its own computer. */
+    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
     directory?: string | null;
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
@@ -818,6 +822,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         sendToFailure={sendToFailure}
                                         scope={triggerScope}
                                         machineId={props.machineId ?? null}
+                                        sessionPlacement={props.sessionPlacement}
                                         serverId={props.serverId ?? null}
                                         directory={props.directory ?? null}
                                         workflowFields={inputFields}
@@ -1013,6 +1018,7 @@ export function ThenRows(props: Readonly<{
     sendToFailure: Readonly<{ message: string; retry: () => void }> | null;
     scope: 'session' | 'account';
     machineId: string | null;
+    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
     serverId: string | null;
     directory: string | null;
     workflowFields: readonly WorkflowRunInputFieldState[];
@@ -1038,7 +1044,8 @@ export function ThenRows(props: Readonly<{
                     ) : null}
                     {props.scope === 'account' && then.runsIn?.kind !== 'session' ? (
                         <PromptAgentRows testID={props.testID} then={then} onChange={props.onChange}
-                            machineId={props.machineId} serverId={props.serverId} directory={props.directory} />
+                            machineId={props.machineId} sessionPlacement={props.sessionPlacement}
+                            serverId={props.serverId} directory={props.directory} />
                     ) : null}
                     <Item
                         title={t('workflows.triggers.then.promptLabel')}
@@ -1136,12 +1143,15 @@ export function PromptAgentRows(props: Readonly<{
     then: Extract<TriggerThenValue, { kind: 'sendPrompt' }>;
     onChange: (next: TriggerThenValue) => void;
     machineId: string | null;
+    sessionPlacement?: WorkflowProjectTargetV1['sessionPlacement'];
     serverId: string | null;
     directory: string | null;
 }>) {
     const activeScope = useActiveServerAccountScope();
-    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId,
-        serverId: props.serverId ?? activeScope?.serverId ?? null, directory: props.directory, profilesDemanded: false });
+    const serverId = props.serverId ?? activeScope?.serverId ?? null;
+    const modelMachineId = useWorkflowModelMachineId(serverId, props.machineId, props.sessionPlacement);
+    const facts = useSessionAuthoringControlFacts({ machineId: props.machineId, modelMachineId,
+        serverId, directory: props.directory, profilesDemanded: false });
     const source = props.then.sourceDefinition;
     const only = source?.blocks.length === 1 ? source.blocks[0] : undefined;
     const retained = resolveWorkflowStepSelectionV1({ defaults: source?.defaults ?? {},

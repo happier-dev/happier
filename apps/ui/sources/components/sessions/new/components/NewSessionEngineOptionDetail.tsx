@@ -93,6 +93,8 @@ export type NewSessionEngineOptionDetailProps = Readonly<{
      * In-session callers omit this and retain the detail pane's local projection.
      */
     providerProjection?: ReturnType<typeof useProviderModelProjection>;
+    /** No computer is chosen or known: list the models the Account knows, as a choice to save. */
+    accountCatalog?: boolean;
     connectedServices?: SessionModelPickerProps['connectedServices'];
     includeProviderConnectedAccounts?: boolean;
     teamModels?: Readonly<Pick<SessionModelPickerProps,
@@ -426,10 +428,12 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
     // This host owns the saved catalog. An empty source binding is still a real
     // combined picker request: it keeps the nested picker from issuing a second,
     // source-only read while there are no selected connected accounts.
-    const combinedPickerConnectedServices = pickerConnectedServices
+    const readsAccountCatalog = props.accountCatalog === true && !props.providerProjection;
+    // Models of a signed-in account are read on a computer; without one the Account's saved Providers answer.
+    const combinedPickerConnectedServices = readsAccountCatalog ? undefined : pickerConnectedServices
         ?? (props.includeProviderConnectedAccounts ? EMPTY_CONNECTED_SERVICES : undefined);
     const localProviderProjection = useProviderModelProjection({
-        enabled: !props.providerProjection && providersFeatureEnabled && props.selectedMachineId !== null,
+        enabled: !props.providerProjection && providersFeatureEnabled && (props.selectedMachineId !== null || readsAccountCatalog),
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
         agentTargetKey,
@@ -532,8 +536,9 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
             fillAvailableSpace
             multiColumn
             agentTargetKey={agentTargetKey}
+            purpose={readsAccountCatalog ? 'preference' : undefined}
             connectedServices={combinedPickerConnectedServices}
-            includeProviderConnectedAccounts={props.includeProviderConnectedAccounts}
+            includeProviderConnectedAccounts={readsAccountCatalog ? undefined : props.includeProviderConnectedAccounts}
             nativeModels={modelOptions}
             nativeSourceLabel={props.nativeSourceLabel}
             providerGroups={providerGroups}
