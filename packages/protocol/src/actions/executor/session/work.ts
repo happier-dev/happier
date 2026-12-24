@@ -114,7 +114,9 @@ export async function dispatchSessionWork(inv: Pick<CoreInvocation, 'actionId' |
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.goal.clear' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
-          const context = serverId ? { ...ctx, serverId } : ctx;
+          // The Goal's own Keep going ends with it, as part of this Clear; the caller asks for no trigger change.
+          const context: ActionExecutorContext = { ...ctx, ...(serverId ? { serverId } : {}),
+            surface: ctx.surface === 'agent' ? 'cli' : ctx.surface, actionCaller: { kind: 'host' } };
           const listed = await deps.workflowAction({ actionId: 'workflow.trigger.list', input: { lifetimeSession: { sessionId } }, context,
             triggerSetsOnly: true, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const listResult = completeActionResult(listed);

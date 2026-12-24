@@ -32,6 +32,7 @@ import { createWorkflowActionExecutor } from './workflowAccountActions.js';
 import { createActionExecutor } from '../actionExecutor.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './types.js';
+import { WORKFLOW_TRIGGER_REMOVE_ACTION_ID } from '../workflowTriggerActionIds.js';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import { AutomationTriggerDetailSchema } from '../../automations/automationTriggerProjectionV1.js';
 import { AutomationPullRequestTriggerSchema, AutomationSessionLifecycleTriggerSchema, projectAutomationSessionLifecycleStructuralTrigger, type AutomationSessionLifecycleTriggerInput, type AutomationTriggerDefinitionInput } from '../../automations/automationTriggerDefinition.js';
@@ -1536,43 +1537,36 @@ describe('trigger source display provenance', () => {
     expect(f.rows.get(own)?.triggers).toHaveLength(ownUnreadable ? 1 : 0);
     expect(f.rows.get(sibling)?.triggers).toHaveLength(1);
   });
-  it.each([true, false])('clears the Goal of a led Session for an agent only while its lead can be proved again (proved: %s)', async proved => {
+  it.each([
+    ['an Agent that leads neither Session', { ...ownCaller.agentStartContext.caller }],
+    ['an Automation Run', { kind: 'automationRun', automationId: 'automation', runId: 'run' }],
+    ['a Workflow Run', { kind: 'workflowRun', runId: 'run',
+      authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } }],
+  ] as const satisfies readonly (readonly [string, NonNullable<ActionExecutorContext['actionCaller']>])[],
+  )('clears the Goal of another Session and its Keep going for %s', async (_label, actionCaller) => {
     const f = fixture();
-    const resolveSession = async () => ({ project, nativeGoalOwner: false });
-    const added = await createWorkflowTriggerActions({ ...f.deps, resolveSession }).add({ lifetimeSession: { sessionId: 'led' },
-      target: { kind: 'workflow', ref: 'builtin:keep-going' },
-      trigger: { kind: 'sessionLifecycle', enabled: true, subject: { kind: 'session' as const, serverId: 'portable-home', sessionId: 'led' },
-        events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } }, { surface: 'ui', authority: 'present_user' });
-    const sessionRead: NonNullable<ActionExecutorDeps['sessionRead']> = async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, ['led']);
-    // The front door proves the lead first; the trigger owner reads it again.
-    const actions = createWorkflowTriggerActions({ ...f.deps, resolveSession,
-      sessionRead: proved ? sessionRead : async () => { throw new Error('offline'); } });
+    const sessionRead: NonNullable<ActionExecutorDeps['sessionRead']> = async ({ sessionIds }) => createSessionMembershipReadFixture(sessionIds, []);
+    const actions = createWorkflowTriggerActions({ ...f.deps, sessionRead, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
+    const attach = async (ref: string) => (await actions.add({ lifetimeSession: { sessionId: 'other' }, target: { kind: 'workflow', ref },
+      trigger: { kind: 'sessionLifecycle', enabled: true, subject: { kind: 'session' as const, serverId: 'portable-home', sessionId: 'other' },
+        events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } }, { surface: 'ui', authority: 'present_user' })).set.automationId;
+    const keepGoing = await attach('builtin:keep-going');
+    const own = await attach(workflow);
     let goalPresent = true;
     const boundary = f.executor(actions, { sessionRead, sessionGoalClear: async () => { goalPresent = false; return { ok: true }; } });
-    const result = await boundary.execute('session.goal.clear', { sessionId: 'led' }, { ...ownCaller, authority: 'account_automation',
-      callerPermissionMode: 'default', defaultSessionId: 'session-one', actionCaller: { ...ownCaller.agentStartContext.caller }, bypassApprovals: true });
-    expect(result, JSON.stringify(result)).toMatchObject(proved ? { ok: true } : { ok: false, errorCode: 'subtree_denied' });
-    expect(goalPresent).toBe(!proved);
-    expect(f.rows.get(added.set.automationId)?.triggers).toHaveLength(proved ? 0 : 1);
-  });
-  it.each([
-    { kind: 'automationRun' }, { kind: 'workflowRun' },
-  ] as const)('keeps the Goal when its Keep going may not be read by a $kind', async ({ kind }) => {
-    const f = fixture();
-    const actions = createWorkflowTriggerActions({ ...f.deps, resolveSession: async () => ({ project, nativeGoalOwner: false }) });
-    const added = await actions.add({ lifetimeSession: { sessionId: 'session-one' }, target: { kind: 'workflow', ref: 'builtin:keep-going' },
-      trigger: { kind: 'sessionLifecycle', enabled: true, subject: { kind: 'session' as const, serverId: 'portable-home', sessionId: 'session-one' },
-        events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } } }, { surface: 'ui', authority: 'present_user' });
-    let goalPresent = true;
-    const boundary = f.executor(actions, { sessionGoalClear: async () => { goalPresent = false; return { ok: true }; } });
-    const actionCaller = kind === 'workflowRun'
-      ? { kind, runId: 'run', authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const } }
-      : { kind, automationId: 'automation', runId: 'run' };
-    const result = await boundary.execute('session.goal.clear', { sessionId: 'session-one' },
-      { surface: 'mcp', authority: 'account_automation', actionCaller } as Parameters<typeof boundary.execute>[2]);
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
-    expect(goalPresent).toBe(true);
-    expect(f.rows.get(added.set.automationId)?.triggers).toHaveLength(1);
+    const caller: ActionExecutorContext = { ...ownCaller, authority: 'account_automation', callerPermissionMode: 'default',
+      ...(actionCaller.kind === 'session' ? { defaultSessionId: 'session-one' } : { surface: 'mcp', agentStartContext: undefined }),
+      actionCaller, bypassApprovals: true };
+    const result = await boundary.execute('session.goal.clear', { sessionId: 'other' }, caller);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(goalPresent).toBe(false);
+    expect(f.rows.get(keepGoing)?.triggers).toHaveLength(0);
+    // The Session's other triggers stay out of the Agent's reach.
+    expect(f.rows.get(own)?.triggers).toHaveLength(1);
+    const direct = await boundary.execute(WORKFLOW_TRIGGER_REMOVE_ACTION_ID,
+      { automationId: own, triggerId: f.rows.get(own)!.triggers[0]!.id }, caller);
+    expect(direct, JSON.stringify(direct)).toMatchObject({ ok: false });
+    expect(f.rows.get(own)?.triggers).toHaveLength(1);
   });
   it('reports a refused Keep going detach after clearing the Goal and permits an explicit retry', async () => {
     const f = fixture();

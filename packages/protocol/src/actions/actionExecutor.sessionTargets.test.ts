@@ -412,8 +412,8 @@ describe('SessionTarget at the Actions front door', () => {
     ['session.goal.set', { status: 'paused' }, true],
     ['session.goal.set', { status: 'active' }, true],
     ['session.goal.set', { tokenBudget: 100 }, true],
-    ['session.goal.clear', {}, false],
-  ] as const)('needs a led Session only for a goal change that starts work or removes triggers: %s %j', async (actionId, mutation, anySession) => {
+    ['session.goal.clear', {}, true],
+  ] as const)('needs a led Session only for a goal change that starts work: %s %j', async (actionId, mutation, anySession) => {
     const h = harness();
     h.setWorkers(['child']);
     const effects: string[] = [];

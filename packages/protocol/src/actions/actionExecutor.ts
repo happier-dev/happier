@@ -687,7 +687,7 @@ import {
   type SessionSpawnNewInputV2,
 } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
-  admitActionAgentStartV1, isActionCallerOwnSessionV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
+  admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
@@ -4580,9 +4580,6 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const composedReview = actionId === 'review.start' && requiresReviewWorkflowCompositionV1(admittedInput as ReviewStartInput);
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
-    // Clear also removes the Session's triggers, which an agent changes in its own and led Sessions only.
-    const goalMutation = selectorGoalMutation || (ctx.actionCaller?.kind === 'session' && actionId === 'session.goal.clear'
-      && !isActionCallerOwnSessionV1(ctx, readRecord(admittedInput).sessionId));
     const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
     const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
       : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 ? 'start' : managedAgentStart ? 'agentStart' : undefined;
@@ -4653,8 +4650,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           agentStartWorkspaceWrites: crew.role?.workspaceWrites };
       }
     }
-    if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || goalMutation) && !sessionTargetGroup) || userRoleStart || automationRoleStart) {
-      const targetSessionId = roleTargetAction || goalMutation || actionId === 'session.goal.set'
+    if ((isAgentCaller(ctx) && (!admittedWorkflowLeafStart || actionId === 'review.start') && (agentStartAction || roleTargetAction || selectorGoalMutation) && !sessionTargetGroup) || userRoleStart || automationRoleStart) {
+      const targetSessionId = roleTargetAction || selectorGoalMutation || actionId === 'session.goal.set'
         ? readRecord(admittedInput).sessionId : undefined;
       const caller = userRoleStart ? { ok: true as const, effectiveCallerMode: 'yolo' }
         : automationRoleStart ? { ok: true as const, effectiveCallerMode: ctx.agentStartContext!.callerPermissionCeiling }
@@ -4684,7 +4681,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         { ...ctx, callerPermissionMode: caller.effectiveCallerMode }, typeof targetSessionId === 'string' ? targetSessionId : undefined,
         {
           // A goal change that starts no work needs the caller's Session scope only, not its applied model.
-          ...(ctx.actionCaller?.kind === 'session' && goalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
+          ...(ctx.actionCaller?.kind === 'session' && selectorGoalMutation && !agentStartAction ? { purpose: 'session_scope' } : explicitRunDefault ? { executionRunChildSelection: 'agentDefault' } : attachedRoleFreeRun
             ? { purpose: 'attached_execution_run' } : {}),
           ...(!roleSelected ? freshSessionSelection : undefined),
           ...(attachedReviewRoleId ? { attachedReviewRoleId } : {}),
