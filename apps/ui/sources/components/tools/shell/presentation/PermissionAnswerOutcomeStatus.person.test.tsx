@@ -53,11 +53,11 @@ describe('who answered a permission request', () => {
         act(async () => { await vi.waitFor(() => expect(label()).toBe(expected)); });
 
     it('names a colleague the Session Home shows to the viewer', async () => {
-        await settles(await answeredBy({ kind: 'accountUser', accountId: 'sam', relationship: 'delegated' }), 'Run this command · Sam Rivera');
+        await settles(await answeredBy({ kind: 'accountUser', accountId: 'sam', relationship: 'sharedApprover' }), 'Run this command · Sam Rivera');
     });
 
     it('keeps the generic label for somebody the Home does not name', async () => {
-        await settles(await answeredBy({ kind: 'accountUser', accountId: 'stranger', relationship: 'delegated' }),
+        await settles(await answeredBy({ kind: 'accountUser', accountId: 'stranger', relationship: 'sharedApprover' }),
             `Run this command · ${ANOTHER_PERSON}`);
     });
 
